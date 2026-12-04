@@ -312,7 +312,7 @@ class Daemon:
         self.journal.undo_all(self.log)
         protection_restore(self.log)
         nc.remove_session()
-        nc.set_rom_share(False)
+        nc.set_rom_share(True)
         try:
             os.makedirs(rpc_dir(), mode=0o755, exist_ok=True)
             nc._chown(rpc_dir())
@@ -355,10 +355,10 @@ class Daemon:
                 final = ("error", "msg.restore_failed")
             protection_restore(self.log)
             nc.remove_session()
-            nc.set_rom_share(False)
+            nc.set_rom_share(True)
             self.status.set(state=final[0], message=final[1], transport=None, role=None, iface=None,
                             local_ip=None, peer_ip=None, peer_name=None, since=None, rtt_ms=None,
-                            jitter_ms=None, loss_pct=None, daemon_pid=None, rom_share=False, usb_warning=None, usb_power=None, usb_via=None,
+                            jitter_ms=None, loss_pct=None, daemon_pid=None, rom_share=True, usb_warning=None, usb_power=None, usb_via=None,
                             paired=False, pair_code=None, profile="normal", qos=False,
                             protection={"applied": False, "suspended": [], "refused": []},
                             pair=nc.blank_status()["pair"])
@@ -421,7 +421,7 @@ class Daemon:
         self.shutdown_session()
         protection_restore(self.log)
         nc.remove_session()
-        nc.set_rom_share(False)
+        nc.set_rom_share(True)
         self.session_written = False
         self.connected_once = False
         self.pairing, self.paired, self.session_id, self.key_hex = None, False, None, None
@@ -431,7 +431,7 @@ class Daemon:
             self.log("restore error: " + e)
         self.status.set(state="waiting_usb", message="msg.waiting_usb", role=None, iface=None, local_ip=None,
                         peer_ip=None, peer_name=None, since=None, rtt_ms=None, jitter_ms=None, loss_pct=None,
-                        rom_share=False, paired=False, pair_code=None, profile="normal", qos=False,
+                        rom_share=True, paired=False, pair_code=None, profile="normal", qos=False,
                         usb_via=None, usb_warning=None, protection={"applied": False, "suspended": [], "refused": []},
                         pair=nc.blank_status()["pair"])
         self.status.flush(force=True)

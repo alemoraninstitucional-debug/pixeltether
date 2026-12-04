@@ -401,12 +401,39 @@ static bool value_in_files(const char *const *cands, unsigned ncand, const char 
   return false;
 }
 
+/* ROM sharing is ON by default (the receiver keeps the ROM in RAM only, a memfd).
+ * Off if the core option says "disabled" or env/status explicitly say false/0/no. */
 static bool allow_rom_share(void)
 {
   char v[16];
+  if (env_var("gpsp_link_rom_share", v, sizeof(v)) && !strcmp(v, "disabled"))
+    return false;
   if (env_var("pixeltether_rom_share", v, sizeof(v)) || status_value("rom_share", v, sizeof(v)))
-    return !strcmp(v, "true") || !strcmp(v, "1") || !strcmp(v, "yes");
-  return false;
+    return !(!strcmp(v, "false") || !strcmp(v, "0") || !strcmp(v, "no"));
+  return true;
+}
+
+/* Transfer progress, about 2 updates a second, through the message queue. */
+static void post_progress(bool sending, uint64_t done, uint64_t total)
+{
+  static int64_t last;
+  const int64_t t = now_ms();
+  if (done < total && t - last < 500)
+    return;
+  last = t;
+  const unsigned pct = total ? (unsigned)(done * 100 / total) : 100;
+  char m[96];
+  if (rp.spanish)
+    snprintf(m, sizeof(m), sending ? "Enviando juego... %u%%" : "Recibiendo juego de la otra consola... %u%%", pct);
+  else
+    snprintf(m, sizeof(m), sending ? "Sending game... %u%%" : "Receiving game from the other console... %u%%", pct);
+  pthread_mutex_lock(&rp.lock);
+  if (rp.nmsg < 4) {
+    snprintf(rp.msg[rp.nmsg], sizeof(rp.msg[0]), "%s", m);
+    rp.msg_frames[rp.nmsg] = 60;
+    rp.nmsg++;
+  }
+  pthread_mutex_unlock(&rp.lock);
 }
 
 /* ---- memory check ----------------------------------------------------- */
@@ -1118,8 +1145,12 @@ static bool serve_rom(void)
   uint8_t *buf = malloc(ROM_CHUNK);
   size_t n;
   bool ok = buf != NULL;
-  while (ok && (n = fread(buf, 1, ROM_CHUNK, f)) > 0)
+  uint64_t sent = 0;
+  while (ok && (n = fread(buf, 1, ROM_CHUNK, f)) > 0) {
     ok = send_msg(M_ROM_DATA, buf, (uint32_t)n);
+    sent += n;
+    post_progress(true, sent, rp.me.rom_size);
+  }
   free(buf);
   fclose(f);
   return ok && send_msg(M_ROM_END, NULL, 0);
@@ -1144,6 +1175,7 @@ static void dispatch(unsigned t, const uint8_t *d, uint32_t l)
     else {
       pt_sha256_update(&rp.rom_ctx, d, l);
       rp.rom_rx += l;
+      post_progress(false, rp.rom_rx, rp.peer.rom_size);
     }
     break;
   case M_ROM_END:

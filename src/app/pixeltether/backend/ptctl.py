@@ -159,7 +159,7 @@ def stop_daemon_and_restore():
             pass
     linkd.protection_restore()          # every disconnect path, also when the daemon had to be killed
     nc.remove_session()
-    nc.set_rom_share(False)
+    nc.set_rom_share(True)
     s = nc.Status()
     s.set(state="error" if e2 else "idle", message="msg.restore_failed" if e2 else "msg.disconnected")
     s.flush(force=True)                  # blank status: no session_key / session_id survive

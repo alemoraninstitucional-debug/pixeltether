@@ -92,6 +92,17 @@ struct retro_core_option_definition option_defs_us[] = {
       "2"
    },
    {
+      "gpsp_link_rom_share",
+      "Share my ROM for the link",
+      "If the other console does not have this game, send it over the link into its RAM only (never saved to its storage, discarded when the game closes).",
+      {
+         { "enabled",  "Enabled" },
+         { "disabled", "Disabled" },
+         { NULL, NULL },
+      },
+      "enabled"
+   },
+   {
       "gpsp_bios",
       "BIOS",
       "Choose the BIOS image to use. The official BIOS must be provided by the user. Using a non-official (or builtin) BIOS might result in incompatibility problems with some games. Best results are to be achieved with the official Nintendo BIOS.",

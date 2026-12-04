@@ -88,3 +88,4 @@ Estado y diagnóstico de la app.
 - Stale sessions no longer block Wi-Fi/Cable. / Las sesiones viejas ya no bloquean Wi-Fi/Cable.
 - muOS app without the Cable tile (muOS has Device Link). / App de muOS sin el cuadro Cable (muOS tiene Device Link).
 - gpSP: new option *Start Link Connection* in Core Options to start or retry the link. / gpSP: nueva opción *Start Link Connection* (Comenzar conexión link) en Opciones del core para iniciar o reintentar el enlace: la consola se pausa y espera a que la otra también la elija; luego ambas reanudan enlazadas.
+- gpSP: ROM sharing on by default (sent into the other console RAM only, never stored). / gpSP: compartir ROM activado por defecto (solo a la RAM de la otra consola, nunca se guarda).

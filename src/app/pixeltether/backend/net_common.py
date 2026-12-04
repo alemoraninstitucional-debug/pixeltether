@@ -724,7 +724,7 @@ def blank_status():
     import net_name
     return {"version": 1, "device_name": net_name.device_name(), "state": "idle", "transport": None, "role": None, "iface": None,
             "local_ip": None, "peer_ip": None, "peer_name": None, "since": None, "rtt_ms": None,
-            "jitter_ms": None, "loss_pct": None, "rom_share": False, "message": None,
+            "jitter_ms": None, "loss_pct": None, "rom_share": True, "message": None,
             "daemon_pid": None, "updated": time.time(),
             # v0.7 (contract sections 2 and 3)
             "usb_via": None, "usb_power": None, "usb_warning": None, "paired": False, "pair_code": None, "profile": "normal", "qos": False,

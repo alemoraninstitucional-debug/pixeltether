@@ -60,7 +60,7 @@ struct dev {
 static struct dev *D;
 static int proc_mode;
 static const char *drc = "enabled";
-static const char *share = "true";
+static const char *share = NULL;   /* default: nothing set -> sharing is ON by default */
 
 static retro_time_t now_us(void)
 {
@@ -84,6 +84,7 @@ static bool env_common(struct dev *d, unsigned cmd, void *data)
     else if (!strcmp(k, "pixeltether_peer")) v->value = getenv("PT_MUOS_TEST") ? "" : "127.0.0.1";   /* PT_MUOS_TEST: peer comes from the muOS link info */
     else if (!strcmp(k, "pixeltether_peer_port_base")) v->value = d->peer_port_base;
     else if (!strcmp(k, "pixeltether_rom_share")) v->value = share;
+    else if (!strcmp(k, "gpsp_link_rom_share")) v->value = getenv("OPT_SHARE");
     else if (!strcmp(k, "gpsp_link_buffer")) v->value = getenv("BUF");
     return v->value != NULL;
   }

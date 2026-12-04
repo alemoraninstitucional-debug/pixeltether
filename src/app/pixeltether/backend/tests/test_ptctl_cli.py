@@ -59,7 +59,7 @@ class BasicTests(CliBase):
         d, code = call("status")
         self.assertEqual(code, 0)
         self.assertEqual(set(d), FIELDS)
-        self.assertEqual((d["state"], d["rom_share"], d["daemon_pid"]), ("idle", False, None))
+        self.assertEqual((d["state"], d["rom_share"], d["daemon_pid"]), ("idle", True, None))
         self.assertIn("firmware", d["capabilities"])
 
     def test_caps_json(self):
@@ -202,7 +202,7 @@ class SessionTests(CliBase):
         self.assertEqual(w.removed_groups, ["p2p-wlan0-0"])
         self.assertEqual(w.device_name, "original-name")
         st = nc.read_json(nc.status_path())
-        self.assertEqual((st["state"], st["rom_share"], st["daemon_pid"]), ("idle", False, None))  # sharing is reset
+        self.assertEqual((st["state"], st["rom_share"], st["daemon_pid"]), ("idle", True, None))  # sharing back to the default (on)
         self.assertEqual(call("disconnect")[1], 0)       # idempotent
 
     def test_daemon_survives_ui_exit(self):
