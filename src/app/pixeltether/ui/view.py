@@ -150,6 +150,8 @@ def draw_body(app, c, L):
             c.text(L.text_x + 2 * L.cw, L.line_y(top + i), ln, MUTED, L.s)
         return
     rows = scr.rows(app)
+    if k:
+        rows = [r for r in rows if not getattr(r, "in_scene", False)]
     sel_ids = [r.id for r in rows if r.selectable]
     if scr.sel_id not in sel_ids:
         scr.sel_id = sel_ids[0] if sel_ids else None

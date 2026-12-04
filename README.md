@@ -59,30 +59,72 @@ No games, BIOS images or RetroArch are included. Use your own legally obtained g
 ### The app
 
 <p align="center">
-  <img src="docs/screenshots/en_main.png" width="320" alt="main">
-  <img src="docs/screenshots/en_usb_waiting.png" width="320" alt="usb_waiting">
-  <img src="docs/screenshots/en_usb_connected.png" width="320" alt="usb_connected">
-  <img src="docs/screenshots/en_wifi_peers.png" width="320" alt="wifi_peers">
+  <img src="docs/screenshots/en_usb.gif" width="400" alt="USB Direct animation">
+  <img src="docs/screenshots/en_wifi.gif" width="400" alt="Wi-Fi Direct animation">
+</p>
+<p align="center">
+  <img src="docs/screenshots/en_menu.gif" width="400" alt="Main menu animation">
 </p>
 
-Main menu, USB Direct waiting for the cable, USB Direct connected, consoles found over Wi-Fi (short names only). Long lists scroll. Same look on every resolution from 320x240 to 1920x1080.
+*USB Direct: two consoles wait for the cable and join when it is plugged in · Wi-Fi Direct: search, floating
+consoles with short names, pairing code, connected · Main menu: long lists keep scrolling.*
+These animations are drawn by the app's real interface code (`ui/view.py`) at 640x480 with a **simulated**
+connection ([`tools/render_gifs.py`](src/app/pixeltether/tools/render_gifs.py)); they are not recordings of a real console.
+The same interface adapts to every screen from 320x240 to 1920x1080, in English or Spanish.
+
+**Controls:** **D-pad** moves · **A** (or START) chooses · **B** goes back (on the main menu: exit) · **SELECT + START** exit prompt.
+The bottom bar always shows the buttons that work on the current screen. When a list does not fit, a scroll bar
+and blinking arrows appear: keep pressing down.
 
 ### How to use it
-1. **Install** on both consoles: PortMaster → copy `pixeltether.zip` to PortMaster's autoinstall folder (or install it from PortMaster); muOS → install the `.muxapp` from Applications → Archive Manager.
-2. Open **PixelTether** on both consoles → **Install GBA and GB/GBC cores**. Or use **Replace system cores**: the app finds your system's gpSP/Gambatte cores on any partition and replaces them, keeping a backup you can bring back at any time with **Restore system cores**. If they are already ours it says *"Cores already installed."*
-3. **Connect**, choosing the same method on both consoles:
+
+**1. Install the app on both consoles.**
+PortMaster → copy `pixeltether.zip` to PortMaster's autoinstall folder (or install it from PortMaster);
+muOS → install the `.muxapp` from Applications → Archive Manager.
+
+**2. Install the link cores (once, on both consoles).**
+
+<img align="right" src="docs/screenshots/en_install_cores.png" width="280" alt="Install cores">
+
+Open **PixelTether** → **Install GBA and GB/GBC cores**. The app copies the gpSP and Gambatte PixelTether cores
+next to RetroArch's cores. Alternative, in the same screen: **Replace system cores** finds your system's
+gpSP/Gambatte cores on any partition and replaces them, keeping a backup you can bring back at any time with
+**Restore system cores**. If they are already ours it says *"Cores already installed."*
+<br clear="right">
+
+**3. Connect the two consoles** (same method on both):
 
 | Method | Best for | How |
 |---|---|---|
-| **Wi-Fi Direct** | default, no router | Console 1: *Wait for connection*. Console 2: *Search consoles* → pick console 1. Confirm the same code on both. |
-| **USB Direct** (USB-C cable) | lowest latency | Connect a USB-C ↔ USB-C data cable, choose *Start USB Direct* on both. |
-| **SoftAP** (local hotspot) | no Wi-Fi Direct | Console 1: *Start SoftAP (host)*. Console 2: *Join the other console's SoftAP*. |
-| **LAN** | same home Wi-Fi | *Start LAN connection* on both. |
+| **USB Direct** (USB-C cable) | lowest latency | **Start USB Direct** on both. The two consoles wait (*"Waiting for connection"*); plug in a USB-C ↔ USB-C **data** cable and they join: *"Connection successful!"* |
+| **Wi-Fi Direct** | default, no router | Console 1: **Wait for connection**. Console 2: **Search consoles** → the consoles found float on screen with their short name → choose console 1. Check that **the same 4-digit code** shows on both and choose **Confirm: the codes match** on both. |
+| **SoftAP** (local hotspot) | no Wi-Fi Direct | Console 1: **Start SoftAP (host)**. Console 2: **Join the other console's SoftAP**. |
+| **LAN** | same home Wi-Fi | **Start LAN connection** on both. |
 
-4. Choose **Exit keeping connection** and start your game in RetroArch with the PixelTether core.
-5. **GBA:** *Quick Menu → Core Options → Link Cable Mode → Two local GBAs*. **GB/GBC:** *Core Options → Direct Link Auto*.
-   Both players need the game, or the owner can allow sending it (*Connection status → Allow sending my game to the other console*); the receiving console keeps it only in memory and discards it when the link ends.
-6. Play! When you are done, open the RetroArch menu or press **Disconnect** in the app.
+<p align="center">
+  <img src="docs/screenshots/en_wifi_peers.png" width="260" alt="Consoles found">
+  <img src="docs/screenshots/en_pairing.png" width="260" alt="Pairing code">
+  <img src="docs/screenshots/en_usb_connected.png" width="260" alt="USB Direct connected">
+</p>
+<p align="center"><i>Consoles found · pairing code · USB Direct connected</i></p>
+
+**4. Check the link (optional).** **Connection status** shows the link type, the other console's name,
+latency and signal, and that *Cable Link protection* is on.
+
+**5. Leave the app without cutting the link:** **Exit keeping connection** (last item of the main menu), then
+start your game in RetroArch with the PixelTether core.
+
+<p align="center">
+  <img src="docs/screenshots/en_status.png" width="300" alt="Connection status">
+  <img src="docs/screenshots/en_main_end.png" width="300" alt="Exit keeping connection">
+</p>
+
+**6. In the game:** **GBA:** *Quick Menu → Core Options → Link Cable Mode → Two local GBAs*.
+**GB/GBC:** *Core Options → Direct Link Auto*. Both players need the game, or the owner can allow sending it
+(*Connection status → Allow sending my game to the other console*); the receiving console keeps it only in memory
+and discards it when the link ends.
+
+**7. Play!** When you are done, open the RetroArch menu (the link ends on both consoles) or choose **Disconnect** in the app.
 
 Optional: *Core Options → Cable Link Input Buffer* (0–3 frames or *Automatic*). Higher = smoother on a weak
 connection, lower = less input delay. Default: 2 (Balanced).
@@ -137,7 +179,8 @@ are refused instead, because the core cannot close that connection.
   under QEMU for arm64/armhf; fake firmware trees and fake network tools for the app (≈480 tests).
 - **AI-assisted:** designed and developed with Claude (Anthropic) via Claude Code, with every result
   recorded at its real evidence level ([ESTADO-REAL](ESTADO-REAL.md)).
-- **Art:** generated by [`tools/make_art.py`](tools/make_art.py); pixel text uses Terminus Font (OFL 1.1).
+- **Art:** generated by [`tools/make_art.py`](tools/make_art.py); the app draws its pixel-art consoles, icons and
+  animations itself ([`ui/art.py`](src/app/pixeltether/ui/art.py), [`ui/scenes.py`](src/app/pixeltether/ui/scenes.py)); pixel text uses Terminus Font (OFL 1.1).
 
 ### Build from source
 ```bash
@@ -201,30 +244,72 @@ No incluye juegos, BIOS ni RetroArch. Usa tus propios juegos obtenidos legalment
 ### La app
 
 <p align="center">
-  <img src="docs/screenshots/es_main.png" width="320" alt="main">
-  <img src="docs/screenshots/es_usb_waiting.png" width="320" alt="usb_waiting">
-  <img src="docs/screenshots/es_usb_connected.png" width="320" alt="usb_connected">
-  <img src="docs/screenshots/es_wifi_peers.png" width="320" alt="wifi_peers">
+  <img src="docs/screenshots/es_usb.gif" width="400" alt="Animación USB Direct">
+  <img src="docs/screenshots/es_wifi.gif" width="400" alt="Animación Wi-Fi Direct">
+</p>
+<p align="center">
+  <img src="docs/screenshots/es_menu.gif" width="400" alt="Animación del menú principal">
 </p>
 
-Menú principal, USB Direct esperando el cable, USB Direct conectado, consolas encontradas por Wi-Fi (solo nombres cortos). Las listas largas se desplazan. Se ve igual en todas las resoluciones, de 320x240 a 1920x1080.
+*USB Direct: dos consolas esperan el cable y se unen al conectarlo · Wi-Fi Direct: búsqueda, consolas flotando
+con nombre corto, código de emparejamiento, conectado · Menú principal: las listas largas siguen bajando.*
+Estas animaciones las dibuja el código real de la interfaz (`ui/view.py`) a 640x480 con una conexión **simulada**
+([`tools/render_gifs.py`](src/app/pixeltether/tools/render_gifs.py)); no son grabaciones de una consola real.
+La misma interfaz se adapta a cualquier pantalla de 320x240 a 1920x1080, en español o inglés.
+
+**Controles:** **cruceta** mueve · **A** (o START) elige · **B** vuelve atrás (en el menú principal: salir) · **SELECT + START** pregunta si salir.
+La barra de abajo siempre muestra los botones que funcionan en esa pantalla. Si una lista no cabe, aparecen una
+barra de desplazamiento y flechas que parpadean: sigue bajando.
 
 ### Cómo se usa
-1. **Instala** en las dos consolas: PortMaster → copia `pixeltether.zip` a la carpeta de autoinstalación de PortMaster (o instálalo desde PortMaster); muOS → instala el `.muxapp` desde Aplicaciones → Archive Manager.
-2. Abre **PixelTether** en las dos → **Instalar cores de GBA y GBC/GB**. O usa **Reemplazar cores del sistema**: la app busca los cores gpSP/Gambatte del sistema en cualquier partición y los reemplaza, guardando una copia que puedes devolver cuando quieras con **Restaurar cores del sistema**. Si ya son los nuestros responde *"Cores ya instalados."*
-3. **Conecta**, eligiendo el mismo método en las dos consolas:
+
+**1. Instala la app en las dos consolas.**
+PortMaster → copia `pixeltether.zip` a la carpeta de autoinstalación de PortMaster (o instálalo desde PortMaster);
+muOS → instala el `.muxapp` desde Aplicaciones → Archive Manager.
+
+**2. Instala los cores de enlace (una vez, en las dos consolas).**
+
+<img align="right" src="docs/screenshots/es_install_cores.png" width="280" alt="Instalar cores">
+
+Abre **PixelTether** → **Instalar cores de GBA y GBC/GB**. La app copia los cores gpSP y Gambatte PixelTether junto
+a los cores de RetroArch. Alternativa, en la misma pantalla: **Reemplazar cores del sistema** busca los cores
+gpSP/Gambatte del sistema en cualquier partición y los reemplaza, guardando una copia que puedes devolver cuando
+quieras con **Restaurar cores del sistema**. Si ya son los nuestros responde *"Cores ya instalados."*
+<br clear="right">
+
+**3. Conecta las dos consolas** (el mismo método en las dos):
 
 | Método | Mejor para | Cómo |
 |---|---|---|
-| **Wi-Fi Direct** | por defecto, sin router | Consola 1: *Esperar conexión*. Consola 2: *Buscar consolas* → elige la consola 1. Confirma el mismo código en las dos. |
-| **USB Direct** (cable USB-C) | menor latencia | Conecta un cable de datos USB-C ↔ USB-C y elige *Iniciar USB Direct* en las dos. |
-| **SoftAP** (punto de acceso local) | sin Wi-Fi Direct | Consola 1: *Iniciar SoftAP (anfitrión)*. Consola 2: *Unirse al SoftAP de la otra consola*. |
-| **LAN** | misma Wi-Fi de casa | *Iniciar conexión LAN* en las dos. |
+| **USB Direct** (cable USB-C) | menor latencia | **Iniciar USB Direct** en las dos. Las consolas esperan (*"Esperando conexión"*); conecta un cable USB-C ↔ USB-C **de datos** y se unen: *"¡Conexión exitosa!"* |
+| **Wi-Fi Direct** | por defecto, sin router | Consola 1: **Esperar conexión**. Consola 2: **Buscar consolas** → las consolas encontradas aparecen flotando con su nombre corto → elige la consola 1. Comprueba que se vea **el mismo código de 4 dígitos** en las dos y elige **Confirmar: los códigos coinciden** en las dos. |
+| **SoftAP** (punto de acceso local) | sin Wi-Fi Direct | Consola 1: **Iniciar SoftAP (anfitrión)**. Consola 2: **Unirse al SoftAP de la otra consola**. |
+| **LAN** | misma Wi-Fi de casa | **Iniciar conexión LAN** en las dos. |
 
-4. Elige **Salir manteniendo la conexión** y abre tu juego en RetroArch con el core PixelTether.
-5. **GBA:** *Quick Menu → Opciones del core → Link Cable Mode → Two local GBAs*. **GB/GBC:** *Opciones del core → Direct Link Auto*.
-   Los dos jugadores necesitan el juego, o el dueño puede permitir enviarlo (*Estado de la conexión → Permitir enviar mi juego a la otra consola*); la consola que lo recibe lo guarda solo en memoria y lo descarta al terminar el enlace.
-6. ¡A jugar! Para terminar, abre el menú de RetroArch o pulsa **Desconectar** en la app.
+<p align="center">
+  <img src="docs/screenshots/es_wifi_peers.png" width="260" alt="Consolas encontradas">
+  <img src="docs/screenshots/es_pairing.png" width="260" alt="Código de emparejamiento">
+  <img src="docs/screenshots/es_usb_connected.png" width="260" alt="USB Direct conectado">
+</p>
+<p align="center"><i>Consolas encontradas · código de emparejamiento · USB Direct conectado</i></p>
+
+**4. Revisa el enlace (opcional).** **Estado de la conexión** muestra el tipo de enlace, el nombre de la otra
+consola, la latencia y la señal, y que la *Protección Cable Link* está activada.
+
+**5. Sal de la app sin cortar el enlace:** **Salir manteniendo la conexión** (última opción del menú principal) y
+abre tu juego en RetroArch con el core PixelTether.
+
+<p align="center">
+  <img src="docs/screenshots/es_status.png" width="300" alt="Estado de la conexión">
+  <img src="docs/screenshots/es_main_end.png" width="300" alt="Salir manteniendo la conexión">
+</p>
+
+**6. En el juego:** **GBA:** *Quick Menu → Opciones del core → Link Cable Mode → Two local GBAs*.
+**GB/GBC:** *Opciones del core → Direct Link Auto*. Los dos jugadores necesitan el juego, o el dueño puede permitir
+enviarlo (*Estado de la conexión → Permitir enviar mi juego a la otra consola*); la consola que lo recibe lo guarda
+solo en memoria y lo descarta al terminar el enlace.
+
+**7. ¡A jugar!** Para terminar, abre el menú de RetroArch (el enlace termina en las dos consolas) o elige **Desconectar** en la app.
 
 Opcional: *Opciones del core → Cable Link Input Buffer* (0–3 frames o *Automatic*). Más alto = más fluido con
 mala conexión; más bajo = menos retardo. Por defecto: 2 (Equilibrado).
@@ -278,7 +363,8 @@ rechazan, porque el core no puede cerrar esa conexión.
   arm64/armhf; firmwares y herramientas de red simuladas para la app (≈480 pruebas).
 - **Con ayuda de IA:** diseñado y desarrollado con Claude (Anthropic) mediante Claude Code, registrando cada resultado
   con su nivel real de evidencia ([ESTADO-REAL](ESTADO-REAL.md)).
-- **Arte:** generado por [`tools/make_art.py`](tools/make_art.py); el texto pixelado usa Terminus Font (OFL 1.1).
+- **Arte:** generado por [`tools/make_art.py`](tools/make_art.py); la app dibuja ella misma sus consolas pixel art, iconos y
+  animaciones ([`ui/art.py`](src/app/pixeltether/ui/art.py), [`ui/scenes.py`](src/app/pixeltether/ui/scenes.py)); el texto pixelado usa Terminus Font (OFL 1.1).
 
 ### Compilar desde el código
 ```bash

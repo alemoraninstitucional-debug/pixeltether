@@ -11,6 +11,7 @@ class Row(object):
     def __init__(self, kind, text="", id=None, enabled=True, label=None, tone=None, icon=None):
         self.kind = kind
         self.icon = icon        # item: name of a 7x7 pixel icon (ui/art.py ICONS), drawn left of the text
+        self.in_scene = False   # also shown by the screen's illustration: hidden when it is drawn
         self.text = text
         self.id = id
         self.enabled = enabled
@@ -340,9 +341,7 @@ class TransportScreen(Screen):
             sel = None
             if self.sel_id and self.sel_id.startswith("peer:"):
                 sel = int(self.sel_id.split(":")[1])
-            names = self.peer_names()
-            first = 0 if sel is None else max(0, min(sel - 1, len(names) - 4))   # 4 visible, follow selection
-            return {"kind": "peers", "names": names[first:first + 4], "sel": None if sel is None else sel - first}
+            return {"kind": "peers", "names": self.peer_names(), "sel": sel}   # scene picks the visible window
         kind = "cable" if self.kind == "usb" else "wifi"
         state = app.status.get("state") or "idle"
         now = app.now()
@@ -544,6 +543,7 @@ class PairScreen(Screen):
             return rows
         rows.append(head(t("pair.code")))
         rows.append(text("   ".join(code), "ok"))
+        rows[-1].in_scene = rows[-2].in_scene = True      # the big code between the consoles
         rows.append(text(t("pair.check")))
         left = self.pair.get("seconds_left", self.pair.get("timeout_s"))
         if left is not None:

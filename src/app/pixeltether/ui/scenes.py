@@ -179,12 +179,19 @@ def _status(c, L, sc, x, gy, w, gh, now, label_y):
 
 # ------------------------------------------------------------------ peers (floating consoles)
 def _peers(c, L, sc, x, gy, w, gh, now, label_y):
-    names = list(sc.get("names") or [])[:4]
+    names = list(sc.get("names") or [])
     sel = sc.get("sel")
     if not names:
         _wifi(c, L, {"state": "waiting"}, x, gy, w, gh, now, label_y)
         return
-    n = len(names)
+    # as many consoles as fit with their whole name (max 4); the window follows the selection
+    longest = max(len(s) for s in names)
+    n = next((m for m in (4, 3, 2) if m <= len(names) and L.cols // m - 1 >= longest), 1)
+    first = 0 if sel is None else max(0, min(sel - 1, len(names) - n))
+    names = names[first:first + n]
+    sel = None if sel is None else sel - first
+    if sel is not None and not 0 <= sel < n:
+        sel = None
     slot_cols = max(1, L.cols // n)
     slot_px = slot_cols * L.cw
     tallest = max(art.KINDS[i % 4].h for i in range(n)) + 4
