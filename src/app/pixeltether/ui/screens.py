@@ -8,8 +8,9 @@ class Row(object):
     """kind: 'head' (section title), 'text' (wrapped paragraph), 'kv' (label: value),
     'item' (selectable)."""
 
-    def __init__(self, kind, text="", id=None, enabled=True, label=None, tone=None):
+    def __init__(self, kind, text="", id=None, enabled=True, label=None, tone=None, icon=None):
         self.kind = kind
+        self.icon = icon        # item: name of a 7x7 pixel icon (ui/art.py ICONS), drawn left of the text
         self.text = text
         self.id = id
         self.enabled = enabled
@@ -33,8 +34,17 @@ def kv(label, value):
     return Row("kv", str(value), label=label)
 
 
-def item(id, t, enabled=True):
-    return Row("item", t, id=id, enabled=enabled)
+def item(id, t, enabled=True, icon=None):
+    return Row("item", t, id=id, enabled=enabled, icon=icon)
+
+
+SHORT_NAME = 12
+
+
+def short_name(name, index):
+    """Short display name for a console: at most SHORT_NAME characters, never an address."""
+    n = " ".join(str(name or "").split())
+    return (n or "Console %d" % (index + 1))[:SHORT_NAME]
 
 
 def fmt_num(v, unit="", nd=1):
@@ -102,6 +112,10 @@ class Screen(object):
     def spinning(self, app):
         return False
 
+    def scene(self, app):
+        """Optional illustration above the rows (see ui/scenes.py). Purely visual."""
+        return None
+
     def hints(self, app):
         return [("A", "hint.select"), ("B", "hint.back"), ("D-pad", "hint.move")]
 
@@ -164,7 +178,10 @@ class MainMenu(Screen):
                   "default-cores": "set-default", "restore-cores": "restore"}
 
     def rows(self, app):
-        return [item(i, app.tr(k)) for i, k in self.ITEMS]
+        return [item(i, app.tr(k), icon=i) for i, k in self.ITEMS]
+
+    def scene(self, app):
+        return {"kind": "hero"}
 
     def hints(self, app):
         return [("A", "hint.select"), ("B", "hint.exit"), ("D-pad", "hint.move")]
@@ -232,6 +249,8 @@ class TransportScreen(Screen):
         self.reply = {}
         self.started = 0.0
         self.action_key = "tr.starting"
+        self._anim_state = None     # last state seen by scene(), for the plug-in animation
+        self._anim_since = 0.0
 
     # -- capabilities -----------------------------------------------------------------
     def on_enter(self, app):
@@ -306,14 +325,51 @@ class TransportScreen(Screen):
             rows.append(item("lan", t("tr.start_lan"), ready))
         return rows
 
+    def peer_names(self):
+        names = []
+        for i, p in enumerate(self.peers):
+            n = short_name(p.get("name"), i)
+            if n in names:                    # same name twice: tell them apart by number
+                n = (n[:SHORT_NAME - 3] + " %d" % (i + 1))[:SHORT_NAME]
+            names.append(n)
+        return names
+
+    def scene(self, app):
+        t = app.tr
+        if self.mode == "peers":
+            sel = None
+            if self.sel_id and self.sel_id.startswith("peer:"):
+                sel = int(self.sel_id.split(":")[1])
+            names = self.peer_names()
+            first = 0 if sel is None else max(0, min(sel - 1, len(names) - 4))   # 4 visible, follow selection
+            return {"kind": "peers", "names": names[first:first + 4], "sel": None if sel is None else sel - first}
+        kind = "cable" if self.kind == "usb" else "wifi"
+        state = app.status.get("state") or "idle"
+        now = app.now()
+        if self.mode != "progress":
+            searching = bool(self.busy) and self.kind == "wifi-direct"
+            return {"kind": kind, "state": "waiting" if searching else "idle",
+                    "label": t("tr.scanning") if searching else None, "tone": "warn"}
+        if state != self._anim_state:
+            # first look already connected: no animation; otherwise animate from now
+            self._anim_since = now - (10.0 if self._anim_state is None else 0.0)
+            self._anim_state = state
+        p = min(1.0, (now - self._anim_since) / 0.6)
+        if state == "connected":
+            return {"kind": kind, "state": "connected", "p": p, "label": t("tr.art_success"), "tone": "ok"}
+        if state == "error":
+            return {"kind": kind, "state": "idle", "label": t("state.error"), "tone": "bad"}
+        if state in ("connecting", "pairing"):
+            return {"kind": kind, "state": "joining", "p": p, "label": t("state." + state), "tone": "warn"}
+        return {"kind": kind, "state": "waiting", "label": t("tr.art_waiting"), "tone": "warn"}
+
     def _peer_rows(self, app):
         t = app.tr
         rows = []
         if self.peers:
             rows.append(head(t("tr.peers")))
-            for i, p in enumerate(self.peers):
-                name, addr = p.get("name") or "", p.get("addr") or ""
-                rows.append(item("peer:%d" % i, ("%s (%s)" % (name, addr)) if name else addr))
+            for i, n in enumerate(self.peer_names()):
+                rows.append(item("peer:%d" % i, n))
         else:
             rows.append(text(t("tr.no_peers"), "warn"))
         rows.append(item("rescan", t("tr.search_again")))
@@ -459,6 +515,15 @@ class PairScreen(Screen):
     def spinning(self, app):
         return (app.status.get("state") or "idle") == "pairing" and not self.code(app)
 
+    def scene(self, app):
+        state = app.status.get("state") or "idle"
+        if state == "connected":
+            link = "cable" if app.status.get("transport") == "usb" else "wifi"
+            return {"kind": link, "state": "connected", "label": app.tr("tr.art_success"), "tone": "ok"}
+        if state != "pairing":
+            return None
+        return {"kind": "pair", "code": self.code(app)}
+
     def rows(self, app):
         t, st = app.tr, app.status
         state = st.get("state") or "idle"
@@ -546,7 +611,7 @@ class StatusScreen(Screen):
             kv(t("status.role"), t("role." + role) if role else t("common.none")),
             kv(t("status.local_ip"), st.get("local_ip") or "-"),
             kv(t("status.peer_ip"), st.get("peer_ip") or "-"),
-            kv(t("status.peer_name"), st.get("peer_name") or "-"),
+            kv(t("status.peer_name"), short_name(st.get("peer_name"), 0) if st.get("peer_name") else "-"),
             kv(t("status.profile"), (t("profile." + prof) if app.i18n.has("profile." + str(prof)) else prof) if prof else "-"),
             kv(t("status.session"), str(sid)[:8] if sid else "-"),
         ]
@@ -570,6 +635,11 @@ class StatusScreen(Screen):
         on = self._rom_value(app)
         rows.append(item("rom", "%s: %s" % (t("status.rom_share"), t("common.on") if on else t("common.off"))))
         return rows
+
+    def scene(self, app):
+        st = app.status
+        return {"kind": "status", "link": "cable" if st.get("transport") == "usb" else "wifi",
+                "connected": (st.get("state") or "idle") == "connected"}
 
     def on_accept(self, app, row):
         if row.id == "diag":

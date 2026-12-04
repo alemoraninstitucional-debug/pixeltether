@@ -1,41 +1,43 @@
 """Drawing of the app state onto a Canvas. Everything is word-wrapped to the layout columns."""
+from . import art, scenes
 from .layout import wrap
 
-BG = (12, 18, 28)
-HEADER = (20, 30, 46)
-PANEL = (24, 36, 54)
-PANEL_HI = (30, 46, 68)
-SELECT = (36, 84, 112)
-LINE = (70, 200, 170)
-ACCENT = (94, 234, 190)
-AMBER = (255, 184, 76)
-TEXT = (228, 234, 242)
-MUTED = (132, 148, 170)
-OK = (96, 224, 128)
-BAD = (255, 104, 104)
+BG = (30, 26, 63)
+HEADER = (22, 19, 48)
+PANEL = (38, 33, 80)
+PANEL_HI = (55, 47, 112)
+SELECT = (78, 64, 160)
+LINE = (67, 209, 192)
+ACCENT = (94, 234, 212)
+AMBER = (255, 207, 90)
+TEXT = (240, 238, 250)
+MUTED = (160, 154, 200)
+OK = (110, 231, 150)
+BAD = (255, 110, 130)
+KEY_COLORS = {"A": (110, 231, 150), "B": (255, 110, 130), "X": (120, 170, 255), "Y": (255, 207, 90)}
 TONES = {None: TEXT, "ok": OK, "warn": AMBER, "bad": BAD, "muted": MUTED}
 STATE_COLORS = {"idle": MUTED, "searching": AMBER, "connecting": AMBER, "pairing": AMBER,
                 "waiting_usb": AMBER, "connected": OK, "error": BAD}
 
 
+def hint_parts(app, hints, cols):
+    """[(button, label)] that fit on one line: least important hints are dropped first."""
+    parts = [(b, app.tr(k)) for b, k in hints]
+    while parts:
+        if len("  ".join("%s %s" % p for p in parts)) <= cols:
+            return parts
+        parts.pop()
+    return []
+
+
 def hint_text(app, hints, cols):
     """'A Select  B Back  D-pad Move', dropping the least important hints until it fits."""
-    parts = ["%s %s" % (b, app.tr(k)) for b, k in hints]
-    while parts:
-        s = "  ".join(parts)
-        if len(s) <= cols:
-            return s
-        parts.pop()
-    return ""
+    return "  ".join("%s %s" % p for p in hint_parts(app, hints, cols))
 
 
 def draw_logo(c, x, y, s, phase_on=True):
-    """Original mark: two handheld silhouettes joined by a tether (16s x 16s cell)."""
-    c.rect(x, y + 3 * s, 4 * s, 9 * s, ACCENT)
-    c.rect(x + 10 * s, y + 3 * s, 4 * s, 9 * s, AMBER)
-    c.rect(x + s, y + 4 * s, 2 * s, 3 * s, BG)
-    c.rect(x + 11 * s, y + 4 * s, 2 * s, 3 * s, BG)
-    c.rect(x + 4 * s, y + 7 * s, 6 * s, 2 * s, TEXT)
+    """Original mark: two handheld silhouettes joined by a cable (16s x 16s cell)."""
+    art.logo(c, x, y, s)
 
 
 def draw_spinner(c, x, y, size, phase, color=ACCENT):
@@ -81,9 +83,21 @@ def draw_footer(app, c, L, hints):
     c.rect(0, L.footer_y, L.w, L.footer_h, HEADER)
     c.rect(0, L.footer_y, L.w, L.s, LINE)
     cols = (L.w - 2 * L.margin) // L.cw
-    s = hint_text(app, hints, cols)
+    ty = L.footer_y + (L.footer_h - L.ch) // 2 + L.s // 2
+    parts = hint_parts(app, hints, cols)
+    x = L.margin
+    for i, (btn, label) in enumerate(parts):      # coloured button badges behind the key letters
+        if i:
+            x += 2 * L.cw
+        kw = L.text_w(btn)
+        c.rect(x - L.s * 2, ty - L.s, kw + L.s * 4, L.ch + L.s, KEY_COLORS.get(btn, PANEL_HI))
+        x += kw + L.cw + L.text_w(label)
+    s = "  ".join("%s %s" % p for p in parts)
     if s:
-        c.text(L.margin, L.footer_y + (L.footer_h - L.ch) // 2 + L.s // 2, s, MUTED, L.s)
+        c.text(L.margin, ty, s, TEXT, L.s)
+
+
+ICON_COLS = 3
 
 
 def build_lines(L, rows, sel_id):
@@ -95,27 +109,36 @@ def build_lines(L, rows, sel_id):
             wrapped = L.wrap(full)
             split = len(r.label) + 1
         else:
-            wrapped = L.wrap(r.text)
+            wrapped = L.wrap(r.text, L.cols - ICON_COLS) if getattr(r, "icon", None) else L.wrap(r.text)
             split = 0
         is_sel = r.kind == "item" and r.id == sel_id
+        indent = ICON_COLS if getattr(r, "icon", None) else 0
         for k, w in enumerate(wrapped):
             if is_sel:
                 first = len(lines) if first is None else first
                 last = len(lines)
-            lines.append({"text": w, "row": r, "sel": is_sel, "split": split if k == 0 else 0})
+            lines.append({"text": w, "row": r, "sel": is_sel, "split": split if k == 0 else 0,
+                          "indent": indent, "icon": r.icon if (indent and k == 0) else None})
     return lines, first, last
 
 
 def draw_body(app, c, L):
     scr = app.screen
     t = app.tr
+    c.rect(L.content_x - L.s, L.body_y - L.s, L.content_w + 2 * L.s, L.body_h + 2 * L.s, PANEL_HI)
     c.rect(L.content_x, L.body_y, L.content_w, L.body_h, PANEL)
     title = scr.title(app) if scr.show_title else None
     top = 0
     if title:
         c.rect(L.content_x, L.body_y, L.content_w, L.lh, PANEL_HI)
+        c.rect(L.content_x, L.body_y + L.lh - L.s, L.content_w, L.s, LINE)
         c.text(L.text_x, L.line_y(0), title, ACCENT, L.s)
         top = 1
+    scene = scr.scene(app) if hasattr(scr, "scene") else None
+    k = scenes.lines_for(scene, L, top)
+    if k:
+        scenes.draw(c, L, scene, L.content_x, L.body_y + top * L.lh, L.content_w, k, app.now())
+        top += k
     avail = max(1, L.body_lines - top)
     spin_phase = int(app.now() * 10) % 8
     if title and scr.spinning(app) and not scr.busy:
@@ -131,6 +154,9 @@ def draw_body(app, c, L):
     if scr.sel_id not in sel_ids:
         scr.sel_id = sel_ids[0] if sel_ids else None
     lines, first, last = build_lines(L, rows, scr.sel_id)
+    more = len(lines) > avail and avail >= 3     # keep the last slot for the "more" arrows
+    if more:
+        avail -= 1
     maxscroll = max(0, len(lines) - avail)
     if first is not None and scr.follow:
         if first < scr.scroll:
@@ -147,19 +173,24 @@ def draw_body(app, c, L):
         r = ln["row"]
         if ln["sel"]:
             c.rect(L.content_x + L.s, L.body_y + y_slot * L.lh, L.content_w - 2 * L.s, L.lh, SELECT)
-            c.rect(L.content_x + L.s, L.body_y + y_slot * L.lh, L.s * 2, L.lh, ACCENT)
+            c.rect(L.content_x + L.s, L.body_y + y_slot * L.lh, L.s * 2, L.lh, AMBER)
         ty = L.line_y(y_slot)
         s = ln["text"]
+        if ln.get("icon"):
+            iu = max(1, L.ch // 9)
+            col = AMBER if ln["sel"] else (ACCENT if r.enabled else MUTED)
+            art.icon(c, ln["icon"], L.text_x + (2 * L.cw - 7 * iu) // 2, ty + (L.ch - 7 * iu) // 2, iu, col)
+        tx0 = L.text_x + ln.get("indent", 0) * L.cw
         if r.kind == "head":
-            c.text(L.text_x, ty, s, AMBER, L.s)
+            c.text(tx0, ty, s, AMBER, L.s)
         elif r.kind == "kv" and ln["split"] and len(s) >= ln["split"]:
-            c.text(L.text_x, ty, s[:ln["split"]], MUTED, L.s)
-            c.text(L.text_x + L.cw * ln["split"], ty, s[ln["split"]:], TEXT, L.s)
+            c.text(tx0, ty, s[:ln["split"]], MUTED, L.s)
+            c.text(tx0 + L.cw * ln["split"], ty, s[ln["split"]:], TEXT, L.s)
         elif r.kind == "item":
             color = TEXT if r.enabled else MUTED
-            c.text(L.text_x, ty, s, color, L.s)
+            c.text(tx0, ty, s, color, L.s)
         else:
-            c.text(L.text_x, ty, s, TONES.get(r.tone, TEXT), L.s)
+            c.text(tx0, ty, s, TONES.get(r.tone, TEXT), L.s)
     if len(lines) > avail:      # scrollbar in the right padding
         track_y, track_h = L.body_y + top * L.lh, avail * L.lh
         w = L.pad
@@ -168,6 +199,22 @@ def draw_body(app, c, L):
         th = max(L.s * 2, track_h * avail // len(lines))
         ty = track_y + (track_h - th) * scr.scroll // max(1, maxscroll)
         c.rect(x, ty, w, th, ACCENT)
+    if more:
+        draw_more(c, L, L.body_y + (top + avail) * L.lh, scr.scroll > 0, scr.scroll < maxscroll, app.now())
+
+
+def draw_more(c, L, y, up, down, now):
+    """Bobbing chevrons in the last body slot: the list continues above / below."""
+    u = max(1, L.ch // 10)
+    bob = u if int(now * 3) % 2 else 0
+    cx = L.content_x + L.content_w // 2
+    cy = y + L.lh // 2
+    for dirn, on, dx in ((-1, up, -4 * u), (1, down, 4 * u)):
+        col = AMBER if on else PANEL_HI
+        for i in range(3):
+            w = (5 - 2 * i) * u if dirn > 0 else (1 + 2 * i) * u
+            yy = cy - 2 * u + i * u + (bob if (on and dirn > 0) else 0) - (bob if (on and dirn < 0) else 0)
+            c.rect(cx + dx - w // 2, yy, w, u, col)
 
 
 def draw_dialog(c, L, text_s, color=TEXT):
@@ -184,7 +231,7 @@ def draw_dialog(c, L, text_s, color=TEXT):
 
 
 def draw(app, c, L):
-    c.rect(0, 0, L.w, L.h, BG)
+    art.background(c, 0, 0, L.w, L.h)
     draw_header(app, c, L)
     if app.exit_at is not None:
         draw_dialog(c, L, app.exit_text, OK)

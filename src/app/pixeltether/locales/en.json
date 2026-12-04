@@ -338,5 +338,7 @@
   "msg.cores_already_installed": "Cores already installed.",
   "msg.cores_fallback": "Some cores were skipped. Use the normal install option for them.",
   "msg.replace_failed": "The cores could not be replaced. Everything was put back.",
-  "msg.restore_originals_failed": "The original cores could not be restored."
+  "msg.restore_originals_failed": "The original cores could not be restored.",
+  "tr.art_waiting": "Waiting for connection",
+  "tr.art_success": "Connection successful!"
 }

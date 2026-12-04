@@ -183,7 +183,7 @@ class LayoutTests(UITestCase):
             view.draw(app, c, L)
             if scr.sel_id.startswith("peer:"):
                 idx = int(scr.sel_id.split(":")[1])
-                self.assertIn("core_%02d (aa:bb:cc:00:00:%02x)" % (idx, idx), [t[3] for t in c.texts()])
+                self.assertIn("core_%02d" % idx, [t[3] for t in c.texts()])   # short name only, no address
         check_canvas(self, c, L, "scrolled")
 
     def test_every_scene_every_selection_stop_fits_every_size(self):

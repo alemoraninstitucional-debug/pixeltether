@@ -12,6 +12,14 @@
   Never remounts, never writes to read-only filesystems.
 - Broker: privileged elevation limited to a closed list (`ptctl.py`, `cores.py _priv replace|restore <id>`).
 
+### App (visual design)
+- New pixel-art look, same functions: illustrated scenes above the menus, icons in the main menu,
+  colored button hints, scrollbar and blinking arrows when a list continues.
+- USB Direct: two consoles waiting for the cable ("Waiting for connection"); on hot-plug the plugs
+  join and "Connection successful!" is shown.
+- Consoles found are shown as floating consoles with short names (max 12 characters, numbered if
+  repeated); hardware addresses are no longer shown.
+
 ### Link (gpSP)
 - Protocol v2: session id + HMAC-SHA256 tag on all traffic, per-type limits, ROM ≤ 32 MiB,
   state ≤ 1 MiB, peer address filtering, bind to the link interface, QoS marking.

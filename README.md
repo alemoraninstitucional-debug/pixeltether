@@ -56,6 +56,17 @@ Get the files from **[Releases](../../releases)**:
 
 No games, BIOS images or RetroArch are included. Use your own legally obtained games.
 
+### The app
+
+<p align="center">
+  <img src="docs/screenshots/en_main.png" width="320" alt="main">
+  <img src="docs/screenshots/en_usb_waiting.png" width="320" alt="usb_waiting">
+  <img src="docs/screenshots/en_usb_connected.png" width="320" alt="usb_connected">
+  <img src="docs/screenshots/en_wifi_peers.png" width="320" alt="wifi_peers">
+</p>
+
+Main menu, USB Direct waiting for the cable, USB Direct connected, consoles found over Wi-Fi (short names only). Long lists scroll. Same look on every resolution from 320x240 to 1920x1080.
+
 ### How to use it
 1. **Install** on both consoles: PortMaster → copy `pixeltether.zip` to PortMaster's autoinstall folder (or install it from PortMaster); muOS → install the `.muxapp` from Applications → Archive Manager.
 2. Open **PixelTether** on both consoles → **Install GBA and GB/GBC cores**. Or use **Replace system cores**: the app finds your system's gpSP/Gambatte cores on any partition and replaces them, keeping a backup you can bring back at any time with **Restore system cores**. If they are already ours it says *"Cores already installed."*
@@ -186,6 +197,17 @@ Los archivos están en **[Releases](../../releases)**:
 | `SHA256SUMS` | sumas de verificación |
 
 No incluye juegos, BIOS ni RetroArch. Usa tus propios juegos obtenidos legalmente.
+
+### La app
+
+<p align="center">
+  <img src="docs/screenshots/es_main.png" width="320" alt="main">
+  <img src="docs/screenshots/es_usb_waiting.png" width="320" alt="usb_waiting">
+  <img src="docs/screenshots/es_usb_connected.png" width="320" alt="usb_connected">
+  <img src="docs/screenshots/es_wifi_peers.png" width="320" alt="wifi_peers">
+</p>
+
+Menú principal, USB Direct esperando el cable, USB Direct conectado, consolas encontradas por Wi-Fi (solo nombres cortos). Las listas largas se desplazan. Se ve igual en todas las resoluciones, de 320x240 a 1920x1080.
 
 ### Cómo se usa
 1. **Instala** en las dos consolas: PortMaster → copia `pixeltether.zip` a la carpeta de autoinstalación de PortMaster (o instálalo desde PortMaster); muOS → instala el `.muxapp` desde Aplicaciones → Archive Manager.
