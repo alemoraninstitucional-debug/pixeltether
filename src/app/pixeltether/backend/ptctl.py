@@ -1,0 +1,489 @@
+#!/usr/bin/env python3
+"""ptctl: PixelTether backend CLI. One JSON object on stdout; exit 0 on success.
+
+  status | caps | perms | disconnect | rom-share on|off
+  diag [--count N | --seconds S] [--pattern input60|cablelink|rom|savestate|bidir] [--size B]
+       [--rate PPS] [--background] | diag status | diag cancel
+  pair status | confirm | reject
+  profile get | set normal|low_latency|turbo|auto
+  protection check | apply | restore   (forwarded to protection.py)
+  wifi-direct scan | connect <addr> | listen
+  usb start [--role auto|host|device] | usb release
+  hotspot start | scan | join [--ssid S] --pass P|-   (`-` reads the passphrase from stdin)
+  lan start [--peer IP] | lan peers
+  cores <sub> ...   (forwarded to cores.main(argv), imported lazily)
+
+Errors: exit != 0 and {"error": "msg.key", "detail": "..."}.
+Network-changing commands need root: euid 0 -> direct; else the PortMaster launcher's PT_ESUDO
+(validated) is used to re-run this script through broker.elevate_argv(); else msg.no_root.
+Every privileged command runs through broker.py (closed list). Nothing is ever edited in sudoers.
+"""
+import contextlib
+import io
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+
+import broker  # noqa: E402
+import contract  # noqa: E402
+import diag  # noqa: E402
+import linkd  # noqa: E402
+import net_common as nc  # noqa: E402
+from net_common import PTError  # noqa: E402
+
+NEED_ROOT = {"wifi-direct", "usb", "hotspot", "lan", "disconnect"}
+READONLY_SUBS = {("lan", "peers")}   # everything else touches the supplicant / netlink
+
+
+class Usage(Exception):
+    pass
+
+
+def err(key, detail="", code=1):
+    d = {"error": key}
+    if detail:
+        d["detail"] = detail
+    return d, code
+
+
+def take(args, name, default=None, flag=False):
+    if name in args:
+        i = args.index(name)
+        if flag:
+            del args[i]
+            return True
+        if i + 1 >= len(args):
+            raise Usage(name)
+        v = args[i + 1]
+        del args[i:i + 2]
+        return v
+    return False if flag else default
+
+
+# ------------------------------------------------------------------ daemon control
+def start_daemon(req):
+    alive, _ = linkd.daemon_alive()
+    if alive:
+        return err("msg.already_active")
+    nc.ensure_state_dir()
+    path = nc.spath("request.json")
+    nc.write_json_atomic(path, req, 0o600)
+    cmd = [sys.executable, os.path.join(HERE, "linkd.py"), "--request", path, "--daemonize"]
+    try:
+        subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return err("msg.internal", str(e))
+    end = time.monotonic() + 5
+    while time.monotonic() < end:
+        alive, pid = linkd.daemon_alive()
+        if alive and pid:
+            return {"started": True, "pid": pid}, 0
+        time.sleep(0.05)
+    st = nc.read_status()
+    return err(st["message"] if st["state"] == "error" and st["message"] else "msg.internal", "daemon did not start")
+
+
+def stop_daemon_and_restore():
+    undone, errors, e2 = broker.disconnect(float(os.environ.get("PT_DISCONNECT_WAIT", 15)))
+    for n in (linkd.PIDFILE,):
+        try:
+            os.unlink(nc.spath(n))
+        except OSError:
+            pass
+    linkd.protection_restore()          # every disconnect path, also when the daemon had to be killed
+    nc.remove_session()
+    nc.set_rom_share(False)
+    s = nc.Status()
+    s.set(state="error" if e2 else "idle", message="msg.restore_failed" if e2 else "msg.disconnected")
+    s.flush(force=True)                  # blank status: no session_key / session_id survive
+    return undone, errors, e2
+
+
+def cmd_disconnect(args):
+    undone, errors, hard = stop_daemon_and_restore()
+    if hard:
+        return err("msg.restore_failed", "; ".join(hard))
+    return {"disconnected": True, "restored": undone, "message": "msg.disconnected"}, 0
+
+
+# ------------------------------------------------------------------ simple commands
+def caps_cached(force=False, ttl=30):
+    p = nc.spath("caps.json")
+    if not force:
+        d = nc.read_json(p)
+        if d and time.time() - d.get("_t", 0) < ttl:
+            d.pop("_t", None)
+            return d
+    d = nc.detect_caps()
+    try:
+        nc.ensure_state_dir()
+        nc.write_json_atomic(p, dict(d, _t=time.time()))
+    except OSError:
+        pass
+    return d
+
+
+def cmd_status(args):
+    st = nc.read_status()
+    alive, pid = linkd.daemon_alive()
+    if alive:
+        st["daemon_pid"] = pid
+    elif st["state"] in ("searching", "connecting", "pairing", "waiting_usb", "connected"):
+        nc.scrub_status()
+        st.update(state="error", message="msg.link_down", daemon_pid=None, rtt_ms=None, jitter_ms=None,
+                  paired=False, pair_code=None)
+    st["session_key"] = None            # the key lives only in session.json (0600), never printed
+    if st.get("transport") == "hotspot" and st.get("role") == "host":
+        h = nc.read_json(nc.spath("hotspot.json"))
+        if h:
+            st["hotspot"] = h
+    st["capabilities"] = caps_cached()
+    return st, 0
+
+
+def cmd_caps(args):
+    return caps_cached(force=True), 0
+
+
+def cmd_rom_share(args):
+    if len(args) != 1 or args[0] not in ("on", "off"):
+        raise Usage("rom-share on|off")
+    on = args[0] == "on"
+    nc.set_rom_share(on)
+    st = nc.read_status()
+    st["rom_share"] = on
+    nc.ensure_state_dir()
+    nc.write_json_atomic(nc.status_path(), st)   # daemon converges from the flag file anyway
+    return {"rom_share": on}, 0
+
+
+def _pop_int(args, name):
+    v = take(args, name)
+    return v if v is not False else None
+
+
+def _diag_view(d):
+    out = dict(d)
+    out.pop("params", None)
+    r = out.get("result")
+    det = out.get("detail") or {}
+    if r:                                  # flat legacy fields next to the UI block
+        out.update(rtt_ms=det.get("rtt_ms"), jitter_ms=r["jitter"], loss_pct=r["loss_pct"], cpu_pct=r["cpu"],
+                   p95_ms=r["p95"], count=det.get("count"), received=det.get("received"))
+    return out
+
+
+def cmd_diag(args):
+    sub = args[0] if args and args[0] in ("status", "cancel") else None
+    if sub:
+        args = args[1:]
+    if sub == "status":
+        d = diag.read_status()
+        alive = linkd.daemon_alive()[0]
+        if d.get("state") == "running" and not alive:
+            d = dict(d, state="error", error="msg.link_down")
+        return _diag_view(d), 0
+    if sub == "cancel":
+        if not linkd.daemon_alive()[0]:
+            return err("msg.not_connected")
+        return linkd.rpc_call("diag.cancel"), 0
+    count = _pop_int(args, "--count")
+    seconds = _pop_int(args, "--seconds")
+    pattern = take(args, "--pattern", "input60")
+    size = _pop_int(args, "--size")
+    rate = _pop_int(args, "--rate")
+    background = take(args, "--background", flag=True)
+    if args:
+        raise Usage("diag [--count N|--seconds S] [--pattern P] [--size B] [--rate R] [--background]")
+    params = diag.parse_params(count, seconds, pattern, size, rate)
+    if not linkd.daemon_alive()[0]:
+        return err("msg.not_connected")
+    r = linkd.rpc_call("diag.start", {k: params[k] for k in ("count", "seconds", "pattern", "size", "rate")})
+    if "error" in r:
+        return r, 1
+    if background:
+        return {"started": True, "state": "running", "pattern": params["pattern"]}, 0
+    try:
+        while True:
+            time.sleep(0.2)
+            d = diag.read_status()
+            if d.get("state") != "running":
+                break
+            if not linkd.daemon_alive()[0]:
+                return err("msg.link_down", "daemon ended during the diagnostic")
+    except KeyboardInterrupt:
+        try:
+            linkd.rpc_call("diag.cancel", timeout=3)
+        except PTError:
+            pass
+        return err("msg.diag_cancelled")
+    if d.get("state") == "cancelled":
+        return dict(_diag_view(d), error="msg.diag_cancelled"), 1
+    if d.get("state") == "error":
+        return err(d.get("error", "msg.internal"), d.get("detail", "")), 1
+    return _diag_view(d), 0
+
+
+def cmd_pair(args):
+    sub = args[0] if args else ""
+    if sub == "status":
+        p = (nc.read_status().get("pair") or {}) if linkd.daemon_alive()[0] else {}
+        return {"state": p.get("state", "none"), "code": p.get("code"),
+                "local_confirmed": bool(p.get("local_confirmed")), "authenticated": bool(p.get("authenticated")),
+                "seconds_left": p.get("seconds_left"), "error": p.get("error")}, 0
+    if sub in ("confirm", "reject") and len(args) == 1:
+        r = linkd.rpc_call("pair." + sub)
+        if "error" in r:
+            return r, 1
+        return {"state": r.get("state"), "code": r.get("code"), "local_confirmed": bool(r.get("local_confirmed")),
+                "authenticated": bool(r.get("authenticated")), "seconds_left": r.get("seconds_left"),
+                "error": r.get("error")}, 0
+    raise Usage("pair status|confirm|reject")
+
+
+def cmd_profile(args):
+    import net_profile
+    sub = args[0] if args else ""
+    alive = linkd.daemon_alive()[0]
+    if sub == "get" and len(args) == 1:
+        if alive:
+            return linkd.rpc_call("profile.get"), 0
+        return {"profile": linkd.read_profile_pref(), "session_active": linkd.game_session_active()}, 0
+    if sub == "set" and len(args) == 2:
+        if args[1] not in net_profile.PROFILES:
+            return err("msg.bad_args", "profile")
+        if alive:
+            r = linkd.rpc_call("profile.set", {"profile": args[1]})
+            return r, 1 if "error" in r else 0
+        if linkd.game_session_active():
+            return err("msg.session_active")
+        linkd.write_profile_pref(args[1])      # applied (and verified) when the next session connects
+        return {"profile": args[1], "applied": [], "unsupported": [], "failed": [], "pending": True}, 0
+    raise Usage("profile get | set normal|low_latency|turbo|auto")
+
+
+def cmd_perms(args):
+    import net_perms
+    return net_perms.report(), 0
+
+
+def cmd_protection(args):
+    try:
+        import protection
+    except Exception:
+        return err("msg.protection_refused", "protection module unavailable")
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf):
+            rv = protection.main(list(args), out=buf)
+    except SystemExit as e:
+        rv = e.code if isinstance(e.code, int) else 0
+    except Exception as e:
+        return err("msg.internal", "protection: %s" % e)
+    try:
+        obj = json.loads(buf.getvalue().strip())
+        if isinstance(obj, dict):
+            return obj, 1 if "error" in obj else (rv if isinstance(rv, int) else 0)
+    except ValueError:
+        pass
+    return err("msg.internal", buf.getvalue()[:200])
+
+
+# ------------------------------------------------------------------ transports
+def cmd_wifi_direct(args):
+    sub = args.pop(0) if args else ""
+    import net_p2p
+    if sub == "connect" and (len(args) != 1 or not nc.MAC_RE.fullmatch(args[0])):
+        return err("msg.bad_args", "peer address")
+    if sub in ("scan", "connect", "listen") and linkd.daemon_alive()[0]:
+        return err("msg.already_active")
+    if sub in ("scan", "connect", "listen") and not nc.find_p2p_ctrl():
+        return err("msg.p2p_unsupported")
+    if sub == "scan":
+        return {"peers": net_p2p.scan()}, 0
+    if sub == "connect":
+        if len(args) != 1 or not nc.MAC_RE.fullmatch(args[0]):
+            return err("msg.bad_args", "peer address")
+        return start_daemon({"transport": "wifi-direct", "action": "connect", "peer": args[0].lower()})
+    if sub == "listen":
+        return start_daemon({"transport": "wifi-direct", "action": "listen"})
+    raise Usage("wifi-direct scan|connect <addr>|listen")
+
+
+def cmd_usb(args):
+    sub = args.pop(0) if args else ""
+    import net_usb
+    if sub == "release":
+        if linkd.daemon_alive()[0]:
+            return err("msg.already_active")
+        return {"released": net_usb.release_gadget()}, 0
+    if sub != "start":
+        raise Usage("usb start|release")
+    role = take(args, "--role", "auto")
+    if role not in ("auto", "host", "device"):
+        return err("msg.bad_args", "role")
+    if not (net_usb.gadget_capable() or net_usb.host_net_capable()):
+        d = net_usb.usb_detect()
+        return err("msg.usb_unsupported", "gadget mode unsupported (%s); no usb ethernet host driver" % d["gadget_reason"])
+    r, code = start_daemon({"transport": "usb", "action": "start", "role": role})
+    if code == 0:                      # report "waiting_usb" as soon as the daemon got that far
+        end = time.monotonic() + 1.5
+        st = nc.read_status()
+        while time.monotonic() < end and st["state"] in ("idle", "searching"):
+            time.sleep(0.1)
+            st = nc.read_status()
+        r["state"] = st["state"]
+        if st["state"] == "waiting_usb":
+            r["message"] = "msg.waiting_usb"
+    return r, code
+
+
+def cmd_hotspot(args):
+    sub = args.pop(0) if args else ""
+    import net_hotspot
+    if sub == "scan":
+        return {"ssids": net_hotspot.scan_ssids()}, 0
+    if sub == "start":
+        if not net_hotspot.softap_possible():
+            return err("msg.softap_unsupported")
+        ssid, pw = net_hotspot.new_credentials()
+        r, code = start_daemon({"transport": "hotspot", "action": "start", "ssid": ssid, "passphrase": pw})
+        if code == 0:
+            r.update(ssid=ssid, passphrase=pw)
+        return r, code
+    if sub == "join":
+        ssid = take(args, "--ssid")
+        pw = take(args, "--pass")
+        if pw == "-":
+            pw = sys.stdin.readline().strip()
+        if not pw:
+            return err("msg.bad_args", "passphrase")
+        if not ssid:
+            found = net_hotspot.scan_ssids()
+            if not found:
+                return err("msg.peer_not_found", "no PixelTether hotspot in range")
+            ssid = found[0]
+        return start_daemon({"transport": "hotspot", "action": "join", "ssid": ssid, "passphrase": pw})
+    raise Usage("hotspot start|scan|join")
+
+
+def cmd_lan(args):
+    sub = args.pop(0) if args else ""
+    import net_lan
+    if sub == "peers":
+        return {"peers": net_lan.discover()}, 0
+    if sub != "start":
+        raise Usage("lan start|peers")
+    if not (nc.default_route_iface() or os.environ.get("PT_LAN_LOCAL_IP")):
+        return err("msg.no_lan")
+    req = {"transport": "lan", "action": "start"}
+    peer = take(args, "--peer")
+    if peer:
+        req["peer_ip"] = peer
+    return start_daemon(req)
+
+
+def cmd_test_loopback(args):
+    """Hidden, only with PT_ALLOW_TEST=1: a transport that changes nothing on the system."""
+    if os.environ.get("PT_ALLOW_TEST") != "1":
+        raise Usage("unknown command")
+    req = {"transport": "test-loopback", "action": "start", "local": take(args, "--local", "127.0.0.1"),
+           "peer": take(args, "--peer", "127.0.0.2"), "role": take(args, "--role", "host")}
+    m = take(args, "--marker")
+    if m:
+        req["marker"] = m
+    return start_daemon(req)
+
+
+def cmd_cores(args):
+    try:
+        import cores
+    except Exception:
+        return err("msg.cores_unavailable")
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf):
+            rv = cores.main(list(args))
+    except SystemExit as e:
+        rv = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+    except Exception as e:
+        return err("msg.internal", "cores: %s" % e)
+    if isinstance(rv, dict):
+        return rv, 1 if "error" in rv else 0
+    code = rv if isinstance(rv, int) else 0
+    text = buf.getvalue().strip()
+    try:
+        obj = json.loads(text)
+        if isinstance(obj, dict):
+            return obj, code
+    except ValueError:
+        pass
+    return ({"output": text} if code == 0 else {"error": "msg.internal", "detail": text[:200]}), code
+
+
+COMMANDS = {"status": cmd_status, "caps": cmd_caps, "diag": cmd_diag, "pair": cmd_pair, "profile": cmd_profile,
+            "perms": cmd_perms, "protection": cmd_protection, "disconnect": cmd_disconnect,
+            "rom-share": cmd_rom_share, "wifi-direct": cmd_wifi_direct, "usb": cmd_usb,
+            "hotspot": cmd_hotspot, "lan": cmd_lan, "cores": cmd_cores, "_test-loopback": cmd_test_loopback}
+
+
+def run_cmd(argv):
+    args = [a for a in argv if a != "--json"]
+    if not args:
+        raise Usage("command required")
+    cmd, rest = args[0], args[1:]
+    if cmd not in COMMANDS:
+        raise Usage("unknown command " + cmd)
+    try:
+        return COMMANDS[cmd](rest)
+    except PTError as e:
+        return err(e.key, e.detail)
+    except broker.BrokerError as e:
+        return err(e.key, e.detail)
+
+
+def reexec_elevated(argv):
+    """Re-run this script as root through the broker (validated PT_ESUDO). Returns an error pair
+    only when it cannot; on success the process is replaced."""
+    try:
+        cmd = broker.elevate_argv(os.path.abspath(__file__), argv)
+    except broker.BrokerError as e:
+        return err(e.key, e.detail)
+    try:
+        os.execvp(cmd[0], cmd)
+    except OSError as e:
+        return err("msg.no_root", "cannot execute %s: %s" % (cmd[0], e))
+    return err("msg.no_root", "elevation did not start")
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    plain = [a for a in argv if a != "--json"]
+    cmd = plain[0] if plain else ""
+    sub = plain[1] if len(plain) > 1 else ""
+    if cmd in NEED_ROOT and (cmd, sub) not in READONLY_SUBS and not nc.is_root():
+        if nc.sudo_ok():
+            out, code = reexec_elevated(argv)
+        else:
+            out, code = err("msg.no_root")
+    else:
+        try:
+            out, code = run_cmd(argv)
+        except Usage as e:
+            out, code = err("msg.bad_args", "usage: " + str(e), 2)
+        except Exception as e:
+            out, code = err("msg.internal", "%s: %s" % (type(e).__name__, e))
+    sys.stdout.write(json.dumps(out) + "\n")
+    sys.stdout.flush()
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

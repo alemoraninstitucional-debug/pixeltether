@@ -1,0 +1,1107 @@
+From 8042d8840f1c0f20e35fdd42390a63157f3607d5 Mon Sep 17 00:00:00 2001
+From: pixeltether <dev@pixeltether.local>
+Date: Thu, 3 Dec 2026 14:40:52 -0600
+Subject: [PATCH 3/7] Direct Link: pt7 wire security (mutual HMAC-SHA256 auth,
+ framed traffic)
+
+Bind to status.json local_ip, session_id/session_key handshake with version
+byte, 23-byte authenticated frames (bad frames dropped and counted),
+TCP_NODELAY verified, IP_TOS 0xB8 when qos.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ libgambatte/libretro/pt_directlink.cpp | 471 +++++++++++++++++++++----
+ libgambatte/libretro/pt_directlink.h   |  86 ++++-
+ libgambatte/libretro/pt_sha256.h       |  92 +++++
+ libgambatte/libretro/pt_wire.h         | 142 ++++++++
+ 4 files changed, 720 insertions(+), 71 deletions(-)
+ create mode 100644 libgambatte/libretro/pt_sha256.h
+ create mode 100644 libgambatte/libretro/pt_wire.h
+
+diff --git a/libgambatte/libretro/pt_directlink.cpp b/libgambatte/libretro/pt_directlink.cpp
+index dd3b3f7..d1bf28c 100644
+--- a/libgambatte/libretro/pt_directlink.cpp
++++ b/libgambatte/libretro/pt_directlink.cpp
+@@ -15,7 +15,7 @@
+ #include <poll.h>
+ #include <sys/types.h>
+ #include <sys/socket.h>
+-#include <sys/ioctl.h>
++#include <sys/stat.h>
+ #include <netinet/in.h>
+ #include <netinet/tcp.h>
+ #include <arpa/inet.h>
+@@ -27,6 +27,38 @@ static unsigned long long pt_now_ms()
+ 	return (unsigned long long)ts.tv_sec * 1000ULL + (unsigned long long)(ts.tv_nsec / 1000000);
+ }
+ 
++static void pt_wipe(void *p, size_t n)
++{
++	volatile unsigned char *v = static_cast<volatile unsigned char *>(p);
++	while (n--)
++		*v++ = 0;
++}
++
++static bool pt_random(uint8_t *p, size_t n)
++{
++	int fd = open("/dev/urandom", O_RDONLY);
++	if (fd < 0)
++		return false;
++	size_t got = 0;
++	while (got < n) {
++		ssize_t r = read(fd, p + got, n - got);
++		if (r <= 0) {
++			if (r < 0 && errno == EINTR)
++				continue;
++			close(fd);
++			return false;
++		}
++		got += (size_t)r;
++	}
++	close(fd);
++	return true;
++}
++
++void PtStatus::wipe()
++{
++	pt_wipe(session_key, sizeof(session_key));
++}
++
+ /* ---- status.json (tiny tolerant extractor for flat string fields) ---- */
+ 
+ static bool pt_json_get(const std::string &doc, const char *key, std::string &out)
+@@ -70,6 +102,7 @@ static bool pt_valid_ipv4(const std::string &s)
+ 
+ bool pt_read_status(PtStatus &out)
+ {
++	out.wipe();
+ 	out = PtStatus();
+ 	const char *path = getenv("PIXELTETHER_STATUS");
+ 	if (!path || !*path)
+@@ -81,23 +114,39 @@ bool pt_read_status(PtStatus &out)
+ 	size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+ 	fclose(f);
+ 	buf[n] = 0;
+-	std::string doc(buf, n), state, role, ip;
++	std::string doc(buf, n), state, role, ip, sid, key, qos;
++	pt_wipe(buf, sizeof(buf));
+ 	if (!pt_json_get(doc, "state", state) || state != "connected")
+ 		return false;
+ 	pt_json_get(doc, "role", role);
+ 	pt_json_get(doc, "peer_ip", ip);
+ 	pt_json_get(doc, "local_ip", out.local_ip);
+ 	pt_json_get(doc, "transport", out.transport);
++	pt_json_get(doc, "qos", qos);
++	out.qos = (qos == "true");
++	/* v0.7: credentials and the local address are mandatory */
++	bool creds = pt_json_get(doc, "session_id", sid) && sid.size() == 16 &&
++	             pt_hex_decode(sid.data(), 16, out.session_id) &&
++	             pt_json_get(doc, "session_key", key) && key.size() == 64 &&
++	             pt_hex_decode(key.data(), 64, out.session_key);
++	pt_wipe(&key[0], key.size());
++	if (!creds || !pt_valid_ipv4(out.local_ip)) {
++		out.wipe();
++		return false;
++	}
+ 	if (role == "host") {
+ 		out.host = true;
+ 		if (pt_valid_ipv4(ip))
+ 			out.peer_ip = ip; /* optional accept filter */
+ 	} else if (role == "guest") {
+ 		out.host = false;
+-		if (!pt_valid_ipv4(ip))
++		if (!pt_valid_ipv4(ip)) {
++			out.wipe();
+ 			return false;
++		}
+ 		out.peer_ip = ip;
+ 	} else {
++		out.wipe();
+ 		return false;
+ 	}
+ 	out.connected = true;
+@@ -107,10 +156,18 @@ bool pt_read_status(PtStatus &out)
+ /* ---- PtLink ---- */
+ 
+ PtLink::PtLink()
+-: state_(ST_IDLE), is_server_(false), listen_fd_(-1), sock_(-1), connecting_fd_(-1)
++: state_(ST_IDLE), is_server_(false), qos_(false), listen_fd_(-1), sock_(-1), connecting_fd_(-1)
+ , window_end_(0), attempt_start_(0), next_attempt_(0), outstanding_(0), event_(EV_NONE)
++, role_('G'), hs_step_(0), hs_deadline_(0), auth_fails_(0), auth_failed_shown_(false)
++, rxlen_(0), tx_seq_(0), rx_seq_(0), bad_frames_(0), bad_bytes_(0), bad_run_(0), garbage_run_(0)
++, in_garbage_(false)
+ , thread_running_(false), quit_(false), in_run_(false), last_exit_ms_(0), stalled_(false)
+ {
++	memset(key_, 0, sizeof(key_));
++	memset(sid_, 0, sizeof(sid_));
++	memset(nonce_own_, 0, sizeof(nonce_own_));
++	memset(nonce_peer_, 0, sizeof(nonce_peer_));
++	memset(rx_, 0, sizeof(rx_));
+ 	pthread_mutex_init(&lock_, NULL);
+ }
+ 
+@@ -120,6 +177,15 @@ PtLink::~PtLink()
+ 	pthread_mutex_destroy(&lock_);
+ }
+ 
++void PtLink::wipeSecrets()
++{
++	pt_wipe(key_, sizeof(key_));
++	pt_wipe(nonce_own_, sizeof(nonce_own_));
++	pt_wipe(nonce_peer_, sizeof(nonce_peer_));
++	pt_wipe(rx_, sizeof(rx_));
++	rxlen_ = 0;
++}
++
+ void PtLink::closeSock()
+ {
+ 	pthread_mutex_lock(&lock_);
+@@ -137,6 +203,8 @@ void PtLink::stop()
+ 		pthread_join(thread_, NULL);
+ 		thread_running_ = false;
+ 	}
++	if (state_ == ST_LINKED)
++		logStats("stopped");
+ 	closeSock();
+ 	if (listen_fd_ >= 0) { close(listen_fd_); listen_fd_ = -1; }
+ 	if (connecting_fd_ >= 0) { close(connecting_fd_); connecting_fd_ = -1; }
+@@ -144,6 +212,43 @@ void PtLink::stop()
+ 	event_ = EV_NONE;
+ 	outstanding_ = 0;
+ 	stalled_ = false;
++	wipeSecrets();
++}
++
++void PtLink::logStats(const char *why)
++{
++	gambatte_log(RETRO_LOG_INFO, "PixelTether link: %s, bad_frames=%u bad_bytes=%u tx=%u rx=%u\n",
++	             why, bad_frames_, bad_bytes_, (unsigned)tx_seq_, (unsigned)rx_seq_);
++}
++
++bool PtLink::bindLocal(int fd, unsigned port)
++{
++	struct sockaddr_in a;
++	memset(&a, 0, sizeof(a));
++	a.sin_family = AF_INET;
++	a.sin_port = htons((unsigned short)port);
++	if (inet_pton(AF_INET, local_ip_.c_str(), &a.sin_addr) != 1)
++		return false;
++	return bind(fd, (struct sockaddr *)&a, sizeof(a)) == 0;
++}
++
++/* TCP_NODELAY (verified with getsockopt) and, when status.json asks for it,
++ * IP_TOS 0xB8 / SO_PRIORITY 6.  Returns false if NODELAY could not be set. */
++bool PtLink::configureSocket(int fd)
++{
++	int one = 1;
++	setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
++	int nd = 0; socklen_t l = sizeof(nd);
++	if (getsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &nd, &l) < 0 || !nd) {
++		gambatte_log(RETRO_LOG_ERROR, "PixelTether link: TCP_NODELAY not active\n");
++		return false;
++	}
++	if (qos_) {
++		int tos = PT_IP_TOS_EF, prio = 6;
++		setsockopt(fd, IPPROTO_IP, IP_TOS, &tos, sizeof(tos));
++		setsockopt(fd, SOL_SOCKET, SO_PRIORITY, &prio, sizeof(prio));
++	}
++	return true;
+ }
+ 
+ bool PtLink::start(const PtStatus &st)
+@@ -158,28 +263,38 @@ bool PtLink::start(const PtStatus &st)
+ 		window = (unsigned)atoi(w);
+ 
+ 	is_server_ = st.host;
++	role_ = st.host ? 'H' : 'G';
++	qos_ = st.qos;
+ 	peer_ip_ = st.peer_ip;
++	local_ip_ = st.local_ip;
++	memcpy(key_, st.session_key, sizeof(key_));
++	memcpy(sid_, st.session_id, sizeof(sid_));
++	auth_fails_ = 0;
++	auth_failed_shown_ = false;
++	bad_frames_ = bad_bytes_ = 0;
+ 	if (is_server_) {
+ 		int fd = socket(AF_INET, SOCK_STREAM, 0);
+-		if (fd < 0)
++		if (fd < 0) {
++			wipeSecrets();
+ 			return false;
++		}
+ 		int one = 1;
+ 		setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+-		struct sockaddr_in a;
+-		memset(&a, 0, sizeof(a));
+-		a.sin_family = AF_INET;
+-		a.sin_port = htons(PT_LINK_PORT);
+-		a.sin_addr.s_addr = INADDR_ANY;
+-		if (bind(fd, (struct sockaddr *)&a, sizeof(a)) < 0 || listen(fd, 1) < 0) {
+-			gambatte_log(RETRO_LOG_ERROR, "PixelTether link: server bind/listen failed: %s\n", strerror(errno));
++		if (qos_) {
++			int tos = PT_IP_TOS_EF;
++			setsockopt(fd, IPPROTO_IP, IP_TOS, &tos, sizeof(tos));
++		}
++		if (!bindLocal(fd, PT_LINK_PORT) || listen(fd, 1) < 0) {
++			gambatte_log(RETRO_LOG_ERROR, "PixelTether link: server bind/listen on %s failed: %s\n", local_ip_.c_str(), strerror(errno));
+ 			close(fd);
++			wipeSecrets();
+ 			return false;
+ 		}
+ 		fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+ 		listen_fd_ = fd;
+-		gambatte_log(RETRO_LOG_INFO, "PixelTether link: listening on TCP %d\n", PT_LINK_PORT);
++		gambatte_log(RETRO_LOG_INFO, "PixelTether link: listening on %s:%d\n", local_ip_.c_str(), PT_LINK_PORT);
+ 	} else {
+-		gambatte_log(RETRO_LOG_INFO, "PixelTether link: connecting to %s:%d\n", peer_ip_.c_str(), PT_LINK_PORT);
++		gambatte_log(RETRO_LOG_INFO, "PixelTether link: connecting from %s to %s:%d\n", local_ip_.c_str(), peer_ip_.c_str(), PT_LINK_PORT);
+ 	}
+ 	unsigned long long now = pt_now_ms();
+ 	window_end_ = now + window;
+@@ -189,6 +304,7 @@ bool PtLink::start(const PtStatus &st)
+ 	stalled_ = false;
+ 	in_run_ = false;
+ 	last_exit_ms_ = 0;
++	rxlen_ = 0;
+ 	state_ = ST_PENDING;
+ 	if (pthread_create(&thread_, NULL, &PtLink::watchdogMain, this) == 0) {
+ 		thread_running_ = true;
+@@ -242,25 +358,159 @@ void PtLink::runEnd()
+ 
+ void PtLink::dropLink(Event ev)
+ {
++	if (state_ == ST_LINKED)
++		logStats("closed");
+ 	closeSock();
+ 	if (listen_fd_ >= 0) { close(listen_fd_); listen_fd_ = -1; }
+ 	if (connecting_fd_ >= 0) { close(connecting_fd_); connecting_fd_ = -1; }
+ 	state_ = ST_IDLE;
+ 	outstanding_ = 0;
+ 	event_ = ev;
++	wipeSecrets();
+ 	/* watchdog thread is joined later by stop(); it is harmless while idle */
+ }
+ 
+-void PtLink::becomeLinked(int fd)
++void PtLink::endLink()
+ {
+-	int one = 1;
+-	setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+-	fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) & ~O_NONBLOCK);
+-	if (listen_fd_ >= 0) { close(listen_fd_); listen_fd_ = -1; }
+-	if (connecting_fd_ >= 0 && connecting_fd_ != fd) { close(connecting_fd_); }
+-	connecting_fd_ = -1;
++	if (state_ == ST_LINKED)
++		dropLink(EV_DROPPED);
++}
++
++/* Starts the pt7 handshake on a connected TCP socket.  On failure the socket is
++ * closed and the state is left unchanged (still ST_PENDING). */
++bool PtLink::beginHandshake(int fd)
++{
++	fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
++	if (!configureSocket(fd)) {
++		close(fd);
++		return false;
++	}
++	uint8_t hello[PT_HELLO_LEN];
++	if (!pt_random(nonce_own_, PT_NONCE_LEN)) {
++		close(fd);
++		return false;
++	}
++	hello[0] = 'P'; hello[1] = 'T'; hello[2] = PT_PROTO_VERSION; hello[3] = role_;
++	memcpy(hello + 4, nonce_own_, PT_NONCE_LEN);
++	memcpy(hello + 4 + PT_NONCE_LEN, sid_, 8);
++	if (::send(fd, hello, sizeof(hello), MSG_NOSIGNAL) != (ssize_t)sizeof(hello)) {
++		close(fd);
++		return false;
++	}
+ 	pthread_mutex_lock(&lock_);
+ 	sock_ = fd;
++	pthread_mutex_unlock(&lock_);
++	rxlen_ = 0;
++	tx_seq_ = rx_seq_ = 0;
++	bad_run_ = garbage_run_ = 0;
++	in_garbage_ = false;
++	hs_step_ = 0;
++	hs_deadline_ = pt_now_ms() + PT_HANDSHAKE_MS;
++	state_ = ST_HANDSHAKE;
++	return true;
++}
++
++void PtLink::handshakeFailed(Event ev)
++{
++	gambatte_log(RETRO_LOG_WARN, "PixelTether link: handshake failed (%s)\n",
++	             ev == EV_VERSION ? "version mismatch" : ev == EV_AUTH_FAILED ? "authentication" : "timeout/closed");
++	closeSock();
++	rxlen_ = 0;
++	if (ev != EV_NONE)
++		auth_fails_++;
++	if (is_server_) {
++		if (auth_fails_ >= PT_MAX_AUTH_FAILS) {
++			dropLink(ev);
++			return;
++		}
++		state_ = ST_PENDING; /* keep listening until the window ends */
++		if (ev != EV_NONE) {
++			event_ = ev;
++			auth_failed_shown_ = true;
++		}
++	} else if (ev == EV_NONE) {
++		state_ = ST_PENDING;
++		next_attempt_ = pt_now_ms() + 250;
++	} else {
++		dropLink(ev); /* client: wrong key / version is final, no retry */
++	}
++}
++
++void PtLink::pollHandshake()
++{
++	unsigned long long now = pt_now_ms();
++	if (now >= hs_deadline_) {
++		handshakeFailed(EV_NONE);
++		return;
++	}
++	bool closed = false;
++	for (;;) {
++		int r = fillRx();
++		if (r < 0) closed = true;
++		if (r <= 0) break;
++	}
++	const uint8_t peer_role = role_ == 'H' ? 'G' : 'H';
++	if (hs_step_ == 0) {
++		if (rxlen_ >= 3 && rx_[0] == 'P' && rx_[1] == 'T' && rx_[2] != PT_PROTO_VERSION) {
++			handshakeFailed(EV_VERSION);
++			return;
++		}
++		if (rxlen_ >= 1 && rx_[0] != 'P') { handshakeFailed(EV_AUTH_FAILED); return; }
++		if (rxlen_ >= 2 && rx_[1] != 'T') { handshakeFailed(EV_AUTH_FAILED); return; }
++		if (rxlen_ >= PT_HELLO_LEN) {
++			if (rx_[3] != peer_role || !pt_ct_eq(rx_ + 4 + PT_NONCE_LEN, sid_, 8)) {
++				handshakeFailed(EV_AUTH_FAILED);
++				return;
++			}
++			memcpy(nonce_peer_, rx_ + 4, PT_NONCE_LEN);
++			rxConsume(PT_HELLO_LEN);
++			uint8_t m[PT_AUTH_LEN];
++			m[0] = 'A';
++			pt_auth_tag(key_, role_, nonce_own_, nonce_peer_, sid_, m + 1);
++			if (::send(sock_, m, sizeof(m), MSG_NOSIGNAL) != (ssize_t)sizeof(m)) {
++				handshakeFailed(EV_NONE);
++				return;
++			}
++			hs_step_ = 1;
++		}
++	}
++	if (hs_step_ == 1 && rxlen_ >= PT_AUTH_LEN) {
++		uint8_t want[32];
++		pt_auth_tag(key_, peer_role, nonce_peer_, nonce_own_, sid_, want);
++		bool ok = rx_[0] == 'A' && pt_ct_eq(want, rx_ + 1, 32);
++		pt_wipe(want, sizeof(want));
++		if (!ok) {
++			handshakeFailed(EV_AUTH_FAILED);
++			return;
++		}
++		rxConsume(PT_AUTH_LEN);
++		becomeLinked();
++		return;
++	}
++	if (closed)
++		handshakeFailed(EV_NONE);
++}
++
++void PtLink::becomeLinked()
++{
++	fcntl(sock_, F_SETFL, fcntl(sock_, F_GETFL, 0) & ~O_NONBLOCK);
++	if (listen_fd_ >= 0) { close(listen_fd_); listen_fd_ = -1; }
++	if (connecting_fd_ >= 0) { close(connecting_fd_); connecting_fd_ = -1; }
++	{
++		struct sockaddr_in la, pa;
++		socklen_t ll = sizeof(la), pl = sizeof(pa);
++		int nd = 0, tos = 0; socklen_t l = sizeof(nd), l2 = sizeof(tos);
++		char lb[INET_ADDRSTRLEN] = "?", pb[INET_ADDRSTRLEN] = "?";
++		getsockopt(sock_, IPPROTO_TCP, TCP_NODELAY, &nd, &l);
++		getsockopt(sock_, IPPROTO_IP, IP_TOS, &tos, &l2);
++		if (getsockname(sock_, (struct sockaddr *)&la, &ll) == 0)
++			inet_ntop(AF_INET, &la.sin_addr, lb, sizeof(lb));
++		if (getpeername(sock_, (struct sockaddr *)&pa, &pl) == 0)
++			inet_ntop(AF_INET, &pa.sin_addr, pb, sizeof(pb));
++		gambatte_log(RETRO_LOG_INFO, "PixelTether link: authenticated (pt%d), local=%s peer=%s nodelay=%d tos=0x%02x qos=%d\n",
++		             PT_PROTO_VERSION, lb, pb, nd ? 1 : 0, tos & 0xFF, qos_ ? 1 : 0);
++	}
++	pthread_mutex_lock(&lock_);
+ 	last_exit_ms_ = pt_now_ms();
+ 	state_ = ST_LINKED;
+ 	pthread_mutex_unlock(&lock_);
+@@ -274,7 +524,8 @@ void PtLink::pollPending()
+ 	unsigned long long now = pt_now_ms();
+ 	if (now >= window_end_) {
+ 		gambatte_log(RETRO_LOG_INFO, "PixelTether link: no peer within window\n");
+-		dropLink(EV_FAILED);
++		/* after a rejected peer the auth notice was already shown */
++		dropLink(auth_failed_shown_ ? EV_NONE : EV_FAILED);
+ 		return;
+ 	}
+ 	if (is_server_) {
+@@ -292,7 +543,7 @@ void PtLink::pollPending()
+ 				return;
+ 			}
+ 		}
+-		becomeLinked(fd);
++		beginHandshake(fd);
+ 		return;
+ 	}
+ 	/* client */
+@@ -305,7 +556,9 @@ void PtLink::pollPending()
+ 			getsockopt(connecting_fd_, SOL_SOCKET, SO_ERROR, &err, &el);
+ 			if (err == 0 && !(p.revents & (POLLERR | POLLHUP))) {
+ 				int fd = connecting_fd_;
+-				becomeLinked(fd);
++				connecting_fd_ = -1;
++				if (!beginHandshake(fd))
++					next_attempt_ = now + 250;
+ 				return;
+ 			}
+ 			close(connecting_fd_); connecting_fd_ = -1;
+@@ -321,6 +574,16 @@ void PtLink::pollPending()
+ 	int fd = socket(AF_INET, SOCK_STREAM, 0);
+ 	if (fd < 0) { next_attempt_ = now + 250; return; }
+ 	fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
++	if (qos_) {
++		int tos = PT_IP_TOS_EF;
++		setsockopt(fd, IPPROTO_IP, IP_TOS, &tos, sizeof(tos));
++	}
++	if (!bindLocal(fd, 0)) {
++		gambatte_log(RETRO_LOG_WARN, "PixelTether link: bind to %s failed: %s\n", local_ip_.c_str(), strerror(errno));
++		close(fd);
++		next_attempt_ = now + 250;
++		return;
++	}
+ 	struct sockaddr_in a;
+ 	memset(&a, 0, sizeof(a));
+ 	a.sin_family = AF_INET;
+@@ -328,7 +591,8 @@ void PtLink::pollPending()
+ 	inet_pton(AF_INET, peer_ip_.c_str(), &a.sin_addr);
+ 	int r = connect(fd, (struct sockaddr *)&a, sizeof(a));
+ 	if (r == 0) {
+-		becomeLinked(fd);
++		if (!beginHandshake(fd))
++			next_attempt_ = now + 250;
+ 	} else if (errno == EINPROGRESS) {
+ 		connecting_fd_ = fd;
+ 		attempt_start_ = now;
+@@ -353,6 +617,8 @@ PtLink::Event PtLink::poll()
+ {
+ 	if (state_ == ST_PENDING)
+ 		pollPending();
++	if (state_ == ST_HANDSHAKE)
++		pollHandshake();
+ 	else if (state_ == ST_LINKED && peerClosed())
+ 		dropLink(EV_DROPPED);
+ 	Event e = event_;
+@@ -360,13 +626,101 @@ PtLink::Event PtLink::poll()
+ 	return e;
+ }
+ 
+-/* Reads one 2-byte frame; waits at most timeout_ms (0 = no wait). */
+-bool PtLink::readFrame(unsigned char *buf, int timeout_ms, bool &timedOut)
++/* ---- framed receive/send ---- */
++
++int PtLink::fillRx()
++{
++	if (sock_ < 0)
++		return -1;
++	if (rxlen_ >= PT_RX_CAP)
++		return 0;
++	ssize_t n = recv(sock_, rx_ + rxlen_, PT_RX_CAP - rxlen_, MSG_DONTWAIT);
++	if (n > 0) {
++		rxlen_ += (size_t)n;
++		return (int)n;
++	}
++	if (n == 0)
++		return -1;
++	if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
++		return 0;
++	return -1;
++}
++
++void PtLink::rxConsume(size_t n)
++{
++	if (n >= rxlen_) {
++		rxlen_ = 0;
++		return;
++	}
++	memmove(rx_, rx_ + n, rxlen_ - n);
++	rxlen_ -= n;
++}
++
++/* Finds the next valid frame in the receive buffer.  Frames with a wrong
++ * session id, length, tag or sequence are dropped and counted, their payload is
++ * never looked at.  Bytes that do not even start with our session id are
++ * skipped one at a time (resynchronisation after oversized/garbage input). */
++bool PtLink::extractFrame(unsigned char *payload)
++{
++	const uint8_t peer_dir = role_ == 'H' ? 'G' : 'H';
++	while (rxlen_ >= PT_FRAME_LEN) {
++		uint8_t pl[2];
++		int r = pt_frame_check(key_, peer_dir, sid_, rx_seq_, rx_, pl);
++		if (r == PT_FRAME_OK) {
++			rxConsume(PT_FRAME_LEN);
++			rx_seq_++;
++			bad_run_ = 0;
++			garbage_run_ = 0;
++			in_garbage_ = false;
++			payload[0] = pl[0];
++			payload[1] = pl[1];
++			return true;
++		}
++		if (r == PT_FRAME_BAD_SID) {
++			if (!in_garbage_) {
++				in_garbage_ = true;
++				bad_frames_++;
++				if (bad_frames_ <= 32)
++					gambatte_log(RETRO_LOG_WARN, "PixelTether link: dropped bad frame (reason=sid) total=%u\n", bad_frames_);
++			}
++			bad_bytes_++;
++			garbage_run_++;
++			rxConsume(1);
++			if (garbage_run_ > PT_MAX_GARBAGE) {
++				gambatte_log(RETRO_LOG_WARN, "PixelTether link: too much garbage; closing link\n");
++				dropLink(EV_DROPPED);
++				return false;
++			}
++		} else {
++			in_garbage_ = false;
++			bad_frames_++;
++			bad_bytes_ += PT_FRAME_LEN;
++			if (bad_frames_ <= 32)
++				gambatte_log(RETRO_LOG_WARN, "PixelTether link: dropped bad frame (reason=%s) total=%u\n",
++				             r == PT_FRAME_BAD_LEN ? "len" : r == PT_FRAME_BAD_TAG ? "tag" : "seq", bad_frames_);
++			rxConsume(PT_FRAME_LEN);
++			if (++bad_run_ > PT_MAX_BAD_FRAMES) {
++				gambatte_log(RETRO_LOG_WARN, "PixelTether link: too many bad frames; closing link\n");
++				dropLink(EV_DROPPED);
++				return false;
++			}
++		}
++	}
++	return false;
++}
++
++/* Waits at most timeout_ms (0 = no wait) for one valid frame.  false with
++ * timedOut == false means the peer closed or the link was dropped. */
++bool PtLink::readPayload(unsigned char *payload, int timeout_ms, bool &timedOut)
+ {
+-	unsigned got = 0;
+ 	unsigned long long end = pt_now_ms() + (unsigned long long)timeout_ms;
+ 	timedOut = false;
+-	while (got < 2) {
++	for (;;) {
++		while (fillRx() > 0) {}
++		if (extractFrame(payload))
++			return true;
++		if (state_ != ST_LINKED)
++			return false;
+ 		struct pollfd p;
+ 		p.fd = sock_; p.events = POLLIN; p.revents = 0;
+ 		long long left = (long long)end - (long long)pt_now_ms();
+@@ -377,14 +731,22 @@ bool PtLink::readFrame(unsigned char *buf, int timeout_ms, bool &timedOut)
+ 			return false;
+ 		}
+ 		if (r == 0) { timedOut = true; return false; }
+-		ssize_t n = recv(sock_, buf + got, 2 - got, 0);
+-		if (n == 0) return false;               /* peer closed */
+-		if (n < 0) {
+-			if (errno == EINTR || errno == EAGAIN) continue;
+-			return false;
+-		}
+-		got += (unsigned)n;
++		if (!(p.revents & POLLIN))
++			return false; /* POLLHUP / POLLERR */
++		int n = fillRx();
++		if (n < 0)
++			return extractFrame(payload) ? true : false; /* last bytes before EOF */
+ 	}
++}
++
++bool PtLink::sendFrame(unsigned char data, unsigned char flag)
++{
++	uint8_t pl[2], buf[PT_FRAME_LEN];
++	pl[0] = data; pl[1] = flag;
++	pt_frame_encode(key_, role_, sid_, tx_seq_, pl, buf);
++	if (::send(sock_, buf, sizeof(buf), MSG_NOSIGNAL) != (ssize_t)sizeof(buf))
++		return false;
++	tx_seq_++;
+ 	return true;
+ }
+ 
+@@ -392,16 +754,16 @@ unsigned char PtLink::send(unsigned char data, bool fastCgb)
+ {
+ 	if (state_ != ST_LINKED)
+ 		return 0xFF;
+-	unsigned char buf[2];
+-	buf[0] = data;
+-	buf[1] = fastCgb;
+-	if (::send(sock_, buf, 2, MSG_NOSIGNAL) != 2) {
++	if (!sendFrame(data, fastCgb ? 1 : 0)) {
+ 		dropLink(EV_DROPPED);
+ 		return 0xFF;
+ 	}
+ 	for (;;) {
++		unsigned char pl[2];
+ 		bool timedOut = false;
+-		if (!readFrame(buf, PT_REPLY_TIMEOUT_MS, timedOut)) {
++		if (!readPayload(pl, PT_REPLY_TIMEOUT_MS, timedOut)) {
++			if (state_ != ST_LINKED)
++				return 0xFF;
+ 			if (timedOut) {
+ 				/* Peer not answering (slave not armed yet): complete like an
+ 				 * unanswered transfer. Its eventual reply is discarded. */
+@@ -414,7 +776,7 @@ unsigned char PtLink::send(unsigned char data, bool fastCgb)
+ 			return 0xFF;
+ 		}
+ 		if (outstanding_ > 0) { outstanding_--; continue; } /* stale reply */
+-		return buf[0];
++		return pl[0];
+ 	}
+ }
+ 
+@@ -422,27 +784,16 @@ bool PtLink::check(unsigned char out, unsigned char &in, bool &fastCgb)
+ {
+ 	if (state_ != ST_LINKED)
+ 		return false;
+-	int avail = 0;
+-	if (ioctl(sock_, FIONREAD, &avail) < 0) {
+-		dropLink(EV_DROPPED);
+-		return false;
+-	}
+-	if (avail < 2) {
+-		if (peerClosed())
++	unsigned char pl[2];
++	bool timedOut = false;
++	if (!readPayload(pl, 0, timedOut)) {
++		if (!timedOut && state_ == ST_LINKED)
+ 			dropLink(EV_DROPPED);
+ 		return false;
+ 	}
+-	unsigned char buf[2];
+-	bool timedOut;
+-	if (!readFrame(buf, 50, timedOut)) {
+-		if (!timedOut) dropLink(EV_DROPPED);
+-		return false;
+-	}
+-	in = buf[0];
+-	fastCgb = buf[1] != 0;
+-	buf[0] = out;
+-	buf[1] = 128;
+-	if (::send(sock_, buf, 2, MSG_NOSIGNAL) != 2) {
++	in = pl[0];
++	fastCgb = pl[1] != 0;
++	if (!sendFrame(out, 128)) {
+ 		dropLink(EV_DROPPED);
+ 		return false;
+ 	}
+diff --git a/libgambatte/libretro/pt_directlink.h b/libgambatte/libretro/pt_directlink.h
+index db162e6..24c4790 100644
+--- a/libgambatte/libretro/pt_directlink.h
++++ b/libgambatte/libretro/pt_directlink.h
+@@ -1,11 +1,19 @@
+ /* PixelTether "Direct Link Auto" for Gambatte (GPLv2, same as Gambatte).
+  *
+  * A SerialIO implementation that carries the stock Gambatte 2-byte network
+- * serial frames over a TCP socket whose endpoints come from the PixelTether
+- * status file (see INTERFACES.md). Linux only; elsewhere a stub is compiled
+- * and the option simply reports "Connection not found.".
++ * serial frames over a TCP socket whose endpoints and credentials come from
++ * the PixelTether status file (see INTERFACES.md, V07-CONTRACT.md 2/4).
++ * Linux only; elsewhere a stub is compiled and the option simply reports
++ * "Connection not found.".
+  *
+  * Properties:
++ *  - the socket is bound to status.json local_ip (no 0.0.0.0 listener);
++ *  - after the TCP connect both sides run a mutual HMAC-SHA256
++ *    challenge-response with session_key (protocol "pt7"); only then is the
++ *    link "connected";
++ *  - every later byte travels in fixed 23 byte frames carrying session_id and
++ *    a truncated HMAC tag (pt_wire.h); bad frames are dropped and counted and
++ *    never parsed;
+  *  - never blocks retro_run for long (bounded waits only);
+  *  - never reconnects by itself: once dropped it stays unlinked until the
+  *    option is re-selected;
+@@ -21,22 +29,39 @@
+ #define PT_DIRECTLINK 1
+ 
+ #include <string>
++#include <stdint.h>
+ #include <pthread.h>
+ #include <gambatte.h>
++#include "pt_wire.h"
+ 
+ #define PT_LINK_PORT 56400
+ #define PT_STALL_MS 400
+ #define PT_REPLY_TIMEOUT_MS 250
+ #define PT_DEFAULT_WINDOW_MS 20000
++#define PT_HANDSHAKE_MS 3000
++#define PT_RX_CAP 256
++#define PT_MAX_GARBAGE 4096      /* garbage bytes tolerated without a valid frame */
++#define PT_MAX_BAD_FRAMES 64     /* consecutive well-formed-but-bad frames tolerated */
++#define PT_MAX_AUTH_FAILS 5      /* host: failed handshakes before giving up */
++#define PT_IP_TOS_EF 0xB8
+ 
+ struct PtStatus
+ {
+-	bool connected;       /* state == "connected" and role/peer usable */
++	bool connected;       /* state == "connected" and role/peer/credentials usable */
+ 	bool host;            /* role == "host" -> server, otherwise client */
++	bool qos;             /* mark packets IP_TOS 0xB8 / SO_PRIORITY 6 */
+ 	std::string peer_ip;  /* dotted quad, may be empty for host */
+-	std::string local_ip;
++	std::string local_ip; /* required: sockets are bound to it */
+ 	std::string transport;
+-	PtStatus() : connected(false), host(false) {}
++	uint8_t session_id[8];
++	uint8_t session_key[32];
++	PtStatus() : connected(false), host(false), qos(false)
++	{
++		memset(session_id, 0, sizeof(session_id));
++		memset(session_key, 0, sizeof(session_key));
++	}
++	~PtStatus() { wipe(); }
++	void wipe();
+ };
+ 
+ /* Reads PIXELTETHER_STATUS (default /tmp/pixeltether/status.json). */
+@@ -45,7 +70,7 @@ bool pt_read_status(PtStatus &out);
+ class PtLink : public gambatte::SerialIO
+ {
+ 	public:
+-		enum Event { EV_NONE = 0, EV_CONNECTED, EV_FAILED, EV_DROPPED };
++		enum Event { EV_NONE = 0, EV_CONNECTED, EV_FAILED, EV_DROPPED, EV_AUTH_FAILED, EV_VERSION };
+ 
+ 		PtLink();
+ 		~PtLink();
+@@ -62,25 +87,44 @@ class PtLink : public gambatte::SerialIO
+ 		void runEnd();
+ 		Event poll();
+ 
++		/* End a connected link right now (cable link session protection).
++		 * The peer sees EOF; reported as EV_DROPPED by poll(). */
++		void endLink();
++
++		unsigned badFrames() const { return bad_frames_; }
++		unsigned badBytes() const { return bad_bytes_; }
++
+ 		virtual bool check(unsigned char out, unsigned char &in, bool &fastCgb);
+ 		virtual unsigned char send(unsigned char data, bool fastCgb);
+ 
+ 	private:
+-		enum State { ST_IDLE = 0, ST_PENDING, ST_LINKED };
++		enum State { ST_IDLE = 0, ST_PENDING, ST_HANDSHAKE, ST_LINKED };
+ 
+ 		static void *watchdogMain(void *arg);
+ 		void watchdog();
+ 		void pollPending();
+-		void becomeLinked(int fd);
++		void pollHandshake();
++		bool beginHandshake(int fd);
++		void handshakeFailed(Event ev);
++		void becomeLinked();
+ 		void dropLink(Event ev);
+ 		void closeSock();
++		void wipeSecrets();
++		bool configureSocket(int fd);
++		bool bindLocal(int fd, unsigned port);
+ 		bool peerClosed();
+-		bool readFrame(unsigned char *buf, int timeout_ms, bool &timedOut);
++		int fillRx();                 /* >0 bytes read, 0 nothing, <0 closed/error */
++		void rxConsume(size_t n);
++		bool extractFrame(unsigned char *payload);
++		bool readPayload(unsigned char *payload, int timeout_ms, bool &timedOut);
++		bool sendFrame(unsigned char data, unsigned char flag);
++		void logStats(const char *why);
+ 
+ 		volatile State state_;
+ 		bool is_server_;
++		bool qos_;
+ 		std::string peer_ip_;
+-		std::string host_ip_;
++		std::string local_ip_;
+ 		int listen_fd_;
+ 		int sock_;        /* connected socket (guarded by lock_ for close/shutdown) */
+ 		int connecting_fd_;
+@@ -90,6 +134,26 @@ class PtLink : public gambatte::SerialIO
+ 		unsigned outstanding_;   /* replies owed after timed-out requests */
+ 		Event event_;
+ 
++		/* security */
++		uint8_t key_[32];
++		uint8_t sid_[8];
++		uint8_t role_;            /* 'H' or 'G' */
++		uint8_t nonce_own_[PT_NONCE_LEN];
++		uint8_t nonce_peer_[PT_NONCE_LEN];
++		int hs_step_;             /* 0 waiting for HELLO, 1 waiting for AUTH */
++		unsigned long long hs_deadline_;
++		unsigned auth_fails_;
++		bool auth_failed_shown_;
++		uint8_t rx_[PT_RX_CAP];
++		size_t rxlen_;
++		uint32_t tx_seq_;
++		uint32_t rx_seq_;
++		unsigned bad_frames_;
++		unsigned bad_bytes_;
++		unsigned bad_run_;        /* consecutive bad well-formed frames */
++		unsigned garbage_run_;    /* garbage bytes since the last valid frame */
++		bool in_garbage_;
++
+ 		pthread_mutex_t lock_;
+ 		pthread_t thread_;
+ 		bool thread_running_;
+diff --git a/libgambatte/libretro/pt_sha256.h b/libgambatte/libretro/pt_sha256.h
+new file mode 100644
+index 0000000..5d11a5f
+--- /dev/null
++++ b/libgambatte/libretro/pt_sha256.h
+@@ -0,0 +1,92 @@
++/* Minimal SHA-256 (FIPS 180-4), public-domain style implementation. */
++#ifndef PT_SHA256_H
++#define PT_SHA256_H
++#include <stdint.h>
++#include <stddef.h>
++#include <string.h>
++
++typedef struct { uint32_t h[8]; uint64_t len; uint8_t buf[64]; size_t n; } pt_sha256;
++
++static const uint32_t pt_k256[64] = {
++  0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
++  0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
++  0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
++  0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
++  0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
++  0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
++  0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
++  0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2 };
++
++#define PT_ROR(x, n) (((x) >> (n)) | ((x) << (32 - (n))))
++
++static void pt_sha256_block(pt_sha256 *s, const uint8_t *p)
++{
++  uint32_t w[64], a, b, c, d, e, f, g, h;
++  int i;
++  for (i = 0; i < 16; i++)
++    w[i] = (uint32_t)p[4*i] << 24 | (uint32_t)p[4*i+1] << 16 | (uint32_t)p[4*i+2] << 8 | p[4*i+3];
++  for (i = 16; i < 64; i++) {
++    uint32_t s0 = PT_ROR(w[i-15], 7) ^ PT_ROR(w[i-15], 18) ^ (w[i-15] >> 3);
++    uint32_t s1 = PT_ROR(w[i-2], 17) ^ PT_ROR(w[i-2], 19) ^ (w[i-2] >> 10);
++    w[i] = w[i-16] + s0 + w[i-7] + s1;
++  }
++  a = s->h[0]; b = s->h[1]; c = s->h[2]; d = s->h[3];
++  e = s->h[4]; f = s->h[5]; g = s->h[6]; h = s->h[7];
++  for (i = 0; i < 64; i++) {
++    uint32_t t1 = h + (PT_ROR(e, 6) ^ PT_ROR(e, 11) ^ PT_ROR(e, 25)) + ((e & f) ^ (~e & g)) + pt_k256[i] + w[i];
++    uint32_t t2 = (PT_ROR(a, 2) ^ PT_ROR(a, 13) ^ PT_ROR(a, 22)) + ((a & b) ^ (a & c) ^ (b & c));
++    h = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;
++  }
++  s->h[0] += a; s->h[1] += b; s->h[2] += c; s->h[3] += d;
++  s->h[4] += e; s->h[5] += f; s->h[6] += g; s->h[7] += h;
++}
++
++static void pt_sha256_init(pt_sha256 *s)
++{
++  static const uint32_t iv[8] = { 0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,
++                                  0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19 };
++  memcpy(s->h, iv, sizeof(iv));
++  s->len = 0;
++  s->n = 0;
++}
++
++static void pt_sha256_update(pt_sha256 *s, const void *data, size_t len)
++{
++  const uint8_t *p = (const uint8_t *)data;
++  s->len += len;
++  while (len) {
++    size_t take = 64 - s->n;
++    if (take > len) take = len;
++    memcpy(s->buf + s->n, p, take);
++    s->n += take; p += take; len -= take;
++    if (s->n == 64) { pt_sha256_block(s, s->buf); s->n = 0; }
++  }
++}
++
++static void pt_sha256_final(pt_sha256 *s, uint8_t out[32])
++{
++  uint64_t bits = s->len * 8;
++  uint8_t pad = 0x80;
++  int i;
++  pt_sha256_update(s, &pad, 1);
++  pad = 0;
++  while (s->n != 56)
++    pt_sha256_update(s, &pad, 1);
++  for (i = 7; i >= 0; i--) {
++    uint8_t b = (uint8_t)(bits >> (8 * i));
++    pt_sha256_update(s, &b, 1);
++  }
++  for (i = 0; i < 8; i++) {
++    out[4*i] = s->h[i] >> 24; out[4*i+1] = s->h[i] >> 16;
++    out[4*i+2] = s->h[i] >> 8; out[4*i+3] = s->h[i];
++  }
++}
++
++static void pt_hex(const uint8_t *d, size_t n, char *out)
++{
++  static const char *x = "0123456789abcdef";
++  size_t i;
++  for (i = 0; i < n; i++) { out[2*i] = x[d[i] >> 4]; out[2*i+1] = x[d[i] & 15]; }
++  out[2*n] = 0;
++}
++#endif
+diff --git a/libgambatte/libretro/pt_wire.h b/libgambatte/libretro/pt_wire.h
+new file mode 100644
+index 0000000..353df41
+--- /dev/null
++++ b/libgambatte/libretro/pt_wire.h
+@@ -0,0 +1,142 @@
++/* PixelTether v0.7 wire primitives for the Gambatte Direct Link (GPLv2).
++ *
++ * C-compatible header (also included by the C test harness).  Built on
++ * pt_sha256.h (copied from gpSP's libretro/pt_sha256.h, not modified).
++ *
++ * Protocol "pt7" (contract section 4):
++ *
++ *   HELLO (28 bytes, each side sends one right after the TCP connect)
++ *     'P' 'T' 0x07 role('H' host | 'G' guest) nonce[16] session_id[8]
++ *   AUTH  (33 bytes, sent after the peer's HELLO was accepted)
++ *     'A' tag[32],  tag = HMAC-SHA256(session_key,
++ *                         "pt7-auth" | role | nonce_sender | nonce_receiver | session_id)
++ *   Both tags must verify (mutual proof of the key; the role byte and the two
++ *   nonces make a reflected or replayed AUTH useless).
++ *
++ *   FRAME (23 bytes, fixed size, every later byte on the TCP stream)
++ *     session_id[8] seq[4, big endian] len[1] payload[2] tag[8]
++ *     tag = first 8 bytes of HMAC-SHA256(session_key,
++ *                         dir | session_id | seq | len | payload)
++ *     dir = 'H' or 'G' (role of the SENDER, implicit, not on the wire).
++ *   len must be 2 (stock Gambatte serial frame: data, fast-CGB flag).
++ *   seq counts frames per direction from 0; a frame with a wrong session id,
++ *   length, tag or sequence is dropped and counted, never parsed.
++ */
++#ifndef PT_WIRE_H
++#define PT_WIRE_H
++
++#include <stdint.h>
++#include <stddef.h>
++#include <string.h>
++#include "pt_sha256.h"
++
++#define PT_PROTO_VERSION 7
++#define PT_HELLO_LEN 28
++#define PT_AUTH_LEN 33
++#define PT_FRAME_PAYLOAD 2
++#define PT_FRAME_LEN 23
++#define PT_NONCE_LEN 16
++
++enum {
++	PT_FRAME_OK = 0,
++	PT_FRAME_BAD_SID = 1,
++	PT_FRAME_BAD_LEN = 2,
++	PT_FRAME_BAD_TAG = 3,
++	PT_FRAME_BAD_SEQ = 4
++};
++
++static void pt_hmac_sha256(const uint8_t *key, size_t klen, const uint8_t *msg, size_t mlen, uint8_t out[32])
++{
++	uint8_t k[64], pad[64], inner[32];
++	pt_sha256 s;
++	size_t i;
++	memset(k, 0, sizeof(k));
++	if (klen > 64) {
++		pt_sha256_init(&s); pt_sha256_update(&s, key, klen); pt_sha256_final(&s, k);
++	} else {
++		memcpy(k, key, klen);
++	}
++	for (i = 0; i < 64; i++) pad[i] = k[i] ^ 0x36;
++	pt_sha256_init(&s); pt_sha256_update(&s, pad, 64); pt_sha256_update(&s, msg, mlen); pt_sha256_final(&s, inner);
++	for (i = 0; i < 64; i++) pad[i] = k[i] ^ 0x5c;
++	pt_sha256_init(&s); pt_sha256_update(&s, pad, 64); pt_sha256_update(&s, inner, 32); pt_sha256_final(&s, out);
++}
++
++/* constant-time equality; 1 if equal */
++static int pt_ct_eq(const uint8_t *a, const uint8_t *b, size_t n)
++{
++	uint8_t d = 0;
++	size_t i;
++	for (i = 0; i < n; i++) d |= (uint8_t)(a[i] ^ b[i]);
++	return d == 0;
++}
++
++/* lowercase hex only; exactly 2*n chars (s need not be terminated). 1 on success. */
++static int pt_hex_decode(const char *s, size_t nchars, uint8_t *out)
++{
++	size_t i;
++	if (nchars & 1) return 0;
++	for (i = 0; i < nchars; i++) {
++		char c = s[i];
++		int v;
++		if (c >= '0' && c <= '9') v = c - '0';
++		else if (c >= 'a' && c <= 'f') v = c - 'a' + 10;
++		else return 0;
++		if (i & 1) out[i >> 1] |= (uint8_t)v; else out[i >> 1] = (uint8_t)(v << 4);
++	}
++	return 1;
++}
++
++static void pt_auth_tag(const uint8_t key[32], uint8_t role, const uint8_t *nonce_sender,
++                        const uint8_t *nonce_receiver, const uint8_t sid[8], uint8_t out[32])
++{
++	uint8_t m[8 + 1 + PT_NONCE_LEN + PT_NONCE_LEN + 8];
++	memcpy(m, "pt7-auth", 8);
++	m[8] = role;
++	memcpy(m + 9, nonce_sender, PT_NONCE_LEN);
++	memcpy(m + 9 + PT_NONCE_LEN, nonce_receiver, PT_NONCE_LEN);
++	memcpy(m + 9 + 2 * PT_NONCE_LEN, sid, 8);
++	pt_hmac_sha256(key, 32, m, sizeof(m), out);
++}
++
++static void pt_frame_tag(const uint8_t key[32], uint8_t dir, const uint8_t sid[8], uint32_t seq,
++                         uint8_t len, const uint8_t *payload, uint8_t tag[8])
++{
++	uint8_t m[1 + 8 + 4 + 1 + PT_FRAME_PAYLOAD], h[32];
++	m[0] = dir;
++	memcpy(m + 1, sid, 8);
++	m[9] = (uint8_t)(seq >> 24); m[10] = (uint8_t)(seq >> 16); m[11] = (uint8_t)(seq >> 8); m[12] = (uint8_t)seq;
++	m[13] = len;
++	m[14] = payload[0]; m[15] = payload[1];
++	pt_hmac_sha256(key, 32, m, sizeof(m), h);
++	memcpy(tag, h, 8);
++}
++
++static void pt_frame_encode(const uint8_t key[32], uint8_t dir, const uint8_t sid[8], uint32_t seq,
++                            const uint8_t payload[2], uint8_t out[PT_FRAME_LEN])
++{
++	memcpy(out, sid, 8);
++	out[8] = (uint8_t)(seq >> 24); out[9] = (uint8_t)(seq >> 16); out[10] = (uint8_t)(seq >> 8); out[11] = (uint8_t)seq;
++	out[12] = PT_FRAME_PAYLOAD;
++	out[13] = payload[0]; out[14] = payload[1];
++	pt_frame_tag(key, dir, sid, seq, PT_FRAME_PAYLOAD, payload, out + 15);
++}
++
++/* Check a received frame; payload is copied out only when PT_FRAME_OK.
++ * dir = role of the peer (the sender). */
++static int pt_frame_check(const uint8_t key[32], uint8_t dir, const uint8_t sid[8], uint32_t expect_seq,
++                          const uint8_t in[PT_FRAME_LEN], uint8_t payload[2])
++{
++	uint8_t tag[8];
++	uint32_t seq;
++	if (!pt_ct_eq(in, sid, 8)) return PT_FRAME_BAD_SID;
++	if (in[12] != PT_FRAME_PAYLOAD) return PT_FRAME_BAD_LEN;
++	seq = (uint32_t)in[8] << 24 | (uint32_t)in[9] << 16 | (uint32_t)in[10] << 8 | in[11];
++	pt_frame_tag(key, dir, sid, seq, in[12], in + 13, tag);
++	if (!pt_ct_eq(tag, in + 15, 8)) return PT_FRAME_BAD_TAG;
++	if (seq != expect_seq) return PT_FRAME_BAD_SEQ;
++	payload[0] = in[13]; payload[1] = in[14];
++	return PT_FRAME_OK;
++}
++
++#endif
+-- 
+2.43.0
+

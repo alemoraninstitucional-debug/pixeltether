@@ -1,0 +1,796 @@
+From 393760846e355c1736a257236cca768901c9cf23 Mon Sep 17 00:00:00 2001
+From: pixeltether <dev@pixeltether.local>
+Date: Thu, 3 Dec 2026 10:42:29 -0600
+Subject: [PATCH 1/7] Add Direct Link Auto Game Link mode (status.json driven)
+
+Co-Authored-By: Claude Sonnet <noreply@anthropic.com>
+---
+ Makefile.common                              |   3 +-
+ Makefile.libretro                            |   4 +
+ libgambatte/libretro/libretro.cpp            |  92 +++-
+ libgambatte/libretro/libretro_core_options.h |   1 +
+ libgambatte/libretro/pt_directlink.cpp       | 452 +++++++++++++++++++
+ libgambatte/libretro/pt_directlink.h         | 106 +++++
+ 6 files changed, 655 insertions(+), 3 deletions(-)
+ create mode 100644 libgambatte/libretro/pt_directlink.cpp
+ create mode 100644 libgambatte/libretro/pt_directlink.h
+
+diff --git a/Makefile.common b/Makefile.common
+index 060acb9..073d342 100644
+--- a/Makefile.common
++++ b/Makefile.common
+@@ -50,7 +50,8 @@ SOURCES_CXX := \
+ 
+ ifeq ($(HAVE_NETWORK),1)
+ 	SOURCES_CXX += \
+-		$(CORE_DIR)/../libretro/net_serial.cpp
++		$(CORE_DIR)/../libretro/net_serial.cpp \
++		$(CORE_DIR)/../libretro/pt_directlink.cpp
+ endif
+ 
+ ifneq ($(STATIC_LINKING), 1)
+diff --git a/Makefile.libretro b/Makefile.libretro
+index 1842538..017132e 100644
+--- a/Makefile.libretro
++++ b/Makefile.libretro
+@@ -69,6 +69,10 @@ ifneq (,$(findstring unix,$(platform)))
+    fpic := -fPIC
+    SHARED := -shared -Wl,-version-script=$(version_script)
+    HAVE_NETWORK=1
++   # PixelTether Direct Link Auto uses a watchdog thread
++   CFLAGS += -pthread
++   CXXFLAGS += -pthread
++   LDFLAGS += -pthread
+    ifneq (,$(findstring Haiku,$(shell uname -s)))
+    LDFLAGS += -lnetwork -lroot
+    endif
+diff --git a/libgambatte/libretro/libretro.cpp b/libgambatte/libretro/libretro.cpp
+index 15b042c..93d741e 100644
+--- a/libgambatte/libretro/libretro.cpp
++++ b/libgambatte/libretro/libretro.cpp
+@@ -10,6 +10,7 @@
+ #include "bootloader.h"
+ #ifdef HAVE_NETWORK
+ #include "net_serial.h"
++#include "pt_directlink.h"
+ #endif
+ 
+ #if defined(__DJGPP__) && defined(__STRICT_ANSI__)
+@@ -1648,6 +1649,10 @@ static NetSerial gb_net_serial;
+ static SerialMode gb_serialMode = SERIAL_NONE;
+ static int gb_NetworkPort = 12345;
+ static std::string gb_NetworkClientAddr;
++#ifdef PT_DIRECTLINK
++static PtLink gb_pt_link;
++#endif
++static bool gb_direct_prev = false; /* was Direct Link Auto selected at the previous options read */
+ #endif
+ 
+ void retro_get_system_info(struct retro_system_info *info)
+@@ -2313,6 +2318,29 @@ static void find_internal_palette(const unsigned short **palette, bool *is_gbc)
+    internal_palette_active = true;
+ }
+ 
++#ifdef HAVE_NETWORK
++enum PtMsg { PT_MSG_NOT_FOUND, PT_MSG_DISCONNECTED, PT_MSG_CONNECTED };
++
++/* RetroArch message in English or Spanish (frontend language). Main thread only. */
++static void pt_notify(PtMsg m)
++{
++   static const char *const en[] = {
++      "Connection not found.",
++      "Cable Link disconnected. Continuing in single-player mode.",
++      "Cable Link connected." };
++   static const char *const es[] = {
++      "Conexi\xc3\xb3n no encontrada.",
++      "Cable Link desconectado. Continuando en modo individual.",
++      "Cable Link conectado." };
++   unsigned lang = RETRO_LANGUAGE_ENGLISH;
++   struct retro_message msg;
++   environ_cb(RETRO_ENVIRONMENT_GET_LANGUAGE, &lang);
++   msg.msg    = (lang == RETRO_LANGUAGE_SPANISH) ? es[m] : en[m];
++   msg.frames = 240;
++   environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &msg);
++}
++#endif
++
+ static void check_variables(bool startup)
+ {
+    unsigned i, j;
+@@ -2420,6 +2448,7 @@ static void check_variables(bool startup)
+    check_frame_blend_variable();
+ 
+ #ifdef HAVE_NETWORK
++   bool direct_now = false;
+    gb_serialMode = SERIAL_NONE;
+    var.key       = "gambatte_gb_link_mode";
+    var.value     = NULL;
+@@ -2429,6 +2458,8 @@ static void check_variables(bool startup)
+          gb_serialMode = SERIAL_SERVER;
+       else if (!strcmp(var.value, "Network Client"))
+          gb_serialMode = SERIAL_CLIENT;
++      else if (!strcmp(var.value, "Direct Link Auto"))
++         direct_now = true;
+    }
+ 
+    var.key = "gambatte_gb_link_network_port";
+@@ -2475,6 +2506,25 @@ static void check_variables(bool startup)
+       gb_NetworkClientAddr += octet;
+    }
+ 
++   /* PixelTether Direct Link Auto: (re)link only when the mode was just
++    * selected (or at game load); never retry on its own afterwards. */
++#ifdef PT_DIRECTLINK
++   if (!direct_now)
++      gb_pt_link.stop();
++   else if (startup || !gb_direct_prev)
++   {
++      PtStatus pt_status;
++      if (pt_read_status(pt_status) && gb_pt_link.start(pt_status))
++         gb.setSerialIO(&gb_pt_link); /* pending until the peer shows up */
++      else
++         pt_notify(PT_MSG_NOT_FOUND);
++   }
++#else
++   if (direct_now && (startup || !gb_direct_prev))
++      pt_notify(PT_MSG_NOT_FOUND);
++#endif
++   gb_direct_prev = direct_now;
++
+    switch(gb_serialMode)
+    {
+       case SERIAL_SERVER:
+@@ -2487,7 +2537,12 @@ static void check_variables(bool startup)
+          break;
+       default:
+          gb_net_serial.stop();
+-         gb.setSerialIO(NULL);
++#ifdef PT_DIRECTLINK
++         if (direct_now && gb_pt_link.active())
++            gb.setSerialIO(&gb_pt_link);
++         else
++#endif
++            gb.setSerialIO(NULL);
+          break;
+    }
+ 
+@@ -2859,6 +2914,11 @@ bool retro_load_game_special(unsigned, const struct retro_game_info*, size_t) {
+ 
+ void retro_unload_game()
+ {
++#ifdef PT_DIRECTLINK
++   gb_pt_link.stop();
++   gb.setSerialIO(NULL);
++   gb_direct_prev = false;
++#endif
+    rom_loaded = false;
+    /* Clear per-game state so a subsequent retro_load_game with
+     * a different ROM doesn't see leftovers (palette autodetect
+@@ -2915,7 +2975,7 @@ size_t retro_get_memory_size(unsigned id)
+    return 0;
+ }
+ 
+-void retro_run()
++static void retro_run_core()
+ {
+    /* libretro_samples_count and libretro_frames_count are
+     * file-scope so they can be reset in retro_load_game,
+@@ -2988,5 +3048,33 @@ void retro_run()
+       check_variables(false);
+ }
+ 
++#ifdef PT_DIRECTLINK
++static void pt_handle_event(PtLink::Event e)
++{
++   if (e == PtLink::EV_CONNECTED)
++      pt_notify(PT_MSG_CONNECTED);
++   else if (e == PtLink::EV_FAILED)
++      pt_notify(PT_MSG_NOT_FOUND);
++   else if (e == PtLink::EV_DROPPED)
++   {
++      pt_notify(PT_MSG_DISCONNECTED);
++      gb.setSerialIO(NULL);
++   }
++}
++#endif
++
++void retro_run()
++{
++#ifdef PT_DIRECTLINK
++   gb_pt_link.runBegin();
++   pt_handle_event(gb_pt_link.poll());
++#endif
++   retro_run_core();
++#ifdef PT_DIRECTLINK
++   gb_pt_link.runEnd();
++   pt_handle_event(gb_pt_link.poll());
++#endif
++}
++
+ unsigned retro_api_version() { return RETRO_API_VERSION; }
+ 
+diff --git a/libgambatte/libretro/libretro_core_options.h b/libgambatte/libretro/libretro_core_options.h
+index 84213f7..806c17a 100644
+--- a/libgambatte/libretro/libretro_core_options.h
++++ b/libgambatte/libretro/libretro_core_options.h
+@@ -860,6 +860,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
+          { "Not Connected",  NULL },
+          { "Network Server", NULL },
+          { "Network Client", NULL },
++         { "Direct Link Auto", NULL },
+          { NULL, NULL },
+       },
+       "Not Connected"
+diff --git a/libgambatte/libretro/pt_directlink.cpp b/libgambatte/libretro/pt_directlink.cpp
+new file mode 100644
+index 0000000..dd3b3f7
+--- /dev/null
++++ b/libgambatte/libretro/pt_directlink.cpp
+@@ -0,0 +1,452 @@
++/* PixelTether "Direct Link Auto" for Gambatte. See pt_directlink.h. GPLv2. */
++#include "pt_directlink.h"
++
++#if defined(PT_DIRECTLINK)
++
++#include "gambatte_log.h"
++#include "libretro.h"
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <errno.h>
++#include <unistd.h>
++#include <fcntl.h>
++#include <time.h>
++#include <poll.h>
++#include <sys/types.h>
++#include <sys/socket.h>
++#include <sys/ioctl.h>
++#include <netinet/in.h>
++#include <netinet/tcp.h>
++#include <arpa/inet.h>
++
++static unsigned long long pt_now_ms()
++{
++	struct timespec ts;
++	clock_gettime(CLOCK_MONOTONIC, &ts);
++	return (unsigned long long)ts.tv_sec * 1000ULL + (unsigned long long)(ts.tv_nsec / 1000000);
++}
++
++/* ---- status.json (tiny tolerant extractor for flat string fields) ---- */
++
++static bool pt_json_get(const std::string &doc, const char *key, std::string &out)
++{
++	std::string pat = std::string("\"") + key + "\"";
++	size_t p = doc.find(pat);
++	out.clear();
++	if (p == std::string::npos)
++		return false;
++	p += pat.size();
++	while (p < doc.size() && (doc[p] == ' ' || doc[p] == '\t' || doc[p] == '\n' || doc[p] == '\r'))
++		p++;
++	if (p >= doc.size() || doc[p] != ':')
++		return false;
++	p++;
++	while (p < doc.size() && (doc[p] == ' ' || doc[p] == '\t' || doc[p] == '\n' || doc[p] == '\r'))
++		p++;
++	if (p >= doc.size())
++		return false;
++	if (doc[p] == '"') {
++		size_t e = doc.find('"', p + 1);
++		if (e == std::string::npos)
++			return false;
++		out = doc.substr(p + 1, e - p - 1);
++		return true;
++	}
++	size_t e = p;
++	while (e < doc.size() && doc[e] != ',' && doc[e] != '}' && doc[e] != ' ' && doc[e] != '\n' && doc[e] != '\r')
++		e++;
++	out = doc.substr(p, e - p);
++	if (out == "null")
++		out.clear();
++	return true;
++}
++
++static bool pt_valid_ipv4(const std::string &s)
++{
++	struct in_addr a;
++	return !s.empty() && inet_pton(AF_INET, s.c_str(), &a) == 1;
++}
++
++bool pt_read_status(PtStatus &out)
++{
++	out = PtStatus();
++	const char *path = getenv("PIXELTETHER_STATUS");
++	if (!path || !*path)
++		path = "/tmp/pixeltether/status.json";
++	FILE *f = fopen(path, "rb");
++	if (!f)
++		return false;
++	char buf[4097];
++	size_t n = fread(buf, 1, sizeof(buf) - 1, f);
++	fclose(f);
++	buf[n] = 0;
++	std::string doc(buf, n), state, role, ip;
++	if (!pt_json_get(doc, "state", state) || state != "connected")
++		return false;
++	pt_json_get(doc, "role", role);
++	pt_json_get(doc, "peer_ip", ip);
++	pt_json_get(doc, "local_ip", out.local_ip);
++	pt_json_get(doc, "transport", out.transport);
++	if (role == "host") {
++		out.host = true;
++		if (pt_valid_ipv4(ip))
++			out.peer_ip = ip; /* optional accept filter */
++	} else if (role == "guest") {
++		out.host = false;
++		if (!pt_valid_ipv4(ip))
++			return false;
++		out.peer_ip = ip;
++	} else {
++		return false;
++	}
++	out.connected = true;
++	return true;
++}
++
++/* ---- PtLink ---- */
++
++PtLink::PtLink()
++: state_(ST_IDLE), is_server_(false), listen_fd_(-1), sock_(-1), connecting_fd_(-1)
++, window_end_(0), attempt_start_(0), next_attempt_(0), outstanding_(0), event_(EV_NONE)
++, thread_running_(false), quit_(false), in_run_(false), last_exit_ms_(0), stalled_(false)
++{
++	pthread_mutex_init(&lock_, NULL);
++}
++
++PtLink::~PtLink()
++{
++	stop();
++	pthread_mutex_destroy(&lock_);
++}
++
++void PtLink::closeSock()
++{
++	pthread_mutex_lock(&lock_);
++	if (sock_ >= 0) {
++		close(sock_);
++		sock_ = -1;
++	}
++	pthread_mutex_unlock(&lock_);
++}
++
++void PtLink::stop()
++{
++	if (thread_running_) {
++		quit_ = true;
++		pthread_join(thread_, NULL);
++		thread_running_ = false;
++	}
++	closeSock();
++	if (listen_fd_ >= 0) { close(listen_fd_); listen_fd_ = -1; }
++	if (connecting_fd_ >= 0) { close(connecting_fd_); connecting_fd_ = -1; }
++	state_ = ST_IDLE;
++	event_ = EV_NONE;
++	outstanding_ = 0;
++	stalled_ = false;
++}
++
++bool PtLink::start(const PtStatus &st)
++{
++	stop();
++	if (!st.connected)
++		return false;
++
++	unsigned window = PT_DEFAULT_WINDOW_MS;
++	const char *w = getenv("PIXELTETHER_LINK_WINDOW_MS"); /* test hook */
++	if (w && atoi(w) > 0)
++		window = (unsigned)atoi(w);
++
++	is_server_ = st.host;
++	peer_ip_ = st.peer_ip;
++	if (is_server_) {
++		int fd = socket(AF_INET, SOCK_STREAM, 0);
++		if (fd < 0)
++			return false;
++		int one = 1;
++		setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
++		struct sockaddr_in a;
++		memset(&a, 0, sizeof(a));
++		a.sin_family = AF_INET;
++		a.sin_port = htons(PT_LINK_PORT);
++		a.sin_addr.s_addr = INADDR_ANY;
++		if (bind(fd, (struct sockaddr *)&a, sizeof(a)) < 0 || listen(fd, 1) < 0) {
++			gambatte_log(RETRO_LOG_ERROR, "PixelTether link: server bind/listen failed: %s\n", strerror(errno));
++			close(fd);
++			return false;
++		}
++		fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
++		listen_fd_ = fd;
++		gambatte_log(RETRO_LOG_INFO, "PixelTether link: listening on TCP %d\n", PT_LINK_PORT);
++	} else {
++		gambatte_log(RETRO_LOG_INFO, "PixelTether link: connecting to %s:%d\n", peer_ip_.c_str(), PT_LINK_PORT);
++	}
++	unsigned long long now = pt_now_ms();
++	window_end_ = now + window;
++	next_attempt_ = now;
++	attempt_start_ = 0;
++	quit_ = false;
++	stalled_ = false;
++	in_run_ = false;
++	last_exit_ms_ = 0;
++	state_ = ST_PENDING;
++	if (pthread_create(&thread_, NULL, &PtLink::watchdogMain, this) == 0) {
++		thread_running_ = true;
++	} else {
++		gambatte_log(RETRO_LOG_WARN, "PixelTether link: watchdog thread unavailable; stall is detected at resume only\n");
++	}
++	return true;
++}
++
++void *PtLink::watchdogMain(void *arg)
++{
++	static_cast<PtLink *>(arg)->watchdog();
++	return NULL;
++}
++
++void PtLink::watchdog()
++{
++	while (!quit_) {
++		usleep(25000);
++		pthread_mutex_lock(&lock_);
++		if (state_ == ST_LINKED && sock_ >= 0 && !in_run_ && last_exit_ms_ &&
++				pt_now_ms() - last_exit_ms_ > PT_STALL_MS && !stalled_) {
++			stalled_ = true;
++			shutdown(sock_, SHUT_RDWR); /* peer sees EOF; fd is closed by main thread */
++		}
++		pthread_mutex_unlock(&lock_);
++	}
++}
++
++void PtLink::runBegin()
++{
++	if (state_ == ST_IDLE)
++		return;
++	pthread_mutex_lock(&lock_);
++	bool late = state_ == ST_LINKED && last_exit_ms_ && pt_now_ms() - last_exit_ms_ > PT_STALL_MS;
++	in_run_ = true;
++	pthread_mutex_unlock(&lock_);
++	if (state_ == ST_LINKED && (stalled_ || late)) {
++		gambatte_log(RETRO_LOG_INFO, "PixelTether link: frontend stalled; closing link\n");
++		dropLink(EV_DROPPED);
++	}
++}
++
++void PtLink::runEnd()
++{
++	pthread_mutex_lock(&lock_);
++	in_run_ = false;
++	last_exit_ms_ = pt_now_ms();
++	pthread_mutex_unlock(&lock_);
++}
++
++void PtLink::dropLink(Event ev)
++{
++	closeSock();
++	if (listen_fd_ >= 0) { close(listen_fd_); listen_fd_ = -1; }
++	if (connecting_fd_ >= 0) { close(connecting_fd_); connecting_fd_ = -1; }
++	state_ = ST_IDLE;
++	outstanding_ = 0;
++	event_ = ev;
++	/* watchdog thread is joined later by stop(); it is harmless while idle */
++}
++
++void PtLink::becomeLinked(int fd)
++{
++	int one = 1;
++	setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
++	fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) & ~O_NONBLOCK);
++	if (listen_fd_ >= 0) { close(listen_fd_); listen_fd_ = -1; }
++	if (connecting_fd_ >= 0 && connecting_fd_ != fd) { close(connecting_fd_); }
++	connecting_fd_ = -1;
++	pthread_mutex_lock(&lock_);
++	sock_ = fd;
++	last_exit_ms_ = pt_now_ms();
++	state_ = ST_LINKED;
++	pthread_mutex_unlock(&lock_);
++	event_ = EV_CONNECTED;
++	outstanding_ = 0;
++	gambatte_log(RETRO_LOG_INFO, "PixelTether link: connected\n");
++}
++
++void PtLink::pollPending()
++{
++	unsigned long long now = pt_now_ms();
++	if (now >= window_end_) {
++		gambatte_log(RETRO_LOG_INFO, "PixelTether link: no peer within window\n");
++		dropLink(EV_FAILED);
++		return;
++	}
++	if (is_server_) {
++		struct sockaddr_in ca;
++		socklen_t cl = sizeof(ca);
++		int fd = accept(listen_fd_, (struct sockaddr *)&ca, &cl);
++		if (fd < 0)
++			return; /* EAGAIN: nobody yet */
++		if (!peer_ip_.empty()) {
++			struct in_addr want;
++			inet_pton(AF_INET, peer_ip_.c_str(), &want);
++			if (ca.sin_addr.s_addr != want.s_addr) {
++				gambatte_log(RETRO_LOG_WARN, "PixelTether link: rejected connection from unexpected address\n");
++				close(fd);
++				return;
++			}
++		}
++		becomeLinked(fd);
++		return;
++	}
++	/* client */
++	if (connecting_fd_ >= 0) {
++		struct pollfd p;
++		p.fd = connecting_fd_; p.events = POLLOUT; p.revents = 0;
++		int r = ::poll(&p, 1, 0);
++		if (r > 0) {
++			int err = 0; socklen_t el = sizeof(err);
++			getsockopt(connecting_fd_, SOL_SOCKET, SO_ERROR, &err, &el);
++			if (err == 0 && !(p.revents & (POLLERR | POLLHUP))) {
++				int fd = connecting_fd_;
++				becomeLinked(fd);
++				return;
++			}
++			close(connecting_fd_); connecting_fd_ = -1;
++			next_attempt_ = now + 250;
++		} else if (now - attempt_start_ > 1500) {
++			close(connecting_fd_); connecting_fd_ = -1;
++			next_attempt_ = now + 250;
++		}
++		return;
++	}
++	if (now < next_attempt_)
++		return;
++	int fd = socket(AF_INET, SOCK_STREAM, 0);
++	if (fd < 0) { next_attempt_ = now + 250; return; }
++	fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
++	struct sockaddr_in a;
++	memset(&a, 0, sizeof(a));
++	a.sin_family = AF_INET;
++	a.sin_port = htons(PT_LINK_PORT);
++	inet_pton(AF_INET, peer_ip_.c_str(), &a.sin_addr);
++	int r = connect(fd, (struct sockaddr *)&a, sizeof(a));
++	if (r == 0) {
++		becomeLinked(fd);
++	} else if (errno == EINPROGRESS) {
++		connecting_fd_ = fd;
++		attempt_start_ = now;
++	} else {
++		close(fd);
++		next_attempt_ = now + 250;
++	}
++}
++
++bool PtLink::peerClosed()
++{
++	unsigned char b;
++	ssize_t r = recv(sock_, &b, 1, MSG_PEEK | MSG_DONTWAIT);
++	if (r == 0)
++		return true;
++	if (r < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)
++		return true;
++	return false;
++}
++
++PtLink::Event PtLink::poll()
++{
++	if (state_ == ST_PENDING)
++		pollPending();
++	else if (state_ == ST_LINKED && peerClosed())
++		dropLink(EV_DROPPED);
++	Event e = event_;
++	event_ = EV_NONE;
++	return e;
++}
++
++/* Reads one 2-byte frame; waits at most timeout_ms (0 = no wait). */
++bool PtLink::readFrame(unsigned char *buf, int timeout_ms, bool &timedOut)
++{
++	unsigned got = 0;
++	unsigned long long end = pt_now_ms() + (unsigned long long)timeout_ms;
++	timedOut = false;
++	while (got < 2) {
++		struct pollfd p;
++		p.fd = sock_; p.events = POLLIN; p.revents = 0;
++		long long left = (long long)end - (long long)pt_now_ms();
++		if (left < 0) left = 0;
++		int r = ::poll(&p, 1, (int)left);
++		if (r < 0) {
++			if (errno == EINTR) continue;
++			return false;
++		}
++		if (r == 0) { timedOut = true; return false; }
++		ssize_t n = recv(sock_, buf + got, 2 - got, 0);
++		if (n == 0) return false;               /* peer closed */
++		if (n < 0) {
++			if (errno == EINTR || errno == EAGAIN) continue;
++			return false;
++		}
++		got += (unsigned)n;
++	}
++	return true;
++}
++
++unsigned char PtLink::send(unsigned char data, bool fastCgb)
++{
++	if (state_ != ST_LINKED)
++		return 0xFF;
++	unsigned char buf[2];
++	buf[0] = data;
++	buf[1] = fastCgb;
++	if (::send(sock_, buf, 2, MSG_NOSIGNAL) != 2) {
++		dropLink(EV_DROPPED);
++		return 0xFF;
++	}
++	for (;;) {
++		bool timedOut = false;
++		if (!readFrame(buf, PT_REPLY_TIMEOUT_MS, timedOut)) {
++			if (timedOut) {
++				/* Peer not answering (slave not armed yet): complete like an
++				 * unanswered transfer. Its eventual reply is discarded. */
++				if (++outstanding_ > 8) {
++					dropLink(EV_DROPPED);
++				}
++				return 0xFF;
++			}
++			dropLink(EV_DROPPED); /* EOF / error mid-transfer: cable pulled */
++			return 0xFF;
++		}
++		if (outstanding_ > 0) { outstanding_--; continue; } /* stale reply */
++		return buf[0];
++	}
++}
++
++bool PtLink::check(unsigned char out, unsigned char &in, bool &fastCgb)
++{
++	if (state_ != ST_LINKED)
++		return false;
++	int avail = 0;
++	if (ioctl(sock_, FIONREAD, &avail) < 0) {
++		dropLink(EV_DROPPED);
++		return false;
++	}
++	if (avail < 2) {
++		if (peerClosed())
++			dropLink(EV_DROPPED);
++		return false;
++	}
++	unsigned char buf[2];
++	bool timedOut;
++	if (!readFrame(buf, 50, timedOut)) {
++		if (!timedOut) dropLink(EV_DROPPED);
++		return false;
++	}
++	in = buf[0];
++	fastCgb = buf[1] != 0;
++	buf[0] = out;
++	buf[1] = 128;
++	if (::send(sock_, buf, 2, MSG_NOSIGNAL) != 2) {
++		dropLink(EV_DROPPED);
++		return false;
++	}
++	return true;
++}
++
++#endif /* PT_DIRECTLINK */
+diff --git a/libgambatte/libretro/pt_directlink.h b/libgambatte/libretro/pt_directlink.h
+new file mode 100644
+index 0000000..db162e6
+--- /dev/null
++++ b/libgambatte/libretro/pt_directlink.h
+@@ -0,0 +1,106 @@
++/* PixelTether "Direct Link Auto" for Gambatte (GPLv2, same as Gambatte).
++ *
++ * A SerialIO implementation that carries the stock Gambatte 2-byte network
++ * serial frames over a TCP socket whose endpoints come from the PixelTether
++ * status file (see INTERFACES.md). Linux only; elsewhere a stub is compiled
++ * and the option simply reports "Connection not found.".
++ *
++ * Properties:
++ *  - never blocks retro_run for long (bounded waits only);
++ *  - never reconnects by itself: once dropped it stays unlinked until the
++ *    option is re-selected;
++ *  - if the peer disappears mid-transfer the transfer completes as with an
++ *    unplugged cable (0xFF) and the link is dropped;
++ *  - a watchdog thread closes the link when the frontend stops calling
++ *    retro_run for more than 400 ms (RetroArch menu), so the peer sees it.
++ */
++#ifndef PT_DIRECTLINK_H
++#define PT_DIRECTLINK_H
++
++#if defined(__linux__) && defined(HAVE_NETWORK)
++#define PT_DIRECTLINK 1
++
++#include <string>
++#include <pthread.h>
++#include <gambatte.h>
++
++#define PT_LINK_PORT 56400
++#define PT_STALL_MS 400
++#define PT_REPLY_TIMEOUT_MS 250
++#define PT_DEFAULT_WINDOW_MS 20000
++
++struct PtStatus
++{
++	bool connected;       /* state == "connected" and role/peer usable */
++	bool host;            /* role == "host" -> server, otherwise client */
++	std::string peer_ip;  /* dotted quad, may be empty for host */
++	std::string local_ip;
++	std::string transport;
++	PtStatus() : connected(false), host(false) {}
++};
++
++/* Reads PIXELTETHER_STATUS (default /tmp/pixeltether/status.json). */
++bool pt_read_status(PtStatus &out);
++
++class PtLink : public gambatte::SerialIO
++{
++	public:
++		enum Event { EV_NONE = 0, EV_CONNECTED, EV_FAILED, EV_DROPPED };
++
++		PtLink();
++		~PtLink();
++
++		/* Begin linking (server listens / client connects without blocking).
++		 * Returns false when nothing could be started. */
++		bool start(const PtStatus &st);
++		void stop();
++		bool active() const { return state_ != ST_IDLE; }
++		bool linked() const { return state_ == ST_LINKED; }
++
++		/* Called by retro_run on the main thread. */
++		void runBegin();
++		void runEnd();
++		Event poll();
++
++		virtual bool check(unsigned char out, unsigned char &in, bool &fastCgb);
++		virtual unsigned char send(unsigned char data, bool fastCgb);
++
++	private:
++		enum State { ST_IDLE = 0, ST_PENDING, ST_LINKED };
++
++		static void *watchdogMain(void *arg);
++		void watchdog();
++		void pollPending();
++		void becomeLinked(int fd);
++		void dropLink(Event ev);
++		void closeSock();
++		bool peerClosed();
++		bool readFrame(unsigned char *buf, int timeout_ms, bool &timedOut);
++
++		volatile State state_;
++		bool is_server_;
++		std::string peer_ip_;
++		std::string host_ip_;
++		int listen_fd_;
++		int sock_;        /* connected socket (guarded by lock_ for close/shutdown) */
++		int connecting_fd_;
++		unsigned long long window_end_;
++		unsigned long long attempt_start_;
++		unsigned long long next_attempt_;
++		unsigned outstanding_;   /* replies owed after timed-out requests */
++		Event event_;
++
++		pthread_mutex_t lock_;
++		pthread_t thread_;
++		bool thread_running_;
++		volatile bool quit_;
++		bool in_run_;
++		unsigned long long last_exit_ms_;
++		volatile bool stalled_;
++};
++
++#else
++#define PT_LINK_PORT 56400
++#endif
++
++#endif
+-- 
+2.43.0
+

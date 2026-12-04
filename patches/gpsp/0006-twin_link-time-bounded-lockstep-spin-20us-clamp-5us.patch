@@ -1,0 +1,82 @@
+From 4fd8dd30b4cdf24ad2e8b71fb1dfb46f705d18fb Mon Sep 17 00:00:00 2001
+From: pixeltether <dev@pixeltether.local>
+Date: Thu, 3 Dec 2026 10:45:50 -0600
+Subject: [PATCH 6/7] twin_link: time-bounded lockstep spin (20us, clamp >=5us)
+
+Paced CPU 3.5% -> 3.1% of one core (solo 1.3%); unpaced throughput unchanged. Regressions: x86_64 duo 4/4, armhf restore 2/2, arm64 campaign 28/28.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ twin_link.c | 35 ++++++++++++++++++++++++++++++++++-
+ 1 file changed, 34 insertions(+), 1 deletion(-)
+
+diff --git a/twin_link.c b/twin_link.c
+index 81b5b98..ed87920 100644
+--- a/twin_link.c
++++ b/twin_link.c
+@@ -1,3 +1,4 @@
++#include <time.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ /* PixelTether twin link. See twin_link.h for the design notes.
+@@ -26,7 +27,29 @@
+ #define TWIN_HAVE_FUTEX 1
+ #endif
+ 
+-#define TWIN_SPINS 3000
++#define TWIN_SPINS 1000000u          /* upper bound; the real limit is time */
++#define TWIN_SPIN_NS_DEFAULT 20000u   /* 20 us before sleeping on the futex */
++
++static uint64_t mono_ns(void)
++{
++  struct timespec ts;
++  clock_gettime(CLOCK_MONOTONIC, &ts);
++  return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
++}
++
++/* PIXELTETHER_SPIN_US overrides the spin budget (benchmarks only). */
++static uint64_t twin_spin_ns(void)
++{
++  static uint64_t v;
++  if (!v) {
++    const char *e = getenv("PIXELTETHER_SPIN_US");
++    unsigned long us = (e && *e) ? strtoul(e, NULL, 10) : 0;
++    /* Below ~5 us the thread falls into futex sleeps every slice and CPU
++     * use goes UP (bench-spin.log: 1 us = 10x the CPU of 20 us). */
++    v = us ? (uint64_t)(us < 5 ? 5 : us) * 1000u : TWIN_SPIN_NS_DEFAULT;
++  }
++  return v;
++}
+ 
+ extern u32 netplay_client_id, netplay_num_clients;
+ uint16_t serial_mul_siocnt(void);
+@@ -103,6 +126,7 @@ static bool exchange(const struct twin_slot *mine, struct twin_slot *theirs)
+   const unsigned s = tw.side, o = s ^ 1;
+   const uint32_t want = mine->k + 1;
+   unsigned spin = 0;
++  uint64_t spin_deadline = 0;
+ 
+   p->slot[s][mine->k & 1] = *mine;
+   __atomic_store_n(&p->seq[s], want, __ATOMIC_SEQ_CST);
+@@ -115,9 +139,18 @@ static bool exchange(const struct twin_slot *mine, struct twin_slot *theirs)
+       break;
+     if (__atomic_load_n(&p->abort, __ATOMIC_ACQUIRE))
+       return false;
++    /* Spin briefly (the other GBA is usually microseconds away), then
++     * sleep: time-bounded, because a pause/yield costs ~1 cycle on some
++     * CPUs and >100 on others. */
+     if (spin < TWIN_SPINS) {
+       spin++;
+       cpu_relax();
++      if ((spin & 31) == 0) {
++        if (!spin_deadline)
++          spin_deadline = mono_ns() + twin_spin_ns();
++        else if (mono_ns() >= spin_deadline)
++          spin = TWIN_SPINS;
++      }
+       continue;
+     }
+     __atomic_store_n(&p->waiting[s], 1, __ATOMIC_SEQ_CST);
+-- 
+2.43.0
+

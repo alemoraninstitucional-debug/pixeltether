@@ -1,0 +1,8 @@
+{
+ "schema": 1,
+ "default": "glibc2.28",
+ "variants": [
+  {"name": "glibc2.28", "min_glibc": "2.28", "arches": ["aarch64", "armhf"],
+   "note": "built in a Debian buster (glibc 2.28) chroot; runs on glibc >= 2.28"}
+ ]
+}

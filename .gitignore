@@ -1,0 +1,17 @@
+build/
+dist/
+tmp/
+logs/
+__pycache__/
+*.o
+*.d
+*.so
+*.pyc
+*.gba
+*.gb
+*.gbc
+*.sav
+*.srm
+*.state
+session.json
+conf/

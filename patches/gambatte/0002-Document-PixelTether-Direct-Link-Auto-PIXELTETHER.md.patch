@@ -1,0 +1,114 @@
+From 5e8f9000156ea00252c9b7bcca355e1443821b3c Mon Sep 17 00:00:00 2001
+From: pixeltether <dev@pixeltether.local>
+Date: Thu, 3 Dec 2026 10:57:38 -0600
+Subject: [PATCH 2/7] Document PixelTether Direct Link Auto (PIXELTETHER.md)
+
+Co-Authored-By: Claude Sonnet <noreply@anthropic.com>
+---
+ PIXELTETHER.md | 94 ++++++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 94 insertions(+)
+ create mode 100644 PIXELTETHER.md
+
+diff --git a/PIXELTETHER.md b/PIXELTETHER.md
+new file mode 100644
+index 0000000..fef6f71
+--- /dev/null
++++ b/PIXELTETHER.md
+@@ -0,0 +1,94 @@
++# PixelTether changes to Gambatte (v0.6)
++
++Base: libretro/gambatte-libretro (GPLv2), copied pristine in the first commit of
++this repository. Everything below is on top of it. The core is built as
++`gambatte_pixeltether_libretro.so` ("PixelTether Link (Gambatte)", for GB/GBC games).
++
++## What changed
++
++* Core option `gambatte_gb_link_mode` ("Game Link Mode") gains the value
++  **Direct Link Auto**. Default stays "Not Connected"; "Network Server" and
++  "Network Client" are untouched.
++* New `libgambatte/libretro/pt_directlink.{h,cpp}` (Linux only, C++98, pthread):
++  `PtLink`, a `gambatte::SerialIO` that carries the stock Gambatte 2-byte network
++  serial frames (same wire format as the manual modes) over TCP 56400.
++* `libretro.cpp`: option parsing, `retro_run` wrapper, messages, unload hook.
++  `Makefile.libretro` / `Makefile.common`: new source file, `-pthread` on unix.
++
++### Behaviour
++
++* On game load, and when the option is (re)selected, the core reads
++  `$PIXELTETHER_STATUS` (default `/tmp/pixeltether/status.json`, see INTERFACES.md).
++  Only `state == "connected"` links: `role:"host"` -> TCP server on 56400 (accepts
++  only `peer_ip` if given), `role:"guest"` -> TCP client to `peer_ip:56400` (any
++  transport, incl. LAN). `TCP_NODELAY` is set. Otherwise the frontend shows
++  "Connection not found." and the console stays unlinked.
++* Connecting is non-blocking and polled from `retro_run` for a bounded window
++  (20 s; env `PIXELTETHER_LINK_WINDOW_MS` overrides, used by tests). If nobody shows
++  up: "Connection not found."; connected: "Cable Link connected.".
++* A watchdog thread closes the socket if `retro_run` is not called for > 400 ms
++  while linked (RetroArch menu). The peer sees EOF (also checked every frame) and
++  both show "Cable Link disconnected. Continuing in single-player mode."; the game
++  keeps running; **no automatic reconnect**. The player links again by selecting
++  Direct Link Auto again (switch to another value and back: a link is only
++  attempted at game load or when the mode *changes to* Direct Link Auto; unrelated
++  option changes never relink).
++* Never invents serial data: if the peer vanishes mid-transfer the master reads
++  0xFF (unplugged cable) and the link is dropped; a slave simply gets no clock.
++* Bounded waits: master waits at most 250 ms for the slave's reply. On timeout it
++  completes that transfer as 0xFF (slave not armed yet) without dropping; late
++  replies are discarded (max 8 outstanding, then the link is dropped).
++* Messages go through `RETRO_ENVIRONMENT_SET_MESSAGE`; Spanish
++  (`RETRO_LANGUAGE_SPANISH`): "Conexión no encontrada.", "Cable Link desconectado.
++  Continuando en modo individual.", "Cable Link conectado.".
++
++## Build
++
++    tools/build_gambatte.sh x86_64|arm64|armhf     # prints BUILD OK / BUILD FAILED
++
++Builds in a scratch copy (`tmp/`), output `build/gambatte-<arch>/gambatte_pixeltether_libretro.so`
++plus `.info` (GPLv2, `gb|gbc|dmg`, system "GB / GBC"). Cross builds use
++`aarch64-linux-gnu-g++` / `arm-linux-gnueabihf-g++` with the upstream `platform=unix`
++settings (no device-specific tuning).
++
++## Tests (all on loopback 127.0.0.1)
++
++    tools/t_gambatte.sh x86_64|arm64|armhf [scenario...]
++
++`tests/gambatte/gen_link_roms.py` writes two tiny hand-assembled ROMs (master =
++internal clock, one transfer per frame; slave = external clock; interrupt driven,
++public domain, no boot ROM or logo). `tests/gambatte/gb_duo.c` forks two
++processes (separate `PIXELTETHER_STATUS` each), dlopens the core in each, drives
++them over pipes and reads each ROM's WRAM log via `RETRO_MEMORY_SYSTEM_RAM`.
++
++Scenarios: `link`, `link_guestfirst` (guest starts 0.8 s before host), `stall`
++(menu stall, no reconnect, re-select relinks; English on one side, Spanish on the
++other), `nopeer` (status says connected, nobody there -> "Connection not found.",
++EN/ES), `notconn` (status idle, EN/ES), `default_off` (upstream default untouched),
++`manual` (upstream Network Server/Client regression, port 56410).
++
++Results (checks passed / failed): x86_64 native 78/0; arm64 core under
++qemu-aarch64 78/0; armhf core under qemu-arm 78/0 (per-scenario counts and full
++output in `logs/gambatte-<scenario>-<arch>.log`, summaries in
++`logs/gambatte-tests-<arch>.log`). Each link scenario exchanges 300 valid
++transfers in both directions with 0 corrupted/out-of-sequence bytes (ring-buffer
++and running-sum checks); stall re-link adds 150 more.
++
++## Limits / not verified
++
++* This is a **real-time TCP link, not lockstep**. Gambatte runs each console on
++  its own clock; timing-sensitive games or games that start a transfer before the
++  peer has armed its slave can lose or delay bytes, desync, or hit the 250 ms
++  reply timeout. Same stock wire format as upstream manual modes.
++* A late master frame sent while the slave was not ready can still be delivered
++  when the slave arms (stale byte); the master discards the corresponding reply.
++* Upstream shifts SB incrementally if a game reads SB/SC/IF mid-transfer; test ROMs
++  avoid it. Not changed here.
++* Manual modes keep upstream behaviour, including its throttled reconnect (the
++  5 s throttle uses `clock()`, i.e. CPU time).
++* Only tested with two synthetic ROMs; no commercial game was tried.
++* NOT verified on hardware: no device, firmware, RetroArch frontend, real network
++  (Wi-Fi Direct / hotspot / USB), real menu behaviour or on-screen messages. The
++  QEMU runs are user-mode emulation on loopback only; the harness stands in for
++  the frontend (message callback, language, option updates, menu stall = sleep).
++* Windows/macOS builds get a stub: Direct Link Auto just reports "Connection not found.".
+-- 
+2.43.0
+

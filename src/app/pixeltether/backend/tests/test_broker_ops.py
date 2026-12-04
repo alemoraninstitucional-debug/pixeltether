@@ -1,0 +1,302 @@
+"""Network Broker: closed operation list, parameter validation, privilege selection (fakes only)."""
+import glob
+import os
+import re
+import stat
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+BACKEND = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, BACKEND)
+import broker  # noqa: E402
+import net_common as nc  # noqa: E402
+from fakes import FakeEnv  # noqa: E402
+
+LINK = """Connected to 02:00:00:00:00:02 (on wlan0)
+\tSSID: x
+\tfreq: 5180
+\tsignal: -47 dBm
+\trx bitrate: 433.3 MBit/s VHT-MCS 9 80MHz VHT-NSS 2
+\ttx bitrate: 390.0 MBit/s VHT-MCS 8 80MHz VHT-NSS 2
+"""
+
+
+class ValidatorTests(unittest.TestCase):
+    def test_iface_names(self):
+        for ok in ("wlan0", "p2p-wlan0-0", "usb0", "enx0a1b2c3d4e5f"[:15]):
+            self.assertEqual(broker.v_iface(ok), ok)
+        for bad in ("", "a b", "wlan0;reboot", "../x", "..", "x" * 16, "wl$an", "wlan0\n", None, 5):
+            with self.assertRaises(broker.BrokerError):
+                broker.v_iface(bad)
+
+    def test_ipv4_only_inside_contract_subnets(self):
+        self.assertEqual(broker.v_ipv4("192.168.77.2"), "192.168.77.2")
+        self.assertEqual(broker.v_ipv4("192.168.78.1"), "192.168.78.1")
+        for bad in ("192.168.1.5", "8.8.8.8", "192.168.77.0", "192.168.77.255", "192.168.77.256",
+                    "192.168.77.1 ", "0x7f000001", "192.168.77", "::1", "192.168.77.1/24"):
+            with self.assertRaises(broker.BrokerError, msg=bad):
+                broker.v_ipv4(bad)
+        self.assertEqual(broker.v_cidr("192.168.77.1/24"), "192.168.77.1/24")
+        for bad in ("192.168.77.1/16", "192.168.77.1/32", "192.168.77.1", "10.0.0.1/24"):
+            with self.assertRaises(broker.BrokerError):
+                broker.v_cidr(bad)
+
+    def test_frequency_allow_list(self):
+        for f in (2412, 5180, 5745, 5825):
+            self.assertEqual(broker.v_freq(f), f)
+        for bad in (5260, 5500, 5955, 0, "5180", True, 2484):     # DFS, 6 GHz, junk
+            with self.assertRaises(broker.BrokerError, msg=str(bad)):
+                broker.v_freq(bad)
+
+    def test_wpa_command_whitelist(self):
+        ok = ["PING", "P2P_FIND 12", "P2P_CONNECT 02:00:00:00:00:02 pbc go_intent=10 freq=5180",
+              "P2P_CONNECT 02:00:00:00:00:02 pbc auth go_intent=5", "P2P_GROUP_REMOVE p2p-wlan0-0",
+              "SET device_name PixelTether-0a0b0c", 'SET_NETWORK 3 ssid "PixelTether-ab12"',
+              'SET_NETWORK 3 bgscan ""', "GET_NETWORK 3 bgscan", "P2P_PEER NEXT-02:00:00:00:00:02"]
+        for c in ok:
+            self.assertEqual(broker.check_wpa_command(c), c)
+        bad = ["DISCONNECT", "TERMINATE", "SAVE_CONFIG", "SET country US", "SET device_name a\nTERMINATE",
+               "P2P_CONNECT 02:00:00:00:00:02 pbc go_intent=10 freq=5260", "P2P_CONNECT x pbc go_intent=10",
+               'SET_NETWORK 0 psk "a;b c d e f"', "P2P_FIND 99999", "SET_NETWORK 0 key_mgmt NONE",
+               "P2P_GROUP_REMOVE ../etc", "SET wps_cred_processing 2", "GET_NETWORK 0 psk"]
+        for c in bad:
+            with self.assertRaises(broker.BrokerError, msg=c):
+                broker.check_wpa_command(c)
+
+    def test_closed_operation_list(self):
+        self.assertEqual(set(broker.OPS), {
+            "list_interfaces", "query_capabilities", "wifi_on", "scan", "survey", "link_info", "p2p_find",
+            "p2p_group_remove", "p2p_pair", "set_ip", "del_ip", "link_set", "routes", "route_get",
+            "apply_optimizations", "restore_optimizations", "stats", "restore", "disconnect",
+            "usb_prepare_configfs", "iface_add_ap", "iface_del", "start_hostapd", "start_ap_supplicant",
+            "netmgr_set_managed", "get_power_save"})
+        with self.assertRaises(broker.BrokerError):
+            broker.call("run_shell", "rm -rf /")
+        with self.assertRaises(broker.BrokerError):
+            broker.call("_plain_run", ["id"])
+
+    def test_no_subprocess_or_raw_run_outside_broker(self):
+        for p in glob.glob(os.path.join(BACKEND, "net_*.py")) + [os.path.join(BACKEND, "linkd.py"),
+                                                              os.path.join(BACKEND, "diag.py")]:
+            src = open(p, encoding="utf-8").read()
+            self.assertNotRegex(src, r"^\s*import subprocess", p)
+            self.assertNotRegex(src, r"\bnc\.run(_ok)?\(", p)
+            self.assertNotIn("os.system", src, p)
+            self.assertNotIn("shell=True", src, p)
+
+
+class OpTests(unittest.TestCase):
+    def setUp(self):
+        self.fe = FakeEnv().apply()
+
+    def tearDown(self):
+        self.fe.cleanup()
+
+    def test_set_ip_rejects_foreign_address_without_running_anything(self):
+        for cidr in ("8.8.8.8/24", "192.168.1.9/24", "192.168.77.1/8"):
+            with self.assertRaises(broker.BrokerError):
+                broker.set_ip("wlan0", cidr)
+        self.assertEqual(self.fe.log_text(), "")
+        broker.set_ip("usb0", "192.168.78.2/24")
+        self.assertEqual(self.fe.ip_entries(), ["usb0 192.168.78.2/24"])
+        broker.del_ip("usb0", "192.168.78.2/24")
+        self.assertEqual(self.fe.ip_entries(), [])
+
+    def test_iface_del_only_for_our_interfaces(self):
+        with self.assertRaises(broker.BrokerError):
+            broker.iface_del("wlan0")
+        broker.iface_del("ptap0")
+        self.assertIn("iw dev ptap0 del", self.fe.log_text())
+
+    def test_ap_paths_must_be_in_state_dir(self):
+        with self.assertRaises(broker.BrokerError):
+            broker.start_hostapd("/etc/passwd", os.path.join(self.fe.state, "x.pid"))
+        with self.assertRaises(broker.BrokerError):
+            broker.start_hostapd(os.path.join(self.fe.state, "..", "evil.conf"), os.path.join(self.fe.state, "x.pid"))
+
+    def test_configfs_path_is_fixed_in_production(self):
+        with mock.patch.dict(os.environ, {"PT_ALLOW_TEST": "0"}):
+            with self.assertRaises(broker.BrokerError):
+                broker.usb_prepare_configfs("/tmp/evil")
+
+    def test_link_info_and_stats(self):
+        self.assertEqual(broker.link_info("wlan0"), {"signal_dbm": None, "freq_mhz": None, "width_mhz": None})
+        self.fe.set_link(LINK)
+        self.assertEqual(broker.link_info("wlan0"), {"signal_dbm": -47, "freq_mhz": 5180, "width_mhz": 80})
+        self.assertEqual(broker.link_info("bad name"), {"signal_dbm": None, "freq_mhz": None, "width_mhz": None})
+        os.makedirs(os.path.join(self.fe.sysfs, "wlan0", "statistics"))
+        with open(os.path.join(self.fe.sysfs, "wlan0", "statistics", "rx_bytes"), "w") as f:
+            f.write("1234\n")
+        s = broker.stats("wlan0")
+        self.assertEqual((s["rx_bytes"], s["tx_bytes"], s["signal_dbm"]), (1234, None, -47))
+
+    def test_apply_optimizations_verifies_by_reading_back(self):
+        self.fe.set_power_save("on")
+        r = broker.apply_optimizations("wlan0", {"power_save": "off"})
+        self.assertEqual(r["applied"], [{"name": "power_save", "prev": "on", "value": "off", "changed": True}])
+        self.assertEqual(self.fe.power_save(), "off")
+        self.assertEqual(broker.restore_optimizations("wlan0", {"power_save": "on"}), [])
+        self.assertEqual(self.fe.power_save(), "on")
+
+    def test_apply_optimizations_failed_and_unsupported(self):
+        self.fe.set_power_save("on")
+        with mock.patch.dict(os.environ, {"FAKE_PS_STUCK": "1"}):      # driver ignores the write
+            r = broker.apply_optimizations("wlan0", {"power_save": "off"})
+        self.assertEqual((r["applied"], r["failed"]), ([], ["power_save"]))
+        os.unlink(self.fe.vars["FAKE_PS"])                              # driver cannot even report it
+        r = broker.apply_optimizations("wlan0", {"power_save": "off"})
+        self.assertEqual((r["applied"], r["unsupported"]), ([], ["power_save"]))
+
+    def test_apply_optimizations_closed_setting_list(self):
+        for bad in ({"encryption": "off"}, {"country": "ZZ"}, {"power_save": "maybe"}, {"channel": 11}):
+            with self.assertRaises(broker.BrokerError):
+                broker.apply_optimizations("wlan0", bad)
+
+    def test_list_interfaces_and_routes(self):
+        d = broker.list_interfaces()
+        self.assertIn({"name": "wlan0", "type": "managed"}, d["wifi"])
+        with self.assertRaises(broker.BrokerError):
+            broker.route_get("8.8.8.8")
+
+
+class PrivilegeTests(unittest.TestCase):
+    def setUp(self):
+        self.fe = FakeEnv().apply()
+        os.environ.pop("PT_NO_SUDO", None)
+        broker.reset_cache()
+        sudo = os.path.join(self.fe.bin, "mysudo")      # a fake wrapper named like PortMaster's ESUDO
+        with open(sudo, "w") as f:
+            f.write("#!/bin/bash\n[ \"$1\" = -n ] && shift\nwhile [[ \"$1\" == --preserve-env* ]]; do shift; done\nexec \"$@\"\n")
+        os.chmod(sudo, 0o755)
+        os.symlink(sudo, os.path.join(self.fe.bin, "sudo"))
+
+    def tearDown(self):
+        broker.reset_cache()
+        self.fe.cleanup()
+
+    def mode(self, euid, esudo=None):
+        broker.reset_cache()
+        env = {"PT_ESUDO": esudo} if esudo is not None else {}
+        with mock.patch("broker.os.geteuid", return_value=euid), mock.patch.dict(os.environ, env):
+            if esudo is None:
+                os.environ.pop("PT_ESUDO", None)
+            return broker.auth_mode()[0]
+
+    def test_root_is_direct(self):
+        self.assertEqual(self.mode(0, "sudo"), "root")
+
+    def test_esudo_used_when_not_root(self):
+        self.assertEqual(self.mode(1000, "sudo --preserve-env=PT_STATE_DIR"), "esudo")
+
+    def test_empty_esudo_never_falls_back_to_bare_sudo(self):
+        # a working `sudo` exists in PATH, but PortMaster's ESUDO is empty: msg.no_root path
+        self.assertEqual(self.mode(1000, ""), "none")
+        self.assertEqual(self.mode(1000), "none")
+
+    def test_esudo_parsing_is_strict(self):
+        self.assertEqual(broker.parse_esudo("sudo"), ["sudo", "-n"])
+        self.assertEqual(broker.parse_esudo("sudo -E"), ["sudo", "-n", "-E"])
+        self.assertEqual(broker.parse_esudo("sudo --preserve-env=A,B")[:2], ["sudo", "-n"])
+        for bad in ("", "  ", "bash -c id", "sudo -u root", "sudo; id", "sudo $(id)", "/tmp/x/sudo", "env sudo",
+                    "sudo --preserve-env=A;B", "pkexec"):
+            self.assertIsNone(broker.parse_esudo(bad), bad)
+        self.assertEqual(broker.parse_esudo("/usr/bin/sudo -n")[0], "/usr/bin/sudo")
+
+    def test_invalid_esudo_means_no_root(self):
+        self.assertEqual(self.mode(1000, "bash -c id"), "none")
+
+    def test_elevate_argv_pins_script_and_scrubs_environment(self):
+        script = os.path.join(BACKEND, "ptctl.py")
+        with mock.patch("broker.os.geteuid", return_value=1000), mock.patch.dict(
+                os.environ, {"PT_ESUDO": "sudo", "LD_PRELOAD": "/tmp/evil.so", "PT_ALLOW_TEST": "0",
+                             "PIXELTETHER_STATUS": "/tmp/s.json"}), \
+                mock.patch("broker.check_backend_integrity", return_value=[]):
+            broker.reset_cache()
+            argv = broker.elevate_argv(script, ["status", "--json"])
+        self.assertEqual(os.path.basename(argv[0]), "sudo")
+        self.assertIn("-I", argv)
+        self.assertIn(os.path.realpath(script), argv)
+        self.assertEqual(argv[-2:], ["status", "--json"])
+        self.assertIn("PIXELTETHER_STATUS=/tmp/s.json", argv)
+        self.assertFalse([a for a in argv if "LD_PRELOAD" in a])
+        self.assertIn("env", argv)
+        self.assertEqual(argv[argv.index("env") + 1], "-i")
+
+    def test_elevate_refuses_foreign_script_and_writable_files(self):
+        with mock.patch("broker.os.geteuid", return_value=1000), mock.patch.dict(os.environ, {"PT_ESUDO": "sudo"}):
+            broker.reset_cache()
+            with self.assertRaises(broker.BrokerError) as cm:
+                broker.elevate_argv("/tmp/evil/ptctl.py", ["status"])
+            self.assertEqual(cm.exception.key, "msg.no_root")
+            with mock.patch("broker.check_backend_integrity", return_value=["group/world-writable: x.py"]):
+                with self.assertRaises(broker.BrokerError) as cm:
+                    broker.elevate_argv(os.path.join(BACKEND, "ptctl.py"), ["status"])
+            self.assertIn("refusing to elevate", cm.exception.detail)
+
+    def test_elevate_allow_list(self):
+        cores = os.path.join(BACKEND, "cores.py")
+        with mock.patch("broker.os.geteuid", return_value=1000), mock.patch.dict(
+                os.environ, {"PT_ESUDO": "sudo", "PT_ALLOW_TEST": "0"}),                 mock.patch("broker.check_backend_integrity", return_value=[]):
+            broker.reset_cache()
+            ok = broker.elevate_argv(cores, ["_priv", "replace", "0123456789ab"])
+            self.assertEqual(ok[-3:], ["_priv", "replace", "0123456789ab"])
+            broker.elevate_argv(cores, ["_priv", "restore", "0123456789ab", "--force"])
+            broker.elevate_argv(cores, ["_probe"])
+            for bad in (["install"], ["_priv", "replace", "/etc/passwd"], ["_priv", "rm", "0123456789ab"],
+                        ["_priv", "replace", "0123456789ab", "--root", "/"], []):
+                with self.assertRaises(broker.BrokerError) as cm:
+                    broker.elevate_argv(cores, bad)
+                self.assertEqual(cm.exception.key, "msg.no_root")
+            with self.assertRaises(broker.BrokerError):
+                broker.elevate_argv(os.path.join(BACKEND, "diag.py"), ["x"])
+        with mock.patch("broker.os.geteuid", return_value=0):
+            broker.reset_cache()
+            with self.assertRaises(broker.BrokerError):
+                broker.elevate_argv(cores, ["install"])
+            broker.reset_cache()
+
+    def test_no_privilege_means_no_root_error(self):
+        with mock.patch("broker.os.geteuid", return_value=1000), mock.patch.dict(os.environ, {"PT_ESUDO": ""}):
+            broker.reset_cache()
+            with self.assertRaises(broker.BrokerError) as cm:
+                broker.elevate_argv(os.path.join(BACKEND, "ptctl.py"), ["status"])
+        self.assertEqual(cm.exception.key, "msg.no_root")
+
+    def test_integrity_check_flags_writable_files_and_dirs(self):
+        d = tempfile.mkdtemp(prefix="ptint")
+        try:
+            app = os.path.join(d, "app")
+            be = os.path.join(app, "backend")
+            os.makedirs(be)
+            f = os.path.join(be, "ptctl.py")
+            open(f, "w").close()
+            for p in (app, be):
+                os.chmod(p, 0o755)
+            os.chmod(f, 0o644)
+            self.assertEqual(broker.check_backend_integrity(be), [])
+            os.chmod(f, 0o664)
+            self.assertTrue(any("group/world-writable" in x and "ptctl.py" in x for x in broker.check_backend_integrity(be)))
+            os.chmod(f, 0o644)
+            os.chmod(be, 0o757)
+            self.assertTrue(broker.check_backend_integrity(be))
+            os.chmod(be, 0o755)
+            os.chmod(app, 0o777)
+            self.assertTrue(broker.check_backend_integrity(be))
+        finally:
+            import shutil
+            os.chmod(app, 0o755)
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_exec_uses_prefix_for_privileged_ops_only(self):
+        broker.reset_cache()
+        with mock.patch("broker.os.geteuid", return_value=1000), mock.patch.dict(os.environ, {"PT_ESUDO": "sudo"}):
+            broker.reset_cache()
+            broker.set_ip("usb0", "192.168.78.2/24")      # privileged: through the (fake) sudo wrapper
+            broker.iface_ipv4s("usb0")                      # read-only: direct
+        self.assertEqual(self.fe.ip_entries(), ["usb0 192.168.78.2/24"])
+
+
+if __name__ == "__main__":
+    unittest.main()

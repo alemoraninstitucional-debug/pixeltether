@@ -1,0 +1,202 @@
+From 4adaa43f424d7eb9339b0751495320149555e014 Mon Sep 17 00:00:00 2001
+From: pixeltether <dev@pixeltether.local>
+Date: Thu, 3 Dec 2026 19:34:07 -0600
+Subject: [PATCH 7/7] Session protection: game-altering functions end the link,
+ then run
+
+retro_serialize/unserialize, cheat set/reset and reset called by the frontend
+during a connected Direct Link now close the link cleanly (both consoles
+notified, restored-controls notice) and then execute normally. The FF override
+is dropped; fast-forward, slow motion, frame stepping and rewinding are caught
+by the per-frame GET_THROTTLE_STATE check. 400 ms rule, SRAM saves and the
+no-relink rule are unchanged.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ PIXELTETHER.md                    | 22 ++++++++-------
+ libgambatte/libretro/libretro.cpp | 47 +++++++++++--------------------
+ 2 files changed, 29 insertions(+), 40 deletions(-)
+
+diff --git a/PIXELTETHER.md b/PIXELTETHER.md
+index 16835ac..a5bb876 100644
+--- a/PIXELTETHER.md
++++ b/PIXELTETHER.md
+@@ -51,17 +51,20 @@ when the link ends.
+ 
+ Active from "Cable Link connected." until the link ends (any reason):
+ 
+-* `SET_FASTFORWARDING_OVERRIDE {fastforward=false, inhibit_toggle=true}`; released on end.
+-* `retro_serialize` / `retro_unserialize` return false, `retro_cheat_set` / `retro_cheat_reset` /
+-  `retro_reset` are ignored (the core has no internal call to these). Game saves
++* Behaviour (user decision 2026-12-03): a game-altering frontend function does not get refused, it ENDS the
++  link and then runs normally in single-player mode. `retro_serialize`, `retro_unserialize`, `retro_cheat_set`,
++  `retro_cheat_reset` and `retro_reset` called while linked close the link cleanly (the peer sees EOF and ends
++  too; both show "Cable Link disconnected. Normal controls restored.") and then execute as usual. No
++  fast-forward override is requested any more; fast-forward is caught by the throttle check below.
++  The quick-menu hotkey is never blocked (the 400 ms rule below still ends the link). In-game saves
+   (`RETRO_MEMORY_SAVE_RAM`, RTC) are untouched and keep working.
+ * Option updates that arrive while linked are deferred and applied when the link ends (changing
+   the link mode itself is still honoured and ends the link; no silent relink).
+ * Every frame `GET_THROTTLE_STATE`: slow motion, frame stepping, rewinding or fast-forward
+-  (override not honoured) -> the link is ended (peer sees EOF, ends too).
++  -> the link is ended (peer sees EOF, ends too).
+ * Notices via `SET_MESSAGE_EXT` (fallback `SET_MESSAGE`), English or Spanish by `GET_LANGUAGE`,
+   protection/auth kinds rate limited to one per kind per 3 s: "Cable Link protection enabled.",
+-  "This function is unavailable during Cable Link.", "Cable Link disconnected. Normal controls restored."
++  "Cable Link disconnected. Normal controls restored."
+   (replaces the v0.6 "Continuing in single-player mode." text).
+ * Unchanged: link created only at game load or when the mode changes to Direct Link Auto;
+   frontend not calling `retro_run` for > 400 ms ends the link on both sides (intentional); no
+@@ -85,7 +88,7 @@ plus `.info`. The buster mode bind-mounts the tree on `/opt/pt-buster/work` if n
+ 
+ `tests/gambatte/gen_link_roms.py` writes two tiny hand-assembled ROMs (master/slave, MBC1+8 KiB
+ battery RAM; each valid transfer is mirrored into SRAM). `tests/gambatte/gb_duo.c` forks the
+-consoles as processes, plays the frontend (messages, language, throttle state, FF override,
++consoles as processes, plays the frontend (messages, language, throttle state,
+ save/load state, cheats, reset, SRAM save) and acts as a raw TCP peer for attack cases.
+ 
+ Scenarios: `link`, `link_guestfirst`, `stall`, `nopeer`, `notconn`, `default_off`, `manual`
+@@ -93,9 +96,8 @@ Scenarios: `link`, `link_guestfirst`, `stall`, `nopeer`, `notconn`, `default_off
+ wrong-peer rejection), `badkey` (different keys: both reject, EN/ES notices, no data),
+ `rawpeer` (pt6 hello, wrong key, wrong session id, garbage handshake; then 80 valid frames mixed with
+ 10 injected bad-tag/bad-sid/bad-len/replayed/oversized/stray/noise items: the slave ROM sees exactly
+-the 80 valid bytes, bad frames counted), `protect` (serialize/unserialize/cheat/reset refused and
+-allowed after, FF override requested/released, rate-limited notices, slow motion ends the link,
+-SRAM saved), `throttle` (frame stepping, fast-forward, rewinding each end the link, no relink,
++the 80 valid bytes, bad frames counted), `protect` (each of save state, load state, cheat set, cheat reset, reset ends the link on both
++consoles, then succeeds, both games keep running, no relink, no FF override calls, SRAM kept), `throttle` (frame stepping, fast-forward, slow motion, rewinding each end the link, no relink,
+ relink by re-selection), `wire` (SHA-256/HMAC RFC vectors, frame rejection codes), `nosession` (no session.json, or mode 0644: not connected). The link scenarios also check that status.json carries no key and the log never shows it.
+ 
+ Results (checks passed / failed), x86_64 native, arm64 (qemu-aarch64), armhf (qemu-arm) and the
+@@ -111,7 +113,7 @@ Buster maxima: arm64 GLIBC_2.27 / GLIBCXX_3.4.21 / CXXABI_1.3; armhf GLIBC_2.28
+   encrypted (an on-path observer can read the serial bytes). Truncated 8 byte tags.
+ * A host without `peer_ip` accepts any LAN address for the handshake (max 5 failures).
+ * Frontend-side protection (rewind, run-ahead, auto-state) is the cores workstream's job; this core
+-  only refuses the calls. SRAM is persisted by the frontend, not the core.
++  only ends its own link when they are called. SRAM is persisted by the frontend, not the core.
+ * Only tested with two synthetic ROMs; no commercial game was tried.
+ * NOT verified on hardware: no device, firmware, RetroArch frontend, real network (Wi-Fi Direct /
+   hotspot / USB), real menu behaviour or on-screen messages. QEMU runs are user-mode emulation on
+diff --git a/libgambatte/libretro/libretro.cpp b/libgambatte/libretro/libretro.cpp
+index 0d95718..913ef2f 100644
+--- a/libgambatte/libretro/libretro.cpp
++++ b/libgambatte/libretro/libretro.cpp
+@@ -1726,24 +1726,18 @@ static void check_variables(bool startup);
+ static bool pt_prot_active  = false; /* protection engaged for the current link */
+ static bool pt_opts_pending = false; /* option update deferred until the link ends */
+ 
+-static void pt_ff_override(bool inhibit)
+-{
+-   struct retro_fastforwarding_override o;
+-   memset(&o, 0, sizeof(o));
+-   o.ratio          = 1.0f;
+-   o.fastforward    = false;
+-   o.notification   = false;
+-   o.inhibit_toggle = inhibit;
+-   environ_cb(RETRO_ENVIRONMENT_SET_FASTFORWARDING_OVERRIDE, &o);
+-}
++static void pt_handle_event(PtLink::Event e);
+ 
+-/* True (and a notice) when a frontend-driven function must be refused. */
+-static bool pt_refuse(void)
++/* A game-altering frontend function (save/load state, cheats, reset) was
++ * called while the cable is linked: end the link cleanly (the peer sees EOF,
++ * the restored-controls notice is shown), then let the function run normally. */
++static void pt_end_link_for_call(void)
+ {
+    if (!gb_pt_link.linked())
+-      return false;
+-   pt_notify(PT_MSG_UNAVAILABLE);
+-   return true;
++      return;
++   gambatte_log(RETRO_LOG_INFO, "PixelTether link: frontend function called during Cable Link; ending link\n");
++   gb_pt_link.endLink();
++   pt_handle_event(gb_pt_link.poll());
+ }
+ 
+ static void pt_prot_begin(void)
+@@ -1752,7 +1746,6 @@ static void pt_prot_begin(void)
+       return;
+    pt_prot_active  = true;
+    pt_opts_pending = false;
+-   pt_ff_override(true);
+    pt_notify(PT_MSG_PROT_ON);
+ }
+ 
+@@ -1761,7 +1754,6 @@ static void pt_prot_end(bool notify)
+    if (!pt_prot_active)
+       return;
+    pt_prot_active = false;
+-   pt_ff_override(false);
+    if (notify)
+       pt_notify(PT_MSG_RESTORED);
+    if (pt_opts_pending)
+@@ -1796,13 +1788,13 @@ static void pt_throttle_check(void)
+       gb_pt_link.endLink();
+    }
+ }
+-#define PT_REFUSE() pt_refuse()
++#define PT_END_LINK() pt_end_link_for_call()
+ #else
+ #endif
+ #endif
+ 
+-#ifndef PT_REFUSE
+-#define PT_REFUSE() false
++#ifndef PT_END_LINK
++#define PT_END_LINK() ((void)0)
+ #endif
+ 
+ void retro_get_system_info(struct retro_system_info *info)
+@@ -2004,8 +1996,7 @@ void retro_set_controller_port_device(unsigned, unsigned) {}
+ 
+ void retro_reset()
+ {
+-   if (PT_REFUSE())
+-      return; /* Cable Link session protection */
++   PT_END_LINK(); /* Cable Link: ends the link, then runs normally */
+    /* gb.reset() now preserves battery-backed SRAM and RTC
+     * automatically (matching real Game Boy behavior), so the
+     * old new[]/memcpy/delete[] dance is no longer needed. */
+@@ -2055,8 +2046,7 @@ size_t retro_serialize_size(void)
+ 
+ bool retro_serialize(void *data, size_t size)
+ {
+-   if (PT_REFUSE())
+-      return false; /* Cable Link session protection */
++   PT_END_LINK(); /* Cable Link: ends the link, then runs normally */
+    if (size != retro_serialize_size())
+       return false;
+ 
+@@ -2066,8 +2056,7 @@ bool retro_serialize(void *data, size_t size)
+ 
+ bool retro_unserialize(const void *data, size_t size)
+ {
+-   if (PT_REFUSE())
+-      return false; /* Cable Link session protection */
++   PT_END_LINK(); /* Cable Link: ends the link, then runs normally */
+    if (size != retro_serialize_size())
+       return false;
+ 
+@@ -2136,16 +2125,14 @@ static void apply_libretro_cheats(void)
+ 
+ void retro_cheat_reset()
+ {
+-   if (PT_REFUSE())
+-      return;
++   PT_END_LINK(); /* Cable Link: ends the link, then runs normally */
+    libretro_cheats.clear();
+    gb.clearCheats();
+ }
+ 
+ void retro_cheat_set(unsigned index, bool enabled, const char *code)
+ {
+-   if (PT_REFUSE())
+-      return;
++   PT_END_LINK(); /* Cable Link: ends the link, then runs normally */
+    std::string code_str(code ? code : "");
+    replace(code_str.begin(), code_str.end(), '+', ';');
+ 
+-- 
+2.43.0
+

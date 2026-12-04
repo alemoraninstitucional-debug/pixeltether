@@ -1,0 +1,1475 @@
+From e4284b703d66dc2d65b44c3494ca6ea00257ff6e Mon Sep 17 00:00:00 2001
+From: pixeltether <dev@pixeltether.local>
+Date: Thu, 3 Dec 2026 09:45:45 -0600
+Subject: [PATCH 3/7] v0.6: deterministic twin link, dlmopen twin host, pad
+ hook, exports
+
+---
+ Makefile                         |   8 +
+ Makefile.common                  |   3 +
+ input.c                          |  45 ++-
+ libretro/libretro.c              | 143 ++++++++-
+ libretro/libretro_core_options.h |  11 +-
+ libretro/replica_net.c           |  50 +++
+ libretro/replica_net.h           |  15 +
+ libretro/twin_host.c             | 505 +++++++++++++++++++++++++++++++
+ libretro/twin_host.h             |  61 ++++
+ serial.c                         |  18 +-
+ serial.h                         |   3 +
+ twin_link.c                      | 295 ++++++++++++++++++
+ twin_link.h                      |  60 ++++
+ 13 files changed, 1205 insertions(+), 12 deletions(-)
+ create mode 100644 libretro/replica_net.c
+ create mode 100644 libretro/replica_net.h
+ create mode 100644 libretro/twin_host.c
+ create mode 100644 libretro/twin_host.h
+ create mode 100644 twin_link.c
+ create mode 100644 twin_link.h
+
+diff --git a/Makefile b/Makefile
+index f5e3bf2..6b06b00 100644
+--- a/Makefile
++++ b/Makefile
+@@ -579,6 +579,14 @@ else ifeq ($(CPU_ARCH), x86_32)
+ 	DEFINES += -DX86_ARCH
+ endif
+ 
++# PixelTether: two linked instances in one process (dlmopen, Linux/glibc).
++ifeq ($(shell uname -s),Linux)
++  ifneq ($(filter unix arm64 armv7 armhf classic_armv7_a7 classic_armv8_a35,$(platform)),)
++    DEFINES += -DGPSP_ENABLE_TWIN
++    LDFLAGS += -ldl -pthread
++  endif
++endif
++
+ include Makefile.common
+ 
+ OBJECTS := $(SOURCES_C:.c=.o) $(SOURCES_ASM:.S=.o) $(SOURCES_CC:.cc=.o)
+diff --git a/Makefile.common b/Makefile.common
+index f3972b6..7cecd0a 100644
+--- a/Makefile.common
++++ b/Makefile.common
+@@ -19,7 +19,10 @@ SOURCES_C := $(CORE_DIR)/main.c \
+              $(CORE_DIR)/rfu.c \
+              $(CORE_DIR)/serial_proto.c \
+              $(CORE_DIR)/serial_link.c \
++             $(CORE_DIR)/twin_link.c \
+              $(CORE_DIR)/libretro/libretro.c \
++             $(CORE_DIR)/libretro/twin_host.c \
++             $(CORE_DIR)/libretro/replica_net.c \
+              $(CORE_DIR)/gba_cc_lut.c \
+              $(LIBRETRO_COMM_DIR)/compat/compat_posix_string.c \
+              $(LIBRETRO_COMM_DIR)/compat/compat_strl.c \
+diff --git a/input.c b/input.c
+index 1574e51..2e242b2 100644
+--- a/input.c
++++ b/input.c
+@@ -36,6 +36,36 @@ static retro_input_state_t input_state_cb;
+ 
+ void retro_set_input_state(retro_input_state_t cb) { input_state_cb = cb; }
+ 
++/* PixelTether: when set, supplies the RetroPad bitmask for this frame
++ * instead of the frontend (lockstep input for linked instances). */
++uint32_t (*gpsp_pad_hook)(uint32_t local_mask) = NULL;
++
++uint32_t gpsp_frontend_pad(unsigned port)
++{
++   uint32_t m = 0;
++   unsigned id;
++   if (!input_state_cb)
++      return 0;
++   for (id = 0; id < 16; id++)
++      if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, id))
++         m |= 1u << id;
++   return m;
++}
++
++static uint32_t frontend_pad_mask(void)
++{
++   uint32_t m = 0;
++   unsigned id;
++   if (!input_state_cb)
++      return 0;
++   if (libretro_supports_bitmasks)
++      return (uint16_t)input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_MASK);
++   for (id = 0; id < 16; id++)
++      if (input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, id))
++         m |= 1u << id;
++   return m;
++}
++
+ extern void set_fastforward_override(bool fastforward);
+ 
+ static void trigger_key(u32 key)
+@@ -72,10 +102,19 @@ u32 update_input(void)
+    bool turbo_a     = false;
+    bool turbo_b     = false;
+ 
+-   if (!input_state_cb)
++   if (gpsp_pad_hook)
++   {
++      /* Linked: fast-forward is meaningless and would break lockstep. */
++      uint32_t ret = gpsp_pad_hook(frontend_pad_mask());
++      for (i = 0; i < sizeof(btn_map) / sizeof(map); i++)
++         new_key |= (ret & (1 << btn_map[i].retropad)) ? btn_map[i].gba : 0;
++      libretro_ff_enabled = false;
++      turbo_a = (ret & (1 << RETRO_DEVICE_ID_JOYPAD_X)) != 0;
++      turbo_b = (ret & (1 << RETRO_DEVICE_ID_JOYPAD_Y)) != 0;
++   }
++   else if (!input_state_cb)
+       return 0;
+-
+-   if (libretro_supports_bitmasks)
++   else if (libretro_supports_bitmasks)
+    {
+       int16_t ret = input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_MASK);
+ 
+diff --git a/libretro/libretro.c b/libretro/libretro.c
+index dfb19ec..0062018 100644
+--- a/libretro/libretro.c
++++ b/libretro/libretro.c
+@@ -11,6 +11,8 @@
+ #include "../common.h"
+ #include "../memmap.h"
+ #include "libretro_core_options.h"
++#include "twin_host.h"
++#include "replica_net.h"
+ 
+ #include "../gba_memory.h"
+ #include "../gba_cc_lut.h"
+@@ -124,6 +126,9 @@ int sprite_limit = 1;
+ static int rtc_mode = FEAT_AUTODETECT;
+ static int rumble_mode = FEAT_AUTODETECT;
+ static int serial_setting = SERIAL_MODE_AUTO;
++/* PixelTether: "Two local GBAs" was selected / this is the hidden copy. */
++static bool twin_requested = false;
++static bool twin_is_shadow = false;
+ 
+ u32 idle_loop_target_pc = 0xFFFFFFFF;
+ u32 translation_gate_target_pc[MAX_TRANSLATION_GATES];
+@@ -540,6 +545,7 @@ static bool netpacket_connected(uint16_t client_id) {
+      MAX_SERMULT_NETPLAYERS,   // SERIAL_MODE_SERIAL_AW2
+      0,                        // SERIAL_MODE_AUTO
+      MAX_SERMULT_NETPLAYERS,   // SERIAL_MODE_SERIAL_GENERIC
++     0,                        // SERIAL_MODE_SERIAL_TWIN (no netplay peers)
+   };
+   const u32 max_clients = maxpl[serial_mode] - 1U;
+ 
+@@ -739,6 +745,12 @@ void retro_init(void)
+ 
+ void retro_deinit(void)
+ {
++#ifdef GPSP_TWIN
++   if (!twin_is_shadow) {
++      replica_stop("frontend closed");
++      twin_host_close(NULL);
++   }
++#endif
+    perf_cb.perf_log();
+    memory_term();
+ 
+@@ -856,6 +868,13 @@ void retro_set_controller_port_device(unsigned port, unsigned device) {}
+ 
+ void retro_reset(void)
+ {
++#ifdef GPSP_TWIN
++   /* Resetting one GBA of a linked pair cannot be mirrored safely. */
++   if (!twin_is_shadow && twin_host_active()) {
++      replica_stop("reset");
++      twin_host_close("reset");
++   }
++#endif
+    reset_gba();
+ }
+ 
+@@ -868,6 +887,11 @@ bool retro_serialize(void* data, size_t size)
+ {
+    if (size != GBA_STATE_MEM_SIZE)
+       return false;
++#ifdef GPSP_TWIN
++   /* A state of one half of a linked pair is not a consistent snapshot. */
++   if (twin_host_active())
++      return false;
++#endif
+ 
+    memset (data,0, GBA_STATE_MEM_SIZE);
+    gba_save_state(data);
+@@ -879,10 +903,81 @@ bool retro_unserialize(const void* data, size_t size)
+ {
+    if (size != GBA_STATE_MEM_SIZE)
+       return false;
++#ifdef GPSP_TWIN
++   /* Never restore one side unilaterally while the cable is live. */
++   if (twin_host_active())
++      return false;
++#endif
+ 
+    return gba_load_state(data);
+ }
+ 
++/* ---- PixelTether exports (present in every instance) ------------------ */
++
++extern uint32_t (*gpsp_pad_hook)(uint32_t);
++
++void retro_gpsp_twin_attach(void *port, unsigned side)
++{
++   twin_attach((struct twin_port *)port, side);
++}
++
++void retro_gpsp_twin_detach(void)
++{
++   twin_detach();
++}
++
++void retro_gpsp_twin_set_pad_hook(uint32_t (*hook)(uint32_t))
++{
++   gpsp_pad_hook = hook;
++}
++
++size_t retro_gpsp_twin_state_size(void)
++{
++   return GBA_STATE_MEM_SIZE;
++}
++
++bool retro_gpsp_twin_save(void *data, size_t size)
++{
++   if (!data || size != GBA_STATE_MEM_SIZE)
++      return false;
++   memset(data, 0, GBA_STATE_MEM_SIZE);
++   gba_save_state(data);
++   return true;
++}
++
++bool retro_gpsp_twin_load(const void *data, size_t size)
++{
++   if (!data || size != GBA_STATE_MEM_SIZE)
++      return false;
++   return gba_load_state(data);
++}
++
++/* Canonical hash of the emulated machine: the serialized state up to (not
++ * including) its padding. It contains no host pointers or frontend data. */
++uint64_t retro_gpsp_twin_hash(void)
++{
++   static u8 *scratch = NULL;
++   uint64_t h = 0xcbf29ce484222325ULL;
++   u32 len, i;
++   if (!scratch && !(scratch = (u8 *)malloc(GBA_STATE_MEM_SIZE)))
++      return 0;
++   memset(scratch, 0, GBA_STATE_MEM_SIZE);
++   gba_save_state(scratch);
++   len = bson_read_u32(scratch);
++   if (len > GBA_STATE_MEM_SIZE)
++      len = GBA_STATE_MEM_SIZE;
++   for (i = 0; i < len; i++) {
++      h ^= scratch[i];
++      h *= 0x100000001b3ULL;
++   }
++   return h;
++}
++
++uint32_t retro_gpsp_twin_frame(void)
++{
++   return frame_counter;
++}
++
+ void retro_cheat_reset(void)
+ {
+    cheat_clear();
+@@ -1024,7 +1119,21 @@ static void check_variables(bool started_from_load)
+      var.value              = 0;
+      if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
+      {
+-        if (!strcmp(var.value, "disabled"))
++        bool want_twin = !strcmp(var.value, "mul_twin");
++#ifdef GPSP_TWIN
++        /* Leaving "Two local GBAs" while linked unplugs the cable at once. */
++        if (!started_from_load && twin_requested && !want_twin && !twin_is_shadow) {
++           replica_stop("disabled by user");
++           twin_host_close("disabled by user");
++        }
++        /* Selecting it (again) while playing starts a new search. */
++        if (!started_from_load && want_twin && !twin_requested && !twin_is_shadow)
++           replica_request_start();
++#endif
++        twin_requested = want_twin;
++        if (want_twin)
++           serial_setting = SERIAL_MODE_SERIAL_GENERIC;
++        else if (!strcmp(var.value, "disabled"))
+            serial_setting = SERIAL_MODE_DISABLED;
+         else if (!strcmp(var.value, "rfu"))
+            serial_setting = SERIAL_MODE_RFU;
+@@ -1238,6 +1347,12 @@ bool retro_load_game(const struct retro_game_info* info)
+       return false;
+    }
+ 
++   {
++      struct retro_variable sv = { "gpsp_internal_shadow", NULL };
++      twin_is_shadow = environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &sv) &&
++                       sv.value && !strcmp(sv.value, "enabled");
++   }
++   twin_requested = false;
+    check_variables(true);
+    set_input_descriptors();
+ 
+@@ -1329,6 +1444,14 @@ bool retro_load_game(const struct retro_game_info* info)
+ 
+    set_memory_descriptors();
+ 
++#ifdef GPSP_TWIN
++   if (!twin_is_shadow) {
++      replica_attach_content(info->path, environ_cb);
++      if (twin_requested)
++         replica_request_start();
++   }
++#endif
++
+    return true;
+ }
+ 
+@@ -1340,6 +1463,13 @@ bool retro_load_game_special(unsigned game_type,
+ 
+ void retro_unload_game(void)
+ {
++#ifdef GPSP_TWIN
++   if (!twin_is_shadow) {
++      replica_stop("content unloaded");
++      twin_host_close(NULL);
++      replica_detach_content();
++   }
++#endif
+    if (libretro_ff_enabled)
+       set_fastforward_override(false);
+ 
+@@ -1383,6 +1513,12 @@ void retro_run(void)
+ {
+    bool updated = false;
+    int av_enable = 3;
++#ifdef GPSP_TWIN
++   if (!twin_is_shadow) {
++      replica_frame_tick();      /* lets the session start/stop between frames */
++      twin_host_frame_begin();
++   }
++#endif
+    suppress_video_output =
+       environ_cb(RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE, &av_enable) && !(av_enable & 1);
+ 
+@@ -1496,6 +1632,11 @@ void retro_run(void)
+      break;
+    };
+ 
++#ifdef GPSP_TWIN
++   if (!twin_is_shadow)
++      twin_host_frame_end();
++#endif
++
+    if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated)
+       check_variables(false);
+ }
+diff --git a/libretro/libretro_core_options.h b/libretro/libretro_core_options.h
+index 44a1fa3..0520664 100644
+--- a/libretro/libretro_core_options.h
++++ b/libretro/libretro_core_options.h
+@@ -125,16 +125,13 @@ struct retro_core_option_definition option_defs_us[] = {
+    },
+    {
+       "gpsp_serial",
+-      "Link Cable Connectivity",
+-      "Configures the serial (Link Cable) connection. Automatic uses the game specific modes for known games (Pokemon, Advance Wars) and the generic Multi-Play cable for everything else.",
++      "Link Cable Mode",
++      "Disabled: a single GBA. Automatic: one GBA per console, the cable signal travels over the network. Two local GBAs: each console also emulates the other player's GBA and only button presses travel over the network; it starts when another console with the same mode is found (about 10 s search).",
+       {
+-         { "auto",     "Automatic" },
+          { "disabled", "Disabled" },
++         { "auto",     "Automatic" },
++         { "mul_twin", "Two local GBAs" },
+          { "rfu",      "GBA Wireless Adapter" },
+-         { "mul_poke", "Link Cable - Pokemon Gen3 mode" },
+-         { "mul_aw1",  "Link Cable - Advance Wars 1 mode" },
+-         { "mul_aw2",  "Link Cable - Advance Wars 2 mode" },
+-         { "mul_generic", "Link Cable - Generic (any game, needs low latency)" },
+          { NULL, NULL },
+       },
+       "auto"
+diff --git a/libretro/replica_net.c b/libretro/replica_net.c
+new file mode 100644
+index 0000000..0420a91
+--- /dev/null
++++ b/libretro/replica_net.c
+@@ -0,0 +1,50 @@
++/* PixelTether replica session (stage 1: local bench only).
++ * PIXELTETHER_TWIN=local starts the developer bench: a hidden GBA driven by
++ * pad 2, on the same ROM. The network session is added in stage 2. */
++#define _GNU_SOURCE
++#include "replica_net.h"
++
++#ifdef GPSP_TWIN
++#include <stdlib.h>
++#include <string.h>
++#include <stdio.h>
++
++static struct {
++  char path[4096];
++  retro_environment_t env;
++  bool want;
++} rp;
++
++void replica_attach_content(const char *path, retro_environment_t env)
++{
++  snprintf(rp.path, sizeof(rp.path), "%s", path ? path : "");
++  rp.env = env;
++  rp.want = false;
++}
++
++void replica_detach_content(void)
++{
++  rp.path[0] = 0;
++  rp.want = false;
++}
++
++void replica_request_start(void) { rp.want = true; }
++
++void replica_stop(const char *reason) { (void)reason; rp.want = false; }
++
++void replica_frame_tick(void)
++{
++  if (!rp.want || twin_host_active())
++    return;
++  rp.want = false;
++  const char *mode = getenv("PIXELTETHER_TWIN");
++  if (mode && !strcmp(mode, "local")) {
++    struct twin_shadow_spec spec;
++    memset(&spec, 0, sizeof(spec));
++    spec.rom_path = rp.path;
++    spec.visible_side = 0;
++    if (!twin_host_open(TWIN_MODE_LOCAL, &spec, rp.env, NULL))
++      fprintf(stderr, "pixeltether: local twin failed: %s\n", twin_host_reason());
++  }
++}
++#endif
+diff --git a/libretro/replica_net.h b/libretro/replica_net.h
+new file mode 100644
+index 0000000..72b9119
+--- /dev/null
++++ b/libretro/replica_net.h
+@@ -0,0 +1,15 @@
++#ifndef REPLICA_NET_H
++#define REPLICA_NET_H
++
++#include "libretro.h"
++#include "twin_host.h"
++
++#ifdef GPSP_TWIN
++void replica_attach_content(const char *path, retro_environment_t env);
++void replica_detach_content(void);
++void replica_request_start(void);
++void replica_stop(const char *reason);
++void replica_frame_tick(void);
++#endif
++
++#endif
+diff --git a/libretro/twin_host.c b/libretro/twin_host.c
+new file mode 100644
+index 0000000..510fbb5
+--- /dev/null
++++ b/libretro/twin_host.c
+@@ -0,0 +1,505 @@
++/* PixelTether twin host: owns the hidden GBA of a linked pair.
++ *
++ * The visible instance (the one the frontend loaded) creates a second copy
++ * of this very library in a fresh dlmopen namespace. Each copy therefore has
++ * its own globals, memory map and dynamic recompiler caches; nothing of the
++ * emulated machine is shared. The two copies only talk through a
++ * struct twin_port (twin_link.c), at cycle-defined boundaries.
++ *
++ * The hidden copy runs in its own thread, gated by the twin port: it can be
++ * at most one slice ahead of the visible GBA, and it sleeps (futex) when it
++ * has to wait, so an open frontend menu costs no CPU. */
++#define _GNU_SOURCE
++#include "twin_host.h"
++
++#ifdef GPSP_TWIN
++#include <dlfcn.h>
++#include <pthread.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <time.h>
++#include "../twin_link.h"
++
++#define PADQ        512
++#define HASH_EVERY  60
++#define HASH_SLOTS  64
++
++struct padq {
++  pthread_mutex_t m;
++  pthread_cond_t c;
++  uint32_t frame[PADQ];
++  uint16_t mask[PADQ];
++  uint8_t valid[PADQ];
++};
++
++struct hash_rec {
++  uint32_t frame;
++  uint64_t hash;
++  uint8_t have;
++};
++
++static struct {
++  void *lib;
++  void (*init)(void), (*deinit)(void), (*run)(void), (*unload)(void);
++  bool (*load)(const struct retro_game_info *);
++  void (*set_env)(retro_environment_t);
++  void (*set_video)(retro_video_refresh_t);
++  void (*set_audio)(retro_audio_sample_t);
++  void (*set_batch)(retro_audio_sample_batch_t);
++  void (*set_poll)(retro_input_poll_t);
++  void (*set_input)(retro_input_state_t);
++  void (*attach)(void *, unsigned);
++  void (*set_hook)(uint32_t (*)(uint32_t));
++  bool (*tload)(const void *, size_t);
++  uint64_t (*thash)(void);
++
++  enum twin_mode mode;
++  retro_environment_t frontend_env;
++  struct twin_net_hooks net;
++  struct twin_port port;
++  pthread_t thread;
++  pthread_mutex_t run_lock;
++  bool thread_up, initialized, loaded, open;
++  volatile int quit;
++  volatile int failed;
++  char reason[96];
++
++  unsigned vis_side, delay;
++  uint32_t frame[2];               /* next frame number per side */
++  struct padq q[2];
++  volatile uint32_t pad2;          /* local mode: frontend pad 2 */
++  struct hash_rec mine[2][HASH_SLOTS], theirs[2][HASH_SLOTS];
++  pthread_mutex_t hash_lock;
++  uint32_t hash_checks;
++  uint32_t shadow_frames;
++} th = { .run_lock = PTHREAD_MUTEX_INITIALIZER, .hash_lock = PTHREAD_MUTEX_INITIALIZER };
++
++/* ---- input queues ------------------------------------------------------ */
++
++static void padq_init(struct padq *q)
++{
++  memset(q, 0, sizeof(*q));
++  pthread_mutex_init(&q->m, NULL);
++  pthread_cond_init(&q->c, NULL);
++}
++
++static void padq_destroy(struct padq *q)
++{
++  pthread_mutex_destroy(&q->m);
++  pthread_cond_destroy(&q->c);
++}
++
++static void padq_put(struct padq *q, uint32_t f, uint16_t mask)
++{
++  const unsigned i = f % PADQ;
++  pthread_mutex_lock(&q->m);
++  if (!(q->valid[i] && q->frame[i] == f)) {   /* first copy wins: duplicates are ignored */
++    q->frame[i] = f;
++    q->mask[i] = mask;
++    q->valid[i] = 1;
++    pthread_cond_broadcast(&q->c);
++  }
++  pthread_mutex_unlock(&q->m);
++}
++
++/* Lockstep never invents input: wait for the real value or give up on quit. */
++static bool padq_get(struct padq *q, uint32_t f, uint16_t *mask)
++{
++  const unsigned i = f % PADQ;
++  bool ok = false;
++  pthread_mutex_lock(&q->m);
++  while (!th.quit) {
++    if (q->valid[i] && q->frame[i] == f) {
++      *mask = q->mask[i];
++      q->valid[i] = 0;
++      ok = true;
++      break;
++    }
++    struct timespec ts;
++    clock_gettime(CLOCK_REALTIME, &ts);
++    ts.tv_nsec += 20 * 1000 * 1000;
++    if (ts.tv_nsec >= 1000000000) { ts.tv_sec++; ts.tv_nsec -= 1000000000; }
++    pthread_cond_timedwait(&q->c, &q->m, &ts);
++  }
++  pthread_mutex_unlock(&q->m);
++  return ok;
++}
++
++static void padq_wake(struct padq *q)
++{
++  pthread_mutex_lock(&q->m);
++  pthread_cond_broadcast(&q->c);
++  pthread_mutex_unlock(&q->m);
++}
++
++/* ---- failure handling -------------------------------------------------- */
++
++static void mark_failed(const char *why)
++{
++  if (!__atomic_exchange_n(&th.failed, 1, __ATOMIC_SEQ_CST))
++    snprintf(th.reason, sizeof(th.reason), "%s", why);
++  th.quit = 1;
++  twin_port_abort(&th.port);
++  padq_wake(&th.q[0]);
++  padq_wake(&th.q[1]);
++}
++
++/* ---- divergence checks ------------------------------------------------- */
++
++static void record_hash(struct hash_rec table[2][HASH_SLOTS], unsigned side,
++                        uint32_t frame, uint64_t hash)
++{
++  struct hash_rec *r = &table[side][(frame / HASH_EVERY) % HASH_SLOTS];
++  r->frame = frame;
++  r->hash = hash;
++  r->have = 1;
++}
++
++static void compare_hash(unsigned side, uint32_t frame)
++{
++  const unsigned i = (frame / HASH_EVERY) % HASH_SLOTS;
++  struct hash_rec *a = &th.mine[side][i], *b = &th.theirs[side][i];
++  if (a->have && b->have && a->frame == frame && b->frame == frame) {
++    th.hash_checks++;
++    if (a->hash != b->hash) {
++      char why[96];
++      snprintf(why, sizeof(why), "divergence: gba %u frame %u", side, frame);
++      mark_failed(why);
++    }
++  }
++}
++
++static void local_hash(unsigned side, uint32_t frame, uint64_t hash)
++{
++  pthread_mutex_lock(&th.hash_lock);
++  record_hash(th.mine, side, frame, hash);
++  compare_hash(side, frame);
++  pthread_mutex_unlock(&th.hash_lock);
++  if (th.net.send_hash)
++    th.net.send_hash(th.net.ctx, side, frame, hash);
++}
++
++void twin_host_remote_hash(unsigned side, uint32_t frame, uint64_t hash)
++{
++  if (!th.open || side > 1)
++    return;
++  pthread_mutex_lock(&th.hash_lock);
++  record_hash(th.theirs, side, frame, hash);
++  compare_hash(side, frame);
++  pthread_mutex_unlock(&th.hash_lock);
++}
++
++/* ---- pad hooks (called from the respective instance's update_input) ----- */
++
++uint32_t gpsp_frontend_pad(unsigned port);
++
++static uint32_t visible_pad_hook(uint32_t local_mask)
++{
++  const unsigned s = th.vis_side;
++  if (th.mode == TWIN_MODE_LOCAL) {
++    th.pad2 = gpsp_frontend_pad(1);
++    th.frame[s]++;
++    return local_mask;
++  }
++  const uint32_t f = th.frame[s]++;
++  const uint32_t due = f + th.delay;
++  padq_put(&th.q[s], due, (uint16_t)local_mask);
++  if (th.net.send_input)
++    th.net.send_input(th.net.ctx, s, due, (uint16_t)local_mask);
++  uint16_t m = 0;
++  if (!padq_get(&th.q[s], f, &m))
++    return 0;
++  return m;
++}
++
++static uint32_t shadow_pad_hook(uint32_t ignored)
++{
++  (void)ignored;
++  const unsigned s = th.vis_side ^ 1;
++  if (th.mode == TWIN_MODE_LOCAL) {
++    th.frame[s]++;
++    return th.pad2;
++  }
++  const uint32_t f = th.frame[s]++;
++  uint16_t m = 0;
++  if (!padq_get(&th.q[s], f, &m))
++    return 0;
++  return m;
++}
++
++void twin_host_push_remote(unsigned side, uint32_t frame, uint16_t mask)
++{
++  if (th.open && side < 2 && side != th.vis_side)
++    padq_put(&th.q[side], frame, mask);
++}
++
++/* ---- hidden instance environment -------------------------------------- */
++
++static retro_time_t twin_time_usec(void)
++{
++  struct timespec ts;
++  clock_gettime(CLOCK_MONOTONIC, &ts);
++  return (retro_time_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
++}
++
++static uint64_t perf_features(void) { return 0; }
++static retro_perf_tick_t perf_counter(void) { return 0; }
++static void perf_noop(struct retro_perf_counter *c) { (void)c; }
++static void perf_log(void) {}
++
++static bool shadow_env(unsigned cmd, void *data)
++{
++  switch (cmd) {
++  case RETRO_ENVIRONMENT_GET_VARIABLE: {
++    struct retro_variable *var = data;
++    if (!var || !var->key)
++      return false;
++    if (!strcmp(var->key, "gpsp_internal_shadow")) { var->value = "enabled"; return true; }
++    if (!strcmp(var->key, "gpsp_serial")) { var->value = "mul_generic"; return true; }
++    if (!strcmp(var->key, "gpsp_rtc_time_source")) { var->value = "deterministic"; return true; }
++    if (!strcmp(var->key, "gpsp_frameskip")) { var->value = "disabled"; return true; }
++    /* Everything else follows the visible instance, so both GBAs run with
++     * the same emulation settings (including the recompiler). */
++    return th.frontend_env && th.frontend_env(cmd, data);
++  }
++  case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
++    return th.frontend_env && th.frontend_env(cmd, data);
++  case RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE:
++    *(int *)data = 0;
++    return true;
++  case RETRO_ENVIRONMENT_GET_PERF_INTERFACE: {
++    struct retro_perf_callback *p = data;
++    p->get_time_usec = twin_time_usec;
++    p->get_cpu_features = perf_features;
++    p->get_perf_counter = perf_counter;
++    p->perf_register = perf_noop;
++    p->perf_start = perf_noop;
++    p->perf_stop = perf_noop;
++    p->perf_log = perf_log;
++    return true;
++  }
++  case RETRO_ENVIRONMENT_GET_INPUT_BITMASKS:
++  case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT:
++    return true;
++  default:
++    /* No saves, no messages, no rumble, no netplay for the hidden GBA. */
++    return false;
++  }
++}
++
++static void silent_video(const void *d, unsigned w, unsigned h, size_t p)
++{ (void)d; (void)w; (void)h; (void)p; }
++static void silent_audio(int16_t l, int16_t r) { (void)l; (void)r; }
++static size_t silent_batch(const int16_t *d, size_t n) { (void)d; return n; }
++static void silent_poll(void) {}
++static int16_t silent_input(unsigned a, unsigned b, unsigned c, unsigned d)
++{ (void)a; (void)b; (void)c; (void)d; return 0; }
++
++/* ---- hidden instance thread -------------------------------------------- */
++
++static void *shadow_main(void *unused)
++{
++  (void)unused;
++  const unsigned s = th.vis_side ^ 1;
++  while (!th.quit) {
++    th.run();
++    th.shadow_frames++;
++    const uint32_t done = th.frame[s];      /* frames completed so far */
++    if (th.mode == TWIN_MODE_REPLICA && done % HASH_EVERY == 0 && !th.quit)
++      local_hash(s, done, th.thash());
++  }
++  return NULL;
++}
++
++/* ---- lifecycle --------------------------------------------------------- */
++
++static void destroy(void)
++{
++  if (th.thread_up) {
++    th.quit = 1;
++    twin_port_abort(&th.port);
++    padq_wake(&th.q[0]);
++    padq_wake(&th.q[1]);
++    pthread_join(th.thread, NULL);
++    th.thread_up = false;
++  }
++  retro_gpsp_twin_set_pad_hook(NULL);
++  retro_gpsp_twin_detach();
++  if (th.loaded)
++    th.unload();
++  if (th.initialized)
++    th.deinit();
++  if (th.lib)
++    dlclose(th.lib);
++  padq_destroy(&th.q[0]);
++  padq_destroy(&th.q[1]);
++  th.lib = NULL;
++  th.loaded = th.initialized = th.open = false;
++}
++
++bool twin_host_open(enum twin_mode mode, const struct twin_shadow_spec *spec,
++                    retro_environment_t frontend_env,
++                    const struct twin_net_hooks *net)
++{
++  Dl_info self;
++  if (th.open || !spec || !spec->rom_path)
++    return false;
++
++  memset(&th.port, 0, sizeof(th.port));
++  memset(th.mine, 0, sizeof(th.mine));
++  memset(th.theirs, 0, sizeof(th.theirs));
++  th.lib = NULL;
++  th.thread_up = th.initialized = th.loaded = false;
++  th.quit = 0;
++  th.failed = 0;
++  th.reason[0] = 0;
++  th.mode = mode;
++  th.frontend_env = frontend_env;
++  memset(&th.net, 0, sizeof(th.net));
++  if (net)
++    th.net = *net;
++  th.vis_side = spec->visible_side & 1;
++  th.delay = spec->input_delay;
++  th.frame[0] = th.frame[1] = 0;
++  th.pad2 = 0;
++  th.hash_checks = 0;
++  th.shadow_frames = 0;
++  padq_init(&th.q[0]);
++  padq_init(&th.q[1]);
++  th.open = true;   /* destroy() is valid from here on */
++
++  if (!dladdr((const void *)twin_host_open, &self) || !self.dli_fname) {
++    snprintf(th.reason, sizeof(th.reason), "dladdr failed");
++    goto fail;
++  }
++  th.lib = dlmopen(LM_ID_NEWLM, self.dli_fname, RTLD_NOW | RTLD_LOCAL);
++  if (!th.lib) {
++    snprintf(th.reason, sizeof(th.reason), "dlmopen: %.80s", dlerror());
++    goto fail;
++  }
++#define RESOLVE(m, s) do { *(void **)&th.m = dlsym(th.lib, s); \
++    if (!th.m) { snprintf(th.reason, sizeof(th.reason), "missing %s", s); goto fail; } } while (0)
++  RESOLVE(init, "retro_init");
++  RESOLVE(deinit, "retro_deinit");
++  RESOLVE(run, "retro_run");
++  RESOLVE(unload, "retro_unload_game");
++  RESOLVE(load, "retro_load_game");
++  RESOLVE(set_env, "retro_set_environment");
++  RESOLVE(set_video, "retro_set_video_refresh");
++  RESOLVE(set_audio, "retro_set_audio_sample");
++  RESOLVE(set_batch, "retro_set_audio_sample_batch");
++  RESOLVE(set_poll, "retro_set_input_poll");
++  RESOLVE(set_input, "retro_set_input_state");
++  RESOLVE(attach, "retro_gpsp_twin_attach");
++  RESOLVE(set_hook, "retro_gpsp_twin_set_pad_hook");
++  RESOLVE(tload, "retro_gpsp_twin_load");
++  RESOLVE(thash, "retro_gpsp_twin_hash");
++#undef RESOLVE
++
++  th.set_env(shadow_env);
++  th.set_video(silent_video);
++  th.set_audio(silent_audio);
++  th.set_batch(silent_batch);
++  th.set_poll(silent_poll);
++  th.set_input(silent_input);
++  th.init();
++  th.initialized = true;
++  {
++    struct retro_game_info gi = { spec->rom_path, NULL, 0, NULL };
++    if (!th.load(&gi)) {
++      snprintf(th.reason, sizeof(th.reason), "hidden GBA could not load the ROM");
++      goto fail;
++    }
++  }
++  th.loaded = true;
++
++  /* Replica: every copy starts from the very same serialized states, the
++   * visible GBA included, so all dynarec caches start empty and evolve
++   * identically on both devices. */
++  if (spec->state && !th.tload(spec->state, spec->state_size)) {
++    snprintf(th.reason, sizeof(th.reason), "hidden GBA rejected the state");
++    goto fail;
++  }
++  if (spec->own_state && !retro_gpsp_twin_load(spec->own_state, spec->own_state_size)) {
++    snprintf(th.reason, sizeof(th.reason), "visible GBA rejected its state");
++    goto fail;
++  }
++
++  for (unsigned f = 0; mode == TWIN_MODE_REPLICA && f < th.delay; f++) {
++    padq_put(&th.q[0], f, 0);
++    padq_put(&th.q[1], f, 0);
++  }
++
++  twin_port_init(&th.port);
++  th.attach(&th.port, th.vis_side ^ 1);
++  th.set_hook(shadow_pad_hook);
++  retro_gpsp_twin_attach(&th.port, th.vis_side);
++  retro_gpsp_twin_set_pad_hook(visible_pad_hook);
++
++  if (pthread_create(&th.thread, NULL, shadow_main, NULL)) {
++    snprintf(th.reason, sizeof(th.reason), "thread creation failed");
++    goto fail;
++  }
++  th.thread_up = true;
++  return true;
++
++fail:
++  {
++    char keep[96];
++    snprintf(keep, sizeof(keep), "%s", th.reason);
++    destroy();
++    snprintf(th.reason, sizeof(th.reason), "%s", keep);
++  }
++  return false;
++}
++
++/* Safe from any thread: waits until the visible GBA is between frames. */
++void twin_host_close(const char *reason)
++{
++  if (!th.open)
++    return;
++  if (reason && !th.failed)
++    mark_failed(reason);
++  else {
++    th.quit = 1;
++    twin_port_abort(&th.port);
++  }
++  pthread_mutex_lock(&th.run_lock);
++  if (th.open)
++    destroy();
++  pthread_mutex_unlock(&th.run_lock);
++}
++
++bool twin_host_active(void) { return th.open; }
++bool twin_host_failed(void) { return th.failed != 0; }
++const char *twin_host_reason(void) { return th.reason; }
++
++void twin_host_frame_begin(void)
++{
++  pthread_mutex_lock(&th.run_lock);
++}
++
++void twin_host_frame_end(void)
++{
++  if (th.open && th.mode == TWIN_MODE_REPLICA && !th.quit) {
++    const unsigned s = th.vis_side;
++    const uint32_t done = th.frame[s];
++    if (done % HASH_EVERY == 0)
++      local_hash(s, done, retro_gpsp_twin_hash());
++  }
++  /* The cable was cut from inside the frame (abort or divergence): finish
++   * tearing the pair down now that the visible GBA is between frames. */
++  if (th.open && (th.quit || !twin_active()))
++    destroy();
++  pthread_mutex_unlock(&th.run_lock);
++}
++
++void twin_host_stats(char *buf, size_t len)
++{
++  snprintf(buf, len, "open=%d mode=%d side=%u frames=%u/%u shadow=%u exch=%llu spin=%llu sleeps=%llu hashes=%u failed=%d reason=%s",
++           th.open, th.mode, th.vis_side, th.frame[0], th.frame[1], th.shadow_frames,
++           (unsigned long long)th.port.exchanges, (unsigned long long)th.port.spin_hits,
++           (unsigned long long)th.port.sleeps, th.hash_checks, th.failed, th.reason);
++}
++#endif
+diff --git a/libretro/twin_host.h b/libretro/twin_host.h
+new file mode 100644
+index 0000000..ca4d298
+--- /dev/null
++++ b/libretro/twin_host.h
+@@ -0,0 +1,61 @@
++#ifndef TWIN_HOST_H
++#define TWIN_HOST_H
++
++#include <stdbool.h>
++#include <stdint.h>
++#include <stddef.h>
++#include "libretro.h"
++
++#if defined(GPSP_ENABLE_TWIN) && defined(__linux__) && defined(__GLIBC__)
++#define GPSP_TWIN 1
++#endif
++
++enum twin_mode {
++  TWIN_MODE_LOCAL = 1,     /* developer bench: hidden GBA driven by pad 2 */
++  TWIN_MODE_REPLICA = 2,   /* hidden GBA driven by the remote player */
++};
++
++/* What the hidden instance must load. */
++struct twin_shadow_spec {
++  const char *rom_path;      /* local file, or /proc/self/fd/N of a memfd */
++  const void *state;         /* serialized state to restore, or NULL */
++  size_t state_size;
++  const void *own_state;     /* replica: state the visible GBA restores too */
++  size_t own_state_size;
++  unsigned visible_side;     /* 0 = parent (session host), 1 = child */
++  unsigned input_delay;      /* frames of lockstep input delay */
++};
++
++/* Network side of a replica session (implemented by replica_net.c). */
++struct twin_net_hooks {
++  void *ctx;
++  void (*send_input)(void *ctx, unsigned side, uint32_t frame, uint16_t mask);
++  void (*send_hash)(void *ctx, unsigned side, uint32_t frame, uint64_t hash);
++};
++
++#ifdef GPSP_TWIN
++bool twin_host_open(enum twin_mode mode, const struct twin_shadow_spec *spec,
++                    retro_environment_t frontend_env,
++                    const struct twin_net_hooks *net);
++void twin_host_close(const char *reason);
++bool twin_host_active(void);
++void twin_host_frame_begin(void);      /* before the visible retro_run body */
++void twin_host_frame_end(void);        /* after it */
++void twin_host_push_remote(unsigned side, uint32_t frame, uint16_t mask);
++void twin_host_remote_hash(unsigned side, uint32_t frame, uint64_t hash);
++bool twin_host_failed(void);
++const char *twin_host_reason(void);
++void twin_host_stats(char *buf, size_t len);
++#endif
++
++/* Exported by every instance (the prefix keeps them in link.T). */
++void retro_gpsp_twin_attach(void *port, unsigned side);
++void retro_gpsp_twin_detach(void);
++void retro_gpsp_twin_set_pad_hook(uint32_t (*hook)(uint32_t));
++size_t retro_gpsp_twin_state_size(void);
++bool retro_gpsp_twin_save(void *data, size_t size);
++bool retro_gpsp_twin_load(const void *data, size_t size);
++uint64_t retro_gpsp_twin_hash(void);
++uint32_t retro_gpsp_twin_frame(void);
++
++#endif
+diff --git a/serial.c b/serial.c
+index 996a156..ebc5094 100644
+--- a/serial.c
++++ b/serial.c
+@@ -167,7 +167,17 @@ cpu_alert_type write_siocnt(u16 value) {
+     // Update SI/SD/ID/Error fields
+     newval = (newval & 0xFF83) | serial_mul_siocnt();
+ 
+-    if ((newval & 0x0080) && (!netplay_client_id) && !serial_irq_cycles) {
++    if (serial_mode == SERIAL_MODE_SERIAL_TWIN) {
++      if (twin_side() != 0) {
++        // Children cannot start transfers: the busy bit belongs to the cable.
++        newval = (newval & ~0x80) | (oldval & 0x80);
++      } else if ((newval & 0x0080) && !(oldval & 0x0080)) {
++        write_ioreg(REG_SIOCNT, newval);
++        if (!twin_start_transfer(newval))
++          newval &= ~0x80;
++      }
++    }
++    else if ((newval & 0x0080) && (!netplay_client_id) && !serial_irq_cycles) {
+       // Start a transaction, as a master device (no ongoing transactions).
+       const uint16_t tim[] = {
+         CLOCK_CYC_9600_16BIT, CLOCK_CYC_38400_16BIT,
+@@ -199,6 +209,8 @@ u32 serial_next_event() {
+   u32 ret = serial_irq_cycles ? serial_irq_cycles : ~0U;
+   if (serial_mode == SERIAL_MODE_SERIAL_GENERIC)
+     ret = MIN(ret, seriallink_next_event());
++  else if (serial_mode == SERIAL_MODE_SERIAL_TWIN)
++    ret = MIN(ret, twin_next_event());
+   return ret;
+ }
+ 
+@@ -223,6 +235,10 @@ bool update_serial(unsigned cycles) {
+     if (seriallink_update(cycles))
+       return true;
+     break;
++  case SERIAL_MODE_SERIAL_TWIN:
++    if (twin_update(cycles))
++      return true;
++    break;
+   };
+ 
+   bool trigger_irq = false;
+diff --git a/serial.h b/serial.h
+index b9c51a0..cb7695f 100644
+--- a/serial.h
++++ b/serial.h
+@@ -25,6 +25,9 @@
+ #define SERIAL_MODE_SERIAL_AW2    5  // Connected to serial cable (AdvWars emulation mode)
+ #define SERIAL_MODE_AUTO          6  // Choose best fit automatically
+ #define SERIAL_MODE_SERIAL_GENERIC 7 // Connected to serial cable (generic Multi-Play forwarding)
++#define SERIAL_MODE_SERIAL_TWIN   8  // Deterministic cable to a twin instance (twin_link.c)
++
++#include "twin_link.h"
+ 
+ extern int serial_mode;
+ 
+diff --git a/twin_link.c b/twin_link.c
+new file mode 100644
+index 0000000..d20547f
+--- /dev/null
++++ b/twin_link.c
+@@ -0,0 +1,295 @@
++/* PixelTether twin link. See twin_link.h for the design notes.
++ *
++ * Transfer rule (identical on every copy of the pair):
++ *   - The parent (side 0) writes SIOCNT.start at twin cycle t. The value of
++ *     SIOMLT_SEND is latched then; the start bit stays set.
++ *   - At the end of that slice (boundary b) both sides publish their slot.
++ *     The child contributes the SIOMLT_SEND it holds at b, or 0xFFFF when it
++ *     is not in Multi-Play mode (cable unplugged from the game's view).
++ *   - Both sides complete the transfer at max(t + duration, b): SIOMULTI0-3
++ *     are written, the start/busy bit is cleared and the serial IRQ raised
++ *     if enabled. The child shows the busy bit from b until completion.
++ * Slices are one scanline long while either side is in Multi-Play mode and
++ * sixteen scanlines otherwise; the choice is made from the exchanged slots,
++ * so both sides always agree on where the next boundary is. */
++#define _GNU_SOURCE
++#include "common.h"
++#include "twin_link.h"
++
++#if defined(__linux__)
++#include <linux/futex.h>
++#include <sys/syscall.h>
++#include <unistd.h>
++#include <time.h>
++#define TWIN_HAVE_FUTEX 1
++#endif
++
++#define TWIN_SPINS 3000
++
++extern u32 netplay_client_id, netplay_num_clients;
++uint16_t serial_mul_siocnt(void);
++
++static const uint32_t twin_rate_cycles[4] = { 31457, 7864, 5242, 2621 };
++
++static struct {
++  struct twin_port *port;
++  unsigned side;
++  bool on;
++  uint64_t now, next_b;
++  uint32_t k;
++  bool pend;
++  uint64_t pend_at;
++  uint16_t pend_send;
++  uint32_t pend_dur;
++  bool cpl;
++  uint64_t cpl_at;
++  uint16_t v[4];
++} tw;
++
++static inline void cpu_relax(void)
++{
++#if defined(__aarch64__) || defined(__arm__)
++  __asm__ __volatile__("yield" ::: "memory");
++#elif defined(__x86_64__) || defined(__i386__)
++  __asm__ __volatile__("pause" ::: "memory");
++#endif
++}
++
++static void futex_wake_all(volatile uint32_t *addr)
++{
++#ifdef TWIN_HAVE_FUTEX
++  syscall(SYS_futex, (uint32_t *)addr, FUTEX_WAKE_PRIVATE, 0x7fffffff, NULL, NULL, 0);
++#else
++  (void)addr;
++#endif
++}
++
++static void futex_sleep(volatile uint32_t *addr, uint32_t expected)
++{
++#ifdef TWIN_HAVE_FUTEX
++  struct timespec ts = { 0, 50 * 1000 * 1000 };   /* re-check abort regularly */
++  syscall(SYS_futex, (uint32_t *)addr, FUTEX_WAIT_PRIVATE, expected, &ts, NULL, 0);
++#else
++  (void)addr; (void)expected;
++  sched_yield();
++#endif
++}
++
++void twin_port_init(struct twin_port *port)
++{
++  memset(port, 0, sizeof(*port));
++  port->magic = TWIN_PORT_MAGIC;
++  port->version = TWIN_PORT_VERSION;
++}
++
++void twin_port_abort(struct twin_port *port)
++{
++  __atomic_store_n(&port->abort, 1, __ATOMIC_SEQ_CST);
++  futex_wake_all(&port->seq[0]);
++  futex_wake_all(&port->seq[1]);
++}
++
++static inline bool reached(uint32_t seq, uint32_t want)
++{
++  return (int32_t)(seq - want) >= 0;
++}
++
++/* Publish our slot for boundary k and obtain the peer's. False on abort. */
++static bool exchange(const struct twin_slot *mine, struct twin_slot *theirs)
++{
++  struct twin_port *p = tw.port;
++  const unsigned s = tw.side, o = s ^ 1;
++  const uint32_t want = mine->k + 1;
++  unsigned spin = 0;
++
++  p->slot[s][mine->k & 1] = *mine;
++  __atomic_store_n(&p->seq[s], want, __ATOMIC_SEQ_CST);
++  if (__atomic_load_n(&p->waiting[o], __ATOMIC_SEQ_CST))
++    futex_wake_all(&p->seq[s]);
++
++  for (;;) {
++    uint32_t cur = __atomic_load_n(&p->seq[o], __ATOMIC_ACQUIRE);
++    if (reached(cur, want))
++      break;
++    if (__atomic_load_n(&p->abort, __ATOMIC_ACQUIRE))
++      return false;
++    if (spin < TWIN_SPINS) {
++      spin++;
++      cpu_relax();
++      continue;
++    }
++    __atomic_store_n(&p->waiting[s], 1, __ATOMIC_SEQ_CST);
++    cur = __atomic_load_n(&p->seq[o], __ATOMIC_SEQ_CST);
++    if (!reached(cur, want) && !__atomic_load_n(&p->abort, __ATOMIC_SEQ_CST)) {
++      futex_sleep(&p->seq[o], cur);
++      if (!s) p->sleeps++;
++    }
++    __atomic_store_n(&p->waiting[s], 0, __ATOMIC_SEQ_CST);
++  }
++  if (!s) {
++    p->exchanges++;
++    if (spin < TWIN_SPINS) p->spin_hits++;
++  }
++  *theirs = p->slot[o][mine->k & 1];
++  return true;
++}
++
++static bool in_multi_mode(void)
++{
++  u16 rcnt = read_ioreg(REG_RCNT);
++  u16 siocnt = read_ioreg(REG_SIOCNT);
++  return !(rcnt & 0x8000) && (siocnt & 0x3000) == 0x2000;
++}
++
++static void refresh_id_bits(void)
++{
++  if (in_multi_mode())
++    write_ioreg(REG_SIOCNT, (read_ioreg(REG_SIOCNT) & 0xFF83) | serial_mul_siocnt());
++}
++
++void twin_attach(struct twin_port *port, unsigned side)
++{
++  memset(&tw, 0, sizeof(tw));
++  tw.port = port;
++  tw.side = side & 1;
++  tw.on = true;
++  tw.next_b = TWIN_SLICE_IDLE;
++  serial_mode = SERIAL_MODE_SERIAL_TWIN;
++  netplay_client_id = tw.side;
++  netplay_num_clients = 1;
++  serial_set_irq_cycles(0);
++  write_ioreg(REG_SIOCNT, read_ioreg(REG_SIOCNT) & ~0x80);
++  refresh_id_bits();
++}
++
++/* The other GBA is gone: behave like a cable that was just pulled out. A
++ * transfer in flight finishes with 0xFFFF from the missing side so the game
++ * sees a normal disconnection instead of a hung SIOCNT. */
++void twin_detach(void)
++{
++  if (!tw.on)
++    return;
++  const bool busy = tw.pend || tw.cpl;
++  const u16 own = tw.pend ? tw.pend_send : read_ioreg(REG_SIOMLT_SEND);
++  memset(&tw, 0, sizeof(tw));
++  serial_mode = SERIAL_MODE_SERIAL_GENERIC;
++  netplay_client_id = 0;
++  netplay_num_clients = 0;
++  seriallink_reset();
++  refresh_id_bits();
++  if (busy && in_multi_mode()) {
++    write_ioreg(REG_SIOMULTI0, own);
++    write_ioreg(REG_SIOMULTI1, 0xFFFF);
++    write_ioreg(REG_SIOMULTI2, 0xFFFF);
++    write_ioreg(REG_SIOMULTI3, 0xFFFF);
++    write_ioreg(REG_SIOCNT, read_ioreg(REG_SIOCNT) | 0x80);
++    serial_set_irq_cycles(64);   /* serial.c clears the bit and raises IRQ */
++  }
++}
++
++bool twin_active(void) { return tw.on; }
++unsigned twin_side(void) { return tw.side; }
++uint64_t twin_now(void) { return tw.now; }
++
++bool twin_start_transfer(uint16_t siocnt)
++{
++  if (!tw.on || tw.side != 0 || tw.pend || tw.cpl)
++    return false;
++  tw.pend = true;
++  tw.pend_at = tw.now;
++  tw.pend_send = read_ioreg(REG_SIOMLT_SEND);
++  tw.pend_dur = twin_rate_cycles[siocnt & 3] * 2;
++  return true;
++}
++
++uint32_t twin_next_event(void)
++{
++  if (!tw.on)
++    return ~0U;
++  uint64_t t = tw.next_b;
++  if (tw.cpl && tw.cpl_at < t)
++    t = tw.cpl_at;
++  if (t <= tw.now)
++    return 1;
++  t -= tw.now;
++  return t > 0x7FFFFFFF ? 0x7FFFFFFF : (uint32_t)t;
++}
++
++static void boundary(void)
++{
++  struct twin_slot mine, theirs;
++  memset(&mine, 0, sizeof(mine));
++  mine.k = tw.k;
++  mine.multi = in_multi_mode();
++  if (tw.side == 0 && tw.pend) {
++    mine.start = 1;
++    mine.send = tw.pend_send;
++    mine.start_at = tw.pend_at;
++    mine.duration = tw.pend_dur;
++  } else {
++    mine.send = read_ioreg(REG_SIOMLT_SEND);
++  }
++
++  if (!exchange(&mine, &theirs)) {
++    twin_detach();
++    return;
++  }
++
++  const struct twin_slot *P = tw.side ? &theirs : &mine;
++  const struct twin_slot *C = tw.side ? &mine : &theirs;
++  const uint64_t bt = tw.next_b;
++
++  if (P->start) {
++    uint64_t done = P->start_at + P->duration;
++    if (done < bt)
++      done = bt;
++    const bool child_in = C->multi != 0;
++    if (tw.side == 0 || child_in) {
++      tw.cpl = true;
++      tw.cpl_at = done;
++      tw.v[0] = P->send;
++      tw.v[1] = child_in ? C->send : 0xFFFF;
++      tw.v[2] = 0xFFFF;
++      tw.v[3] = 0xFFFF;
++    }
++    if (tw.side == 0)
++      tw.pend = false;
++    else if (child_in)
++      write_ioreg(REG_SIOCNT, read_ioreg(REG_SIOCNT) | 0x80);
++  }
++
++  tw.k++;
++  tw.next_b += (P->multi || C->multi) ? TWIN_SLICE_ACTIVE : TWIN_SLICE_IDLE;
++}
++
++static bool complete(void)
++{
++  tw.cpl = false;
++  if (!in_multi_mode())
++    return false;
++  write_ioreg(REG_SIOMULTI0, tw.v[0]);
++  write_ioreg(REG_SIOMULTI1, tw.v[1]);
++  write_ioreg(REG_SIOMULTI2, tw.v[2]);
++  write_ioreg(REG_SIOMULTI3, tw.v[3]);
++  u16 siocnt = read_ioreg(REG_SIOCNT);
++  write_ioreg(REG_SIOCNT, siocnt & ~0x80);
++  return (siocnt & 0x4000) != 0;
++}
++
++bool twin_update(unsigned cycles)
++{
++  bool irq = false;
++  if (!tw.on)
++    return false;
++  tw.now += cycles;
++  while (tw.on) {
++    const uint64_t tc = tw.cpl ? tw.cpl_at : ~0ULL;
++    if (tc <= tw.next_b && tw.now >= tc)
++      irq |= complete();
++    else if (tw.now >= tw.next_b)
++      boundary();
++    else
++      break;
++  }
++  return irq;
++}
+diff --git a/twin_link.h b/twin_link.h
+new file mode 100644
+index 0000000..4fef9ce
+--- /dev/null
++++ b/twin_link.h
+@@ -0,0 +1,60 @@
++/* PixelTether twin link: deterministic Multi-Play cable between two gpSP
++ * instances that share one process (each loaded in its own dlmopen
++ * namespace, so each owns its globals and its dynarec caches).
++ *
++ * Both instances meet at "boundaries" placed on a shared emulated-cycle
++ * timeline (twin cycles, counted from link start). At every boundary they
++ * swap a small slot describing their serial port. Every cable decision is
++ * a pure function of those slots and of twin-cycle timestamps, so the
++ * outcome never depends on host thread scheduling or wall-clock time. That
++ * is what allows both instances to keep their dynamic recompiler enabled,
++ * and what lets two devices replay the same pair bit-for-bit. */
++#ifndef TWIN_LINK_H
++#define TWIN_LINK_H
++
++#include <stdint.h>
++#include <stdbool.h>
++
++#define TWIN_PORT_MAGIC     0x50545457u   /* "PTTW" */
++#define TWIN_PORT_VERSION   1u
++
++/* Slice lengths, in GBA cycles. */
++#define TWIN_SLICE_ACTIVE   1232u          /* one scanline */
++#define TWIN_SLICE_IDLE     (1232u * 16u)  /* sixteen scanlines */
++
++struct twin_slot {
++  uint32_t k;          /* boundary index this slot belongs to */
++  uint8_t multi;       /* port is in Multi-Play mode */
++  uint8_t start;       /* parent only: a transfer was started this slice */
++  uint16_t send;       /* parent: SIOMLT_SEND latched at start; child: current */
++  uint64_t start_at;   /* parent only: twin cycle of the start */
++  uint32_t duration;   /* parent only: transfer duration in cycles */
++  uint32_t pad;
++};
++
++struct twin_port {
++  uint32_t magic, version;
++  volatile uint32_t seq[2];      /* boundaries completed by each side */
++  volatile uint32_t waiting[2];  /* side is sleeping on the futex */
++  volatile uint32_t abort;       /* link torn down: stop waiting */
++  struct twin_slot slot[2][2];   /* [side][k & 1] */
++  uint64_t exchanges;            /* statistics (side 0 only writes) */
++  uint64_t spin_hits, sleeps;
++};
++
++void twin_port_init(struct twin_port *port);
++void twin_port_abort(struct twin_port *port);
++
++/* Per instance. */
++void twin_attach(struct twin_port *port, unsigned side);
++void twin_detach(void);          /* emulate an unplugged cable */
++bool twin_active(void);
++unsigned twin_side(void);
++
++/* Hooks used by serial.c. */
++bool twin_start_transfer(uint16_t siocnt);  /* parent wrote SIOCNT.start */
++uint32_t twin_next_event(void);
++bool twin_update(unsigned cycles);          /* true: raise serial IRQ */
++uint64_t twin_now(void);
++
++#endif
+-- 
+2.43.0
+

@@ -1,0 +1,44 @@
+#!/bin/bash
+# build_gpsp.sh <arch: arm64|x86_64|armhf> [extra make args]
+# TOOLCHAIN=buster (default for arm64/armhf): Debian 10 chroot /opt/pt-buster, GCC 8.3,
+#   glibc 2.28 -> output build/gpsp-<arch>/ (the release binaries).
+# TOOLCHAIN=host: Ubuntu 24.04 cross compilers (glibc 2.39) -> build/gpsp-<arch>-host/.
+# Prints BUILD OK / BUILD FAILED. A failed build never leaves a stale library.
+# ARM64 uses the static JIT section (MMAP_JIT_CACHE=0), see DECISIONS.md D7.
+arch=${1:-arm64}; shift || true
+V=~/gbl/v07
+tc=${TOOLCHAIN:-buster}
+[ $arch = x86_64 ] && tc=host
+suffix=""; [ $tc = host ] && [ $arch != x86_64 ] && suffix="-host"
+out=$V/build/gpsp-$arch$suffix
+mkdir -p "$out"
+case $arch in
+  arm64)  margs="platform=arm64 MMAP_JIT_CACHE=0 CC=aarch64-linux-gnu-gcc CXX=aarch64-linux-gnu-g++" ;;
+  armhf)  margs="platform=armv7 CC=arm-linux-gnueabihf-gcc CXX=arm-linux-gnueabihf-g++" ;;
+  x86_64) margs="platform=unix" ;;
+  *) echo "unknown arch $arch"; exit 2 ;;
+esac
+# private copy of the tree per build so parallel builds never share objects
+W=$V/tmp/gpsp-build-$arch$suffix
+rm -rf $W; mkdir -p $W
+(cd $V/src/gpsp && tar --exclude=.git --exclude='*.o' --exclude='*.so' --exclude='*.d' -cf - .) | (cd $W && tar -xf -)
+rm -f "$out/gpsp_libretro.so"
+if [ $tc = buster ]; then
+  R=/opt/pt-buster
+  mkdir -p $R/work
+  mountpoint -q $R/work || mount --bind $V $R/work
+  for m in proc sys dev; do mountpoint -q $R/$m || mount --bind /$m $R/$m; done
+  rel=${W#$V/}
+  chroot $R bash -c "cd /work/$rel && make -j16 $margs $*" > "$out/build.log" 2>&1
+else
+  (cd $W && make -j16 $margs "$@") > "$out/build.log" 2>&1
+fi
+if [ ! -f $W/gpsp_libretro.so ]; then
+  echo "BUILD FAILED ($arch $tc)"
+  grep -E "error" "$out/build.log" | head -10
+  exit 1
+fi
+cp $W/gpsp_libretro.so "$out/"
+rm -rf $W
+grep -E "error|warning" "$out/build.log" | grep -v "^make\|format-truncation\|RWX permissions" | head -10 || true
+echo "BUILD OK ($arch $tc) sha256=$(sha256sum "$out/gpsp_libretro.so" | cut -c1-16) glibc_max=$(objdump -T "$out/gpsp_libretro.so" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)"

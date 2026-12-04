@@ -1,0 +1,243 @@
+#!/usr/bin/env python3
+"""Render every main screen at every supported resolution, in both languages, to PNG.
+
+Uses SDL with an offscreen software surface (no display needed) and a fake backend.
+Output: /root/gbl/v07/build/previews/<WxH>_<lang>_<scene>.png  (override with argv[1]).
+"""
+import json
+import os
+import struct
+import sys
+import tempfile
+import zlib
+
+APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, APP)
+os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
+FAKE = os.path.join(APP, "tools", "fake_ptctl.py")
+
+RESOLUTIONS = [(320, 240), (480, 320), (640, 480), (720, 480), (720, 720), (1280, 720), (1920, 1080)]
+LANGS = ("en", "es")
+WALL = 1700000000.0
+
+
+def write_png(path, w, h, bgra):
+    rows = bytearray()
+    for y in range(h):
+        row = bgra[y * w * 4:(y + 1) * w * 4]
+        rgb = bytearray(w * 3)
+        rgb[0::3], rgb[1::3], rgb[2::3] = row[2::4], row[1::4], row[0::4]
+        rows += b"\x00" + rgb
+
+    def chunk(tag, data):
+        c = struct.pack(">I", len(data)) + tag + data
+        return c + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+    png += chunk(b"IDAT", zlib.compress(bytes(rows), 6)) + chunk(b"IEND", b"")
+    with open(path, "wb") as f:
+        f.write(png)
+
+
+CONNECTED = {"version": 1, "state": "connected", "transport": "wifi-direct", "role": "host",
+             "iface": "p2p-wlan0-0", "local_ip": "192.168.77.1", "peer_ip": "192.168.77.2",
+             "peer_name": "Console-Blue", "since": WALL - 754, "rtt_ms": 3.2, "jitter_ms": 0.8,
+             "loss_pct": 0.0, "rom_share": False, "message": None, "daemon_pid": None,
+             "session_id": "3f9a0c71b2d84e65", "profile": "low_latency", "qos": True,
+             "protection": {"applied": True, "suspended": ["rewind_enable", "run_ahead_enabled"],
+                            "refused": []}}
+PAIRING = dict(CONNECTED, state="pairing", since=None, peer_ip=None, rtt_ms=None, jitter_ms=None,
+               loss_pct=None, session_id=None, protection={"applied": False, "suspended": [], "refused": []})
+WAITING_USB = dict(PAIRING, state="waiting_usb", transport="usb", role=None, message="msg.waiting_usb")
+CONNECTING = dict(CONNECTED, state="connecting", since=None, peer_ip=None, rtt_ms=None,
+                  jitter_ms=None, loss_pct=None, transport="hotspot", role="host")
+NO_ROOT_CAPS = {"caps": {"reply": {"root": False, "sudo": False, "wifi_p2p": False, "softap": False,
+                                   "usb_gadget": False, "usb_host_net": False, "lan": True,
+                                   "firmware": "muos", "notes": ["msg.low_memory"]}}}
+PERMS_MISSING = {"perms": {"reply": {
+    "firmware": "arkos", "version": "2.1", "arch": "aarch64", "retroarch_elf": "ok", "euid": 1000,
+    "user": "ark", "net_manager": "NetworkManager", "auth": "none", "wifi_direct": "missing:wpa_cli p2p",
+    "softap": "missing:CAP_NET_ADMIN", "usb_gadget": "ok", "ip_config": "missing:ip addr add",
+    "qos": "ok", "powersave": "missing:iw set power_save", "cores_dir_access": "ok",
+    "default_core_support": "missing:playlist is read-only"}}}
+DIAG_RUNNING = {"diag status": {"reply": {"state": "running", "progress": 0.37, "sent": 3700,
+                                         "total": 10000, "elapsed_s": 12}}}
+DIAG_RESULT = {"min": 1.1, "p50": 3.2, "p95": 6.8, "p99": 9.4, "p999": 14.2, "max": 18.7, "jitter": 0.8,
+               "loss": 0.0, "dup": 0, "reorder": 0, "throughput": 4.6, "cpu": 11.5,
+               "signal_dbm": -52, "freq_mhz": 5180, "width_mhz": 40}
+CORES = ["gpsp_pixeltether_libretro.so", "gambatte_pixeltether_libretro.so"]
+
+
+def scenes():
+    from ui import screens as S
+
+    def main(app):
+        pass
+
+    def main_sel(app):
+        app.screen.sel_id = "status"
+
+    def wifi(app):
+        app.push(S.TransportScreen("wifi-direct"))
+
+    def wifi_problems(app):
+        app.push(S.TransportScreen("wifi-direct"))
+
+    def peers(app):
+        app.push(S.TransportScreen("wifi-direct"))
+        app.worker.wait_idle()
+        app.screen.mode = "peers"
+        app.screen.peers = [{"addr": "aa:bb:cc:00:11:22", "name": "Console-Blue"},
+                            {"addr": "aa:bb:cc:33:44:55", "name": "Console-Red"}]
+
+    def hotspot(app):
+        app.push(S.TransportScreen("hotspot"))
+        app.worker.wait_idle()
+        sc = app.screen
+        sc.mode, sc.action_key = "progress", "tr.waiting"
+        sc.reply = {"ssid": "PT-3F9A", "passphrase": "k7Qm-82xz-Rp4D"}
+
+    def status(app):
+        app.push(S.StatusScreen())
+
+    def main_end(app):
+        app.screen.sel_id = "exit"
+
+    def usb_waiting(app):
+        app.push(S.TransportScreen("usb"))
+        app.worker.wait_idle()
+        sc = app.screen
+        sc.mode, sc.action_key = "progress", "tr.starting"
+
+    def pair(app):
+        app.push(S.PairScreen())
+
+    def profile(app):
+        app.push(S.ProfileScreen())
+        app.worker.wait_idle()
+        app.screen.current = "turbo"
+        app.screen.last = {"profile": "turbo", "applied": ["power_save=off", "tx_queue=high"],
+                           "unsupported": ["tx_power"], "failed": [{"name": "rts_threshold", "reason": "busy"}]}
+
+    def profile_turbo(app):
+        app.push(S.ProfileScreen())
+        app.worker.wait_idle()
+        app.ask(app.tr("profile.turbo_confirm"), lambda: None)
+
+    def diag_setup(app):
+        app.push(S.DiagScreen())
+        app.screen.length = ("count", 100000)
+        app.screen.pattern = "cablelink"
+
+    def diag_running(app):
+        app.push(S.DiagScreen())
+
+    def diag_result(app):
+        app.push(S.DiagScreen())
+        app.worker.wait_idle()
+        app.screen.mode, app.screen.result = "result", DIAG_RESULT
+
+    def cores_screen(kind, log):
+        def setup(app):
+            app.push(S.CoresActionScreen(kind))
+            app.screen.log = log
+        return setup
+
+    def ask_default(app):
+        app.push(S.CoresActionScreen("install"))
+        app.screen.log = [("ok", "cores.installed_ok"), ("kv", "cores.list_installed", ", ".join(CORES))]
+        app.ask(app.tr("cores.ask_default"), lambda: None, yes_no=True)
+
+    def ask_authorize(app):
+        app.push(S.CoresActionScreen("install"))
+        app.ask(app.tr("cores.authorize", path="/mnt/sdcard/MUOS/core/pixeltether_libretro_cores"),
+                lambda: None, yes_no=True)
+
+    def perms(app):
+        app.push(S.PermsScreen())
+
+    def language(app):
+        app.push(S.LanguageScreen())
+
+    def dialog(app):
+        app.ask(app.tr("disc.confirm"), lambda: None)
+
+    def exit_connected(app):
+        app.exit_text = app.tr("exit.remains")
+        app.exit_at = app.now() + 99
+
+    inst_ok = [("ok", "cores.installed_ok"), ("kv", "cores.list_installed", ", ".join(CORES)),
+               ("warn", "msg.auto_default_unsupported")]
+    return [("main", main, None, None), ("main_status_selected", main_sel, None, None),
+            ("main_end", main_end, None, None),
+            ("wifi_direct", wifi, None, None), ("wifi_problems", wifi_problems, NO_ROOT_CAPS, None),
+            ("wifi_peers", peers, None, None), ("hotspot_progress", hotspot, None, CONNECTING),
+            ("usb_waiting", usb_waiting, None, WAITING_USB), ("pairing", pair, None, PAIRING),
+            ("status", status, None, CONNECTED),
+            ("optimize", profile, None, CONNECTED), ("optimize_turbo_warning", profile_turbo, None, CONNECTED),
+            ("diag_setup", diag_setup, None, CONNECTED),
+            ("diag_running", diag_running, DIAG_RUNNING, CONNECTED), ("diag_result", diag_result, None, CONNECTED),
+            ("install_cores", cores_screen("install", inst_ok), None, None),
+            ("install_dir_not_found", cores_screen("install", [("err", "msg.core_dir_not_found", "")]), None, None),
+            ("install_ask_default", ask_default, None, None),
+            ("install_authorize", ask_authorize, None, None),
+            ("update_cores", cores_screen("update", [("ok", "cores.updated_ok"),
+                                                      ("kv", "cores.list_updated", ", ".join(CORES))]), None, None),
+            ("default_cores", cores_screen("set-default", [("err", "msg.auto_default_unsupported", "")]), None, None),
+            ("restore_cores", cores_screen("restore", [("ok", "cores.restored_ok")]), None, None),
+            ("perms", perms, None, None), ("perms_missing", perms, PERMS_MISSING, None),
+            ("language", language, None, None),
+            ("confirm_disconnect", dialog, None, None), ("exit_connected", exit_connected, None, CONNECTED)]
+
+
+def build_app(lang, setup, scenario, status, tmp):
+    from ui.app import App
+    from ui.backend import Backend, Worker
+    from ui.i18n import I18n
+    from ui.settings import Settings
+    spath = os.path.join(tmp, "status.json")
+    if status:
+        with open(spath, "w") as f:
+            json.dump(status, f)
+    elif os.path.exists(spath):
+        os.unlink(spath)
+    scn = os.path.join(tmp, "scenario.json")
+    with open(scn, "w") as f:
+        json.dump(scenario or {}, f)
+    os.environ["PT_FAKE_SCENARIO"] = scn
+    settings = Settings(os.path.join(tmp, "conf", "settings.json"))
+    worker = Worker(Backend([sys.executable, FAKE]))
+    app = App(I18n(lang=lang), settings, worker, status_path=spath, clock=lambda: 100.0,
+              wall=lambda: WALL)
+    setup(app)
+    worker.wait_idle()
+    worker.stop()
+    return app
+
+
+def main(argv=None):
+    from ui import view
+    from ui.render import SDLCanvas
+    from ui.runner import layout_for
+    out = (argv or sys.argv[1:] or ["/root/gbl/v07/build/previews"])[0]
+    os.makedirs(out, exist_ok=True)
+    n = 0
+    with tempfile.TemporaryDirectory() as tmp:
+        for w, h in RESOLUTIONS:
+            canvas = SDLCanvas(offscreen=(w, h))
+            try:
+                for lang in LANGS:
+                    for name, setup, scenario, status in scenes():
+                        app = build_app(lang, setup, scenario, status, tmp)
+                        layout = layout_for(app.i18n, *canvas.refresh_size())
+                        view.draw(app, canvas, layout)
+                        cw, ch, pix = canvas.read_pixels()
+                        write_png(os.path.join(out, "%dx%d_%s_%s.png" % (w, h, lang, name)), cw, ch, pix)
+                        n += 1
+            finally:
+                canvas.close()
+    print("wrote %d PNGs to %s" % (n, out))
+
+
+if __name__ == "__main__":
+    main()

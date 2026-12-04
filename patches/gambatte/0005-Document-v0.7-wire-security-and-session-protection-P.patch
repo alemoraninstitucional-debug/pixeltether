@@ -1,0 +1,208 @@
+From 22824d37550687c33941fd07774eb4fae7ed9e27 Mon Sep 17 00:00:00 2001
+From: pixeltether <dev@pixeltether.local>
+Date: Thu, 3 Dec 2026 14:40:52 -0600
+Subject: [PATCH 5/7] Document v0.7 wire security and session protection
+ (PIXELTETHER.md)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ PIXELTETHER.md | 168 ++++++++++++++++++++++++++++---------------------
+ 1 file changed, 95 insertions(+), 73 deletions(-)
+
+diff --git a/PIXELTETHER.md b/PIXELTETHER.md
+index fef6f71..9cb0a0f 100644
+--- a/PIXELTETHER.md
++++ b/PIXELTETHER.md
+@@ -1,94 +1,116 @@
+-# PixelTether changes to Gambatte (v0.6)
++# PixelTether changes to Gambatte (v0.7)
+ 
+ Base: libretro/gambatte-libretro (GPLv2), copied pristine in the first commit of
+ this repository. Everything below is on top of it. The core is built as
+ `gambatte_pixeltether_libretro.so` ("PixelTether Link (Gambatte)", for GB/GBC games).
++Contract: `docs/V07-CONTRACT.md` (sections 2, 4, 5).
+ 
+ ## What changed
+ 
+-* Core option `gambatte_gb_link_mode` ("Game Link Mode") gains the value
+-  **Direct Link Auto**. Default stays "Not Connected"; "Network Server" and
+-  "Network Client" are untouched.
+-* New `libgambatte/libretro/pt_directlink.{h,cpp}` (Linux only, C++98, pthread):
+-  `PtLink`, a `gambatte::SerialIO` that carries the stock Gambatte 2-byte network
+-  serial frames (same wire format as the manual modes) over TCP 56400.
+-* `libretro.cpp`: option parsing, `retro_run` wrapper, messages, unload hook.
+-  `Makefile.libretro` / `Makefile.common`: new source file, `-pthread` on unix.
+-
+-### Behaviour
+-
+-* On game load, and when the option is (re)selected, the core reads
+-  `$PIXELTETHER_STATUS` (default `/tmp/pixeltether/status.json`, see INTERFACES.md).
+-  Only `state == "connected"` links: `role:"host"` -> TCP server on 56400 (accepts
+-  only `peer_ip` if given), `role:"guest"` -> TCP client to `peer_ip:56400` (any
+-  transport, incl. LAN). `TCP_NODELAY` is set. Otherwise the frontend shows
+-  "Connection not found." and the console stays unlinked.
+-* Connecting is non-blocking and polled from `retro_run` for a bounded window
+-  (20 s; env `PIXELTETHER_LINK_WINDOW_MS` overrides, used by tests). If nobody shows
+-  up: "Connection not found."; connected: "Cable Link connected.".
+-* A watchdog thread closes the socket if `retro_run` is not called for > 400 ms
+-  while linked (RetroArch menu). The peer sees EOF (also checked every frame) and
+-  both show "Cable Link disconnected. Continuing in single-player mode."; the game
+-  keeps running; **no automatic reconnect**. The player links again by selecting
+-  Direct Link Auto again (switch to another value and back: a link is only
+-  attempted at game load or when the mode *changes to* Direct Link Auto; unrelated
+-  option changes never relink).
+-* Never invents serial data: if the peer vanishes mid-transfer the master reads
+-  0xFF (unplugged cable) and the link is dropped; a slave simply gets no clock.
+-* Bounded waits: master waits at most 250 ms for the slave's reply. On timeout it
+-  completes that transfer as 0xFF (slave not armed yet) without dropping; late
+-  replies are discarded (max 8 outstanding, then the link is dropped).
+-* Messages go through `RETRO_ENVIRONMENT_SET_MESSAGE`; Spanish
+-  (`RETRO_LANGUAGE_SPANISH`): "Conexión no encontrada.", "Cable Link desconectado.
+-  Continuando en modo individual.", "Cable Link conectado.".
++* Core option `gambatte_gb_link_mode` ("Game Link Mode") has the value
++  **Direct Link Auto** (v0.6). "Network Server" / "Network Client" are untouched.
++* `libgambatte/libretro/pt_directlink.{h,cpp}` (Linux only, C++98-style, pthread):
++  `PtLink`, a `gambatte::SerialIO` carrying the stock 2-byte Gambatte serial data over TCP 56400.
++* v0.7 adds `pt_wire.h` + `pt_sha256.h` (copied unmodified from gpSP `libretro/pt_sha256.h`):
++  SHA-256, HMAC-SHA256, handshake and frame primitives (C-compatible, also used by the tests).
++* `libretro.cpp`: option parsing, `retro_run` wrapper, notices, session protection hooks.
++
++## Wire security (contract 4)
++
++status.json fields read: `state`, `role`, `peer_ip`, `local_ip`, `session_id` (16 hex),
++`session_key` (64 hex), `qos`. Missing/invalid `session_id`, `session_key` or `local_ip`
++= not connected ("Connection not found."). The key is never logged and is wiped from memory
++when the link ends.
++
++* Sockets are bound to `local_ip` (host: listener `local_ip:56400`, no 0.0.0.0 listener;
++  guest: bind `local_ip:0` before connect). Host only accepts `peer_ip` if given.
++* `TCP_NODELAY` is set and verified with `getsockopt` (link refused if not active).
++  `qos:true` sets `IP_TOS 0xB8` and `SO_PRIORITY 6`; the effective values are logged.
++* Handshake ("pt7"), 3 s limit, non-blocking from `retro_run`:
++  HELLO (28 B) = `"PT" 0x07 role nonce16 session_id8`; version byte != 7 -> rejected with the
++  notice "Cable Link version mismatch." / "Versión de Cable Link incompatible.".
++  AUTH (33 B) = `'A' + HMAC-SHA256(key, "pt7-auth"|role|nonce_sender|nonce_receiver|session_id)`.
++  Both sides verify (constant time); failure -> "Cable Link authentication failed." /
++  "Falló la autenticación de Cable Link.". The guest gives up (no retry); the host closes that
++  connection, keeps listening until the window ends (max 5 rejected peers), no second notice.
++* Framing after the handshake: fixed 23 byte frames
++  `session_id[8] seq[4] len[1]=2 payload[2] tag[8]`, tag = first 8 bytes of
++  HMAC-SHA256(session_key, dir|session_id|seq|len|payload), `dir` = sender role (implicit, stops
++  reflection), `seq` per direction (stops replay/reorder). Wrong session id/length/tag/sequence:
++  the frame is dropped and counted, payload never parsed. Resync after garbage or oversized
++  input by sliding one byte at a time; link dropped after 4096 garbage bytes or 64 consecutive
++  bad frames. Counters are logged when the link closes (`bad_frames=`, `bad_bytes=`).
++* Size limits: hello/auth/frame lengths are fixed, receive buffer 256 B, status file read capped at 4 KiB.
++  (The core has no ROM or savestate transfer; those limits do not apply here.)
++* Nothing received from the network reaches a shell, exec or any other process.
++
++## Cable Link Session Protection (contract 5)
++
++Active from "Cable Link connected." until the link ends (any reason):
++
++* `SET_FASTFORWARDING_OVERRIDE {fastforward=false, inhibit_toggle=true}`; released on end.
++* `retro_serialize` / `retro_unserialize` return false, `retro_cheat_set` / `retro_cheat_reset` /
++  `retro_reset` are ignored (the core has no internal call to these). Game saves
++  (`RETRO_MEMORY_SAVE_RAM`, RTC) are untouched and keep working.
++* Option updates that arrive while linked are deferred and applied when the link ends (changing
++  the link mode itself is still honoured and ends the link; no silent relink).
++* Every frame `GET_THROTTLE_STATE`: slow motion, frame stepping, rewinding or fast-forward
++  (override not honoured) -> the link is ended (peer sees EOF, ends too).
++* Notices via `SET_MESSAGE_EXT` (fallback `SET_MESSAGE`), English or Spanish by `GET_LANGUAGE`,
++  protection/auth kinds rate limited to one per kind per 3 s: "Cable Link protection enabled.",
++  "This function is unavailable during Cable Link.", "Cable Link disconnected. Normal controls restored."
++  (replaces the v0.6 "Continuing in single-player mode." text).
++* Unchanged: link created only at game load or when the mode changes to Direct Link Auto;
++  frontend not calling `retro_run` for > 400 ms ends the link on both sides (intentional); no
++  automatic reconnect; bounded waits (250 ms reply timeout, max 8 outstanding replies).
+ 
+ ## Build
+ 
+-    tools/build_gambatte.sh x86_64|arm64|armhf     # prints BUILD OK / BUILD FAILED
++    tools/build_gambatte.sh x86_64|arm64|armhf               # host compilers
++    TOOLCHAIN=buster tools/build_gambatte.sh arm64|armhf     # chroot /opt/pt-buster (gcc 8.3, glibc 2.28)
+ 
+-Builds in a scratch copy (`tmp/`), output `build/gambatte-<arch>/gambatte_pixeltether_libretro.so`
+-plus `.info` (GPLv2, `gb|gbc|dmg`, system "GB / GBC"). Cross builds use
+-`aarch64-linux-gnu-g++` / `arm-linux-gnueabihf-g++` with the upstream `platform=unix`
+-settings (no device-specific tuning).
++Builds in a scratch copy (`tmp/`), output `build/gambatte-<arch>[-buster]/gambatte_pixeltether_libretro.so`
++plus `.info`. The buster mode bind-mounts the tree on `/opt/pt-buster/work` if needed, compiles with
++`chroot /opt/pt-buster`, and prints the maximum GLIBC/GLIBCXX/CXXABI versions from `objdump -T`
++(x86_64 is not available there).
+ 
+-## Tests (all on loopback 127.0.0.1)
++## Tests (loopback 127.0.0.x)
+ 
+-    tools/t_gambatte.sh x86_64|arm64|armhf [scenario...]
++    tools/t_gambatte.sh x86_64|arm64|armhf [scenario...]     # TOOLCHAIN=buster: harness built with gcc 8,
++                                                              # QEMU uses the chroot's glibc 2.28 sysroot
++    tools/t_gambatte_all.sh [buster]
+ 
+-`tests/gambatte/gen_link_roms.py` writes two tiny hand-assembled ROMs (master =
+-internal clock, one transfer per frame; slave = external clock; interrupt driven,
+-public domain, no boot ROM or logo). `tests/gambatte/gb_duo.c` forks two
+-processes (separate `PIXELTETHER_STATUS` each), dlopens the core in each, drives
+-them over pipes and reads each ROM's WRAM log via `RETRO_MEMORY_SYSTEM_RAM`.
++`tests/gambatte/gen_link_roms.py` writes two tiny hand-assembled ROMs (master/slave, MBC1+8 KiB
++battery RAM; each valid transfer is mirrored into SRAM). `tests/gambatte/gb_duo.c` forks the
++consoles as processes, plays the frontend (messages, language, throttle state, FF override,
++save/load state, cheats, reset, SRAM save) and acts as a raw TCP peer for attack cases.
+ 
+-Scenarios: `link`, `link_guestfirst` (guest starts 0.8 s before host), `stall`
+-(menu stall, no reconnect, re-select relinks; English on one side, Spanish on the
+-other), `nopeer` (status says connected, nobody there -> "Connection not found.",
+-EN/ES), `notconn` (status idle, EN/ES), `default_off` (upstream default untouched),
+-`manual` (upstream Network Server/Client regression, port 56410).
++Scenarios: `link`, `link_guestfirst`, `stall`, `nopeer`, `notconn`, `default_off`, `manual`
++(all from v0.6), plus `auth` (two cores, local_ip 127.0.0.2/.3, qos TOS check, no 127.0.0.1 listener,
++wrong-peer rejection), `badkey` (different keys: both reject, EN/ES notices, no data),
++`rawpeer` (pt6 hello, wrong key, wrong session id, garbage handshake; then 80 valid frames mixed with
++10 injected bad-tag/bad-sid/bad-len/replayed/oversized/stray/noise items: the slave ROM sees exactly
++the 80 valid bytes, bad frames counted), `protect` (serialize/unserialize/cheat/reset refused and
++allowed after, FF override requested/released, rate-limited notices, slow motion ends the link,
++SRAM saved), `throttle` (frame stepping, fast-forward, rewinding each end the link, no relink,
++relink by re-selection), `wire` (SHA-256/HMAC RFC vectors, frame rejection codes).
+ 
+-Results (checks passed / failed): x86_64 native 78/0; arm64 core under
+-qemu-aarch64 78/0; armhf core under qemu-arm 78/0 (per-scenario counts and full
+-output in `logs/gambatte-<scenario>-<arch>.log`, summaries in
+-`logs/gambatte-tests-<arch>.log`). Each link scenario exchanges 300 valid
+-transfers in both directions with 0 corrupted/out-of-sequence bytes (ring-buffer
+-and running-sum checks); stall re-link adds 150 more.
++Results (checks passed / failed), x86_64 native, arm64 (qemu-aarch64), armhf (qemu-arm) and the
++buster builds of arm64/armhf: 235/0 on each. Logs: `logs/gambatte-v07-*.log`.
++Buster maxima: arm64 GLIBC_2.27 / GLIBCXX_3.4.21 / CXXABI_1.3; armhf GLIBC_2.28 / GLIBCXX_3.4.21 / CXXABI_1.3.
+ 
+ ## Limits / not verified
+ 
+-* This is a **real-time TCP link, not lockstep**. Gambatte runs each console on
+-  its own clock; timing-sensitive games or games that start a transfer before the
+-  peer has armed its slave can lose or delay bytes, desync, or hit the 250 ms
+-  reply timeout. Same stock wire format as upstream manual modes.
+-* A late master frame sent while the slave was not ready can still be delivered
+-  when the slave arms (stale byte); the master discards the corresponding reply.
+-* Upstream shifts SB incrementally if a game reads SB/SC/IF mid-transfer; test ROMs
+-  avoid it. Not changed here.
+-* Manual modes keep upstream behaviour, including its throttled reconnect (the
+-  5 s throttle uses `clock()`, i.e. CPU time).
++* This is a **real-time TCP link, not lockstep**. Gambatte runs each console on its own clock;
++  timing-sensitive games or games that start a transfer before the peer has armed its slave
++  can lose or delay bytes, desync, or hit the 250 ms reply timeout.
++* Authentication protects against peers without `session_key`; frames are authenticated, not
++  encrypted (an on-path observer can read the serial bytes). Truncated 8 byte tags.
++* A host without `peer_ip` accepts any LAN address for the handshake (max 5 failures).
++* Frontend-side protection (rewind, run-ahead, auto-state) is the cores workstream's job; this core
++  only refuses the calls. SRAM is persisted by the frontend, not the core.
+ * Only tested with two synthetic ROMs; no commercial game was tried.
+-* NOT verified on hardware: no device, firmware, RetroArch frontend, real network
+-  (Wi-Fi Direct / hotspot / USB), real menu behaviour or on-screen messages. The
+-  QEMU runs are user-mode emulation on loopback only; the harness stands in for
+-  the frontend (message callback, language, option updates, menu stall = sleep).
++* NOT verified on hardware: no device, firmware, RetroArch frontend, real network (Wi-Fi Direct /
++  hotspot / USB), real menu behaviour or on-screen messages. QEMU runs are user-mode emulation on
++  loopback; the harness stands in for the frontend.
+ * Windows/macOS builds get a stub: Direct Link Auto just reports "Connection not found.".
+-- 
+2.43.0
+

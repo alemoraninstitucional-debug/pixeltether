@@ -1,0 +1,200 @@
+"""Fake firmware trees for tests (NOT real firmware images; layout from firmware.py rules)."""
+import json
+import os
+import struct
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+OS_RELEASE = {
+    "muos": None,
+    "arkos": 'NAME="Ubuntu"\nID=ubuntu\nVERSION_ID="19.10"\n',
+    "darkos": 'NAME="Debian GNU/Linux"\nID=debian\nVERSION_ID="12"\n',
+    "rocknix": 'NAME="ROCKNIX"\nOS_NAME="ROCKNIX"\nVERSION_ID="20250101"\n',
+    "unofficialos": 'NAME="UnofficialOS"\nVERSION_ID="2025.1"\n',
+    "amberelec": 'NAME="AmberELEC"\nVERSION_ID="20240101"\n',
+    "knulli": 'NAME="Knulli"\nVERSION_ID="2025.1"\n',
+    "unknown": 'NAME="SomethingElse"\nID=other\n',
+}
+ARCHES = {  # arch -> (bits, e_machine, e_flags, interp, multiarch dir)
+    "aarch64": (64, 183, 0, "/lib/ld-linux-aarch64.so.1", "aarch64-linux-gnu"),
+    "armhf": (32, 40, 0x5000400, "/lib/ld-linux-armhf.so.3", "arm-linux-gnueabihf"),
+    "armel": (32, 40, 0x5000200, "/lib/ld-linux.so.3", "arm-linux-gnueabi"),
+    "x86_64": (64, 62, 0, "/lib64/ld-linux-x86-64.so.2", "x86_64-linux-gnu"),
+}
+RA_PATH = {"arkos": "/opt/retroarch/bin/retroarch", "darkos": "/opt/retroarch/bin/retroarch"}
+
+ES_CFG = """<?xml version="1.0"?>
+<systemList>
+  <system>
+    <name>gba</name>
+    <fullname>GBA</fullname>
+    <path>/roms/gba</path>
+    <extension>.gba .GBA .zip</extension>
+    <command>/usr/local/bin/retroarch -L /home/ark/.config/retroarch/cores/mgba_libretro.so %ROM%</command>
+  </system>
+  <system>
+    <name>gb</name>
+    <fullname>GB</fullname>
+    <path>/roms/gb</path>
+    <extension>.gb .GB</extension>
+    <command>/usr/local/bin/retroarch -L /home/ark/.config/retroarch/cores/gambatte_libretro.so %ROM%</command>
+  </system>
+  <system>
+    <name>gbc</name>
+    <fullname>GBC</fullname>
+    <path>/roms/gbc</path>
+    <extension>.gbc .GBC</extension>
+    <command>/usr/local/bin/retroarch -L /home/ark/.config/retroarch/cores/gambatte_libretro.so %ROM%</command>
+  </system>
+</systemList>
+"""
+
+
+ES_CFG_CORE = """<?xml version="1.0"?>
+<systemList>
+%s</systemList>
+"""
+ES_SYS_CORE = """  <system>
+    <name>%(n)s</name>
+    <path>/roms/%(n)s</path>
+    <extension>%(e)s</extension>
+    <command>/usr/local/bin/%%EMULATOR%% -L /home/ark/.config/%%EMULATOR%%/cores/%%CORE%%_libretro.so %%ROM%%</command>
+    <emulators>
+      <emulator name="retroarch">
+        <cores>
+          <core>%(c)s</core>
+        </cores>
+      </emulator>
+    </emulators>
+  </system>
+"""
+
+
+def _w(root, path, text="", mode=None):
+    full = os.path.join(root, path.lstrip("/"))
+    os.makedirs(os.path.dirname(full), exist_ok=True)
+    with open(full, "w") as f:
+        f.write(text)
+    if mode:
+        os.chmod(full, mode)
+
+
+def elf_bytes(bits=64, machine=183, flags=0, interp="/lib/ld-linux-aarch64.so.1", endian="<"):
+    ip = interp.encode() + b"\0" if interp else b""
+    if bits == 64:
+        eh = b"\x7fELF" + bytes([2, 1 if endian == "<" else 2, 1]) + b"\0" * 9
+        eh += struct.pack(endian + "HHIQQQIHHHHHH", 2, machine, 1, 0, 64, 0, flags, 64, 56, 1 if ip else 0, 0, 0, 0)
+        ph = struct.pack(endian + "IIQQQQQQ", 3, 4, 120, 0, 0, len(ip), len(ip), 1) if ip else b""
+    else:
+        eh = b"\x7fELF" + bytes([1, 1 if endian == "<" else 2, 1]) + b"\0" * 9
+        eh += struct.pack(endian + "HHIIIIIHHHHHH", 2, machine, 1, 0, 52, 0, flags, 52, 32, 1 if ip else 0, 0, 0, 0)
+        ph = struct.pack(endian + "IIIIIIII", 3, 84, 0, 0, len(ip), len(ip), 4, 1) if ip else b""
+    return eh + ph + ip + b"\0" * 64
+
+
+def make_elf(root, path, arch="aarch64"):
+    bits, mach, flags, interp, _ = ARCHES[arch]
+    full = os.path.join(root, path.lstrip("/"))
+    os.makedirs(os.path.dirname(full), exist_ok=True)
+    with open(full, "wb") as f:
+        f.write(elf_bytes(bits, mach, flags, interp))
+    os.chmod(full, 0o755)
+
+
+def make_libc(root, arch="aarch64", version="2.28", name_style="file"):
+    """libc.so.6 whose real file carries the glibc version (as file name or only as a string)."""
+    _, _, _, interp, multi = ARCHES[arch]
+    d = os.path.join(root, "lib", multi)
+    os.makedirs(d, exist_ok=True)
+    body = b"x" * 100 + b"GNU C Library (Debian GLIBC %s-1) stable release version %s.\n" % (
+        version.encode(), version.encode())
+    real = "libc-%s.so" % version if name_style == "file" else "libc.so.6"
+    with open(os.path.join(d, real), "wb") as f:
+        f.write(body)
+    if real != "libc.so.6":
+        if os.path.lexists(os.path.join(d, "libc.so.6")):
+            os.unlink(os.path.join(d, "libc.so.6"))
+        os.symlink(real, os.path.join(d, "libc.so.6"))
+
+
+def make(kind, root, retroarch_cfg=None, ra_arch="aarch64", libc="2.28"):
+    """Create fake firmware `kind` under `root` (an existing empty directory)."""
+    osr = OS_RELEASE[kind]
+    if osr:
+        _w(root, "/etc/os-release", osr)
+    if kind == "muos":
+        os.makedirs(os.path.join(root, "opt/muos/share/core"))
+        os.makedirs(os.path.join(root, "opt/muos/share/info/core_info"))
+        os.makedirs(os.path.join(root, "opt/muos/share/info/override"))
+        for d in ("Nintendo Game Boy Advance", "Nintendo Game Boy", "Nintendo Game Boy Color"):
+            os.makedirs(os.path.join(root, "mnt/mmc/ROMS", d))
+        with open(os.path.join(HERE, "muos_lr-general.sh")) as f:
+            _w(root, "/opt/muos/script/launch/lr-general.sh", f.read(), 0o755)
+        _w(root, "/opt/muos/config/system/version", "2508.0_TEST\n")
+        cfg = "/opt/muos/share/info/config/retroarch.cfg"
+    elif kind in ("arkos", "darkos"):
+        os.makedirs(os.path.join(root, "home/ark/.config/retroarch/cores"))
+        os.makedirs(os.path.join(root, "home/ark/.config/retroarch/playlists"))
+        os.makedirs(os.path.join(root, "etc/emulationstation"))
+        if kind == "darkos":     # %CORE% layout + es_settings.cfg (real ArkOS mechanism, unverified)
+            body = "".join(ES_SYS_CORE % {"n": n, "e": e, "c": c} for n, e, c in
+                           (("gba", ".gba .GBA", "mgba"), ("gb", ".gb", "gambatte"), ("gbc", ".gbc", "gambatte")))
+            _w(root, "/etc/emulationstation/es_systems.cfg", ES_CFG_CORE % body)
+            _w(root, "/home/ark/.emulationstation/es_settings.cfg",
+               '<?xml version="1.0"?>' + chr(10) + '<string name="ThemeSet" value="x" />' + chr(10) +
+               '<string name="gba.core" value="mgba" />' + chr(10))
+        else:
+            _w(root, "/etc/emulationstation/es_systems.cfg", ES_CFG)
+        for name in ("Nintendo - Game Boy Advance.lpl", "Nintendo - Game Boy.lpl",
+                     "Nintendo - Game Boy Color.lpl"):
+            _w(root, "/home/ark/.config/retroarch/playlists/" + name,
+               json.dumps({"version": "1.5", "default_core_path": "/old/mgba_libretro.so",
+                           "default_core_name": "old", "items": []}, indent=2))
+        cfg = "/home/ark/.config/retroarch/retroarch.cfg"
+    else:
+        if kind != "unknown":
+            os.makedirs(os.path.join(root, "usr/lib/libretro"))
+        if kind == "amberelec":
+            os.makedirs(os.path.join(root, "usr/config/emulationstation"))
+        if kind == "knulli":
+            _w(root, "/userdata/system/batocera.conf", "# user settings\nglobal.language=en\ngba.core=mgba\n")
+        elif kind != "unknown":
+            _w(root, "/storage/.config/system/configs/system.cfg", "global.language=en\nnds.core=melonds\n")
+        cfg = {"knulli": "/userdata/system/configs/retroarch/retroarchcustom.cfg",
+               "unknown": None}.get(kind, "/storage/.config/retroarch/retroarch.cfg")
+    if kind != "unknown" and ra_arch:
+        make_elf(root, RA_PATH.get(kind, "/usr/bin/retroarch"), ra_arch)
+        make_libc(root, ra_arch if ra_arch in ARCHES else "aarch64", libc)
+    if retroarch_cfg is not None and cfg:
+        _w(root, cfg, retroarch_cfg)
+
+
+PROBE_OK = """#!/bin/sh
+# fake pt_probe (tests only): fails when the core file contains BADCORE; library_name comes from a
+# LIBNAME=<x> marker in the file, else from the file name (gpsp -> gpSP, gambatte -> Gambatte)
+if grep -aq BADCORE "$1"; then
+  echo '{"ok":false,"path":"'"$1"'","error":"fake load failure"}'; exit 1
+fi
+n=$(grep -ao 'LIBNAME=[A-Za-z]*' "$1" | head -1 | cut -d= -f2)
+if [ -z "$n" ]; then
+  case "$(basename "$1" | tr A-Z a-z)" in
+    gpsp*) n=gpSP;; gambatte*) n=Gambatte;; *) n=fake;;
+  esac
+fi
+echo '{"ok":true,"api_version":1,"path":"'"$1"'","library_name":"'"$n"'","library_version":"0.7-test","valid_extensions":"gba"}'
+exit 0
+"""
+
+
+def make_package(app_dir, arch="aarch64", core_bytes=b"\x7fELFfake-core-", variant="glibc2.28", probe=True):
+    """Create a fake app tree with cores/<arch>/<variant>/ files and a fake bin/<arch>/pt_probe."""
+    d = os.path.join(app_dir, "cores", arch, variant) if variant else os.path.join(app_dir, "cores", arch)
+    os.makedirs(d, exist_ok=True)
+    for n in ("gpsp", "gambatte"):
+        with open(os.path.join(d, n + "_pixeltether_libretro.so"), "wb") as f:
+            f.write(core_bytes + n.encode() * 100)
+        with open(os.path.join(d, n + "_pixeltether_libretro.info"), "w") as f:
+            f.write('display_name = "PixelTether Link (%s)"\n' % n)
+    if probe:
+        _w(app_dir, "bin/%s/pt_probe" % arch, PROBE_OK, 0o755)
+    return d

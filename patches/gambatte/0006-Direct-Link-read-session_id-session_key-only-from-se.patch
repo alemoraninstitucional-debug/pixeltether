@@ -1,0 +1,123 @@
+From bc7a4b05755559e034245c19be462b1863669d3b Mon Sep 17 00:00:00 2001
+From: pixeltether <dev@pixeltether.local>
+Date: Thu, 3 Dec 2026 19:11:12 -0600
+Subject: [PATCH 6/7] Direct Link: read session_id/session_key only from
+ session.json
+
+session.json (0600, owned by the user or root) next to the status.json in
+use; no fallback to status.json; missing or permissive file = not connected.
+Never logged. status.json candidates: $PIXELTETHER_STATUS, /tmp/pixeltether,
+/run/pixeltether.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ PIXELTETHER.md                         | 13 ++++---
+ libgambatte/libretro/pt_directlink.cpp | 52 +++++++++++++++++++++-----
+ 2 files changed, 50 insertions(+), 15 deletions(-)
+
+diff --git a/PIXELTETHER.md b/PIXELTETHER.md
+index 9cb0a0f..16835ac 100644
+--- a/PIXELTETHER.md
++++ b/PIXELTETHER.md
+@@ -17,9 +17,12 @@ Contract: `docs/V07-CONTRACT.md` (sections 2, 4, 5).
+ 
+ ## Wire security (contract 4)
+ 
+-status.json fields read: `state`, `role`, `peer_ip`, `local_ip`, `session_id` (16 hex),
+-`session_key` (64 hex), `qos`. Missing/invalid `session_id`, `session_key` or `local_ip`
+-= not connected ("Connection not found."). The key is never logged and is wiped from memory
++status.json fields read: `state`, `role`, `peer_ip`, `local_ip`, `qos`. The credentials
++`session_id` (16 hex) and `session_key` (64 hex) are read ONLY from `session.json`
++(`{"session_id": "...", "session_key": "..."}`, mode 0600, owned by the running user or root) in the
++directory of the status.json in use (`$PIXELTETHER_STATUS`, else `/tmp/pixeltether`, else
++`/run/pixeltether`). No fallback to status.json: a missing, group/world-readable or malformed
++session.json, or a missing/invalid `local_ip`, = not connected ("Connection not found."). The key is never logged and is wiped from memory
+ when the link ends.
+ 
+ * Sockets are bound to `local_ip` (host: listener `local_ip:56400`, no 0.0.0.0 listener;
+@@ -93,10 +96,10 @@ wrong-peer rejection), `badkey` (different keys: both reject, EN/ES notices, no
+ the 80 valid bytes, bad frames counted), `protect` (serialize/unserialize/cheat/reset refused and
+ allowed after, FF override requested/released, rate-limited notices, slow motion ends the link,
+ SRAM saved), `throttle` (frame stepping, fast-forward, rewinding each end the link, no relink,
+-relink by re-selection), `wire` (SHA-256/HMAC RFC vectors, frame rejection codes).
++relink by re-selection), `wire` (SHA-256/HMAC RFC vectors, frame rejection codes), `nosession` (no session.json, or mode 0644: not connected). The link scenarios also check that status.json carries no key and the log never shows it.
+ 
+ Results (checks passed / failed), x86_64 native, arm64 (qemu-aarch64), armhf (qemu-arm) and the
+-buster builds of arm64/armhf: 235/0 on each. Logs: `logs/gambatte-v07-*.log`.
++buster builds of arm64/armhf: see logs/gambatte-v07-tests-*.log (all 0 failed). Logs: `logs/gambatte-v07-*.log`.
+ Buster maxima: arm64 GLIBC_2.27 / GLIBCXX_3.4.21 / CXXABI_1.3; armhf GLIBC_2.28 / GLIBCXX_3.4.21 / CXXABI_1.3.
+ 
+ ## Limits / not verified
+diff --git a/libgambatte/libretro/pt_directlink.cpp b/libgambatte/libretro/pt_directlink.cpp
+index d1bf28c..eed1ee7 100644
+--- a/libgambatte/libretro/pt_directlink.cpp
++++ b/libgambatte/libretro/pt_directlink.cpp
+@@ -104,10 +104,20 @@ bool pt_read_status(PtStatus &out)
+ {
+ 	out.wipe();
+ 	out = PtStatus();
+-	const char *path = getenv("PIXELTETHER_STATUS");
+-	if (!path || !*path)
+-		path = "/tmp/pixeltether/status.json";
+-	FILE *f = fopen(path, "rb");
++	/* status.json candidates: $PIXELTETHER_STATUS, else /tmp/pixeltether, /run/pixeltether */
++	std::string path;
++	const char *env = getenv("PIXELTETHER_STATUS");
++	FILE *f = NULL;
++	if (env && *env) {
++		path = env;
++		f = fopen(path.c_str(), "rb");
++	} else {
++		static const char *const cands[] = { "/tmp/pixeltether/status.json", "/run/pixeltether/status.json" };
++		for (unsigned i = 0; i < 2 && !f; i++) {
++			path = cands[i];
++			f = fopen(path.c_str(), "rb");
++		}
++	}
+ 	if (!f)
+ 		return false;
+ 	char buf[4097];
+@@ -124,12 +134,34 @@ bool pt_read_status(PtStatus &out)
+ 	pt_json_get(doc, "transport", out.transport);
+ 	pt_json_get(doc, "qos", qos);
+ 	out.qos = (qos == "true");
+-	/* v0.7: credentials and the local address are mandatory */
+-	bool creds = pt_json_get(doc, "session_id", sid) && sid.size() == 16 &&
+-	             pt_hex_decode(sid.data(), 16, out.session_id) &&
+-	             pt_json_get(doc, "session_key", key) && key.size() == 64 &&
+-	             pt_hex_decode(key.data(), 64, out.session_key);
+-	pt_wipe(&key[0], key.size());
++	/* v0.7: credentials live in session.json (0600, same directory as status.json);
++	 * there is no fallback to status.json.  local_ip and qos stay in status.json. */
++	bool creds = false;
++	{
++		size_t slash = path.rfind('/');
++		std::string sp = (slash == std::string::npos ? std::string(".") : path.substr(0, slash)) + "/session.json";
++		FILE *sf = fopen(sp.c_str(), "rb");
++		if (sf) {
++			struct stat sst;
++			bool safe = fstat(fileno(sf), &sst) == 0 && S_ISREG(sst.st_mode) &&
++			            (sst.st_mode & 077) == 0 && (sst.st_uid == geteuid() || sst.st_uid == 0);
++			if (safe) {
++				char sb[1025];
++				size_t sn = fread(sb, 1, sizeof(sb) - 1, sf);
++				sb[sn] = 0;
++				std::string sdoc(sb, sn);
++				pt_wipe(sb, sizeof(sb));
++				creds = pt_json_get(sdoc, "session_id", sid) && sid.size() == 16 &&
++				        pt_hex_decode(sid.data(), 16, out.session_id) &&
++				        pt_json_get(sdoc, "session_key", key) && key.size() == 64 &&
++				        pt_hex_decode(key.data(), 64, out.session_key);
++				if (!sdoc.empty()) pt_wipe(&sdoc[0], sdoc.size());
++			}
++			fclose(sf);
++		}
++	}
++	if (!key.empty())
++		pt_wipe(&key[0], key.size());
+ 	if (!creds || !pt_valid_ipv4(out.local_ip)) {
+ 		out.wipe();
+ 		return false;
+-- 
+2.43.0
+

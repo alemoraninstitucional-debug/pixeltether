@@ -1,0 +1,170 @@
+/* PixelTether "Direct Link Auto" for Gambatte (GPLv2, same as Gambatte).
+ *
+ * A SerialIO implementation that carries the stock Gambatte 2-byte network
+ * serial frames over a TCP socket whose endpoints and credentials come from
+ * the PixelTether status file (see INTERFACES.md, V07-CONTRACT.md 2/4).
+ * Linux only; elsewhere a stub is compiled and the option simply reports
+ * "Connection not found.".
+ *
+ * Properties:
+ *  - the socket is bound to status.json local_ip (no 0.0.0.0 listener);
+ *  - after the TCP connect both sides run a mutual HMAC-SHA256
+ *    challenge-response with session_key (protocol "pt7"); only then is the
+ *    link "connected";
+ *  - every later byte travels in fixed 23 byte frames carrying session_id and
+ *    a truncated HMAC tag (pt_wire.h); bad frames are dropped and counted and
+ *    never parsed;
+ *  - never blocks retro_run for long (bounded waits only);
+ *  - never reconnects by itself: once dropped it stays unlinked until the
+ *    option is re-selected;
+ *  - if the peer disappears mid-transfer the transfer completes as with an
+ *    unplugged cable (0xFF) and the link is dropped;
+ *  - a watchdog thread closes the link when the frontend stops calling
+ *    retro_run for more than 400 ms (RetroArch menu), so the peer sees it.
+ */
+#ifndef PT_DIRECTLINK_H
+#define PT_DIRECTLINK_H
+
+#if defined(__linux__) && defined(HAVE_NETWORK)
+#define PT_DIRECTLINK 1
+
+#include <string>
+#include <stdint.h>
+#include <pthread.h>
+#include <gambatte.h>
+#include "pt_wire.h"
+
+#define PT_LINK_PORT 56400
+#define PT_STALL_MS 400
+#define PT_REPLY_TIMEOUT_MS 250
+#define PT_DEFAULT_WINDOW_MS 20000
+#define PT_HANDSHAKE_MS 3000
+#define PT_RX_CAP 256
+#define PT_MAX_GARBAGE 4096      /* garbage bytes tolerated without a valid frame */
+#define PT_MAX_BAD_FRAMES 64     /* consecutive well-formed-but-bad frames tolerated */
+#define PT_MAX_AUTH_FAILS 5      /* host: failed handshakes before giving up */
+#define PT_IP_TOS_EF 0xB8
+
+struct PtStatus
+{
+	bool connected;       /* state == "connected" and role/peer/credentials usable */
+	bool host;            /* role == "host" -> server, otherwise client */
+	bool qos;             /* mark packets IP_TOS 0xB8 / SO_PRIORITY 6 */
+	std::string peer_ip;  /* dotted quad, may be empty for host */
+	std::string local_ip; /* required: sockets are bound to it */
+	std::string transport;
+	uint8_t session_id[8];
+	uint8_t session_key[32];
+	PtStatus() : connected(false), host(false), qos(false)
+	{
+		memset(session_id, 0, sizeof(session_id));
+		memset(session_key, 0, sizeof(session_key));
+	}
+	~PtStatus() { wipe(); }
+	void wipe();
+};
+
+/* Reads PIXELTETHER_STATUS (default /tmp/pixeltether/status.json). */
+bool pt_read_status(PtStatus &out);
+
+class PtLink : public gambatte::SerialIO
+{
+	public:
+		enum Event { EV_NONE = 0, EV_CONNECTED, EV_FAILED, EV_DROPPED, EV_AUTH_FAILED, EV_VERSION };
+
+		PtLink();
+		~PtLink();
+
+		/* Begin linking (server listens / client connects without blocking).
+		 * Returns false when nothing could be started. */
+		bool start(const PtStatus &st);
+		void stop();
+		bool active() const { return state_ != ST_IDLE; }
+		bool linked() const { return state_ == ST_LINKED; }
+
+		/* Called by retro_run on the main thread. */
+		void runBegin();
+		void runEnd();
+		Event poll();
+
+		/* End a connected link right now (cable link session protection).
+		 * The peer sees EOF; reported as EV_DROPPED by poll(). */
+		void endLink();
+
+		unsigned badFrames() const { return bad_frames_; }
+		unsigned badBytes() const { return bad_bytes_; }
+
+		virtual bool check(unsigned char out, unsigned char &in, bool &fastCgb);
+		virtual unsigned char send(unsigned char data, bool fastCgb);
+
+	private:
+		enum State { ST_IDLE = 0, ST_PENDING, ST_HANDSHAKE, ST_LINKED };
+
+		static void *watchdogMain(void *arg);
+		void watchdog();
+		void pollPending();
+		void pollHandshake();
+		bool beginHandshake(int fd);
+		void handshakeFailed(Event ev);
+		void becomeLinked();
+		void dropLink(Event ev);
+		void closeSock();
+		void wipeSecrets();
+		bool configureSocket(int fd);
+		bool bindLocal(int fd, unsigned port);
+		bool peerClosed();
+		int fillRx();                 /* >0 bytes read, 0 nothing, <0 closed/error */
+		void rxConsume(size_t n);
+		bool extractFrame(unsigned char *payload);
+		bool readPayload(unsigned char *payload, int timeout_ms, bool &timedOut);
+		bool sendFrame(unsigned char data, unsigned char flag);
+		void logStats(const char *why);
+
+		volatile State state_;
+		bool is_server_;
+		bool qos_;
+		std::string peer_ip_;
+		std::string local_ip_;
+		int listen_fd_;
+		int sock_;        /* connected socket (guarded by lock_ for close/shutdown) */
+		int connecting_fd_;
+		unsigned long long window_end_;
+		unsigned long long attempt_start_;
+		unsigned long long next_attempt_;
+		unsigned outstanding_;   /* replies owed after timed-out requests */
+		Event event_;
+
+		/* security */
+		uint8_t key_[32];
+		uint8_t sid_[8];
+		uint8_t role_;            /* 'H' or 'G' */
+		uint8_t nonce_own_[PT_NONCE_LEN];
+		uint8_t nonce_peer_[PT_NONCE_LEN];
+		int hs_step_;             /* 0 waiting for HELLO, 1 waiting for AUTH */
+		unsigned long long hs_deadline_;
+		unsigned auth_fails_;
+		bool auth_failed_shown_;
+		uint8_t rx_[PT_RX_CAP];
+		size_t rxlen_;
+		uint32_t tx_seq_;
+		uint32_t rx_seq_;
+		unsigned bad_frames_;
+		unsigned bad_bytes_;
+		unsigned bad_run_;        /* consecutive bad well-formed frames */
+		unsigned garbage_run_;    /* garbage bytes since the last valid frame */
+		bool in_garbage_;
+
+		pthread_mutex_t lock_;
+		pthread_t thread_;
+		bool thread_running_;
+		volatile bool quit_;
+		bool in_run_;
+		unsigned long long last_exit_ms_;
+		volatile bool stalled_;
+};
+
+#else
+#define PT_LINK_PORT 56400
+#endif
+
+#endif

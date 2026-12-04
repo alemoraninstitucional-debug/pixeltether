@@ -1,0 +1,730 @@
+"""Shared plumbing for PixelTether network transports.
+
+State lives in /tmp/pixeltether (mode 0700, override PT_STATE_DIR). Everything a
+session changes on the system is recorded in a journal (journal.json) so that
+`disconnect` (or a crash recovery) can undo it, even if the daemon is dead.
+
+Privileged commands never run from here: every one goes through broker.py (closed list).
+
+Test-only environment overrides (never needed in production):
+  PT_STATE_DIR, PIXELTETHER_STATUS, PT_WPA_DIRS, PT_SYSFS_NET, PT_CONFIGFS,
+  PT_UDC_DIR, PT_PROC_NET_ROUTE, PT_NO_SUDO, PT_LAN_LOCAL_IP, PT_PORT_*, PT_NO_PAIR.
+"""
+import glob
+import json
+import os
+import re
+import shutil
+import signal
+import socket
+import stat
+import time
+import uuid
+
+import broker
+import contract
+
+MAC_RE = re.compile(r"^[0-9a-f]{2}(?::[0-9a-f]{2}){5}$", re.I)
+IFACE_RE = re.compile(r"^[a-zA-Z0-9_.-]{1,15}$")
+
+
+class PTError(Exception):
+    """Error carrying a user-facing message key (msg.*) and technical detail."""
+
+    def __init__(self, key, detail=""):
+        Exception.__init__(self, key + (": " + detail if detail else ""))
+        self.key = key
+        self.detail = detail
+
+
+class Cancelled(PTError):
+    def __init__(self):
+        PTError.__init__(self, "msg.cancelled")
+
+
+# ---------------------------------------------------------------- firmware table
+# Facts per firmware. "src" says where the fact comes from. NOTHING here was
+# verified on a device (see BLOCKERS.md B5); entries are best knowledge.
+FIRMWARE = {
+    "muos": {"wpa_dirs": ["/run/wpa_supplicant", "/var/run/wpa_supplicant"], "netmgr": None,
+             "src": "assumed, unverified: muOS drives wpa_supplicant/iw from its own shell scripts"},
+    "arkos": {"wpa_dirs": ["/run/wpa_supplicant", "/var/run/wpa_supplicant"], "netmgr": "networkmanager?",
+              "src": "assumed, unverified: Ubuntu-based; may use NetworkManager or plain wpa_supplicant"},
+    "darkos": {"wpa_dirs": ["/run/wpa_supplicant", "/var/run/wpa_supplicant"], "netmgr": "networkmanager?",
+               "src": "assumed, unverified: same base as ArkOS"},
+    "rocknix": {"wpa_dirs": ["/run/wpa_supplicant", "/var/run/wpa_supplicant"], "netmgr": "connman",
+                "src": "assumed, unverified: understood to use ConnMan"},
+    "knulli": {"wpa_dirs": ["/run/wpa_supplicant", "/var/run/wpa_supplicant"], "netmgr": "connman",
+               "src": "assumed, unverified: Batocera-derived, understood to use ConnMan"},
+    "amberelec": {"wpa_dirs": ["/run/wpa_supplicant", "/var/run/wpa_supplicant"], "netmgr": "connman",
+                  "src": "assumed, unverified: understood to use ConnMan"},
+    "unofficialos": {"wpa_dirs": ["/run/wpa_supplicant", "/var/run/wpa_supplicant"], "netmgr": "connman",
+                     "src": "assumed, unverified: understood to use ConnMan"},
+    "unknown": {"wpa_dirs": ["/run/wpa_supplicant", "/var/run/wpa_supplicant", "/tmp/wpa_supplicant"],
+                "netmgr": None, "src": "generic fallback"},
+}
+# Ordinary wpa_supplicant locations tried for every firmware.
+GENERIC_WPA_DIRS = ["/run/wpa_supplicant", "/var/run/wpa_supplicant", "/tmp/wpa_supplicant"]
+# Docs: kernel Documentation/usb/gadget_configfs.rst (configfs gadget layout, ncm/ecm/rndis
+# functions), wpa_supplicant README-P2P (P2P_* control commands).
+
+_fw_cache = {}
+
+
+def firmware_id():
+    if "id" in _fw_cache:
+        return _fw_cache["id"]
+    fid = "unknown"
+    try:
+        import firmware  # packaging agent's module, optional
+        d = firmware.detect()
+        if isinstance(d, dict) and d.get("id") in FIRMWARE:
+            fid = d["id"]
+    except Exception:
+        pass
+    _fw_cache["id"] = fid
+    return fid
+
+
+# ---------------------------------------------------------------- paths / files
+def state_dir():
+    return os.environ.get("PT_STATE_DIR") or "/tmp/pixeltether"
+
+
+def status_path():
+    return os.environ.get("PIXELTETHER_STATUS") or os.path.join(state_dir(), "status.json")
+
+
+def spath(name):
+    return os.path.join(state_dir(), name)
+
+
+def _owner():
+    """uid/gid of the invoking user when running through sudo."""
+    try:
+        if os.geteuid() == 0 and os.environ.get("SUDO_UID"):
+            return int(os.environ["SUDO_UID"]), int(os.environ.get("SUDO_GID", os.environ["SUDO_UID"]))
+    except ValueError:
+        pass
+    return None
+
+
+def _chown(path):
+    o = _owner()
+    if o:
+        try:
+            os.chown(path, o[0], o[1])
+        except OSError:
+            pass
+
+
+def ensure_state_dir():
+    # contract section 2: directory 0755 so the cores (possibly another uid) can read status.json;
+    # every other file in it is written 0600.
+    for d in {state_dir(), os.path.dirname(status_path())}:
+        os.makedirs(d, mode=0o755, exist_ok=True)
+        try:
+            os.chmod(d, 0o755)
+        except OSError:
+            pass
+        _chown(d)
+    return state_dir()
+
+
+def write_json_atomic(path, obj, mode=0o600):
+    tmp = "%s.tmp%d" % (path, os.getpid())
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(obj, f)
+            f.flush()
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    os.replace(tmp, path)
+    _chown(path)
+
+
+def read_json(path, default=None):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+# ---------------------------------------------------------------- processes
+def is_root():
+    return os.geteuid() == 0
+
+
+_sudo_cache = {}
+
+
+def sudo_ok():
+    """True when a non-root user can elevate without a password (PT_ESUDO or sudo -n)."""
+    return broker.sudo_available()
+
+
+def which(name):
+    return broker.which(name)
+
+
+def pid_alive(pid, name=None):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    if name:
+        try:
+            with open("/proc/%d/cmdline" % pid, "rb") as f:
+                if name.encode() not in f.read():
+                    return False
+        except OSError:
+            pass
+    try:
+        with open("/proc/%d/stat" % pid) as f:
+            if f.read().rsplit(")", 1)[1].split()[0] == "Z":
+                return False
+    except (OSError, IndexError):
+        pass
+    return True
+
+
+def sysfs_net():
+    return os.environ.get("PT_SYSFS_NET") or "/sys/class/net"
+
+
+def iface_exists(iface):
+    return bool(iface) and os.path.exists(os.path.join(sysfs_net(), iface))
+
+
+# ---------------------------------------------------------------- wpa_supplicant control socket
+class Ctrl:
+    """wpa_supplicant control interface client (AF_UNIX SOCK_DGRAM), as in v0.5."""
+
+    def __init__(self, path, monitor=False, timeout=3):
+        self.path = path
+        self.s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        local = os.path.join(state_dir(), "c" + uuid.uuid4().hex[:10])
+        if len(local) > 100:
+            local = "/tmp/ptc" + uuid.uuid4().hex[:10]
+        self.local = local
+        try:
+            ensure_state_dir()
+            self.s.bind(self.local)
+            self.s.connect(path)
+            self.s.settimeout(timeout)
+            if monitor and self.cmd("ATTACH") != "OK":
+                raise PTError("msg.p2p_unsupported", "ATTACH refused")
+        except Exception:
+            self.close()
+            raise
+
+    def cmd(self, c):
+        broker.check_wpa_command(c)            # closed list of supplicant commands
+        self.s.send(c.encode())
+        return self.s.recv(65535).decode(errors="replace").strip()
+
+    def ok(self, c):
+        r = self.cmd(c)
+        if r != "OK":
+            raise PTError("msg.internal", c.split()[0] + ": " + r[:100])
+
+    def event(self, timeout):
+        """Next unsolicited event line (monitor mode) or ''."""
+        self.s.settimeout(timeout)
+        try:
+            return self.s.recv(65535).decode(errors="replace")
+        except socket.timeout:
+            return ""
+
+    def close(self):
+        try:
+            self.s.close()
+        except OSError:
+            pass
+        try:
+            os.unlink(self.local)
+        except OSError:
+            pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        self.close()
+
+
+def wpa_dirs():
+    env = os.environ.get("PT_WPA_DIRS")
+    if env:
+        return [d for d in env.split(":") if d]
+    d = list(FIRMWARE.get(firmware_id(), FIRMWARE["unknown"])["wpa_dirs"])
+    return d + [x for x in GENERIC_WPA_DIRS if x not in d]
+
+
+def ctrl_paths():
+    out = []
+    for d in wpa_dirs():
+        for p in glob.glob(d + "/*"):
+            try:
+                if stat.S_ISSOCK(os.stat(p).st_mode):
+                    out.append(p)
+            except OSError:
+                pass
+    return sorted(set(out), key=lambda p: (not os.path.basename(p).startswith("p2p-dev"), p))
+
+
+def find_p2p_ctrl():
+    """Control socket of a supplicant with P2P support, or None."""
+    for p in ctrl_paths():
+        try:
+            with Ctrl(p) as c:
+                if c.cmd("PING") == "PONG" and "p2p" in c.cmd("GET_CAPABILITY modes").lower():
+                    return p
+        except Exception:
+            pass
+    return None
+
+
+def find_sta_ctrl():
+    """Control socket of the ordinary station interface supplicant (non p2p-dev)."""
+    for p in ctrl_paths():
+        if os.path.basename(p).startswith(("p2p-dev", "p2p-")):
+            continue
+        try:
+            with Ctrl(p) as c:
+                if c.cmd("PING") == "PONG":
+                    return p
+        except Exception:
+            pass
+    return None
+
+
+def ok_reply(r):
+    return r == "OK"
+
+
+def ctrl_iface(path):
+    return re.sub("^p2p-dev-", "", os.path.basename(path))
+
+
+# ---------------------------------------------------------------- journal (undo log)
+class Journal:
+    """Persistent list of undoable changes. undo_all() reverses them in LIFO order."""
+
+    def __init__(self, path=None):
+        self.path = path or spath("journal.json")
+        self.ops = read_json(self.path, []) or []
+
+    def _save(self):
+        if self.ops:
+            ensure_state_dir()
+            write_json_atomic(self.path, self.ops)
+        else:
+            try:
+                os.unlink(self.path)
+            except OSError:
+                pass
+
+    def add(self, op, **kw):
+        d = {"op": op, "tries": 0}
+        d.update(kw)
+        self.ops.append(d)
+        self._save()
+
+    def undo_kinds(self, kinds):
+        """Undo (LIFO) only the journaled ops whose name is in kinds; others stay."""
+        errors = []
+        for op in reversed(list(self.ops)):
+            if op["op"] not in kinds:
+                continue
+            try:
+                _undo_one(op)
+            except Exception as e:
+                errors.append("%s: %s" % (op["op"], e))
+            self.ops.remove(op)
+        self._save()
+        return errors
+
+    def undo_all(self, log=None):
+        """Returns (undone_ops, errors). Failed ops are kept (max 3 tries)."""
+        undone, errors, keep = [], [], []
+        for op in reversed(list(self.ops)):
+            try:
+                _undo_one(op)
+                undone.append(op["op"])
+            except Exception as e:
+                op["tries"] = op.get("tries", 0) + 1
+                errors.append("%s: %s" % (op["op"], e))
+                if op["tries"] < 3:
+                    keep.append(op)
+            if log:
+                log("undo %s" % op["op"])
+        self.ops = list(reversed(keep))
+        self._save()
+        return undone, errors
+
+
+def _ip_addr_present(iface, cidr):
+    return broker.addr_present(iface, cidr)
+
+
+def _undo_one(op):
+    k = op["op"]
+    if k == "ip_addr":
+        if iface_exists(op["iface"]):
+            rc, out = broker.del_ip(op["iface"], op["cidr"])
+            if rc and "Cannot assign" not in out and _ip_addr_present(op["iface"], op["cidr"]):
+                raise PTError("msg.restore_failed", out)
+    elif k == "link_down":
+        if iface_exists(op["iface"]):
+            rc, out = broker.link_set(op["iface"], False)
+            if rc:
+                raise PTError("msg.internal", "link down: " + out[:100])
+    elif k == "p2p_group":
+        if os.path.exists(op["ctrl"]):
+            with Ctrl(op["ctrl"]) as c:
+                c.cmd("P2P_STOP_FIND")
+                c.cmd("P2P_CANCEL")
+                if op.get("iface"):
+                    r = broker.p2p_group_remove(c, op["iface"])
+                    if r != "OK" and iface_exists(op["iface"]):
+                        raise PTError("msg.restore_failed", "group remove: " + r[:60])
+    elif k == "wpa_set":
+        if os.path.exists(op["ctrl"]):
+            with Ctrl(op["ctrl"]) as c:
+                c.ok("SET %s %s" % (op["key"], op["value"]))
+        else:
+            raise PTError("msg.restore_failed", "supplicant gone")
+    elif k == "wpa_net":
+        if os.path.exists(op["ctrl"]):
+            with Ctrl(op["ctrl"]) as c:
+                c.cmd("REMOVE_NETWORK %s" % op["id"])
+                for i in op.get("reenable", []):
+                    c.cmd("ENABLE_NETWORK %s" % i)
+                if op.get("reenable"):
+                    c.cmd("RECONNECT")
+    elif k == "kill":
+        pid = op["pid"]
+        if pid_alive(pid, op.get("name")):
+            os.kill(pid, signal.SIGTERM)
+            for _ in range(30):
+                if not pid_alive(pid, op.get("name")):
+                    break
+                time.sleep(0.1)
+            if pid_alive(pid, op.get("name")):
+                os.kill(pid, signal.SIGKILL)
+    elif k == "rm":
+        try:
+            os.unlink(op["path"])
+        except FileNotFoundError:
+            pass
+        except IsADirectoryError:
+            shutil.rmtree(op["path"], ignore_errors=True)
+    elif k == "iw_del":
+        if iface_exists(op["iface"]):
+            rc, out = broker.iface_del(op["iface"])
+            if rc:
+                raise PTError("msg.internal", "iw del: " + out[:100])
+    elif k == "netmgr":
+        broker.netmgr_set_managed(op["iface"], True)
+    elif k == "wifi_opt":
+        failed = broker.restore_optimizations(op["iface"], op["prev"]) if iface_exists(op["iface"]) else []
+        if failed:
+            raise PTError("msg.restore_failed", "profile: " + ",".join(failed))
+    elif k == "wpa_bgscan":
+        if os.path.exists(op["ctrl"]):
+            with Ctrl(op["ctrl"]) as c:
+                c.cmd('SET_NETWORK %d bgscan "%s"' % (int(op["id"]), op["prev"]))
+    else:
+        raise PTError("msg.internal", "unknown journal op " + k)
+
+
+def netmgr_pause(journal, iface):
+    """Ask NetworkManager (only if present and managing iface) to leave iface alone.
+
+    ConnMan (ROCKNIX/Knulli/AmberELEC) has no runtime per-interface unmanage command; we do
+    not edit its config (assumed, unverified: it ignores interfaces it did not create).
+    """
+    out = broker.netmgr_list()
+    if out is None:
+        return False
+    for line in out.splitlines():
+        parts = line.split(":")
+        if parts[0] == iface and len(parts) > 1 and parts[1] != "unmanaged":
+            if broker.netmgr_set_managed(iface, False):
+                journal.add("netmgr", manager="networkmanager", iface=iface)
+                return True
+    return False
+
+
+# ---------------------------------------------------------------- IP helpers
+def assign_ip(journal, iface, local, bring_up=True, network=None, exclusive=False):
+    """Add local/24 to iface (journaled). Refuses on route conflict (fail closed).
+
+    exclusive=True (USB): refuse when the interface already carries any other IPv4 address,
+    so addresses configured by the firmware itself (e.g. a native device-link) stay untouched.
+    """
+    network = network or contract.NETWORK
+    try:
+        routes = broker.routes()
+    except broker.BrokerError as e:
+        raise PTError("msg.route_conflict", e.detail)
+    if contract.route_conflicts(routes, iface, network):
+        raise PTError("msg.route_conflict", str(network))
+    if exclusive:
+        foreign = [a for a in broker.iface_ipv4s(iface) if a != local]
+        if foreign:
+            raise PTError("msg.route_conflict", "%s already has %s (left untouched)" % (iface, foreign[0]))
+    try:
+        if bring_up:
+            rc, out = broker.link_set(iface, True)
+            if rc:
+                raise PTError("msg.internal", "ip link up: " + out[:100])
+        cidr = "%s/%d" % (local, contract.PREFIX_LEN)
+        journal.add("ip_addr", iface=iface, cidr=cidr)
+        rc, out = broker.set_ip(iface, cidr)
+    except broker.BrokerError as e:
+        raise PTError(e.key, e.detail)
+    if rc and "File exists" not in out:
+        raise PTError("msg.internal", "ip addr add: " + out[:100])
+    return cidr
+
+
+def validate_route(iface, local, peer):
+    try:
+        lines = broker.route_get(peer).splitlines()
+    except broker.BrokerError as e:
+        raise PTError("msg.route_conflict", e.detail)
+    f = lines[0].split() if lines else []
+    if "dev" not in f or "src" not in f or f[f.index("dev") + 1] != iface or f[f.index("src") + 1] != local:
+        raise PTError("msg.route_conflict", "route to peer not via " + iface)
+
+
+def bind_device(sock, iface):
+    """Best effort SO_BINDTODEVICE (needs root): keeps a socket on the session interface."""
+    if not iface or not hasattr(socket, "SO_BINDTODEVICE"):
+        return False
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, iface.encode())
+        return True
+    except OSError:
+        return False
+
+
+def default_route_iface():
+    path = os.environ.get("PT_PROC_NET_ROUTE") or "/proc/net/route"
+    try:
+        with open(path) as f:
+            for line in f.read().splitlines()[1:]:
+                p = line.split()
+                if len(p) > 3 and p[1] == "00000000" and int(p[3], 16) & 2:
+                    return p[0]
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def lan_local_ip():
+    """Our address on the default route (no packet is sent by UDP connect)."""
+    if os.environ.get("PT_LAN_LOCAL_IP"):
+        return os.environ["PT_LAN_LOCAL_IP"]
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("192.0.2.1", 9))
+        return s.getsockname()[0]
+    except OSError:
+        return None
+    finally:
+        s.close()
+
+
+# ---------------------------------------------------------------- capabilities
+def detect_caps():
+    notes = []
+    root, sudo = is_root(), False
+    if not root:
+        sudo = sudo_ok()
+        if not sudo:
+            notes.append("msg.no_root")
+    else:
+        sudo = sudo_ok() if not os.environ.get("PT_NO_SUDO") else False
+    p2p = find_p2p_ctrl() is not None
+    if not p2p:
+        notes.append("msg.p2p_unsupported")
+    softap = bool(which("iw") and (which("hostapd") or which("wpa_supplicant")))
+    from net_usb import gadget_capable, host_net_capable  # local: avoid import cycle
+    gadget, hostnet = gadget_capable(), host_net_capable()
+    if not gadget and not hostnet:
+        notes.append("msg.usb_unsupported")
+    lan = default_route_iface() is not None
+    if not lan:
+        notes.append("msg.no_lan")
+    return {"root": root, "sudo": sudo, "wifi_p2p": p2p, "softap": softap, "usb_gadget": gadget,
+            "usb_host_net": hostnet, "lan": lan, "firmware": firmware_id(), "notes": notes}
+
+
+# ---------------------------------------------------------------- status file
+STATES = ("idle", "searching", "connecting", "pairing", "waiting_usb", "connected", "error")
+
+
+def blank_status():
+    return {"version": 1, "state": "idle", "transport": None, "role": None, "iface": None,
+            "local_ip": None, "peer_ip": None, "peer_name": None, "since": None, "rtt_ms": None,
+            "jitter_ms": None, "loss_pct": None, "rom_share": False, "message": None,
+            "daemon_pid": None, "updated": time.time(),
+            # v0.7 (contract sections 2 and 3)
+            "paired": False, "pair_code": None, "profile": "normal", "qos": False,
+            "protection": {"applied": False, "suspended": [], "refused": []},
+            "pair": {"state": "none", "code": None, "local_confirmed": False, "authenticated": False,
+                     "seconds_left": None, "error": None, "peer_confirmed": False}}
+
+
+def rom_share_flag():
+    try:
+        with open(spath("rom_share")) as f:
+            return f.read().strip() == "1"
+    except OSError:
+        return False
+
+
+def set_rom_share(on):
+    ensure_state_dir()
+    p = spath("rom_share")
+    if on:
+        fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write("1")
+        _chown(p)
+    else:
+        try:
+            os.unlink(p)
+        except OSError:
+            pass
+
+
+class Status:
+    def __init__(self, initial=None):
+        self.d = blank_status()
+        if initial:
+            self.d.update(initial)
+        self.last = 0.0
+        self.dirty = True
+
+    def set(self, **kw):
+        for k, v in kw.items():
+            if self.d.get(k) != v:
+                self.d[k] = v
+                self.dirty = True
+
+    def flush(self, force=False, period=1.0):
+        now = time.time()
+        rs = rom_share_flag()
+        if rs != self.d["rom_share"]:
+            self.d["rom_share"] = rs
+            self.dirty = True
+        if not (force or self.dirty or now - self.last >= period):
+            return
+        self.d["updated"] = now
+        ensure_state_dir()
+        write_json_atomic(status_path(), self.d, 0o644)
+        self.last, self.dirty = now, False
+
+
+def session_path():
+    """session.json lives next to status.json (the cores read both from the same directory)."""
+    return os.path.join(os.path.dirname(status_path()), "session.json")
+
+
+def write_session(session_id, key_hex):
+    """{"session_id", "session_key"} on one line: tmp created O_CREAT|O_EXCL 0600, fsync, rename,
+    owned by the uid/gid that launched the app (SUDO_UID/SUDO_GID under root, else ourselves)."""
+    path = session_path()
+    os.makedirs(os.path.dirname(path), mode=0o755, exist_ok=True)
+    tmp = "%s.tmp%d" % (path, os.getpid())
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(json.dumps({"session_id": session_id, "session_key": key_hex}) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+            o = _owner()
+            if o:
+                try:
+                    os.fchown(f.fileno(), o[0], o[1])
+                except OSError:
+                    pass
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    os.replace(tmp, path)
+
+
+def remove_session():
+    try:
+        os.unlink(session_path())
+    except OSError:
+        pass
+
+
+def scrub_status():
+    """Remove session secrets left behind by a dead daemon."""
+    remove_session()
+
+
+def read_status():
+    d = blank_status()
+    d.update(read_json(status_path(), {}) or {})
+    return d
+
+
+class Ctx:
+    """What a transport needs from the daemon (also used standalone by ptctl scan)."""
+
+    def __init__(self, journal, status=None, cancelled=None, log=None, echo=None):
+        self.journal = journal
+        self._status = status
+        self._cancelled = cancelled or (lambda: False)
+        self._log = log or (lambda m: None)
+        self.echo = echo  # object with open(ip) and probe(ip, timeout) set by linkd
+
+    def status(self, **kw):
+        if self._status is not None:
+            self._status.set(**kw)
+            self._status.flush()
+
+    def cancelled(self):
+        return self._cancelled()
+
+    def check(self):
+        if self._cancelled():
+            raise Cancelled()
+        if self._status is not None:
+            self._status.flush()   # liveness: refreshed about once a second while searching
+
+    def log(self, m):
+        self._log(m)
+
+    def sleep(self, secs):
+        """Cancellable sleep in small slices (no busy loop)."""
+        end = time.monotonic() + secs
+        while True:
+            self.check()
+            left = end - time.monotonic()
+            if left <= 0:
+                return
+            time.sleep(min(0.25, left))

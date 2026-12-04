@@ -1,0 +1,32 @@
+From 97a87e8c765155040476fb0785a366f920dfa65d Mon Sep 17 00:00:00 2001
+From: pixeltether <dev@pixeltether.local>
+Date: Thu, 3 Dec 2026 10:37:08 -0600
+Subject: [PATCH 5/7] replica: attribute end reason to the peer when blocked on
+ its inputs
+
+The console whose peer opened its menu now reports 'peer paused' instead of 'local frontend stopped' (its frame was only blocked waiting for inputs).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ libretro/replica_net.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/libretro/replica_net.c b/libretro/replica_net.c
+index e042789..561b856 100644
+--- a/libretro/replica_net.c
++++ b/libretro/replica_net.c
+@@ -1220,7 +1220,10 @@ static void running_loop(void)
+ 
+     /* Our frontend stopped running the core (menu, pause): unplug. */
+     if (rp.last_run_us && t - rp.last_run_us > LOCAL_PAUSE_MS * 1000) {
+-      end_session("local frontend stopped");
++      /* If the peer's inputs stopped first, our frame is only blocked
++       * waiting for them: the peer paused (its menu), not our frontend. */
++      const bool blocked_on_peer = rp.rx_next == stalled_at && stall_since <= rp.last_run_us;
++      end_session(blocked_on_peer ? "peer paused" : "local frontend stopped");
+       return;
+     }
+ 
+-- 
+2.43.0
+

@@ -1,0 +1,655 @@
+#!/usr/bin/env python3
+"""linkd: PixelTether session daemon (survives UI exit).
+
+Started by ptctl (`linkd.py --request FILE --daemonize`): double fork + setsid, pidfile
+/tmp/pixeltether/linkd.pid held with flock for the daemon's whole life.
+
+Owns the session: runs the transport setup (journaling every system change), then keeps
+the link alive: answers echo probes on UDP 47771 and sends one probe every PT_PROBE_INTERVAL
+(2 s) to compute rtt / jitter / loss over a sliding window and to detect peer loss. Status is
+rewritten atomically about once a second (sleep-based timers, no busy loops).
+
+State machine: searching -> connecting -> connected <-> error (peer lost / link down).
+On SIGTERM/SIGINT (ptctl disconnect) every journaled change is undone and resources freed.
+The USB gadget is the one deliberate exception (see net_usb.py): kept across sessions.
+
+v0.7 additions
+  * pairing (net_pair): DH over the echo channel; state "pairing" + pair_code until both consoles
+    confirmed (`ptctl pair confirm`); only then "connected" with session_id / session_key.
+  * session_id / session_key are NEVER in status.json: they go to session.json (0600, next to
+    status.json) ONLY while state == "connected" and are removed on every other state,
+    disconnect, crash recovery (daemon start, ptctl status/disconnect) and daemon exit.
+  * protection.apply on first connect, protection.restore on every exit path and at start.
+  * a tiny local RPC (state_dir/rpc/*.req -> *.res, closed command list, same-user files only)
+    carries ptctl pair / profile / diag requests into this process. Nothing from the network
+    reaches it.
+
+Test-only: transport "test-loopback" and PT_TEST_* overrides need PT_ALLOW_TEST=1
+(PT_NO_PAIR=1 skips pairing there; PT_PROTECTION_FAKE=<file.py> replaces protection.py).
+"""
+import collections
+import fcntl
+import importlib.util
+import json
+import os
+import secrets
+import signal
+import statistics
+import sys
+import time
+import uuid
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import broker  # noqa: E402
+import contract  # noqa: E402
+import diag  # noqa: E402
+import net_pair  # noqa: E402
+import net_profile  # noqa: E402
+import net_common as nc  # noqa: E402
+from net_common import Cancelled, PTError  # noqa: E402
+from net_echo import Echo  # noqa: E402
+
+PIDFILE = "linkd.pid"
+LOGFILE = "linkd.log"
+
+
+def _f(name, default):
+    try:
+        return float(os.environ.get(name, default))
+    except ValueError:
+        return float(default)
+
+
+def allow_test():
+    return os.environ.get("PT_ALLOW_TEST") == "1"
+
+
+def daemon_alive():
+    """(alive, pid): the daemon holds an flock on the pidfile for its whole life."""
+    try:
+        fd = os.open(nc.spath(PIDFILE), os.O_RDONLY)
+    except OSError:
+        return False, None
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            try:
+                pid = int(os.read(fd, 32).decode().strip() or 0)
+            except ValueError:
+                pid = None
+            return True, pid
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False, None
+    finally:
+        os.close(fd)
+
+
+class Stats:
+    """Sliding window of probe results (rtt ms or None for lost)."""
+
+    def __init__(self, n=20):
+        self.w = collections.deque(maxlen=n)
+
+    def add(self, rtt):
+        self.w.append(rtt)
+
+    def clear(self):
+        self.w.clear()
+
+    def values(self):
+        ok = [r for r in self.w if r is not None]
+        if not self.w:
+            return None, None, None
+        loss = 100.0 * (len(self.w) - len(ok)) / len(self.w)
+        if not ok:
+            return None, None, round(loss, 1)
+        jit = (sum(abs(a - b) for a, b in zip(ok, ok[1:])) / (len(ok) - 1)) if len(ok) > 1 else 0.0
+        return round(statistics.median(ok), 3), round(jit, 3), round(loss, 1)
+
+
+
+# ------------------------------------------------------------------ local RPC (ptctl -> linkd)
+RPC_MAX = 4096
+
+
+def rpc_dir():
+    return nc.spath("rpc")
+
+
+def rpc_call(cmd, args=None, timeout=10.0):
+    """ptctl side: ask the running daemon. Raises PTError(msg.not_connected) when there is none."""
+    if not daemon_alive()[0]:
+        raise PTError("msg.not_connected")
+    nc.ensure_state_dir()
+    d = rpc_dir()
+    os.makedirs(d, mode=0o755, exist_ok=True)
+    rid = uuid.uuid4().hex
+    nc.write_json_atomic(os.path.join(d, rid + ".tmp"), {"cmd": cmd, "args": args or {}})
+    os.replace(os.path.join(d, rid + ".tmp"), os.path.join(d, rid + ".req"))
+    res = os.path.join(d, rid + ".res")
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if os.path.exists(res):
+            out = nc.read_json(res)
+            try:
+                os.unlink(res)
+            except OSError:
+                pass
+            if out is not None:
+                return out
+        time.sleep(0.03)
+    raise PTError("msg.internal", "linkd did not answer " + cmd)
+
+
+def game_session_active():
+    """True while a game/link session of a core is running. The frontend/core (or the UI) creates
+    the OPTIONAL marker file <state_dir>/game_active for the duration of the game; profile changes
+    are refused meanwhile (msg.session_active). Nothing writes it today: its absence is harmless
+    (profile changes are then allowed, the normal case)."""
+    return os.path.exists(nc.spath("game_active"))
+
+
+def read_profile_pref(transport=None):
+    d = nc.read_json(nc.spath("profile.pref"), {}) or {}
+    p = d.get("profile")
+    return p if p in net_profile.PROFILES else net_profile.default_profile(transport)
+
+
+def write_profile_pref(profile):
+    nc.ensure_state_dir()
+    nc.write_json_atomic(nc.spath("profile.pref"), {"profile": profile})
+
+
+# ------------------------------------------------------------------ protection hooks (contract section 6)
+def _protection_module():
+    if allow_test() and os.environ.get("PT_PROTECTION_FAKE"):
+        try:
+            spec = importlib.util.spec_from_file_location("pt_protection_fake", os.environ["PT_PROTECTION_FAKE"])
+            m = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(m)
+            return m, None
+        except Exception:
+            return None, None
+    try:
+        import protection
+    except Exception:
+        return None, None
+    ctx = None
+    try:
+        import cores
+        ctx = cores.Ctx(os.environ.get("PIXELTETHER_FW_ROOT") or "/", cores._app_dir())
+    except Exception:
+        pass
+    return protection, ctx
+
+
+def protection_call(name, log=None):
+    """protection.apply / protection.restore, never raising. Returns the status block
+    {"applied", "suspended", "refused"}; a missing module means nothing applied."""
+    blank = {"applied": False, "suspended": [], "refused": []}
+    mod, ctx = _protection_module()
+    fn = getattr(mod, name, None) if mod else None
+    if fn is None:
+        return blank
+    try:
+        r = fn(ctx)
+    except Exception as e:
+        if log:
+            log("protection.%s failed: %r" % (name, e))
+        return dict(blank, refused=["error"]) if name == "apply" else blank
+    if not isinstance(r, dict):
+        return blank
+    return {"applied": bool(r.get("applied")) and name == "apply",
+            "suspended": list(r.get("suspended") or []), "refused": list(r.get("refused") or [])}
+
+
+def protection_restore(log=None):
+    return protection_call("restore", log)
+
+
+def pair_required():
+    return not (allow_test() and os.environ.get("PT_NO_PAIR") == "1")
+
+
+class Daemon:
+    def __init__(self, req):
+        self.req = req
+        self.stop = False
+        self.status = nc.Status({"transport": None if req.get("transport") == "test-loopback" else req.get("transport")})
+        if req.get("transport") == "test-loopback":
+            self.status.set(transport="lan")
+        self.journal = nc.Journal()
+        self.echo = Echo()
+        self.lockfd = None
+        self.pairing = None
+        self.paired = False
+        self.session_id = None
+        self.key_hex = None
+        self.fail_key = None
+        self.diag = None
+        self.sink = None
+        self.link = None
+        self.probe_override = None
+        self.connected_once = False
+        self.session_written = False
+
+    # ------------------------------------------------------------ plumbing
+    def log(self, msg):
+        try:
+            p = nc.spath(LOGFILE)
+            if os.path.exists(p) and os.path.getsize(p) > 65536:
+                os.replace(p, p + ".1")
+            with open(p, "a") as f:
+                f.write("%s %s\n" % (time.strftime("%H:%M:%S"), msg))   # never a key or passphrase
+        except OSError:
+            pass
+
+    def _sig(self, signum, frame):
+        if signum in (signal.SIGTERM, signal.SIGINT):
+            self.stop = True
+
+    def lock(self):
+        nc.ensure_state_dir()
+        fd = os.open(nc.spath(PIDFILE), os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(fd)
+            return False
+        os.ftruncate(fd, 0)
+        os.write(fd, str(os.getpid()).encode())
+        nc._chown(nc.spath(PIDFILE))
+        self.lockfd = fd
+        return True
+
+    # ------------------------------------------------------------ transports
+    def setup(self, ctx):
+        r = self.req
+        t, a = r.get("transport"), r.get("action")
+        if t == "wifi-direct":
+            import net_p2p
+            return net_p2p.setup_listen(ctx) if a == "listen" else net_p2p.setup_connect(ctx, r.get("peer"))
+        if t == "usb":
+            import net_usb
+            return net_usb.setup(ctx, r.get("role"))
+        if t == "hotspot":
+            import net_hotspot
+            if a == "join":
+                return net_hotspot.setup_guest(ctx, r.get("ssid"), r.get("passphrase"))
+            return net_hotspot.setup_host(ctx, r.get("ssid"), r.get("passphrase"))
+        if t == "lan":
+            import net_lan
+            return net_lan.setup(ctx, r.get("peer_ip"))
+        if t == "test-loopback" and allow_test():
+            ctx.echo.open(r["local"])
+            if r.get("marker"):
+                with open(r["marker"], "w") as f:
+                    f.write("x")
+                self.journal.add("rm", path=r["marker"])
+            return {"transport": "lan", "role": r.get("role", "host"), "iface": r.get("iface"),
+                    "local_ip": r["local"], "peer_ip": r["peer"], "peer_name": "test"}
+        raise PTError("msg.bad_args", "unknown transport")
+
+    # ------------------------------------------------------------ main
+    def run(self):
+        if not self.lock():
+            return 3
+        signal.signal(signal.SIGTERM, self._sig)
+        signal.signal(signal.SIGINT, self._sig)
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        signal.signal(signal.SIGUSR1, self._sig)
+        # a previous session may have left things behind (crash): undo first
+        self.journal.undo_all(self.log)
+        protection_restore(self.log)
+        nc.remove_session()
+        nc.set_rom_share(False)
+        try:
+            os.makedirs(rpc_dir(), mode=0o755, exist_ok=True)
+            nc._chown(rpc_dir())
+        except OSError:
+            pass
+        self.status.set(state="searching", daemon_pid=os.getpid(), message="msg.searching")
+        self.status.flush(force=True)
+        ctx = nc.Ctx(self.journal, self.status, lambda: self.stop, self.log, self.echo)
+        final = ("idle", "msg.disconnected")
+        try:
+            link = self.setup(ctx)
+            self.serve(link)
+            if self.fail_key:
+                final = ("error", self.fail_key)
+            elif self.giveup:
+                final = ("error", "msg.peer_lost")
+        except Cancelled:
+            pass
+        except PTError as e:
+            self.log("setup failed: %s" % e)
+            final = ("error", e.key)
+        except Exception as e:  # never leave a half-configured system
+            self.log("unexpected: %r" % (e,))
+            final = ("error", "msg.internal")
+        finally:
+            self.shutdown_session()
+            undone, errors = self.journal.undo_all(self.log)
+            for e in errors:
+                self.log("restore error: " + e)
+            if errors:
+                final = ("error", "msg.restore_failed")
+            protection_restore(self.log)
+            nc.remove_session()
+            nc.set_rom_share(False)
+            self.status.set(state=final[0], message=final[1], transport=None, role=None, iface=None,
+                            local_ip=None, peer_ip=None, peer_name=None, since=None, rtt_ms=None,
+                            jitter_ms=None, loss_pct=None, daemon_pid=None, rom_share=False,
+                            paired=False, pair_code=None, profile="normal", qos=False,
+                            protection={"applied": False, "suspended": [], "refused": []},
+                            pair=nc.blank_status()["pair"])
+            self.status.flush(force=True)
+            try:
+                os.unlink(nc.spath(PIDFILE))
+            except OSError:
+                pass
+        return 0
+
+    giveup = False
+
+    def shutdown_session(self):
+        self.key_hex = None
+        if self.diag:
+            self.diag.stop()
+        if self.sink:
+            self.sink.close()
+            self.sink = None
+        self.echo.diag_ok = False
+        self.echo.close()
+
+    # ------------------------------------------------------------ session establishment
+    def start_session_services(self, bind, target, iface):
+        """Called once pairing is done and the peer answered: diag service, protection, profile."""
+        self.echo.diag_ok = True
+        self.diag = diag.Manager(bind, target, iface)
+        try:
+            self.sink = diag.Sink(bind, target, iface=iface)
+        except OSError as e:
+            self.log("diag sink unavailable: %s" % e)
+        st = self.status
+        st.set(protection=protection_call("apply", self.log))
+        prof = read_profile_pref(self.link["transport"])
+        res = net_profile.apply(self.journal, iface, self.link["transport"], prof)
+        self.profile_result = res
+        self.probe_override = res.get("probe_interval")
+        st.set(profile=prof, qos=res["qos"])
+
+    profile_result = None
+
+    def pair_view(self, now, since):
+        left = None
+        if since is not None:
+            left = max(0, int(_f("PT_PAIR_TIMEOUT", 120.0) - (now - since)))
+        return self.pairing.view(left)
+
+    # ------------------------------------------------------------ RPC handlers
+    def poll_rpc(self):
+        d = rpc_dir()
+        try:
+            names = [n for n in os.listdir(d) if n.endswith(".req")]
+        except OSError:
+            return
+        owners = {0, os.geteuid()}
+        try:
+            owners.add(os.stat(nc.state_dir()).st_uid)
+        except OSError:
+            pass
+        for n in names[:8]:
+            p = os.path.join(d, n)
+            try:
+                if os.lstat(p).st_uid not in owners or os.path.getsize(p) > RPC_MAX:
+                    os.unlink(p)
+                    continue
+                req = nc.read_json(p)
+                os.unlink(p)
+            except OSError:
+                continue
+            try:
+                out = self.handle_rpc(req)
+            except PTError as e:
+                out = {"error": e.key, "detail": e.detail}
+            except Exception as e:
+                out = {"error": "msg.internal", "detail": type(e).__name__}
+            try:
+                nc.write_json_atomic(os.path.join(d, n[:-4] + ".res"), out)
+            except OSError:
+                pass
+
+    def handle_rpc(self, req):
+        if not isinstance(req, dict) or not isinstance(req.get("args", {}), dict):
+            return {"error": "msg.bad_args"}
+        cmd, args = req.get("cmd"), req.get("args", {})
+        st = self.status
+        if cmd == "pair.confirm":
+            if not self.pairing or self.pairing.state != "pending":
+                return {"error": "msg.not_connected", "detail": "no pairing waiting"}
+            self.pairing.confirm()
+            self.pump_pairing(time.monotonic(), force=True)
+            return self.pairing.view()
+        if cmd == "pair.reject":
+            if not self.pairing or self.pairing.finished_bad or self.paired:
+                return {"error": "msg.not_connected", "detail": "no pairing waiting"}
+            for dgram in self.pairing.reject() * 3:
+                self.echo.send_ctrl(dgram, self.target)
+            self.fail_key = "msg.pair_rejected"
+            self.stop = True
+            return self.pairing.view()
+        if cmd == "profile.get":
+            return {"profile": st.d["profile"], "session_active": game_session_active()}
+        if cmd == "profile.set":
+            p = args.get("profile")
+            if p not in net_profile.PROFILES:
+                return {"error": "msg.bad_args", "detail": "profile"}
+            if game_session_active():
+                return {"error": "msg.session_active"}
+            write_profile_pref(p)
+            if st.d["state"] != "connected" or not self.paired:
+                return {"profile": p, "applied": [], "unsupported": [], "failed": [], "pending": True}
+            res = net_profile.apply(self.journal, self.link.get("iface"), self.link["transport"], p)
+            self.profile_result = res
+            self.probe_override = res.get("probe_interval")
+            st.set(profile=p, qos=res["qos"])
+            return {"profile": p, "applied": res["applied"], "unsupported": res["unsupported"],
+                    "failed": res["failed"], "qos": res["qos"], "experimental": res["experimental"]}
+        if cmd == "diag.start":
+            if st.d["state"] != "connected" or not self.diag:
+                return {"error": "msg.not_connected"}
+            params = diag.parse_params(args.get("count"), args.get("seconds"), args.get("pattern", "input60"),
+                                       args.get("size"), args.get("rate"))
+            self.diag.start(params)
+            return {"started": True, "params": params}
+        if cmd == "diag.status":
+            return self.diag.status() if self.diag else {"state": "none"}
+        if cmd == "diag.cancel":
+            if self.diag and self.diag.running:
+                self.diag.cancel.set()
+                return {"cancelling": True}
+            return {"cancelling": False}
+        return {"error": "msg.bad_args", "detail": "unknown command"}
+
+    # ------------------------------------------------------------ pairing pump
+    def pump_pairing(self, now, force=False):
+        """Send hello/confirm datagrams (every 0.5 s while unpaired) and process incoming ones."""
+        pr = self.pairing
+        if pr is None:
+            return
+        for data, ip in self.echo.ctrl[:]:
+            for r in pr.on_message(data):
+                self.echo.send_ctrl(r, self.target)
+        del self.echo.ctrl[:]
+        if (force or now >= self.next_hello) and not self.paired:
+            for d in pr.tick():
+                self.echo.send_ctrl(d, self.target)
+            self.next_hello = now + 0.5
+
+    next_hello = 0.0
+    target = None
+
+    def serve(self, link):
+        st = self.status
+        self.link = link
+        local, peer = link["local_ip"], link["peer_ip"]
+        prof0 = "normal"
+        st.set(state="connecting", transport=link["transport"], role=link["role"], iface=link.get("iface"),
+               local_ip=local, peer_ip=peer, peer_name=link.get("peer_name"), message="msg.connecting",
+               profile=prof0, qos=False)
+        st.flush(force=True)
+        bind, target = local, peer
+        if allow_test():
+            bind = os.environ.get("PT_TEST_ECHO_BIND", bind)
+            target = os.environ.get("PT_TEST_PEER_IP", target)
+        self.target = target
+        self.echo.iface = link.get("iface")
+        self.echo.open(bind)
+        self.echo.allowed = {target}
+        if pair_required():
+            self.pairing = net_pair.Pairing(auto=link["transport"] in ("wifi-direct", "usb"))
+        else:
+            self.paired = True
+            self.session_id = secrets.token_hex(8)
+            self.key_hex = secrets.token_hex(32)
+        interval = _f("PT_PROBE_INTERVAL", 2.0)
+        ptimeout = _f("PT_PROBE_TIMEOUT", min(1.0, max(0.25, interval * 0.9)))
+        peer_timeout = _f("PT_PEER_TIMEOUT", 10.0)
+        confirm_timeout = _f("PT_CONFIRM_TIMEOUT", 60.0)
+        giveup_after = _f("PT_PEER_GIVEUP", 600.0)
+        pair_timeout = _f("PT_PAIR_TIMEOUT", 120.0)
+        version_wait = _f("PT_PAIR_VERSION_WAIT", 15.0)
+        stats = Stats(int(_f("PT_STATS_WINDOW", 20)))
+        t0 = time.monotonic()
+        next_probe = t0
+        last_reply = None
+        confirmed = False
+        first_reach = None
+        pending_since = None
+        err_since = None
+        iface = link.get("iface")
+        while not self.stop:
+            now = time.monotonic()
+            self.poll_rpc()
+            if self.stop:
+                break
+            if now >= next_probe:
+                self.echo.send_probe(target)
+                next_probe = now + (self.probe_override or interval)
+            for r in self.echo.serve(max(0.01, min(next_probe - now, 0.25))):
+                now = time.monotonic()
+                last_reply = now
+                if not confirmed:
+                    confirmed = True
+                    first_reach = now
+                    stats.clear()
+                stats.add(r)
+            now = time.monotonic()
+            # ---- pairing
+            if self.pairing:
+                self.pump_pairing(now)
+                pr = self.pairing
+                if pr.finished_bad:
+                    self.fail_key = pr.error
+                    break
+                if pr.state == "pending" and pending_since is None:
+                    pending_since = now
+                if pr.done and not self.paired:
+                    self.paired = True
+                    self.session_id, self.key_hex = pr.session_id, pr.key_hex()
+                if pr.state == "waiting" and first_reach is not None and now - first_reach > version_wait:
+                    self.fail_key = "msg.version_mismatch"       # peer answers probes but never says pt7
+                    break
+                if not self.paired and pending_since is not None and now - pending_since > pair_timeout:
+                    self.fail_key = "msg.pair_timeout"
+                    break
+                st.set(pair=self.pair_view(now, pending_since if not self.paired else None))
+                st.set(pair_code=pr.code if not self.paired else None)
+            # ---- connection state
+            reach = last_reply is not None and now - last_reply <= peer_timeout
+            if reach and self.paired and st.d["state"] != "connected" and (not iface or nc.iface_exists(iface)):
+                if not self.connected_once:
+                    self.connected_once = True
+                    st.set(since=time.time())
+                    self.start_session_services(bind, target, iface)
+                st.set(state="connected", message="msg.connected")
+                err_since = None
+            elif self.pairing and not self.paired and self.pairing.state == "pending" and st.d["state"] in ("connecting", "pairing"):
+                st.set(state="pairing", message="msg.connecting")
+            now = time.monotonic()
+            for _ in range(self.echo.expire(ptimeout)):
+                if confirmed:
+                    stats.add(None)
+            rtt, jit, loss = stats.values()
+            if iface and not nc.iface_exists(iface) and st.d["state"] != "error":
+                st.set(state="error", message="msg.link_down", rtt_ms=None)
+                err_since = now
+            elif confirmed and last_reply is not None and now - last_reply > peer_timeout and st.d["state"] == "connected":
+                st.set(state="error", message="msg.peer_lost", rtt_ms=None)
+                err_since = now
+            elif not confirmed and now - t0 > confirm_timeout and st.d["message"] != "msg.peer_not_found":
+                st.set(state="error", message="msg.peer_not_found")
+                err_since = now
+            if st.d["state"] == "error":
+                rtt = jit = None   # stale numbers must not look like a working link
+            st.set(rtt_ms=rtt, jitter_ms=jit, loss_pct=loss)
+            # the key is published ONLY while connected
+            st.set(paired=self.paired)
+            if st.d["state"] == "connected" and self.key_hex:
+                if not self.session_written:
+                    nc.write_session(self.session_id, self.key_hex)
+                    self.session_written = True
+            elif self.session_written:
+                nc.remove_session()
+                self.session_written = False
+            if err_since is not None and now - err_since > giveup_after:
+                self.giveup = True
+                self.log("peer gone for %ds, releasing" % giveup_after)
+                break
+            st.flush()
+
+
+def daemonize(logpath):
+    if os.fork():
+        os._exit(0)
+    os.setsid()
+    if os.fork():
+        os._exit(0)
+    os.chdir("/")
+    nullfd = os.open(os.devnull, os.O_RDONLY)
+    logfd = os.open(logpath, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    os.dup2(nullfd, 0)
+    os.dup2(logfd, 1)
+    os.dup2(logfd, 2)
+
+
+def main(argv):
+    req_path = None
+    fg = True
+    i = 0
+    while i < len(argv):
+        if argv[i] == "--request":
+            req_path = argv[i + 1]
+            i += 1
+        elif argv[i] == "--daemonize":
+            fg = False
+        i += 1
+    if not req_path:
+        sys.stderr.write("usage: linkd.py --request FILE [--daemonize]\n")
+        return 2
+    with open(req_path) as f:
+        req = json.load(f)
+    try:
+        os.unlink(req_path)  # may hold a passphrase
+    except OSError:
+        pass
+    nc.ensure_state_dir()
+    if not fg:
+        daemonize(nc.spath(LOGFILE))
+    return Daemon(req).run()
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

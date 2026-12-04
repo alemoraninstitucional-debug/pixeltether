@@ -1,0 +1,1303 @@
+From 6bd3e02ed044c79f1d3937d9d2475a1cc7b0e055 Mon Sep 17 00:00:00 2001
+From: pixeltether <dev@pixeltether.local>
+Date: Thu, 3 Dec 2026 19:56:48 -0600
+Subject: [PATCH 7/7] v0.7: wire security, link buffer, Cable Link protection,
+ park on all glibc
+
+HMAC-tagged protocol v2 with session.json key, per-type limits and peer filtering; gpsp_link_buffer 0-3/auto; game-altering frontend functions end a replicated link on both consoles; hidden copy parked on every glibc with M_ARENA_MAX=1 and __ctype_init on shadow threads; scratch/BIOS freed in deinit.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ libretro/libretro.c              | 194 +++++++++++++--
+ libretro/libretro_core_options.h |  14 ++
+ libretro/replica_net.c           | 400 +++++++++++++++++++++++++++----
+ libretro/replica_net.h           |   2 +
+ libretro/twin_host.c             | 188 ++++++++++++++-
+ 5 files changed, 724 insertions(+), 74 deletions(-)
+
+diff --git a/libretro/libretro.c b/libretro/libretro.c
+index f68a41a..1292f00 100644
+--- a/libretro/libretro.c
++++ b/libretro/libretro.c
+@@ -16,6 +16,11 @@
+ #include "memmap.h"
+ #endif
+ #include "replica_net.h"
++#include <time.h>
++bool pt_protected(void);
++void pt_notice(int kind);
++bool pt_unlink_for(const char *what);
++enum { PTN_ON, PTN_UNAVAILABLE, PTN_RESTORED };
+ 
+ #include "../gba_memory.h"
+ #include "../gba_cc_lut.h"
+@@ -415,6 +420,11 @@ void set_fastforward_override(bool fastforward)
+       ff_override.inhibit_toggle = false;
+    }
+ 
++   if (pt_protected() && ff_override.fastforward && !pt_unlink_for("fast forward"))
++   {                               /* conventional cable: no fast forward at all */
++      ff_override.fastforward    = false;
++      ff_override.inhibit_toggle = true;
++   }
+    environ_cb(RETRO_ENVIRONMENT_SET_FASTFORWARDING_OVERRIDE, &ff_override);
+ }
+ 
+@@ -746,6 +756,8 @@ void retro_init(void)
+    selected_boot_mode     = boot_game;
+ }
+ 
++static void pt_free_saved_bios(void);
++static u8 *twin_hash_scratch;
+ void retro_deinit(void)
+ {
+ #ifdef GPSP_TWIN
+@@ -811,6 +823,11 @@ void retro_deinit(void)
+    audio_sample_buffer       = NULL;
+    audio_samples_per_frame   = 0.0f;
+    audio_samples_accumulator = 0.0f;
++
++   /* PixelTether: the hidden copy is deinit'ed every session */
++   free(twin_hash_scratch);
++   twin_hash_scratch = NULL;
++   pt_free_saved_bios();
+ }
+ 
+ static retro_time_t retro_perf_dummy_get_time_usec() { return 0; }
+@@ -867,17 +884,151 @@ void retro_set_input_poll(retro_input_poll_t cb)
+    input_poll_cb = cb;
+ }
+ 
+-void retro_set_controller_port_device(unsigned port, unsigned device) {}
++/* ---- Cable Link Session Protection ------------------------------------ */
++/* While two GBAs are linked, nothing may change one side's emulated state or
++ * timing unilaterally. What the core can enforce itself:
++ *  - fast forward: inhibited through SET_FASTFORWARDING_OVERRIDE;
++ *  - frontend save/load state, undo, rewind, run-ahead, preemptive frames,
++ *    auto save/load state: retro_serialize/retro_unserialize refuse;
++ *  - cheats and reset: ignored;
++ *  - emulation-affecting core options: frozen until the link ends;
++ *  - slow motion, frame stepping, rewinding (or fast forward if the frontend
++ *    ignored the override), seen through GET_THROTTLE_STATE: the link is ended
++ *    safely on both consoles (the core cannot block them).
++ * Pause / the quick menu stop retro_run: the existing 400 ms rule ends the
++ * link (intentional). In-game saves (SRAM/Flash/EEPROM) are never blocked. */
++static bool pt_prot_on, pt_prot_replica;
++static int64_t pt_notice_us[3];
++
++static int64_t pt_now_us(void)
++{
++   struct timespec ts;
++   clock_gettime(CLOCK_MONOTONIC, &ts);
++   return (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
++}
+ 
+-void retro_reset(void)
++void pt_notice(int kind)
++{
++   static const char *en[] = { "Cable Link protection enabled.",
++      "This function is unavailable during Cable Link.",
++      "Cable Link disconnected. Normal controls restored." };
++   static const char *es[] = { "Protección Cable Link activada.",
++      "Esta función no está disponible durante Cable Link.",
++      "Cable Link desconectado. Funciones normales restauradas." };
++   unsigned lang = 0;
++   int64_t t = pt_now_us();
++   if (kind < 0 || kind > 2)
++      return;
++   if (pt_notice_us[kind] && t - pt_notice_us[kind] < 3000000)
++      return;                                   /* no per-frame spam */
++   pt_notice_us[kind] = t;
++   if (getenv("PIXELTETHER_DEBUG"))
++      fprintf(stderr, "[protect] notice %d\n", kind);
++   if (!environ_cb)
++      return;
++   environ_cb(RETRO_ENVIRONMENT_GET_LANGUAGE, &lang);
++   {
++      struct retro_message m = { lang == RETRO_LANGUAGE_SPANISH ? es[kind] : en[kind], 180 };
++      environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &m);
++   }
++}
++
++static bool pt_conv_linked(void)
++{
++   return netpacket_send_fn_ptr && serial_mode != SERIAL_MODE_DISABLED &&
++          serial_mode != SERIAL_MODE_GBP && serial_mode != SERIAL_MODE_SERIAL_TWIN;
++}
++
++static bool pt_replica_linked(void)
+ {
+ #ifdef GPSP_TWIN
+-   /* Resetting one GBA of a linked pair cannot be mirrored safely. */
+-   if (!twin_is_shadow && twin_host_active()) {
+-      replica_stop("reset");
+-      twin_host_close("reset");
++   return !twin_is_shadow && (twin_host_active() || replica_session_protected());
++#else
++   return false;
++#endif
++}
++
++/* A game-altering frontend function was used while linked. Replicated link: end it safely
++ * on both consoles (END_REQ/ACK/COMMIT, same path as the quick menu) and let the function
++ * run; returns true. Conventional cable: cannot be closed here; returns false (refuse). */
++bool pt_unlink_for(const char *what)
++{
++#ifdef GPSP_TWIN
++   if (pt_replica_linked())
++   {
++      char why[64];
++      snprintf(why, sizeof(why), "frontend: %s", what);
++      replica_stop(why);
++      twin_host_close(why);
++      return true;
+    }
+ #endif
++   (void)what;
++   pt_notice(PTN_UNAVAILABLE);
++   return false;
++}
++
++bool pt_protected(void)
++{
++#ifdef GPSP_TWIN
++   if (twin_is_shadow)
++      return false;
++#endif
++   return pt_replica_linked() || pt_conv_linked();
++}
++
++static void pt_ff_inhibit(bool on)
++{
++   struct retro_fastforwarding_override o;
++   if (!libretro_supports_ff_override || !environ_cb)
++      return;
++   o.ratio          = -1.0f;
++   o.fastforward    = false;
++   o.notification   = true;
++   o.inhibit_toggle = on;
++   environ_cb(RETRO_ENVIRONMENT_SET_FASTFORWARDING_OVERRIDE, &o);
++}
++
++/* Called at the start of every visible retro_run, before the replica may
++ * snapshot the GBA: protection is in force before initial states are taken. */
++static void pt_protect_tick(void)
++{
++   const bool on = pt_protected();
++   struct retro_throttle_state ts;
++   if (on != pt_prot_on)
++   {
++      pt_prot_on = on;
++      pt_ff_inhibit(on && !pt_replica_linked());
++      if (on)
++      {
++         pt_prot_replica = pt_replica_linked();
++         pt_notice(PTN_ON);
++      }
++      else if (!pt_prot_replica)                /* the replica posts its own */
++         pt_notice(PTN_RESTORED);
++   }
++   if (!on || !environ_cb)
++      return;
++   ts.mode = RETRO_THROTTLE_NONE;
++   ts.rate = 0.0f;
++   if (!environ_cb(RETRO_ENVIRONMENT_GET_THROTTLE_STATE, &ts))
++      return;
++   if (ts.mode == RETRO_THROTTLE_FAST_FORWARD || ts.mode == RETRO_THROTTLE_SLOW_MOTION ||
++       ts.mode == RETRO_THROTTLE_FRAME_STEPPING || ts.mode == RETRO_THROTTLE_REWINDING)
++   {
++      if (!pt_unlink_for(ts.mode == RETRO_THROTTLE_FAST_FORWARD ? "fast forward" :
++                         ts.mode == RETRO_THROTTLE_REWINDING ? "rewind" :
++                         ts.mode == RETRO_THROTTLE_SLOW_MOTION ? "slow motion" : "frame advance"))
++         seriallink_reset();                    /* conventional link: unplug */
++   }
++}
++
++void retro_set_controller_port_device(unsigned port, unsigned device) {}
++
++void retro_reset(void)
++{
++   if (pt_protected() && !pt_unlink_for("reset"))
++      return;                       /* conventional cable: a reset would desync it */
+    reset_gba();
+ }
+ 
+@@ -890,11 +1041,10 @@ bool retro_serialize(void* data, size_t size)
+ {
+    if (size != GBA_STATE_MEM_SIZE)
+       return false;
+-#ifdef GPSP_TWIN
+-   /* A state of one half of a linked pair is not a consistent snapshot. */
+-   if (twin_host_active())
++   /* Frontend save state / rewind / run-ahead while linked: refused.
++    * PixelTether's own snapshots use retro_gpsp_twin_save, not this. */
++   if (pt_protected() && !pt_unlink_for("state"))
+       return false;
+-#endif
+ 
+    memset (data,0, GBA_STATE_MEM_SIZE);
+    gba_save_state(data);
+@@ -906,11 +1056,8 @@ bool retro_unserialize(const void* data, size_t size)
+ {
+    if (size != GBA_STATE_MEM_SIZE)
+       return false;
+-#ifdef GPSP_TWIN
+-   /* Never restore one side unilaterally while the cable is live. */
+-   if (twin_host_active())
++   if (pt_protected() && !pt_unlink_for("state"))
+       return false;
+-#endif
+ 
+    return gba_load_state(data);
+ }
+@@ -957,12 +1104,14 @@ bool retro_gpsp_twin_load(const void *data, size_t size)
+ 
+ /* Canonical hash of the emulated machine: the serialized state up to (not
+  * including) its padding. It contains no host pointers or frontend data. */
++static u8 *twin_hash_scratch;      /* freed in retro_deinit */
++
+ uint64_t retro_gpsp_twin_hash(void)
+ {
+-   static u8 *scratch = NULL;
++   u8 *scratch = twin_hash_scratch;
+    uint64_t h = 0xcbf29ce484222325ULL;
+    u32 len, i;
+-   if (!scratch && !(scratch = (u8 *)malloc(GBA_STATE_MEM_SIZE)))
++   if (!scratch && !(scratch = twin_hash_scratch = (u8 *)malloc(GBA_STATE_MEM_SIZE)))
+       return 0;
+    memset(scratch, 0, GBA_STATE_MEM_SIZE);
+    gba_save_state(scratch);
+@@ -1074,6 +1223,11 @@ const char *retro_gpsp_twin_option(const char *key)
+  * Returns false when the change cannot be made safely right now (the CPU
+  * is executing BIOS code), so the caller retries on the next frame. */
+ static u8 *saved_bios = NULL;
++static void pt_free_saved_bios(void)
++{
++   free(saved_bios);
++   saved_bios = NULL;
++}
+ static int saved_dynarec = -1;
+ 
+ bool retro_gpsp_twin_session_overrides(int builtin_bios, int interpreter)
+@@ -1125,11 +1279,13 @@ bool replica_core_frozen_frame(void)
+ 
+ void retro_cheat_reset(void)
+ {
++   if (pt_protected() && !pt_unlink_for("cheats")) return;
+    cheat_clear();
+ }
+ 
+ void retro_cheat_set(unsigned index, bool enabled, const char* code)
+ {
++   if (pt_protected() && !pt_unlink_for("cheats")) return;
+    if (!enabled)
+    {
+       /* Per the libretro contract, retro_cheat_set with enabled=false
+@@ -1193,7 +1349,7 @@ static void check_variables(bool started_from_load)
+       int prevvalue = dynarec_enable;
+ #ifdef GPSP_TWIN
+       /* Never switch engines under a linked pair (it would diverge). */
+-      if (!started_from_load && twin_host_active())
++      if (!started_from_load && pt_protected())
+          ;
+       else
+ #endif
+@@ -1327,7 +1483,8 @@ static void check_variables(bool started_from_load)
+    var.key                = "gpsp_sprlim";
+    var.value              = 0;
+ 
+-   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
++   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value &&
++       (started_from_load || !pt_protected()))
+    {
+       if (strcmp(var.value, "disabled") == 0)
+          sprite_limit = 1;
+@@ -1676,6 +1833,7 @@ void retro_run(void)
+ #ifdef GPSP_TWIN
+    if (!twin_is_shadow) {
+       extern bool replica_core_frozen_frame(void);
++      pt_protect_tick();
+       replica_frame_tick();      /* lets the session start/stop between frames */
+       twin_host_frame_begin();
+       if (replica_core_frozen_frame()) {
+diff --git a/libretro/libretro_core_options.h b/libretro/libretro_core_options.h
+index 0520664..67e5efa 100644
+--- a/libretro/libretro_core_options.h
++++ b/libretro/libretro_core_options.h
+@@ -136,6 +136,20 @@ struct retro_core_option_definition option_defs_us[] = {
+       },
+       "auto"
+    },
++   {
++      "gpsp_link_buffer",
++      "Cable Link Input Buffer",
++      "Frames of input delay for Two local GBAs. Fewer frames feel more responsive but need a faster network. Both consoles use the larger of their two values; Automatic measures the connection when the link starts. Fixed for the whole session.",
++      {
++         { "0",    "0 - Experimental" },
++         { "1",    "1 - Low Latency" },
++         { "2",    "2 - Balanced" },
++         { "3",    "3 - Stable" },
++         { "auto", "Automatic (Experimental)" },
++         { NULL, NULL },
++      },
++      "2"
++   },
+    {
+       "gpsp_rumble",
+       "Rumble support",
+diff --git a/libretro/replica_net.c b/libretro/replica_net.c
+index 561b856..13f962d 100644
+--- a/libretro/replica_net.c
++++ b/libretro/replica_net.c
+@@ -42,7 +42,7 @@
+ #include <unistd.h>
+ #include "pt_sha256.h"
+ 
+-#define RP_PROTO          1
++#define RP_PROTO          2   /* v0.7: authenticated framing */
+ #define RP_MAGIC_TCP      0x50545253u   /* PTRS */
+ #define RP_MAGIC_BEACON   0x50545242u   /* PTRB */
+ #define RP_MAGIC_INPUT    0x50545249u   /* PTRI */
+@@ -58,19 +58,114 @@
+ #define INPUT_STALL_MS    2500
+ #define LOCAL_PAUSE_MS    400
+ #define END_WAIT_MS       600
+-#define INPUT_DELAY       2
++#define INPUT_DELAY       ((uint32_t)rp.delay)   /* negotiated per session */
+ #define INPUT_REDUNDANCY  12
+ #define TX_RING           1024
+ #define MAX_MSG           (1u << 20)
+ #define ROM_CHUNK         65536
++#define RP_TAG            16                /* session_id(8) + truncated HMAC(8) */
++#define MAX_ROM           (32u << 20)
++#define MAX_STATE         (1u << 20)
++#define FRAME_US          16743             /* 59.73 Hz */
+ 
+ enum { M_HELLO = 1, M_ROM_REQ, M_ROM_DATA, M_ROM_END, M_STATE, M_READY,
+        M_INSTALLED, M_HASH, M_PING, M_END_REQ, M_END_ACK, M_END_COMMIT,
+-       M_ABORT, M_INPUT, M_USE_TCP };
++       M_ABORT, M_INPUT, M_USE_TCP,
++       M_PROBE = 30, M_PROBE_ACK, M_BUFSET };
+ 
+ enum rp_phase { RP_IDLE, RP_SEARCH, RP_NEGOTIATE, RP_PREPARE, RP_INSTALL,
+                 RP_RUNNING, RP_ENDING };
+ 
++/* ---- wire security ----------------------------------------------------- */
++/* Key material comes from the PixelTether service (status.json, written after
++ * pairing) and is never logged. Without it the link does not start. */
++static struct {
++  bool have;
++  uint8_t key[32], id[8];
++  uint64_t tx_seq, rx_seq;
++  unsigned bad;
++  char local_ip[64];
++  bool qos;
++} sec;
++
++static void hmac8(uint8_t dom, uint64_t seq, const void *a, size_t al,
++                  const void *b, size_t bl, uint8_t out[8])
++{
++  uint8_t k[64], d[32], pre[9];
++  pt_sha256 c;
++  unsigned i;
++  memset(k, 0, sizeof(k));
++  memcpy(k, sec.key, 32);
++  pre[0] = dom;
++  for (i = 0; i < 8; i++)
++    pre[1 + i] = (uint8_t)(seq >> (56 - 8 * i));
++  for (i = 0; i < 64; i++) k[i] ^= 0x36;
++  pt_sha256_init(&c);
++  pt_sha256_update(&c, k, 64);
++  pt_sha256_update(&c, pre, sizeof(pre));
++  if (al) pt_sha256_update(&c, a, al);
++  if (bl) pt_sha256_update(&c, b, bl);
++  pt_sha256_final(&c, d);
++  for (i = 0; i < 64; i++) k[i] ^= 0x36 ^ 0x5c;
++  pt_sha256_init(&c);
++  pt_sha256_update(&c, k, 64);
++  pt_sha256_update(&c, d, 32);
++  pt_sha256_final(&c, d);
++  memcpy(out, d, 8);
++}
++
++static void tag_make(uint8_t dom, uint64_t seq, const void *a, size_t al,
++                     const void *b, size_t bl, uint8_t tag[RP_TAG])
++{
++  memcpy(tag, sec.id, 8);
++  hmac8(dom, seq, a, al, b, bl, tag + 8);
++}
++
++static bool tag_ok(uint8_t dom, uint64_t seq, const void *a, size_t al,
++                   const void *b, size_t bl, const uint8_t tag[RP_TAG])
++{
++  uint8_t want[RP_TAG], diff = 0;
++  unsigned i;
++  if (!sec.have)
++    return false;
++  tag_make(dom, seq, a, al, b, bl, want);
++  for (i = 0; i < RP_TAG; i++)
++    diff |= want[i] ^ tag[i];       /* constant time */
++  return diff == 0;
++}
++
++static bool unhex(const char *h, uint8_t *out, size_t n)
++{
++  size_t i;
++  if (strlen(h) != 2 * n)
++    return false;
++  for (i = 0; i < n; i++) {
++    unsigned v;
++    if (sscanf(h + 2 * i, "%2x", &v) != 1)
++      return false;
++    out[i] = (uint8_t)v;
++  }
++  return true;
++}
++
++/* Upper bound for every message type; unknown types are protocol errors. */
++static long max_len(unsigned t)
++{
++  switch (t) {
++  case M_HELLO: return 4096;
++  case M_ROM_DATA: return ROM_CHUNK;
++  case M_STATE: return MAX_STATE;
++  case M_HASH: return 16;
++  case M_END_REQ: case M_END_ACK: case M_END_COMMIT: case M_BUFSET: return 4;
++  case M_ABORT: case 100: return 1;
++  case M_INPUT: return 16 + 2 * 12 /* INPUT_REDUNDANCY */;
++  case M_PROBE: case M_PROBE_ACK: return 8;
++  case M_ROM_REQ: case M_ROM_END: case M_READY: case M_INSTALLED: case M_PING:
++  case M_USE_TCP: case 101: return 0;
++  default: return -1;
++  }
++}
++
+ /* exports of the visible instance (libretro.c) */
+ size_t retro_gpsp_twin_state_size(void);
+ bool retro_gpsp_twin_save(void *, size_t);
+@@ -92,6 +187,7 @@ struct hello {
+   int share;
+   unsigned port_base;
+   int force_interp;
++  int buf;                 /* gpsp_link_buffer: 0..3, -1 = auto */
+   char opts[16][2][48];
+   unsigned nopts;
+ };
+@@ -149,8 +245,11 @@ static struct {
+   unsigned port_base, peer_port_base;
+   char peer_override[64];
+   bool restore_overrides;
++  int my_buf;              /* option read on the main thread */
++  unsigned delay;          /* input delay of the running session */
+ } rp = { .lock = PTHREAD_MUTEX_INITIALIZER, .tx_lock = PTHREAD_MUTEX_INITIALIZER,
+-         .tcp = -1, .udp = -1, .beacon = -1, .listener = -1, .rom_fd = -1 };
++         .tcp = -1, .udp = -1, .beacon = -1, .listener = -1, .rom_fd = -1,
++         .my_buf = 2, .delay = 2 };
+ 
+ static int64_t now_ms(void)
+ {
+@@ -175,16 +274,16 @@ static const char *text(unsigned id)
+ {
+   static const char *en[] = {
+     "Searching for connection...", "Connection not found.",
+-    "Cable Link connected.", "Cable Link disconnected. Continuing in single-player mode.",
++    "Cable Link connected.", "Cable Link disconnected. Normal controls restored.",
+     "Preparing Cable Link...", "The other console is not compatible.",
+     "The other game is not available on this console.",
+-    "Not enough memory for Cable Link.", "Cable Link could not start." };
++    "Insufficient memory for replicated Cable Link.", "Cable Link could not start." };
+   static const char *es[] = {
+     "Buscando conexión...", "Conexión no encontrada.",
+-    "Cable Link conectado.", "Cable Link desconectado. Continuando en modo individual.",
++    "Cable Link conectado.", "Cable Link desconectado. Funciones normales restauradas.",
+     "Preparando Cable Link...", "La otra consola no es compatible.",
+     "El juego de la otra consola no está disponible en esta.",
+-    "No hay memoria suficiente para Cable Link.", "No se pudo iniciar Cable Link." };
++    "Memoria insuficiente para iniciar Cable Link replicado.", "No se pudo iniciar Cable Link." };
+   return rp.spanish ? es[id] : en[id];
+ }
+ 
+@@ -224,11 +323,45 @@ static bool env_var(const char *key, char *out, size_t len)
+ }
+ 
+ /* Read "key": value from the PixelTether service status file. */
++static bool value_in_files(const char *const *cands, unsigned ncand, const char *key,
++                           char *out, size_t len);
+ static bool status_value(const char *key, char *out, size_t len)
+ {
+   const char *cands[] = { getenv("PIXELTETHER_STATUS"), "/tmp/pixeltether/status.json",
+-                          "/run/pixeltether/status.json", NULL };
+-  for (unsigned i = 0; i < 4; i++) {
++                          "/run/pixeltether/status.json" };
++  return value_in_files(cands, 3, key, out, len);
++}
++
++/* Session secrets live in session.json (mode 0600, owned by the player)
++ * next to status.json, never in the world-readable status file. */
++static bool session_value(const char *key, char *out, size_t len)
++{
++  char own[4096] = "";
++  const char *st = getenv("PIXELTETHER_STATUS");
++  if (st && *st) {
++    const char *sl = strrchr(st, '/');
++    snprintf(own, sizeof(own), "%.*ssession.json", sl ? (int)(sl - st + 1) : 0, st);
++  }
++  const char *cands[] = { own[0] ? own : NULL, "/tmp/pixeltether/session.json",
++                          "/run/pixeltether/session.json" };
++  for (unsigned i = 0; i < 3; i++) {
++    struct stat st_;
++    if (!cands[i] || stat(cands[i], &st_))
++      continue;
++    /* first existing file decides: it must be private to the player */
++    if ((st_.st_mode & 077) || (st_.st_uid != geteuid() && st_.st_uid != 0)) {
++      logf_("session.json ignored: not private (mode %o)", (unsigned)(st_.st_mode & 0777));
++      return false;
++    }
++    return value_in_files(cands + i, 1, key, out, len);
++  }
++  return false;
++}
++
++static bool value_in_files(const char *const *cands, unsigned ncand, const char *key,
++                           char *out, size_t len)
++{
++  for (unsigned i = 0; i < ncand; i++) {
+     if (!cands[i])
+       continue;
+     FILE *f = fopen(cands[i], "r");
+@@ -360,11 +493,14 @@ static bool write_all(int fd, const void *buf, size_t len)
+ static bool send_msg(unsigned type, const void *data, uint32_t len)
+ {
+   uint32_t h[4] = { htonl(RP_MAGIC_TCP), htonl(type), htonl(rp.session), htonl(len) };
++  uint8_t tag[RP_TAG];
+   bool ok;
+-  if (rp.tcp < 0)
++  if (rp.tcp < 0 || !sec.have)
+     return false;
+   pthread_mutex_lock(&rp.tx_lock);
+-  ok = write_all(rp.tcp, h, sizeof(h)) && (!len || write_all(rp.tcp, data, len));
++  tag_make('T', sec.tx_seq++, h, sizeof(h), data, len, tag);
++  ok = write_all(rp.tcp, h, sizeof(h)) && (!len || write_all(rp.tcp, data, len)) &&
++       write_all(rp.tcp, tag, RP_TAG);
+   pthread_mutex_unlock(&rp.tx_lock);
+   return ok;
+ }
+@@ -376,7 +512,7 @@ static int pump_tcp(void)
+ {
+   if (rx.cap - rx.have < 65536) {
+     size_t ncap = rx.cap ? rx.cap * 2 : 262144;
+-    if (ncap > MAX_MSG + 65536 + 16) ncap = MAX_MSG + 65536 + 16;
++    if (ncap > MAX_MSG + 65536 + 16 + RP_TAG) ncap = MAX_MSG + 65536 + 16 + RP_TAG;
+     if (ncap > rx.cap) {
+       uint8_t *nb = realloc(rx.buf, ncap);
+       if (!nb) return -1;
+@@ -401,15 +537,25 @@ static int next_msg(unsigned *type, uint8_t **data, uint32_t *len)
+     return 0;
+   uint32_t h[4];
+   memcpy(h, rx.buf, 16);
+-  if (ntohl(h[0]) != RP_MAGIC_TCP)
+-    return -1;
+-  uint32_t l = ntohl(h[3]);
+-  if (l > MAX_MSG)
+-    return -1;
+-  if (rx.have < 16 + l)
++  const uint32_t l = ntohl(h[3]);
++  const long lim = max_len(ntohl(h[1]));
++  if (ntohl(h[0]) != RP_MAGIC_TCP || lim < 0 || l > (uint32_t)lim) {
++    sec.bad++;
++    logf_("rejected frame: type %u len %u", ntohl(h[1]), l);
++    return -1;                       /* the stream cannot be resynchronised */
++  }
++  if (rx.have < 16 + l + RP_TAG)
+     return 0;
+-  if (rp.session && ntohl(h[2]) != rp.session && ntohl(h[1]) != M_HELLO)
++  if (!tag_ok('T', sec.rx_seq, rx.buf, 16, rx.buf + 16, l, rx.buf + 16 + l)) {
++    sec.bad++;
++    logf_("rejected frame: bad authentication tag (type %u)", ntohl(h[1]));
+     return -1;
++  }
++  if (rp.session && ntohl(h[2]) != rp.session && ntohl(h[1]) != M_HELLO) {
++    sec.bad++;
++    return -1;
++  }
++  sec.rx_seq++;
+   *type = ntohl(h[1]);
+   *data = rx.buf + 16;
+   *len = l;
+@@ -418,8 +564,8 @@ static int next_msg(unsigned *type, uint8_t **data, uint32_t *len)
+ 
+ static void consume_msg(uint32_t len)
+ {
+-  memmove(rx.buf, rx.buf + 16 + len, rx.have - 16 - len);
+-  rx.have -= 16 + len;
++  memmove(rx.buf, rx.buf + 16 + len + RP_TAG, rx.have - 16 - len - RP_TAG);
++  rx.have -= 16 + len + RP_TAG;
+ }
+ 
+ /* ---- HELLO ------------------------------------------------------------ */
+@@ -430,7 +576,8 @@ static void build_hello(struct hello *h)
+   h->proto = RP_PROTO;
+   h->state_size = (unsigned)retro_gpsp_twin_state_size();
+   h->nonce = rp.nonce;
+-  snprintf(h->build, sizeof(h->build), "gpsp-pt0.6/state%u", h->state_size);
++  snprintf(h->build, sizeof(h->build), "gpsp-pt0.7/state%u", h->state_size);
++  h->buf = rp.my_buf;
+   retro_gpsp_twin_identity(h->bios, sizeof(h->bios), h->bios_avail, sizeof(h->bios_avail),
+                            h->drc, sizeof(h->drc), h->engine, sizeof(h->engine));
+   sha_file(rp.path, h->rom_sha, &h->rom_size);
+@@ -452,10 +599,10 @@ static size_t hello_text(const struct hello *h, char *out, size_t len)
+ {
+   size_t n = (size_t)snprintf(out, len,
+     "proto=%u\nnonce=%llu\nbuild=%s\nengine=%s\ndrc=%s\nbios=%s\nbios_avail=%s\n"
+-    "rom_sha=%s\nrom_size=%llu\nrom_name=%s\nshare=%d\nstate_size=%u\nforce_interp=%d\n",
++    "rom_sha=%s\nrom_size=%llu\nrom_name=%s\nshare=%d\nstate_size=%u\nforce_interp=%d\nbuf=%d\n",
+     h->proto, (unsigned long long)h->nonce, h->build, h->engine, h->drc, h->bios,
+     h->bios_avail, h->rom_sha, (unsigned long long)h->rom_size, h->rom_name,
+-    h->share, h->state_size, h->force_interp);
++    h->share, h->state_size, h->force_interp, h->buf);
+   for (unsigned i = 0; i < h->nopts && n < len; i++)
+     n += (size_t)snprintf(out + n, len - n, "opt.%s=%s\n", h->opts[i][0], h->opts[i][1]);
+   return n < len ? n : len;
+@@ -464,6 +611,7 @@ static size_t hello_text(const struct hello *h, char *out, size_t len)
+ static void parse_hello(const char *t, size_t len, struct hello *h)
+ {
+   memset(h, 0, sizeof(*h));
++  h->buf = 2;
+   char line[256];
+   size_t i = 0;
+   while (i < len) {
+@@ -481,6 +629,10 @@ static void parse_hello(const char *t, size_t len, struct hello *h)
+     else if (!strcmp(key, "rom_size")) h->rom_size = strtoull(val, NULL, 10);
+     else if (!strcmp(key, "share")) h->share = atoi(val);
+     else if (!strcmp(key, "force_interp")) h->force_interp = atoi(val);
++    else if (!strcmp(key, "buf")) {
++      h->buf = atoi(val);
++      if (h->buf < -1 || h->buf > 3) h->buf = 2;
++    }
+     else if (!strcmp(key, "state_size")) h->state_size = (unsigned)strtoul(val, NULL, 10);
+     else if (!strcmp(key, "port_base")) h->port_base = (unsigned)strtoul(val, NULL, 10);
+     S(build); S(engine); S(drc); S(bios); S(bios_avail); S(rom_sha); S(rom_name);
+@@ -501,19 +653,36 @@ static void close_fd(int *fd)
+   *fd = -1;
+ }
+ 
++static void bind_addr(struct sockaddr_in *a, unsigned port)
++{
++  memset(a, 0, sizeof(*a));
++  a->sin_family = AF_INET;
++  a->sin_port = htons(port);
++  if (!sec.local_ip[0] || inet_pton(AF_INET, sec.local_ip, &a->sin_addr) != 1)
++    a->sin_addr.s_addr = htonl(INADDR_ANY);
++}
++
++static void set_qos(int fd)
++{
++  int tos = 0xB8, prio = 6;          /* DSCP EF; best effort if refused */
++  if (!sec.qos || fd < 0)
++    return;
++  setsockopt(fd, IPPROTO_IP, IP_TOS, &tos, sizeof(tos));
++  setsockopt(fd, SOL_SOCKET, SO_PRIORITY, &prio, sizeof(prio));
++}
++
+ static int udp_bind(unsigned port, bool broadcast)
+ {
+   int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+   int one = 1;
+   if (fd < 0) return -1;
+   setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+-  if (broadcast)
++  if (broadcast && !sec.local_ip[0])
+     setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &one, sizeof(one));
+-  struct sockaddr_in a = { 0 };
+-  a.sin_family = AF_INET;
+-  a.sin_port = htons(port);
+-  a.sin_addr.s_addr = htonl(INADDR_ANY);
++  struct sockaddr_in a;
++  bind_addr(&a, port);
+   if (bind(fd, (struct sockaddr *)&a, sizeof(a))) { close(fd); return -1; }
++  set_qos(fd);
+   fcntl(fd, F_SETFL, O_NONBLOCK);
+   return fd;
+ }
+@@ -524,10 +693,8 @@ static int tcp_listen(unsigned port)
+   int one = 1;
+   if (fd < 0) return -1;
+   setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+-  struct sockaddr_in a = { 0 };
+-  a.sin_family = AF_INET;
+-  a.sin_port = htons(port);
+-  a.sin_addr.s_addr = htonl(INADDR_ANY);
++  struct sockaddr_in a;
++  bind_addr(&a, port);
+   if (bind(fd, (struct sockaddr *)&a, sizeof(a)) || listen(fd, 2)) { close(fd); return -1; }
+   fcntl(fd, F_SETFL, O_NONBLOCK);
+   return fd;
+@@ -537,6 +704,7 @@ static void tune_tcp(int fd)
+ {
+   int one = 1;
+   setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
++  set_qos(fd);
+   fcntl(fd, F_SETFL, O_NONBLOCK);
+ }
+ 
+@@ -544,7 +712,7 @@ static void tune_tcp(int fd)
+ 
+ static void send_input_packet(uint32_t newest)
+ {
+-  uint8_t pkt[16 + INPUT_REDUNDANCY * 2];
++  uint8_t pkt[16 + INPUT_REDUNDANCY * 2 + RP_TAG];
+   uint32_t first = newest + 1 >= INPUT_REDUNDANCY ? newest + 1 - INPUT_REDUNDANCY : 0;
+   uint32_t count = 0;
+   pthread_mutex_lock(&rp.tx_lock);
+@@ -566,7 +734,8 @@ static void send_input_packet(uint32_t newest)
+   } else if (rp.udp >= 0) {
+     struct sockaddr_in to = rp.peer_addr;
+     to.sin_port = htons((rp.peer.port_base ? rp.peer.port_base : PORT_DISCOVERY) + 2);
+-    sendto(rp.udp, pkt, 16 + count * 2, MSG_DONTWAIT, (struct sockaddr *)&to, sizeof(to));
++    tag_make('U', 0, pkt, 16 + count * 2, NULL, 0, pkt + 16 + count * 2);
++    sendto(rp.udp, pkt, 16 + count * 2 + RP_TAG, MSG_DONTWAIT, (struct sockaddr *)&to, sizeof(to));
+   }
+ }
+ 
+@@ -603,8 +772,10 @@ static void handle_input_packet(const uint8_t *p, size_t len)
+     return;
+   const unsigned side = ntohl(h[2]) >> 16, count = ntohl(h[2]) & 0xFFFF;
+   const uint32_t first = ntohl(h[3]);
+-  if (side != (rp.my_side ^ 1) || len < 16 + count * 2u)
++  if (side != (rp.my_side ^ 1) || count > INPUT_REDUNDANCY || len != 16 + count * 2u) {
++    sec.bad++;
+     return;
++  }
+   for (unsigned i = 0; i < count; i++) {
+     uint16_t m;
+     memcpy(&m, p + 16 + i * 2, 2);
+@@ -625,11 +796,14 @@ static void handle_input_packet(const uint8_t *p, size_t len)
+ static void send_nack(void)
+ {
+   uint32_t p[3] = { htonl(RP_MAGIC_NACK), htonl(rp.session), htonl(rp.rx_next) };
++  uint8_t pkt[12 + RP_TAG];
+   if (rp.use_tcp_inputs || rp.udp < 0)
+     return;
++  memcpy(pkt, p, 12);
++  tag_make('N', 0, pkt, 12, NULL, 0, pkt + 12);
+   struct sockaddr_in to = rp.peer_addr;
+   to.sin_port = htons((rp.peer.port_base ? rp.peer.port_base : PORT_DISCOVERY) + 2);
+-  sendto(rp.udp, p, sizeof(p), MSG_DONTWAIT, (struct sockaddr *)&to, sizeof(to));
++  sendto(rp.udp, pkt, sizeof(pkt), MSG_DONTWAIT, (struct sockaddr *)&to, sizeof(to));
+ }
+ 
+ static void resend_from(uint32_t from)
+@@ -755,9 +929,33 @@ static void peer_ended(void)
+ 
+ /* ---- discovery -------------------------------------------------------- */
+ 
++/* Key, id, local address and QoS flag from the service (env overrides for tests). */
++static bool load_security(void)
++{
++  char k[80] = "", id[40] = "", q[16] = "";
++  const char *e;
++  memset(&sec, 0, sizeof(sec));
++  if ((e = getenv("PIXELTETHER_SESSION_KEY")) && *e) snprintf(k, sizeof(k), "%s", e);
++  else session_value("session_key", k, sizeof(k));
++  if ((e = getenv("PIXELTETHER_SESSION_ID")) && *e) snprintf(id, sizeof(id), "%s", e);
++  else session_value("session_id", id, sizeof(id));
++  if ((e = getenv("PIXELTETHER_LOCAL_IP")) && *e) snprintf(sec.local_ip, sizeof(sec.local_ip), "%s", e);
++  else status_value("local_ip", sec.local_ip, sizeof(sec.local_ip));
++  if ((e = getenv("PIXELTETHER_QOS")) && *e) snprintf(q, sizeof(q), "%s", e);
++  else status_value("qos", q, sizeof(q));
++  sec.qos = !strcmp(q, "1") || !strcmp(q, "true");
++  sec.have = unhex(k, sec.key, 32) && unhex(id, sec.id, 8);
++  memset(k, 0, sizeof(k));
++  return sec.have;
++}
++
+ static bool discover(void)
+ {
+   char peer_ip[64] = "";
++  if (!load_security()) {
++    logf_("no paired session key: link not started");
++    return false;
++  }
+   bool have_hint = rp.peer_override[0] || status_value("peer_ip", peer_ip, sizeof(peer_ip));
+   if (rp.peer_override[0])
+     snprintf(peer_ip, sizeof(peer_ip), "%s", rp.peer_override);
+@@ -778,15 +976,16 @@ static bool discover(void)
+ 
+   while (!rp.stop_req && now_ms() < deadline && rp.tcp < 0) {
+     if (now_ms() >= next_beacon) {
+-      uint32_t b[5] = { htonl(RP_MAGIC_BEACON), htonl(RP_PROTO),
++      uint32_t b[5 + RP_TAG / 4] = { htonl(RP_MAGIC_BEACON), htonl(RP_PROTO),
+                         htonl((uint32_t)(rp.nonce >> 32)), htonl((uint32_t)rp.nonce),
+                         htonl(rp.port_base) };
++      tag_make('B', 0, b, 20, NULL, 0, (uint8_t *)(b + 5));
+       struct sockaddr_in to = { 0 };
+       to.sin_family = AF_INET;
+       to.sin_port = htons(rp.peer_port_base);
+       if (have_hint && inet_pton(AF_INET, peer_ip, &to.sin_addr) == 1)
+         sendto(rp.beacon, b, sizeof(b), 0, (struct sockaddr *)&to, sizeof(to));
+-      if (!rp.peer_override[0]) {
++      if (!rp.peer_override[0] && !sec.local_ip[0]) {
+         to.sin_addr.s_addr = htonl(INADDR_BROADCAST);
+         sendto(rp.beacon, b, sizeof(b), 0, (struct sockaddr *)&to, sizeof(to));
+       }
+@@ -795,11 +994,16 @@ static bool discover(void)
+     struct pollfd pf[2] = { { rp.beacon, POLLIN, 0 }, { rp.listener, POLLIN, 0 } };
+     poll(pf, 2, 50);
+     if (pf[0].revents & POLLIN) {
+-      uint32_t b[5];
++      uint32_t b[5 + RP_TAG / 4];
+       struct sockaddr_in from;
+       socklen_t fl = sizeof(from);
+       ssize_t n = recvfrom(rp.beacon, b, sizeof(b), 0, (struct sockaddr *)&from, &fl);
+-      if (n == sizeof(b) && ntohl(b[0]) == RP_MAGIC_BEACON && ntohl(b[1]) == RP_PROTO) {
++      struct in_addr hint;
++      const bool from_ok = !have_hint || inet_pton(AF_INET, peer_ip, &hint) != 1 ||
++                           hint.s_addr == from.sin_addr.s_addr;
++      if (n != sizeof(b) || !from_ok || !tag_ok('B', 0, b, 20, NULL, 0, (uint8_t *)(b + 5)))
++        sec.bad += n > 0;
++      else if (ntohl(b[0]) == RP_MAGIC_BEACON && ntohl(b[1]) == RP_PROTO) {
+         uint64_t nn = ((uint64_t)ntohl(b[2]) << 32) | ntohl(b[3]);
+         if (nn != rp.nonce) {
+           cand = from;
+@@ -813,6 +1017,13 @@ static bool discover(void)
+       struct sockaddr_in from;
+       socklen_t fl = sizeof(from);
+       int fd = accept(rp.listener, (struct sockaddr *)&from, &fl);
++      struct in_addr hint;
++      if (fd >= 0 && have_hint && inet_pton(AF_INET, peer_ip, &hint) == 1 &&
++          hint.s_addr != from.sin_addr.s_addr) {
++        logf_("refused a connection from an unexpected address");
++        close(fd);
++        fd = -1;
++      }
+       if (fd >= 0) {
+         rp.tcp = fd;
+         rp.peer_addr = from;
+@@ -822,6 +1033,10 @@ static bool discover(void)
+     /* The lower nonce connects; the other one waits for accept(). */
+     if (rp.tcp < 0 && have_cand && rp.nonce < cand_nonce) {
+       int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
++      struct sockaddr_in me;
++      bind_addr(&me, 0);
++      if (fd >= 0 && sec.local_ip[0])
++        bind(fd, (struct sockaddr *)&me, sizeof(me));
+       if (fd >= 0 && connect(fd, (struct sockaddr *)&cand, sizeof(cand)) == 0) {
+         rp.tcp = fd;
+         rp.peer_addr = cand;
+@@ -849,6 +1064,10 @@ static struct {
+   bool hello, rom_status, peer_needs_rom, served, roms_ok, state, ready, installed;
+   bool failed;
+   bool receiving, rom_done;
++  bool bufset, probes_done;
++  uint32_t bufset_val;
++  unsigned nprobe;
++  int64_t rtt[8];
+ } pk;
+ 
+ static bool serve_rom(void)
+@@ -916,7 +1135,29 @@ static void dispatch(unsigned t, const uint8_t *d, uint32_t l)
+   case M_END_REQ:
+     pk.failed = true;
+     break;
+-  default:
++  case M_PROBE:                      /* echo for the RTT measurement */
++    send_msg(M_PROBE_ACK, d, l);
++    break;
++  case M_PROBE_ACK:
++    if (l == 8 && pk.nprobe < 8) {
++      uint64_t t0;
++      memcpy(&t0, d, 8);
++      pk.rtt[pk.nprobe++] = now_us() - (int64_t)t0;
++      if (pk.nprobe >= 5)
++        pk.probes_done = true;
++    }
++    break;
++  case M_BUFSET:
++    if (l == 4) {
++      uint32_t v;
++      memcpy(&v, d, 4);
++      pk.bufset_val = ntohl(v);
++      pk.bufset = pk.bufset_val <= 3;
++      if (!pk.bufset)
++        pk.failed = true;
++    }
++    break;
++  default:                           /* PING/HASH/INPUT of a peer already running */
+     break;
+   }
+ }
+@@ -1018,16 +1259,48 @@ static bool run_session(void)
+   size_t n = hello_text(&rp.me, txt, sizeof(txt));
+   n += (size_t)snprintf(txt + n, sizeof(txt) - n, "port_base=%u\n", rp.port_base);
+   rp.session = 0;
++  sec.tx_seq = sec.rx_seq = 0;
+   if (!send_msg(M_HELLO, txt, (uint32_t)n) || !pump(&pk.hello, now_ms() + 3000))
+     return step_fail(__LINE__);
+   const int64_t deadline = now_ms() + PREPARE_MS;
+ 
+   if (rp.peer.proto != RP_PROTO || strcmp(rp.peer.build, rp.me.build) ||
+-      rp.peer.state_size != rp.me.state_size || !rp.peer.rom_size)
++      rp.peer.state_size != rp.me.state_size || !rp.peer.rom_size ||
++      rp.peer.rom_size > MAX_ROM || rp.me.state_size > MAX_STATE)
+     return fail_with(T_INCOMPATIBLE);
+   rp.my_side = (rp.me.nonce < rp.peer.nonce) ? 0 : 1;
+   rp.session = (uint32_t)((rp.me.nonce ^ rp.peer.nonce) | 1);
+ 
++  /* Input buffer, fixed for the whole session. Both fixed: the larger one.
++   * Any side on auto: side 0 measures the round trip and announces it. */
++  if (rp.me.buf >= 0 && rp.peer.buf >= 0) {
++    rp.delay = (unsigned)(rp.me.buf > rp.peer.buf ? rp.me.buf : rp.peer.buf);
++  } else if (rp.my_side == 0) {
++    for (unsigned i = 0; i < 5; i++) {
++      uint64_t t0 = (uint64_t)now_us();
++      send_msg(M_PROBE, &t0, 8);
++    }
++    if (!pump(&pk.probes_done, now_ms() + 2000))
++      return step_fail(__LINE__);
++    int64_t worst = 0;
++    for (unsigned i = 0; i < pk.nprobe; i++)
++      if (pk.rtt[i] > worst) worst = pk.rtt[i];
++    unsigned d = (unsigned)((worst / 2 + 4000 + FRAME_US - 1) / FRAME_US);
++    const int fixed = rp.me.buf >= 0 ? rp.me.buf : rp.peer.buf;
++    if (d < 1) d = 1;
++    if (d > 3) d = 3;
++    if (fixed >= 0 && (unsigned)fixed > d) d = (unsigned)fixed;
++    rp.delay = d;
++    uint32_t v = htonl(d);
++    send_msg(M_BUFSET, &v, 4);
++    logf_("auto buffer: rtt %lld us -> %u frames", (long long)worst, d);
++  } else {
++    if (!pump(&pk.bufset, now_ms() + 3000))
++      return step_fail(__LINE__);
++    rp.delay = pk.bufset_val;
++  }
++  logf_("input buffer %u frames", rp.delay);
++
+   /* Per-GBA determinism contract: each GBA runs with its owner's options on
+    * both consoles. Recompilers differ per CPU architecture, so mixed
+    * architectures use the interpreter for both GBAs during the session.
+@@ -1192,16 +1465,30 @@ static void running_loop(void)
+     if (rp.udp >= 0 && (pf[1].revents & POLLIN)) {
+       uint8_t pkt[2048];
+       ssize_t n;
+-      while ((n = recv(rp.udp, pkt, sizeof(pkt), MSG_DONTWAIT)) > 0) {
++      struct sockaddr_in from;
++      socklen_t fl = sizeof(from);
++      while ((n = recvfrom(rp.udp, pkt, sizeof(pkt), MSG_DONTWAIT,
++                           (struct sockaddr *)&from, &fl)) > 0) {
+         uint32_t m;
++        fl = sizeof(from);
++        /* only the session peer, only authenticated, only sane sizes */
++        if (from.sin_addr.s_addr != rp.peer_addr.sin_addr.s_addr || n < 4 + RP_TAG ||
++            n > 16 + INPUT_REDUNDANCY * 2 + RP_TAG) {
++          sec.bad++;
++          continue;
++        }
+         memcpy(&m, pkt, 4);
+-        if (ntohl(m) == RP_MAGIC_INPUT) {
++        n -= RP_TAG;
++        if (ntohl(m) == RP_MAGIC_INPUT && tag_ok('U', 0, pkt, (size_t)n, NULL, 0, pkt + n)) {
+           handle_input_packet(pkt, (size_t)n);
+-        } else if (ntohl(m) == RP_MAGIC_NACK && n >= 12) {
++        } else if (ntohl(m) == RP_MAGIC_NACK && n == 12 &&
++                   tag_ok('N', 0, pkt, 12, NULL, 0, pkt + 12)) {
+           uint32_t p[3];
+           memcpy(p, pkt, 12);
+           if (ntohl(p[1]) == rp.session)
+             resend_from(ntohl(p[2]));
++        } else {
++          sec.bad++;
+         }
+       }
+     }
+@@ -1341,6 +1628,12 @@ void replica_request_start(void)
+   }
+   if (rp.phase != RP_IDLE)
+     return;
++  {
++    char v[16];
++    rp.my_buf = 2;                    /* Balanced */
++    if (env_var("gpsp_link_buffer", v, sizeof(v)))
++      rp.my_buf = !strcmp(v, "auto") ? -1 : (atoi(v) >= 0 && atoi(v) <= 3 ? atoi(v) : 2);
++  }
+   rp.stop_req = 0;
+   rp.force_interp = rp.engine_retry = false;
+   if (!rp.thread_up) {
+@@ -1367,6 +1660,19 @@ void replica_stop(const char *reason)
+   rp.phase = RP_IDLE;
+ }
+ 
++/* Cable Link Session Protection applies from the moment the session starts
++ * preparing (before the initial states are taken) until it has ended. */
++bool replica_session_protected(void)
++{
++  const enum rp_phase ph = rp.phase;
++  return ph >= RP_PREPARE && ph <= RP_ENDING;
++}
++
++unsigned replica_bad_frames(void)
++{
++  return sec.bad;
++}
++
+ bool replica_is_frozen(void)
+ {
+   return rp.frozen;
+diff --git a/libretro/replica_net.h b/libretro/replica_net.h
+index 4276b80..3b7c40b 100644
+--- a/libretro/replica_net.h
++++ b/libretro/replica_net.h
+@@ -11,6 +11,8 @@ void replica_request_start(void);
+ void replica_stop(const char *reason);
+ void replica_frame_tick(void);
+ bool replica_is_frozen(void);
++bool replica_session_protected(void);
++unsigned replica_bad_frames(void);
+ const char *replica_shadow_option(const char *key);
+ #endif
+ 
+diff --git a/libretro/twin_host.c b/libretro/twin_host.c
+index 1372eb0..b897435 100644
+--- a/libretro/twin_host.c
++++ b/libretro/twin_host.c
+@@ -10,6 +10,10 @@
+  * at most one slice ahead of the visible GBA, and it sleeps (futex) when it
+  * has to wait, so an open frontend menu costs no CPU. */
+ #define _GNU_SOURCE
++#include <link.h>
++#include <unistd.h>
++#include <elf.h>
++#include <gnu/libc-version.h>
+ #include "twin_host.h"
+ #include "replica_net.h"
+ 
+@@ -61,6 +65,7 @@ static struct {
+   int (*tengine)(void);
+   bool (*tsave)(void *, size_t);
+   void (*jit_region)(void *, size_t, void **);
++  void (*ctype_init)(void);        /* the namespace libc's __ctype_init */
+   void *hole;                      /* reservation next to the copy */
+   size_t hole_size;
+ 
+@@ -336,6 +341,8 @@ static void debug_dump(const char *role, unsigned side, uint32_t frame,
+ static void *shadow_main(void *unused)
+ {
+   (void)unused;
++  if (th.ctype_init)
++    th.ctype_init();    /* this thread's ctype TLS in the copy's own libc */
+   const unsigned s = th.vis_side ^ 1;
+   while (!th.quit) {
+     th.run();
+@@ -351,6 +358,121 @@ static void *shadow_main(void *unused)
+ 
+ /* ---- lifecycle --------------------------------------------------------- */
+ 
++/* glibc < 2.34 never reuses a dlmopen namespace: each LM_ID_NEWLM is new and
++ * the static TLS surplus is exhausted after ~10 of them ("cannot allocate
++ * memory in static TLS block", reproduced with tests/pt_nsloop.c on glibc
++ * 2.28). There the hidden copy is parked between sessions instead of closed.
++ * PIXELTETHER_PARK=1|0 forces either behaviour (tests). */
++#ifndef MAP_FIXED_NOREPLACE
++#define MAP_FIXED_NOREPLACE 0x100000
++#endif
++static void *parked_lib;
++static void *parked_hole;          /* JIT range of the parked copy, PROT_NONE */
++
++/* Post-load image of the writable, file-backed data of the hidden copy
++ * (everything after RELRO): restored when parking. */
++static struct { uintptr_t addr; size_t len; void *copy; } pristine[4];
++static unsigned npristine;
++
++static bool lib_phdrs(void *lib, struct link_map **lmo, const ElfW(Phdr) **pho, unsigned *n)
++{
++  struct link_map *lm = NULL;
++  if (dlinfo(lib, RTLD_DI_LINKMAP, &lm) || !lm)
++    return false;
++  const ElfW(Ehdr) *eh = (const ElfW(Ehdr) *)lm->l_addr;
++  if (memcmp(eh->e_ident, ELFMAG, SELFMAG))
++    return false;
++  *lmo = lm;
++  *pho = (const ElfW(Phdr) *)(lm->l_addr + eh->e_phoff);
++  *n = eh->e_phnum;
++  return true;
++}
++
++static void snapshot_data(void *lib)
++{
++  struct link_map *lm;
++  const ElfW(Phdr) *ph;
++  unsigned n;
++  const uintptr_t pg = (uintptr_t)sysconf(_SC_PAGESIZE);
++  uintptr_t relro_end = 0;
++  for (unsigned i = 0; i < npristine; i++)
++    free(pristine[i].copy);
++  npristine = 0;
++  if (!lib_phdrs(lib, &lm, &ph, &n))
++    return;
++  for (unsigned i = 0; i < n; i++)
++    if (ph[i].p_type == PT_GNU_RELRO)
++      relro_end = (lm->l_addr + ph[i].p_vaddr + ph[i].p_memsz) & ~(pg - 1);
++  for (unsigned i = 0; i < n && npristine < 4; i++) {
++    if (ph[i].p_type != PT_LOAD || !(ph[i].p_flags & PF_W) || !ph[i].p_filesz)
++      continue;
++    uintptr_t a = lm->l_addr + ph[i].p_vaddr, b = a + ph[i].p_filesz;
++    if (relro_end > a)
++      a = relro_end < b ? relro_end : b;       /* read-only after relocation */
++    if (b <= a)
++      continue;
++    void *c = malloc(b - a);
++    if (!c)
++      continue;
++    memcpy(c, (void *)a, b - a);
++    pristine[npristine].addr = a;
++    pristine[npristine].len = b - a;
++    pristine[npristine].copy = c;
++    npristine++;
++  }
++}
++
++static size_t restore_data(void)
++{
++  size_t n = 0;
++  for (unsigned i = 0; i < npristine; i++) {
++    memcpy((void *)pristine[i].addr, pristine[i].copy, pristine[i].len);
++    n += pristine[i].len;
++  }
++  return n;
++}
++static bool must_park(void)
++{
++  const char *e = getenv("PIXELTETHER_PARK");
++  if (e && *e)
++    return *e == '1';
++  /* Every glibc: a dlclose()d namespace keeps its libc heap (leak per session), and
++   * glibc < 2.34 cannot even reuse namespaces. */
++  return true;
++}
++
++/* Return the parked copy's zero-initialised memory (.bss, which also holds
++ * the static JIT cache) to the kernel: MADV_DONTNEED on private anonymous
++ * pages makes them read back as zeros, i.e. exactly the state after a fresh
++ * load. File-backed .data is left alone (it holds relocated pointers). */
++static size_t scrub_bss(void *lib)
++{
++  struct link_map *lm = NULL;
++  if (dlinfo(lib, RTLD_DI_LINKMAP, &lm) || !lm)
++    return 0;
++  const ElfW(Ehdr) *eh = (const ElfW(Ehdr) *)lm->l_addr;
++  if (memcmp(eh->e_ident, ELFMAG, SELFMAG))
++    return 0;
++  const ElfW(Phdr) *ph = (const ElfW(Phdr) *)(lm->l_addr + eh->e_phoff);
++  const uintptr_t pg = (uintptr_t)sysconf(_SC_PAGESIZE);
++  size_t freed = 0;
++  for (unsigned i = 0; i < eh->e_phnum; i++) {
++    if (ph[i].p_type != PT_LOAD || !(ph[i].p_flags & PF_W) || ph[i].p_memsz <= ph[i].p_filesz)
++      continue;
++    uintptr_t b0 = lm->l_addr + ph[i].p_vaddr + ph[i].p_filesz;
++    uintptr_t b1 = lm->l_addr + ph[i].p_vaddr + ph[i].p_memsz;
++    uintptr_t a0 = (b0 + pg - 1) & ~(pg - 1);
++    uintptr_t a1 = (b1 + pg - 1) & ~(pg - 1);
++    memset((void *)b0, 0, (a0 < b1 ? a0 : b1) - b0);       /* partial first page */
++    if (a1 > a0 && !madvise((void *)a0, a1 - a0, MADV_DONTNEED))
++      freed += a1 - a0;
++  }
++  int (*trim)(size_t) = (int (*)(size_t))dlsym(lib, "malloc_trim");
++  if (trim)
++    trim(0);
++  return freed;
++}
++
+ /* Give back the part of the reservation the copy's JIT cache did not take
+  * (the cache itself is unmapped by the copy's retro_deinit). */
+ static void release_hole(void)
+@@ -389,10 +511,31 @@ static void destroy(void)
+   retro_gpsp_twin_detach();
+   if (th.loaded)
+     th.unload();
++  void *jit_used = NULL;
++  if (th.initialized && th.jit_region)
++    th.jit_region(NULL, 0, &jit_used);
+   if (th.initialized)
+-    th.deinit();
+-  if (th.lib)
+-    dlclose(th.lib);
++    th.deinit();               /* unmaps the copy's JIT cache */
++  if (th.lib) {
++    if (must_park()) {
++      const size_t jit = ROM_TRANSLATION_CACHE_SIZE + RAM_TRANSLATION_CACHE_SIZE;
++      if (jit_used && !parked_hole) {
++        void *r = mmap(jit_used, jit, PROT_NONE,
++                       MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
++        if (r == jit_used)
++          parked_hole = r;
++        else if (r != MAP_FAILED)
++          munmap(r, jit);      /* kernel < 4.17 treated it as a hint elsewhere */
++      }
++      size_t n = scrub_bss(th.lib);
++      size_t d = restore_data();
++      parked_lib = th.lib;
++      if (getenv("PIXELTETHER_DEBUG"))
++        fprintf(stderr, "[twin] hidden GBA parked, %zu KiB returned, %zu KiB data restored\n",
++                n >> 10, d >> 10);
++    } else
++      dlclose(th.lib);
++  }
+   padq_destroy(&th.q[0]);
+   padq_destroy(&th.q[1]);
+   th.lib = NULL;
+@@ -440,12 +583,32 @@ bool twin_host_open(enum twin_mode mode, const struct twin_shadow_spec *spec,
+      * code (+/-128 MB on ARM64). Keep a hole reserved while the copy is
+      * mapped, so the loader places it right next to the hole, then free the
+      * hole for the cache. Works with top-down and legacy bottom-up layouts. */
+-    th.hole_size = 64u << 20;
+-    th.hole = mmap(NULL, th.hole_size, PROT_NONE,
+-                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+-    if (th.hole == MAP_FAILED)
+-      th.hole = NULL;
+-    th.lib = dlmopen(LM_ID_NEWLM, self.dli_fname, RTLD_NOW | RTLD_LOCAL);
++    th.hole = NULL;
++    if (parked_lib) {                /* reuse the namespace of a parked copy */
++      th.lib = parked_lib;
++      parked_lib = NULL;
++      if (parked_hole) {             /* its cache goes back where it was */
++        th.hole = parked_hole;
++        th.hole_size = ROM_TRANSLATION_CACHE_SIZE + RAM_TRANSLATION_CACHE_SIZE;
++        parked_hole = NULL;
++      }
++    } else {
++      th.hole_size = 64u << 20;
++      th.hole = mmap(NULL, th.hole_size, PROT_NONE,
++                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
++      if (th.hole == MAP_FAILED)
++        th.hole = NULL;
++      th.lib = dlmopen(LM_ID_NEWLM, self.dli_fname, RTLD_NOW | RTLD_LOCAL);
++      if (th.lib && must_park())
++        snapshot_data(th.lib);            /* pristine image for later parking */
++      if (th.lib) {
++        /* one malloc arena in the copy's libc: threads made by the main libpthread
++         * never release theirs there, so each session would add a 64 MiB arena */
++        int (*mo)(int, int) = (int (*)(int, int))dlsym(th.lib, "mallopt");
++        if (mo)
++          mo(-8 /* M_ARENA_MAX */, 1);
++      }
++    }
+   }
+   if (!th.lib) {
+     snprintf(th.reason, sizeof(th.reason), "dlmopen: %.80s", dlerror());
+@@ -472,6 +635,13 @@ bool twin_host_open(enum twin_mode mode, const struct twin_shadow_spec *spec,
+   RESOLVE(tsave, "retro_gpsp_twin_save");
+   RESOLVE(jit_region, "retro_gpsp_twin_jit_region");
+ #undef RESOLVE
++  th.ctype_init = (void (*)(void))dlsym(th.lib, "__ctype_init");
++  if (getenv("PIXELTETHER_DEBUG")) {
++    struct link_map *lm_ = NULL;
++    if (!dlinfo(th.lib, RTLD_DI_LINKMAP, &lm_) && lm_)
++      fprintf(stderr, "[twin] hidden copy base %#lx (%s)\n", (unsigned long)lm_->l_addr,
++              th.hole ? "hole" : "no hole");
++  }
+ 
+   th.set_env(shadow_env);
+   th.set_video(silent_video);
+-- 
+2.43.0
+

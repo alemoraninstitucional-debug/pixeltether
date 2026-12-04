@@ -1,0 +1,20 @@
+{
+  "version": "0.6",
+  "updated": "2026-12-03",
+  "tasks": [
+    {"id": "T1", "title": "gpSP Two local GBAs across consoles (replica, DRC on all copies)", "owner": "opus-main", "status": "done", "evidence": "logs/duo-campaign-arm64.log"},
+    {"id": "T2", "title": "Menu opened -> cancel link on both, no auto-reconnect", "owner": "opus-main", "status": "done", "evidence": "pt_duo menu scenario"},
+    {"id": "T3", "title": "Energy: time-bounded lockstep spin", "owner": "opus-main", "status": "done", "evidence": "logs/bench-spin.log"},
+    {"id": "T4", "title": "ARM64 then ARM32 builds", "owner": "opus-main", "status": "done", "evidence": "tools/build_gpsp.sh"},
+    {"id": "T5", "title": "SDL2 UI, EN/ES persisted, adaptive layout", "owner": "sonnet-ui", "status": "done", "evidence": "80 UI tests"},
+    {"id": "T6", "title": "Network backend: Wi-Fi Direct, USB, SoftAP, LAN, ptctl, linkd", "owner": "sonnet-net", "status": "done", "evidence": "backend tests (fakes/loopback)"},
+    {"id": "T7", "title": "Firmware adapters + core installer", "owner": "sonnet-pkg", "status": "done", "evidence": "test_firmware_detect, test_cores_install"},
+    {"id": "T8", "title": "Gambatte Direct Link Auto", "owner": "sonnet-gambatte", "status": "done", "evidence": "78/78 x 3 arches"},
+    {"id": "T9", "title": "Packages: PortMaster zip, muxapp, SHA256", "owner": "opus-main", "status": "done", "evidence": "dist/SHA256SUMS"},
+    {"id": "T10", "title": "Docs: manual EN/ES, ESTADO-REAL, ROADMAP, DECISIONS, BLOCKERS", "owner": "opus-main", "status": "done"},
+    {"id": "T11", "title": "Physical test on RG34XX SP (H700)", "owner": "user", "status": "blocked", "blocker": "B1"},
+    {"id": "T12", "title": "Physical tests on RK3326 / RK3566", "owner": "user", "status": "blocked", "blocker": "B1"},
+    {"id": "T13", "title": "Verify firmware paths on real firmwares", "owner": "user", "status": "blocked", "blocker": "B5"},
+    {"id": "T14", "title": "Release prep (GPL text, source offer, real screenshots)", "owner": "user", "status": "pending", "note": "only with user authorization"}
+  ]
+}

@@ -1,0 +1,558 @@
+/* PixelTether two-console bench: two copies of the core, each in its own
+ * dlmopen namespace and frontend thread, linked over loopback sockets.
+ * Each copy creates its hidden GBA, so four GBAs run in this process.
+ *
+ * Scenario (env SCENARIO):
+ *   run       link, play FRAMES frames with pseudo-random buttons, report
+ *   menu      as run, then console A stops calling retro_run (menu open):
+ *             both consoles must drop the pair and B must keep playing
+ *   reconnect as menu, then A resumes and both re-select the mode
+ *   nopeer    only console A runs: search must time out (~10 s)
+ * Options: DRC=enabled|disabled, ROM_A, ROM_B, SHARE=true|false. */
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <time.h>
+#include <unistd.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
+#include <sys/prctl.h>
+#include <signal.h>
+#include "libretro.h"
+
+struct dev {
+  char tag;
+  void *lib;
+  void (*run)(void);
+  void *(*mem)(unsigned);
+  void (*status)(char *, size_t);
+  char rom[1024];
+  const char *port_base, *peer_port_base;
+  const char *serial;
+  volatile int updated;
+  uint32_t frame;
+  volatile int paused, stop;
+  unsigned seed;
+  char last_msg[256];
+  volatile int msgs_connected, msgs_disconnected, msgs_notfound;
+  /* snapshot written by the owning thread after every frame (shared in PROC mode) */
+  char st[512];
+  uint32_t ram4[4];
+  volatile uint32_t snap_seq;
+  /* frontend action run by the owning thread between frames: 1 save, 2 load, 3 cheat, 4 reset */
+  volatile int fe_action, fe_done, fe_ok;
+  /* MEM=guest in PROC mode: main asks B to measure itself */
+  volatile int mem_req;
+  volatile long mem_rss, mem_pss;
+};
+
+static struct dev *D;
+static int proc_mode;
+static const char *drc = "enabled";
+static const char *share = "true";
+
+static retro_time_t now_us(void)
+{
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (retro_time_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+}
+
+static bool env_common(struct dev *d, unsigned cmd, void *data)
+{
+  switch (cmd) {
+  case RETRO_ENVIRONMENT_GET_VARIABLE: {
+    struct retro_variable *v = data;
+    const char *k = v->key;
+    v->value = NULL;
+    if (!strcmp(k, "gpsp_serial")) v->value = d->serial;
+    else if (!strcmp(k, "gpsp_drc")) v->value = drc;
+    else if (!strcmp(k, "gpsp_bios")) v->value = "builtin";
+    else if (!strcmp(k, "pixeltether_port_base")) v->value = d->port_base;
+    else if (!strcmp(k, "pixeltether_peer")) v->value = "127.0.0.1";
+    else if (!strcmp(k, "pixeltether_peer_port_base")) v->value = d->peer_port_base;
+    else if (!strcmp(k, "pixeltether_rom_share")) v->value = share;
+    else if (!strcmp(k, "gpsp_link_buffer")) v->value = getenv("BUF");
+    return v->value != NULL;
+  }
+  case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
+    *(bool *)data = d->updated;
+    if (d->updated && getenv("PIXELTETHER_DEBUG"))
+      printf("[%c f%u] variables updated: gpsp_serial=%s\n", d->tag, d->frame, d->serial);
+    d->updated = 0;
+    return true;
+  case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
+    *(const char **)data = ".";
+    return true;
+  case RETRO_ENVIRONMENT_GET_PERF_INTERFACE:
+    ((struct retro_perf_callback *)data)->get_time_usec = now_us;
+    return true;
+  case RETRO_ENVIRONMENT_SET_MESSAGE: {
+    const struct retro_message *m = data;
+    snprintf(d->last_msg, sizeof(d->last_msg), "%s", m->msg);
+    if (strstr(m->msg, "connected.") && !strstr(m->msg, "disconnected")) d->msgs_connected++;
+    if (strstr(m->msg, "disconnected")) d->msgs_disconnected++;
+    if (strstr(m->msg, "not found")) d->msgs_notfound++;
+    printf("[%c f%u] message: %s\n", d->tag, d->frame, m->msg);
+    fflush(stdout);
+    return true;
+  }
+  case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT:
+    return true;
+  default:
+    return false;
+  }
+}
+static bool env_a(unsigned c, void *p) { return env_common(&D[0], c, p); }
+static bool env_b(unsigned c, void *p) { return env_common(&D[1], c, p); }
+
+static void video(const void *a, unsigned w, unsigned h, size_t p) { (void)a; (void)w; (void)h; (void)p; }
+static void audio(int16_t l, int16_t r) { (void)l; (void)r; }
+static size_t batch(const int16_t *a, size_t n) { (void)a; return n; }
+static void poll_cb(void) {}
+
+/* Buttons change every few frames; never X/Y (turbo) or R2 (fast-forward). */
+static uint16_t pad_for(struct dev *d)
+{
+  uint32_t x = (d->frame / 5) * 2654435761u ^ d->seed;
+  x ^= x >> 13; x *= 0x5bd1e995; x ^= x >> 15;
+  return (uint16_t)(x & 0x0DFD);
+}
+static int16_t input_common(struct dev *d, unsigned port, unsigned dev, unsigned idx, unsigned id)
+{
+  if (port || dev != RETRO_DEVICE_JOYPAD || idx || id >= 16) return 0;
+  return (pad_for(d) >> id) & 1;
+}
+static int16_t input_a(unsigned a, unsigned b, unsigned c, unsigned i) { return input_common(&D[0], a, b, c, i); }
+static int16_t input_b(unsigned a, unsigned b, unsigned c, unsigned i) { return input_common(&D[1], a, b, c, i); }
+
+/* Malformed / forged traffic aimed at both consoles' input ports while they
+ * play: random sizes, valid magics with bad tags, truncated headers. Sent from
+ * 127.0.0.1, i.e. the peer's own address, so only the tag check stops them. */
+static volatile int fuzz_stop;
+static unsigned long fuzz_sent;
+static void *fuzz_thread(void *u)
+{
+  (void)u;
+  int fd = socket(AF_INET, SOCK_DGRAM, 0);
+  uint32_t x = 0x9E3779B9u;
+  const unsigned ports[] = { 47874, 47974, 47872, 47972 };
+  while (!fuzz_stop && fd >= 0) {
+    uint8_t b[96];
+    x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+    size_t n = x % sizeof(b);
+    for (size_t i = 0; i < n; i++) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; b[i] = (uint8_t)x; }
+    if (n >= 4 && (x & 3) == 0) { uint32_t m = htonl(0x50545249u); memcpy(b, &m, 4); }   /* PTRI */
+    if (n >= 4 && (x & 3) == 1) { uint32_t m = htonl(0x5054524Eu); memcpy(b, &m, 4); }   /* PTRN */
+    if (n >= 4 && (x & 7) == 2) { uint32_t m = htonl(0x50545242u); memcpy(b, &m, 4); }   /* PTRB */
+    struct sockaddr_in to = { 0 };
+    to.sin_family = AF_INET;
+    to.sin_port = htons(ports[x % 4]);
+    to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    sendto(fd, b, n, MSG_DONTWAIT, (struct sockaddr *)&to, sizeof(to));
+    fuzz_sent++;
+    usleep(500);
+  }
+  if (fd >= 0) close(fd);
+  return NULL;
+}
+
+static bool load_dev(struct dev *d, const char *core, retro_environment_t env, retro_input_state_t in)
+{
+  d->lib = proc_mode ? dlopen(core, RTLD_NOW | RTLD_LOCAL) : dlmopen(LM_ID_NEWLM, core, RTLD_NOW | RTLD_LOCAL);
+  if (!d->lib) { fprintf(stderr, "dlopen: %s\n", dlerror()); return false; }
+#define F(r, n, a) r (*n) a = (r (*) a)dlsym(d->lib, #n)
+  F(void, retro_set_environment, (retro_environment_t));
+  F(void, retro_set_video_refresh, (retro_video_refresh_t));
+  F(void, retro_set_audio_sample, (retro_audio_sample_t));
+  F(void, retro_set_audio_sample_batch, (retro_audio_sample_batch_t));
+  F(void, retro_set_input_poll, (retro_input_poll_t));
+  F(void, retro_set_input_state, (retro_input_state_t));
+  F(void, retro_init, (void));
+  F(bool, retro_load_game, (const struct retro_game_info *));
+#undef F
+  d->run = (void (*)(void))dlsym(d->lib, "retro_run");
+  d->mem = (void *(*)(unsigned))dlsym(d->lib, "retro_get_memory_data");
+  d->status = (void (*)(char *, size_t))dlsym(d->lib, "retro_pixeltether_status");
+  retro_set_environment(env);
+  retro_set_video_refresh(video);
+  retro_set_audio_sample(audio);
+  retro_set_audio_sample_batch(batch);
+  retro_set_input_poll(poll_cb);
+  retro_set_input_state(in);
+  retro_init();
+  struct retro_game_info gi = { d->rom, NULL, 0, NULL };
+  return retro_load_game(&gi);
+}
+
+static int target_frames;
+static void join_b(pthread_t t, pid_t child)
+{
+  if (child > 0) { int st; waitpid(child, &st, 0); }
+  else pthread_join(t, NULL);
+}
+static void mem_of(const char *pid, long *rss, long *pss);
+static void *dev_thread(void *arg)
+{
+  struct dev *d = arg;
+  while (!d->stop) {
+    if (d->mem_req) { long r, q; mem_of("self", &r, &q); d->mem_rss = r; d->mem_pss = q; __sync_synchronize(); d->mem_req = 0; }
+    if (d->paused) { usleep(2000); continue; }
+    if (d->fe_action) {
+      size_t (*ssz)(void) = (size_t (*)(void))dlsym(d->lib, "retro_serialize_size");
+      bool (*ser)(void *, size_t) = (bool (*)(void *, size_t))dlsym(d->lib, "retro_serialize");
+      bool (*unser)(const void *, size_t) = (bool (*)(const void *, size_t))dlsym(d->lib, "retro_unserialize");
+      void (*cheat)(unsigned, bool, const char *) =
+        (void (*)(unsigned, bool, const char *))dlsym(d->lib, "retro_cheat_set");
+      void (*rst)(void) = (void (*)(void))dlsym(d->lib, "retro_reset");
+      static uint8_t *buf;
+      size_t n = ssz ? ssz() : 0;
+      if (!buf && n) buf = malloc(n);
+      int ok = 0;
+      switch (d->fe_action) {
+      case 1: ok = buf && ser && ser(buf, n); break;
+      case 2: ok = buf && ser && unser && ser(buf, n) && unser(buf, n); break;
+      case 3: if (cheat) { cheat(0, true, "02000000:00"); ok = 1; } break;
+      case 4: if (rst) { rst(); ok = 1; } break;
+      }
+      d->fe_ok = ok;
+      d->fe_action = 0;
+      d->fe_done = 1;
+    }
+    d->run();
+    d->frame++;
+    d->status(d->st, sizeof(d->st));
+    memcpy(d->ram4, d->mem(RETRO_MEMORY_SYSTEM_RAM), sizeof(d->ram4));
+    __atomic_add_fetch(&d->snap_seq, 1, __ATOMIC_RELEASE);
+    if (target_frames && d->frame >= (uint32_t)target_frames) { usleep(1000); }
+  }
+  return NULL;
+}
+
+static int linked_ok; /* set by report(): both pairs open, hashes matched */
+/* VmRSS and Pss (KiB) of a process ("self" or a pid). */
+static void mem_of(const char *pid, long *rss, long *pss)
+{
+  char path[64], line[256];
+  *rss = *pss = -1;
+  const char *mm = getenv("MEM");
+  if (mm && !strcmp(mm, "guest") && !strcmp(pid, "self")) {
+    static unsigned long gs[4096], ge[4096];
+    int ng = 0;
+    FILE *g = fopen("/proc/self/maps", "r");
+    if (g) {
+      while (ng < 4096 && fgets(line, sizeof(line), g))
+        if (sscanf(line, "%lx-%lx", &gs[ng], &ge[ng]) == 2) ng++;
+      fclose(g);
+    }
+    snprintf(path, sizeof(path), "/proc/self/task/%d/smaps", (int)getpid());
+    g = fopen(path, "r");
+    if (g && ng) {
+      long r = 0, q = 0; int in = 0, matched = 0;
+      while (fgets(line, sizeof(line), g)) {
+        unsigned long a, b;
+        if (sscanf(line, "%lx-%lx ", &a, &b) == 2 && strchr(line, '-') < strchr(line, ' ')) {
+          in = 0;
+          for (int k = 0; k < ng; k++) if (a >= gs[k] && a < ge[k]) { in = 1; matched++; break; }
+        } else if (in && !strncmp(line, "Rss:", 4)) r += atol(line + 4);
+        else if (in && !strncmp(line, "Pss:", 4)) q += atol(line + 4);
+      }
+      fclose(g);
+      if (matched && r > 0) { *rss = r; *pss = q; }
+      return;
+    }
+    if (g) fclose(g);
+    return;
+  }
+  snprintf(path, sizeof(path), "/proc/%s/status", pid);
+  FILE *f = fopen(path, "r");
+  if (f) {
+    while (fgets(line, sizeof(line), f))
+      if (!strncmp(line, "VmRSS:", 6)) *rss = atol(line + 6);
+    fclose(f);
+  }
+  snprintf(path, sizeof(path), "/proc/%s/smaps_rollup", pid);
+  f = fopen(path, "r");
+  if (f) {
+    while (fgets(line, sizeof(line), f))
+      if (!strncmp(line, "Pss:", 4)) *pss = atol(line + 4);
+    fclose(f);
+  }
+}
+
+static void report(const char *when)
+{
+  linked_ok = 1;
+  for (int i = 0; i < 2; i++) {
+    struct dev *d = &D[i];
+    if (!d->lib && !(proc_mode && i == 1 && d->frame)) continue;
+    char st[512] = "";
+    uint32_t r[4];
+    if (d->paused && d->lib) {            /* owner thread idle: read live */
+      d->status(st, sizeof(st));
+      memcpy(r, d->mem(RETRO_MEMORY_SYSTEM_RAM), sizeof(r));
+    } else {
+      uint32_t seq;
+      do { seq = __atomic_load_n(&d->snap_seq, __ATOMIC_ACQUIRE);
+           memcpy(st, d->st, sizeof(st)); memcpy(r, d->ram4, sizeof(r));
+      } while (seq != __atomic_load_n(&d->snap_seq, __ATOMIC_ACQUIRE));
+      st[sizeof(st) - 1] = 0;
+    }
+    printf("[%s %c] frame=%u id=%u transfers=%u tag=%08x chk=%08x | %s\n", when, d->tag, d->frame,
+           r[0], r[1], r[2], r[3], st);
+    const char *h = strstr(st, "hashes=");
+    if (!strstr(st, "open=1") || !strstr(st, "failed=0") || !h || atoi(h + 7) < 1)
+      linked_ok = 0;
+  }
+  fflush(stdout);
+}
+
+static void wait_frames(struct dev *d, uint32_t n, int timeout_ms)
+{
+  uint32_t start = d->frame;
+  retro_time_t t0 = now_us();
+  while (d->frame - start < n && (now_us() - t0) / 1000 < timeout_ms)
+    usleep(1000);
+}
+
+int main(int argc, char **argv)
+{
+  if (argc < 2) { fprintf(stderr, "usage: %s core.so\n", argv[0]); return 2; }
+  const char *scenario = getenv("SCENARIO") ? getenv("SCENARIO") : "run";
+  const int frames = getenv("FRAMES") ? atoi(getenv("FRAMES")) : 1200;
+  if (getenv("DRC")) drc = getenv("DRC");
+  if (getenv("SHARE")) share = getenv("SHARE");
+  proc_mode = getenv("PROC") && atoi(getenv("PROC"));
+  /* both consoles share the paired key unless a test overrides it */
+  setenv("PIXELTETHER_SESSION_KEY", "5d1f0c7e2a9b4c3d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d", 0);
+  setenv("PIXELTETHER_SESSION_ID", "a1b2c3d4e5f60718", 0);
+  if (!strcmp(scenario, "wrongkey")) proc_mode = 1;   /* B needs its own environment */
+  D = mmap(NULL, 2 * sizeof(struct dev), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+  if (D == MAP_FAILED) return 2;
+  D[0] = (struct dev){ .tag = 'A', .port_base = "47872", .peer_port_base = "47972", .serial = "mul_twin", .seed = 0x1234 };
+  D[1] = (struct dev){ .tag = 'B', .port_base = "47972", .peer_port_base = "47872", .serial = "mul_twin", .seed = 0xBEEF };
+  snprintf(D[0].rom, sizeof(D[0].rom), "%s", getenv("ROM_A") ? getenv("ROM_A") : "a/linkkeys_a.gba");
+  snprintf(D[1].rom, sizeof(D[1].rom), "%s", getenv("ROM_B") ? getenv("ROM_B") : "b/linkkeys_b.gba");
+
+  const bool solo = !strcmp(scenario, "nopeer");
+  pid_t child = -1;
+  if (proc_mode && !solo) {
+    child = fork();
+    if (child == 0) {                      /* console B process */
+      prctl(PR_SET_PDEATHSIG, SIGKILL);    /* never outlive console A */
+      if (getenv("KEY_B")) setenv("PIXELTETHER_SESSION_KEY", getenv("KEY_B"), 1);
+      else if (!strcmp(scenario, "wrongkey"))
+        setenv("PIXELTETHER_SESSION_KEY", "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff", 1);
+      if (!load_dev(&D[1], argv[1], env_b, input_b)) _exit(2);
+      pthread_t tb;
+      pthread_create(&tb, NULL, dev_thread, &D[1]);
+      pthread_join(tb, NULL);
+      _exit(0);
+    }
+  }
+  if (!load_dev(&D[0], argv[1], env_a, input_a)) return 2;
+  if (!solo && !proc_mode && !load_dev(&D[1], argv[1], env_b, input_b)) return 2;
+
+  pthread_t t[2];
+  retro_time_t t0 = now_us();
+  pthread_create(&t[0], NULL, dev_thread, &D[0]);
+  if (!solo && !proc_mode) pthread_create(&t[1], NULL, dev_thread, &D[1]);
+
+  int rc = 0;
+  if (solo) {
+    sleep(12);
+    report("solo");
+    rc = D[0].msgs_notfound == 1 ? 0 : 1;
+    printf("RESULT nopeer=%s frames_run=%u (visible GBA kept running)\n", rc ? "FAIL" : "PASS", D[0].frame);
+    D[0].stop = 1;
+    pthread_join(t[0], NULL);
+    return rc;
+  }
+
+  if (!strcmp(scenario, "wrongkey")) {
+    sleep(13);
+    report("wrongkey");
+    rc = !(D[0].msgs_connected == 0 && D[1].msgs_connected == 0 &&
+           D[0].msgs_notfound >= 1 && D[1].msgs_notfound >= 1 && D[0].frame > 300);
+    printf("RESULT wrongkey=%s (connected A=%d B=%d, not found A=%d B=%d, A frames=%u)\n",
+           rc ? "FAIL" : "PASS", D[0].msgs_connected, D[1].msgs_connected,
+           D[0].msgs_notfound, D[1].msgs_notfound, D[0].frame);
+    D[0].stop = D[1].stop = 1;
+    pthread_join(t[0], NULL);
+    join_b(t[1], child);
+    return rc;
+  }
+  pthread_t tf;
+  const bool fuzz = !strcmp(scenario, "fuzz");
+  if (fuzz) pthread_create(&tf, NULL, fuzz_thread, NULL);
+
+  /* wait for the link, then play */
+  retro_time_t tl = now_us();
+  while (!(D[0].msgs_connected && D[1].msgs_connected) && now_us() - tl < 40000000)
+    usleep(2000);
+  printf("link_ms=%.0f\n", (now_us() - tl) / 1000.0);
+  if (!(D[0].msgs_connected && D[1].msgs_connected)) {
+    report("nolink");
+    printf("RESULT link=FAIL\n");
+    D[0].stop = D[1].stop = 1;
+    pthread_join(t[0], NULL);
+    join_b(t[1], child);
+    return 1;
+  }
+  retro_time_t tp = now_us();
+  wait_frames(&D[0], frames, 600000);
+  double secs = (now_us() - tp) / 1e6;
+  report("played");
+  printf("play_fps_A=%.1f\n", frames / secs);
+  rc = (D[0].msgs_disconnected || D[1].msgs_disconnected || !linked_ok) ? 1 : 0;
+  printf("RESULT run=%s\n", rc ? "FAIL" : "PASS");
+  if (fuzz) {
+    fuzz_stop = 1;
+    pthread_join(tf, NULL);
+    printf("RESULT fuzz=%s (forged datagrams sent=%lu, session survived=%d)\n",
+           rc ? "FAIL" : "PASS", fuzz_sent, !rc);
+  }
+
+  {
+    const char *acts[] = { "savestate", "loadstate", "cheat", "reset" };
+    for (int a = 0; a < 4; a++) {
+      if (strcmp(scenario, acts[a])) continue;
+      D[0].fe_done = 0;
+      D[0].fe_action = a + 1;
+      retro_time_t ta = now_us();
+      while (!D[0].fe_done && now_us() - ta < 5000000) usleep(1000);
+      while (!(D[0].msgs_disconnected && D[1].msgs_disconnected) && now_us() - ta < 5000000)
+        usleep(1000);
+      const double ms = (now_us() - ta) / 1000.0;
+      uint32_t fa = D[0].frame, fb = D[1].frame;
+      usleep(500000);
+      report(scenario);
+      const bool ok = D[0].fe_done && D[0].fe_ok && D[0].msgs_disconnected >= 1 &&
+                      D[1].msgs_disconnected >= 1 && D[0].frame > fa + 10 && D[1].frame > fb + 10;
+      printf("RESULT %s=%s (function ok=%d, link ended A=%d B=%d in %.0f ms, both keep running)\n",
+             scenario, ok ? "PASS" : "FAIL", D[0].fe_ok, D[0].msgs_disconnected,
+             D[1].msgs_disconnected, ms);
+      if (!ok) rc = 1;
+    }
+  }
+
+  if (!strcmp(scenario, "cycles")) {          /* cycles_scenario */
+    const int n = getenv("CYCLES") ? atoi(getenv("CYCLES")) : 100;
+    char bpid[16];
+    long rss0[2] = { 0, 0 }, rss10[2] = { 0, 0 }, rssN[2] = { 0, 0 }, peak[2] = { 0, 0 };
+    int done = 0;
+    snprintf(bpid, sizeof(bpid), "%d", (int)child);
+    for (int c = 1; c <= n; c++) {
+      /* disconnect through the intentional 400 ms menu rule */
+      D[0].paused = 1;
+      retro_time_t tm = now_us();
+      while (D[0].msgs_disconnected < c && D[1].msgs_disconnected < c && now_us() - tm < 5000000)
+        usleep(1000);
+      usleep(300000);
+      D[0].paused = 0;
+      usleep(300000);
+      long r[2], q[2];
+      mem_of("self", &r[0], &q[0]);
+      if (proc_mode && getenv("MEM") && !strcmp(getenv("MEM"), "guest")) {
+        D[1].mem_req = 1;
+        for (int w = 0; w < 5000 && D[1].mem_req; w++) usleep(1000);
+        r[1] = D[1].mem_req ? -1 : D[1].mem_rss; q[1] = D[1].mem_req ? -1 : D[1].mem_pss;
+      } else
+      if (proc_mode) mem_of(bpid, &r[1], &q[1]); else { r[1] = r[0]; q[1] = q[0]; }
+      for (int i = 0; i < 2; i++) {
+        if (c == 1) rss0[i] = r[i];
+        if (c == 10) rss10[i] = r[i];
+        rssN[i] = r[i];
+        if (r[i] > peak[i]) peak[i] = r[i];
+      }
+      printf("cycle %d rssA=%ld pssA=%ld rssB=%ld pssB=%ld KiB\n", c, r[0], q[0], r[1], q[1]);
+      if (getenv("SMAPS_DIR") && (c == 10 || c == n)) {
+        char dst[512], cmd[700];
+        snprintf(dst, sizeof(dst), "%s/smapsA_%d.txt", getenv("SMAPS_DIR"), c);
+        snprintf(cmd, sizeof(cmd), "cat /proc/%d/smaps > %s", (int)getpid(), dst);
+        if (system(cmd)) {}
+      }
+      fflush(stdout);
+      if (c == n) { done = c; break; }
+      /* reconnect */
+      for (int i = 0; i < 2; i++) { D[i].serial = "disabled"; D[i].updated = 1; }
+      usleep(200000);
+      for (int i = 0; i < 2; i++) { D[i].serial = "mul_twin"; D[i].updated = 1; }
+      tl = now_us();
+      while (!(D[0].msgs_connected >= c + 1 && D[1].msgs_connected >= c + 1) && now_us() - tl < 40000000)
+        usleep(2000);
+      if (!(D[0].msgs_connected >= c + 1 && D[1].msgs_connected >= c + 1)) {
+        printf("cycle %d: no reconnect\n", c);
+        {
+          uint32_t fa0 = D[0].frame, fb0 = D[1].frame;
+          sleep(2);
+          printf("cycle %d: frames advancing A=%u B=%u (A %u->%u, B %u->%u), B last msg: %s, B updated flag=%d\n",
+                 c, D[0].frame - fa0, D[1].frame - fb0, fa0, D[0].frame, fb0, D[1].frame,
+                 D[1].last_msg, D[1].updated);
+        }
+        done = c;
+        break;
+      }
+      wait_frames(&D[0], 120, 60000);
+      done = c;
+    }
+    const long grow[2] = { rssN[0] - (rss10[0] ? rss10[0] : rss0[0]),
+                           rssN[1] - (rss10[1] ? rss10[1] : rss0[1]) };
+    const bool ok = done == n && linked_ok && grow[0] < 8192 && grow[1] < 8192 && rssN[0] > 0 && rssN[1] > 0;
+    printf("RESULT cycles=%s (done=%d/%d, RSS A first/10th/last/peak %ld/%ld/%ld/%ld KiB, "
+           "B %ld/%ld/%ld/%ld KiB, growth after 10th A=%ld B=%ld KiB)\n",
+           ok ? "PASS" : "FAIL", done, n, rss0[0], rss10[0], rssN[0], peak[0],
+           rss0[1], rss10[1], rssN[1], peak[1], grow[0], grow[1]);
+    if (!ok) rc = 1;
+  }
+
+  if (!strcmp(scenario, "menu") || !strcmp(scenario, "reconnect")) {
+    uint32_t bf = D[1].frame;
+    D[0].paused = 1;                                /* console A opens its menu */
+    retro_time_t tm = now_us();
+    while (!(D[0].msgs_disconnected || D[1].msgs_disconnected) && now_us() - tm < 5000000)
+      usleep(1000);
+    usleep(300000);
+    report("menuA");
+    uint32_t b_after = D[1].frame;
+    usleep(500000);
+    bool b_runs = D[1].frame > b_after + 10;
+    bool ok = D[1].msgs_disconnected >= 1 && b_runs;
+    printf("menu_end_ms=%.0f B_frames_during=%u B_keeps_running=%d\n",
+           (now_us() - tm) / 1000.0, D[1].frame - bf, b_runs);
+    D[0].paused = 0;                                /* menu closed */
+    usleep(400000);
+    report("menuclosed");
+    ok = ok && D[0].msgs_disconnected >= 1;
+    printf("RESULT menu=%s (no silent reconnect: connected msgs A=%d B=%d)\n",
+           ok ? "PASS" : "FAIL", D[0].msgs_connected, D[1].msgs_connected);
+    if (!ok) rc = 1;
+
+    if (!strcmp(scenario, "reconnect")) {
+      for (int i = 0; i < 2; i++) { D[i].serial = "disabled"; D[i].updated = 1; }
+      usleep(200000);
+      for (int i = 0; i < 2; i++) { D[i].serial = "mul_twin"; D[i].updated = 1; }
+      tl = now_us();
+      while (!(D[0].msgs_connected >= 2 && D[1].msgs_connected >= 2) && now_us() - tl < 40000000)
+        usleep(2000);
+      wait_frames(&D[0], frames / 2, 600000);
+      report("reconnected");
+      bool ok2 = linked_ok && D[0].msgs_connected >= 2 && D[1].msgs_connected >= 2 &&
+                 D[0].msgs_disconnected == 1 && D[1].msgs_disconnected == 1;
+      printf("RESULT reconnect=%s\n", ok2 ? "PASS" : "FAIL");
+      if (!ok2) rc = 1;
+    }
+  }
+  D[0].stop = D[1].stop = 1;
+  pthread_join(t[0], NULL);
+  join_b(t[1], child);
+  printf("total_s=%.1f\n", (now_us() - t0) / 1e6);
+  return rc;
+}

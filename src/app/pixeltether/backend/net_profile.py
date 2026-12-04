@@ -1,0 +1,93 @@
+"""Wi-Fi profiles: normal | low_latency | turbo | auto.
+
+Every setting is: read previous value -> apply -> READ BACK to verify -> journal the previous
+value so disconnect / crash recovery restores it. Settings that cannot be applied or verified
+are reported, never silently assumed.
+
+Candidate settings
+  power_save   `iw dev X set power_save off`, verified with `get power_save`   (broker op)
+  bgscan       suspend wpa_supplicant background scans of the CURRENT network
+               (SET_NETWORK <id> bgscan ""), verified with GET_NETWORK; only on the station
+               interface (LAN over Wi-Fi). Where the supplicant is ConnMan/NM-owned and has no
+               control socket it is "unsupported".
+  qos          not a system change: the `qos` flag in status.json tells the cores to mark
+               game packets (IP_TOS 0xB8 / SO_PRIORITY 6). TCP_NODELAY and socket buffers
+               are core-side.
+  keepalive    (turbo only, EXPERIMENTAL, extra power use) linkd probes every 0.5 s instead of
+               2 s so the radio is kept busy.
+Channel: non-DFS 5 GHz is preferred at P2P group creation only (net_p2p.preferred_frequency);
+NEVER changed mid-session. Encryption and the regulatory domain are not reachable from here.
+"""
+import broker
+import net_common as nc
+
+PROFILES = ("normal", "low_latency", "turbo", "auto")
+JOURNAL_KINDS = ("wifi_opt", "wpa_bgscan")
+TURBO_PROBE_INTERVAL = 0.5
+
+
+def default_profile(transport):
+    return "normal" if transport == "usb" else "auto"
+
+
+def _bgscan(journal, iface, transport):
+    """-> ("applied"|"unsupported"|"failed", changed)"""
+    if transport != "lan":
+        return "unsupported"
+    ctrl = nc.find_sta_ctrl()
+    if not ctrl or nc.ctrl_iface(ctrl) != iface:
+        return "unsupported"
+    try:
+        with nc.Ctrl(ctrl) as c:
+            import re
+            m = re.search(r"^id=(\d+)$", c.cmd("STATUS"), re.M)
+            if not m:
+                return "unsupported"
+            nid = int(m[1])
+            prev = c.cmd("GET_NETWORK %d bgscan" % nid).strip().strip('"')
+            if prev.startswith(("FAIL", "UNKNOWN")) or not prev:
+                return "applied"               # nothing configured: background scans already off
+            if not all(ch.isalnum() or ch in ":,_-" for ch in prev) or len(prev) > 40:
+                return "unsupported"
+            journal.add("wpa_bgscan", ctrl=ctrl, id=nid, prev=prev)
+            c.cmd('SET_NETWORK %d bgscan ""' % nid)
+            now = c.cmd("GET_NETWORK %d bgscan" % nid).strip().strip('"')
+            if now and not now.startswith(("FAIL", "UNKNOWN")):
+                c.cmd('SET_NETWORK %d bgscan "%s"' % (nid, prev))
+                journal.undo_kinds(("wpa_bgscan",))
+                return "failed"
+            return "applied"
+    except Exception:
+        return "failed"
+
+
+def apply(journal, iface, transport, profile):
+    """Apply `profile` on the session interface. Returns the ptctl result dict (see module doc).
+    The previous profile's changes are restored first, so switching is clean."""
+    if profile not in PROFILES:
+        raise nc.PTError("msg.bad_args", "profile")
+    errors = journal.undo_kinds(JOURNAL_KINDS)
+    res = {"profile": profile, "applied": [], "unsupported": [], "failed": ["restore:" + e for e in errors],
+           "qos": False, "experimental": profile == "turbo", "probe_interval": None}
+    if profile == "normal":
+        return res
+    if not iface or not nc.iface_exists(iface):
+        res["unsupported"] += ["power_save", "bgscan"]
+    else:
+        try:
+            r = broker.apply_optimizations(iface, {"power_save": "off"})
+        except broker.BrokerError as e:
+            r = {"applied": [], "unsupported": ["power_save"], "failed": []}
+        for a in r["applied"]:
+            if a.get("changed"):
+                journal.add("wifi_opt", iface=iface, prev={a["name"]: a["prev"]})
+            res["applied"].append(a["name"])
+        res["unsupported"] += r["unsupported"]
+        res["failed"] += r["failed"]
+        b = _bgscan(journal, iface, transport)
+        res[b].append("bgscan")
+    res["qos"] = transport not in (None, "usb")
+    if profile == "turbo":
+        res["probe_interval"] = TURBO_PROBE_INTERVAL
+        res["applied"].append("keepalive")
+    return res

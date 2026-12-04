@@ -1,0 +1,84 @@
+From f2ec5b94e0aaa603267c7929bfae6a9c3df2f326 Mon Sep 17 00:00:00 2001
+From: gbl <gbl@local>
+Date: Thu, 3 Dec 2026 09:30:22 -0600
+Subject: [PATCH 2/7] v0.5 frontend-headless.patch
+
+---
+ libretro/libretro.c |  7 ++++++-
+ main.h              |  1 +
+ video.cc            | 14 ++++++++------
+ 3 files changed, 15 insertions(+), 7 deletions(-)
+
+diff --git a/libretro/libretro.c b/libretro/libretro.c
+index 519b648..dfb19ec 100644
+--- a/libretro/libretro.c
++++ b/libretro/libretro.c
+@@ -96,6 +96,7 @@ static void gpsp_apply_sound_rate(const char *value, retro_environment_t reinit_
+ #define FRAMESKIP_MAX 30
+ 
+ u32 skip_next_frame                          = 0;
++bool suppress_video_output;
+ static frameskip_type current_frameskip_type = no_frameskip;
+ static u32 frameskip_threshold               = 0;
+ static u32 frameskip_interval                = 0;
+@@ -1381,6 +1382,9 @@ size_t retro_get_memory_size(unsigned id)
+ void retro_run(void)
+ {
+    bool updated = false;
++   int av_enable = 3;
++   suppress_video_output =
++      environ_cb(RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE, &av_enable) && !(av_enable & 1);
+ 
+    input_poll_cb();
+    update_input();
+@@ -1480,7 +1484,8 @@ void retro_run(void)
+    }
+ 
+    audio_run();
+-   video_run();
++   if (!suppress_video_output)
++      video_run();
+ 
+    switch (serial_mode) {
+    case SERIAL_MODE_RFU:
+diff --git a/main.h b/main.h
+index 51adb89..76c5112 100644
+--- a/main.h
++++ b/main.h
+@@ -72,6 +72,7 @@ extern u32 frame_counter;
+ extern u32 cpu_ticks;
+ extern u32 execute_cycles;
+ extern u32 skip_next_frame;
++extern bool suppress_video_output;
+ 
+ extern u32 flush_ram_count;
+ 
+diff --git a/video.cc b/video.cc
+index 9d9f4bd..5489fd7 100644
+--- a/video.cc
++++ b/video.cc
+@@ -2362,13 +2362,15 @@ void update_scanline(void)
+     reg[OAM_UPDATED] = 0;
+   }
+ 
+-  order_layers((dispcnt >> 8) & active_layers[video_mode], vcount);
++  if (!suppress_video_output) {
++    order_layers((dispcnt >> 8) & active_layers[video_mode], vcount);
+ 
+-  // If the screen is in in forced blank draw pure white.
+-  if(dispcnt & 0x80)
+-    memset(screen_offset, 0xff, 240*sizeof(u16));
+-  else
+-    render_scanline_window(screen_offset);
++    // If the screen is in forced blank draw pure white.
++    if (dispcnt & 0x80)
++      memset(screen_offset, 0xff, 240*sizeof(u16));
++    else
++      render_scanline_window(screen_offset);
++  }
+ 
+   // Mode 0 does not use any affine params at all.
+   if (video_mode) {
+-- 
+2.43.0
+

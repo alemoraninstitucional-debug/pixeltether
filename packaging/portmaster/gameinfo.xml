@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<gameList>
+  <game>
+    <path>./PixelTether.sh</path>
+    <name>PixelTether</name>
+    <desc>Plug &amp; Play &amp; Transfer. Link two handhelds for local multiplayer with GB/GBC/GBA games. Bring your own games.</desc>
+    <image>./pixeltether/screenshot.png</image>
+    <releasedate>20260101T000000</releasedate>
+    <developer>PixelTether project</developer>
+    <publisher>PixelTether project</publisher>
+    <genre>Utility</genre>
+  </game>
+</gameList>

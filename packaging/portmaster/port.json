@@ -1,0 +1,19 @@
+{
+  "version": 3,
+  "name": "pixeltether.zip",
+  "items": ["PixelTether.sh", "pixeltether"],
+  "items_opt": [],
+  "attr": {
+    "title": "PixelTether",
+    "porter": ["PixelTether project"],
+    "desc": "Plug & Play & Transfer: link two handhelds for local multiplayer (Wi-Fi Direct, hotspot, USB or LAN) and install two link-enabled libretro cores (gpSP and Gambatte based) for GB/GBC/GBA games.",
+    "inst": "Copy to the ports folder. Needs the firmware's Python 3 and SDL2. Bring your own games and BIOS; none are included.",
+    "genres": ["utility"],
+    "image": {"screenshot": "screenshot.png"},
+    "rtr": false,
+    "exp": false,
+    "runtime": null,
+    "reqs": [],
+    "arch": ["aarch64", "armhf"]
+  }
+}
