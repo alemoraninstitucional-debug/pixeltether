@@ -87,3 +87,4 @@ Estado y diagnóstico de la app.
 - New *USB diagnostics* screen with "Save report". / Nueva pantalla *Diagnóstico USB* con "Guardar informe".
 - Stale sessions no longer block Wi-Fi/Cable. / Las sesiones viejas ya no bloquean Wi-Fi/Cable.
 - muOS app without the Cable tile (muOS has Device Link). / App de muOS sin el cuadro Cable (muOS tiene Device Link).
+- gpSP: new option *Start Link Connection* in Core Options to start or retry the link. / gpSP: nueva opción *Start Link Connection* (Comenzar conexión link) en Opciones del core para iniciar o reintentar el enlace.

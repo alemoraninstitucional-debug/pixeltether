@@ -136,6 +136,8 @@ static int rumble_mode = FEAT_AUTODETECT;
 static int serial_setting = SERIAL_MODE_AUTO;
 /* PixelTether: "Two local GBAs" was selected / this is the hidden copy. */
 static bool twin_requested = false;
+/* "Start Link Connection": last value seen; any change triggers a connect */
+static char link_connect_last[16] = "ready";
 static bool twin_is_shadow = false;
 
 u32 idle_loop_target_pc = 0xFFFFFFFF;
@@ -1428,6 +1430,11 @@ static void check_variables(bool started_from_load)
      {
         bool want_twin = !strcmp(var.value, "mul_twin");
         twin_requested = want_twin;
+        {
+           struct retro_variable cv = { "gpsp_link_connect", 0 };
+           if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &cv) && cv.value)
+              snprintf(link_connect_last, sizeof(link_connect_last), "%s", cv.value);
+        }
         if (want_twin)
            serial_setting = SERIAL_MODE_SERIAL_GENERIC;
         else if (!strcmp(var.value, "disabled"))
@@ -1476,6 +1483,18 @@ static void check_variables(bool started_from_load)
         else if (want_twin && !twin_requested)
            replica_request_start();
         twin_requested = want_twin;
+     }
+     var.key   = "gpsp_link_connect";
+     var.value = 0;
+     if (!twin_is_shadow && environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value &&
+         strcmp(var.value, link_connect_last))
+     {
+        struct retro_variable back = { "gpsp_link_connect", "ready" };
+        snprintf(link_connect_last, sizeof(link_connect_last), "%s", var.value);
+        replica_user_connect(twin_requested);
+        /* put the "button" back; the echoed update then equals the stored value */
+        if (strcmp(link_connect_last, "ready") && environ_cb(RETRO_ENVIRONMENT_SET_VARIABLE, &back))
+           snprintf(link_connect_last, sizeof(link_connect_last), "ready");
      }
    }
 #endif

@@ -271,7 +271,7 @@ static int64_t now_us(void)
 /* ---- user messages (shown by the main thread) ------------------------- */
 
 enum { T_SEARCH, T_NOTFOUND, T_CONNECTED, T_DISCONNECTED, T_PREPARING,
-       T_INCOMPATIBLE, T_NO_ROM, T_LOW_MEMORY, T_FAILED };
+       T_INCOMPATIBLE, T_NO_ROM, T_LOW_MEMORY, T_FAILED, T_NEED_MODE, T_ALREADY };
 
 static const char *text(unsigned id)
 {
@@ -280,13 +280,15 @@ static const char *text(unsigned id)
     "Cable Link connected.", "Cable Link disconnected. Normal controls restored.",
     "Preparing Cable Link...", "The other console is not compatible.",
     "The other game is not available on this console.",
-    "Insufficient memory for replicated Cable Link.", "Cable Link could not start." };
+    "Insufficient memory for replicated Cable Link.", "Cable Link could not start.",
+    "Set Link Cable Mode to Two local GBAs first", "Already linked" };
   static const char *es[] = {
     "Buscando conexión...", "Conexión no encontrada.",
     "Cable Link conectado.", "Cable Link desconectado. Funciones normales restauradas.",
     "Preparando Cable Link...", "La otra consola no es compatible.",
     "El juego de la otra consola no está disponible en esta.",
-    "Memoria insuficiente para iniciar Cable Link replicado.", "No se pudo iniciar Cable Link." };
+    "Memoria insuficiente para iniciar Cable Link replicado.", "No se pudo iniciar Cable Link.",
+    "Primero elige Dos GBA locales en Modo de cable Link", "Ya conectado" };
   return rp.spanish ? es[id] : en[id];
 }
 
@@ -1671,6 +1673,24 @@ void replica_request_start(void)
     rp.thread_up = true;
   }
   rp.start_req = 1;
+}
+
+/* "Start Link Connection" option: explicit user trigger. Returns what happened:
+ * 0 started, 1 ignored (already searching), 2 already linked, 3 mode not Two local GBAs. */
+int replica_user_connect(bool mode_is_twin)
+{
+  if (!mode_is_twin) {
+    post(T_NEED_MODE);
+    return 3;
+  }
+  if (rp.phase == RP_RUNNING) {
+    post(T_ALREADY);
+    return 2;
+  }
+  if (rp.phase != RP_IDLE || rp.start_req)
+    return 1;
+  replica_request_start();
+  return 0;
 }
 
 void replica_stop(const char *reason)

@@ -54,6 +54,44 @@ extern "C" {
 
 struct retro_core_option_definition option_defs_us[] = {
    {
+      "gpsp_link_connect",
+      "Start Link Connection",
+      "Searches about 10 s for the other console (Wi-Fi, cable or muOS Device Link set up by PixelTether) and starts the link. Requires Link Cable Mode = Two local GBAs. Change the value to connect again.",
+      {
+         { "ready", "Press Left/Right to connect" },
+         { "go",    "Connect now" },
+         { NULL, NULL },
+      },
+      "ready"
+   },
+   {
+      "gpsp_serial",
+      "Link Cable Mode",
+      "Disabled: a single GBA. Automatic: one GBA per console, the cable signal travels over the network. Two local GBAs: each console also emulates the other player's GBA and only button presses travel over the network; it starts when another console with the same mode is found (about 10 s search).",
+      {
+         { "disabled", "Disabled" },
+         { "auto",     "Automatic" },
+         { "mul_twin", "Two local GBAs" },
+         { "rfu",      "GBA Wireless Adapter" },
+         { NULL, NULL },
+      },
+      "auto"
+   },
+   {
+      "gpsp_link_buffer",
+      "Cable Link Input Buffer",
+      "Frames of input delay for Two local GBAs. Fewer frames feel more responsive but need a faster network. Both consoles use the larger of their two values; Automatic measures the connection when the link starts. Fixed for the whole session.",
+      {
+         { "0",    "0 - Experimental" },
+         { "1",    "1 - Low Latency" },
+         { "2",    "2 - Balanced" },
+         { "3",    "3 - Stable" },
+         { "auto", "Automatic (Experimental)" },
+         { NULL, NULL },
+      },
+      "2"
+   },
+   {
       "gpsp_bios",
       "BIOS",
       "Choose the BIOS image to use. The official BIOS must be provided by the user. Using a non-official (or builtin) BIOS might result in incompatibility problems with some games. Best results are to be achieved with the official Nintendo BIOS.",
@@ -122,33 +160,6 @@ struct retro_core_option_definition option_defs_us[] = {
          { NULL, NULL },
       },
       "deterministic"
-   },
-   {
-      "gpsp_serial",
-      "Link Cable Mode",
-      "Disabled: a single GBA. Automatic: one GBA per console, the cable signal travels over the network. Two local GBAs: each console also emulates the other player's GBA and only button presses travel over the network; it starts when another console with the same mode is found (about 10 s search).",
-      {
-         { "disabled", "Disabled" },
-         { "auto",     "Automatic" },
-         { "mul_twin", "Two local GBAs" },
-         { "rfu",      "GBA Wireless Adapter" },
-         { NULL, NULL },
-      },
-      "auto"
-   },
-   {
-      "gpsp_link_buffer",
-      "Cable Link Input Buffer",
-      "Frames of input delay for Two local GBAs. Fewer frames feel more responsive but need a faster network. Both consoles use the larger of their two values; Automatic measures the connection when the link starts. Fixed for the whole session.",
-      {
-         { "0",    "0 - Experimental" },
-         { "1",    "1 - Low Latency" },
-         { "2",    "2 - Balanced" },
-         { "3",    "3 - Stable" },
-         { "auto", "Automatic (Experimental)" },
-         { NULL, NULL },
-      },
-      "2"
    },
    {
       "gpsp_rumble",

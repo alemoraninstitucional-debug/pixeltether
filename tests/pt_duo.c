@@ -38,6 +38,8 @@ struct dev {
   char rom[1024];
   const char *port_base, *peer_port_base;
   const char *serial;
+  const char *connect;   /* gpsp_link_connect */
+  volatile int refuse_set, nset, msgs_search, msgs_needmode, msgs_already;
   volatile int updated;
   uint32_t frame;
   volatile int paused, stop;
@@ -75,6 +77,7 @@ static bool env_common(struct dev *d, unsigned cmd, void *data)
     const char *k = v->key;
     v->value = NULL;
     if (!strcmp(k, "gpsp_serial")) v->value = d->serial;
+    else if (!strcmp(k, "gpsp_link_connect")) v->value = d->connect ? d->connect : "ready";
     else if (!strcmp(k, "gpsp_drc")) v->value = drc;
     else if (!strcmp(k, "gpsp_bios")) v->value = "builtin";
     else if (!strcmp(k, "pixeltether_port_base")) v->value = d->port_base;
@@ -90,6 +93,14 @@ static bool env_common(struct dev *d, unsigned cmd, void *data)
       printf("[%c f%u] variables updated: gpsp_serial=%s\n", d->tag, d->frame, d->serial);
     d->updated = 0;
     return true;
+  case RETRO_ENVIRONMENT_SET_VARIABLE: {
+    const struct retro_variable *v = data;
+    if (!v || !v->key || d->refuse_set || strcmp(v->key, "gpsp_link_connect")) return false;
+    d->connect = !strcmp(v->value, "go") ? "go" : "ready";
+    d->nset++;
+    d->updated = 1;          /* a real frontend echoes the change as a variable update */
+    return true;
+  }
   case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
     *(const char **)data = ".";
     return true;
@@ -102,6 +113,9 @@ static bool env_common(struct dev *d, unsigned cmd, void *data)
     if (strstr(m->msg, "connected.") && !strstr(m->msg, "disconnected")) d->msgs_connected++;
     if (strstr(m->msg, "disconnected")) d->msgs_disconnected++;
     if (strstr(m->msg, "not found")) d->msgs_notfound++;
+    if (strstr(m->msg, "Searching")) d->msgs_search++;
+    if (strstr(m->msg, "Two local GBAs first")) d->msgs_needmode++;
+    if (strstr(m->msg, "Already linked")) d->msgs_already++;
     printf("[%c f%u] message: %s\n", d->tag, d->frame, m->msg);
     fflush(stdout);
     return true;
@@ -343,7 +357,9 @@ int main(int argc, char **argv)
   snprintf(D[0].rom, sizeof(D[0].rom), "%s", getenv("ROM_A") ? getenv("ROM_A") : "a/linkkeys_a.gba");
   snprintf(D[1].rom, sizeof(D[1].rom), "%s", getenv("ROM_B") ? getenv("ROM_B") : "b/linkkeys_b.gba");
 
-  const bool solo = !strcmp(scenario, "nopeer");
+  const bool trigger = !strcmp(scenario, "trigger");
+  if (trigger) D[0].serial = "disabled";
+  const bool solo = !strcmp(scenario, "nopeer") || trigger;
   pid_t child = -1;
   if (proc_mode && !solo) {
     child = fork();
@@ -375,6 +391,39 @@ int main(int argc, char **argv)
   if (!solo && !proc_mode) pthread_create(&t[1], NULL, dev_thread, &D[1]);
 
   int rc = 0;
+  if (trigger) {
+    int bad = 0;
+#define EXPECT(c, ...) do { bad += !(c); printf((c) ? "  ok: " : "  FAIL: "); printf(__VA_ARGS__); putchar(10); } while (0)
+    sleep(1);
+    D[0].connect = "go"; D[0].updated = 1; sleep(2);                 /* 1: mode disabled */
+    EXPECT(D[0].msgs_needmode == 1 && D[0].msgs_search == 0, "trigger with mode disabled: message x%d, no search (%d)", D[0].msgs_needmode, D[0].msgs_search);
+    EXPECT(D[0].nset == 1, "core put the value back with SET_VARIABLE (nset=%d)", D[0].nset);
+    sleep(1);
+    EXPECT(D[0].msgs_needmode == 1 && D[0].msgs_search == 0, "SET_VARIABLE echo did not re-trigger (needmode=%d search=%d)", D[0].msgs_needmode, D[0].msgs_search);
+    D[0].serial = "mul_twin"; D[0].updated = 1; sleep(2);            /* mode switch starts the search (existing behaviour) */
+    EXPECT(D[0].msgs_search == 1, "switching the mode to Two local GBAs still auto-starts (search=%d)", D[0].msgs_search);
+    D[0].connect = "go"; D[0].updated = 1; sleep(1);                 /* 2: while searching -> ignored */
+    EXPECT(D[0].msgs_search == 1 && D[0].msgs_needmode == 1, "trigger while searching is ignored (search=%d)", D[0].msgs_search);
+    for (int i = 0; i < 20 && D[0].msgs_notfound < 1; i++) sleep(1);
+    EXPECT(D[0].msgs_notfound == 1, "first search ended 'not found' (%d)", D[0].msgs_notfound);
+    sleep(1);
+    D[0].connect = "go"; D[0].updated = 1; sleep(2);                 /* 3: idle, mode ok -> exactly one start */
+    EXPECT(D[0].msgs_search == 2, "trigger when idle starts exactly one search (search=%d)", D[0].msgs_search);
+    D[0].connect = "go"; D[0].updated = 1; sleep(1);
+    EXPECT(D[0].msgs_search == 2, "second trigger while searching ignored (search=%d)", D[0].msgs_search);
+    for (int i = 0; i < 20 && D[0].msgs_notfound < 2; i++) sleep(1);
+    sleep(1);
+    D[0].refuse_set = 1;                                              /* frontend without SET_VARIABLE */
+    D[0].connect = "go"; D[0].updated = 1; sleep(2);
+    EXPECT(D[0].msgs_search == 3, "trigger works without SET_VARIABLE support (search=%d)", D[0].msgs_search);
+    EXPECT(D[0].nset == 4, "no SET_VARIABLE accepted when refused (nset=%d)", D[0].nset);
+    D[0].updated = 1; sleep(1);                                       /* unchanged value: no trigger */
+    EXPECT(D[0].msgs_search == 3, "update with unchanged value does not trigger (search=%d)", D[0].msgs_search);
+    printf("RESULT trigger=%s", bad ? "FAIL" : "PASS"); putchar(10);
+    D[0].stop = 1;
+    pthread_join(t[0], NULL);
+    return bad != 0;
+  }
   if (solo) {
     sleep(12);
     report("solo");
