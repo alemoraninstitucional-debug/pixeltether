@@ -463,7 +463,7 @@ def caps():
         return {"device": False, "host": False, "missing": ["muos-native"]}
     tun = os.path.exists(_p("/dev/net/tun"))
     ffs = _functionfs()
-    udc = bool(net_usb.gadget_capable()) if not _root() else bool(net_usb.udcs() and os.path.isdir(net_usb.gadget_root()))
+    udc = bool(net_usb.gadget_capable())          # also true while configfs is not mounted yet (mounted at start)
     usbfs = os.path.isdir(_p("/dev/bus/usb")) and os.path.isdir(_p("/sys/bus/usb/devices"))
     missing = [m for m, ok in (("tun", tun), ("functionfs", ffs), ("udc", udc), ("usbfs", usbfs)) if not ok]
     return {"device": tun and ffs and udc, "host": tun and usbfs, "missing": missing}
@@ -701,12 +701,12 @@ def start_device(ctx):
         ep0 = write_ffs_descriptors(mnt)
         tap = open_tap(IFACE)
         net_usb._bind(g)
-    except (broker.BrokerError, OSError) as e:
+    except (broker.BrokerError, OSError, PTError) as e:
         if tap:
             tap.close()
         if ep0 is not None:
             os.close(ep0)
-        raise PTError("msg.usb_unsupported", "FunctionFS: %s" % e)
+        raise PTError("msg.usb_unsupported", "FunctionFS/TAP/bind: %s" % (e.detail if isinstance(e, PTError) else e))
     return DeviceSession(tap, [lambda: release_device(g, mnt), lambda: os.close(ep0)], ep0,
                          _open_ffs_eps(mnt)).start()
 
@@ -719,14 +719,22 @@ def start_host(ctx, found=None):
     if not found:
         return None
     path = broker.usb_devnode(found["bus"], found["dev"])
-    fd = os.open(path, os.O_RDWR)
+    try:
+        fd = os.open(path, os.O_RDWR)
+    except OSError as e:
+        raise PTError("msg.usb_busy", "cannot open %s: %s" % (path, e))
     io = Usbfs(fd, found["ifno"])
     try:
         io.claim()
     except OSError as e:
         os.close(fd)
         raise PTError("msg.usb_busy", "cannot claim the interface: %s" % e)
-    tap = open_tap(IFACE)
+    try:
+        tap = open_tap(IFACE)
+    except PTError:
+        io.release()
+        os.close(fd)
+        raise
     br = Bridge(io.read, io.write, tap.read, tap.write, tap.hwaddr).start()
     return Session(tap, [io.release, lambda: os.close(fd)], bridge=br)
 

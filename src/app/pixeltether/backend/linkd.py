@@ -322,6 +322,7 @@ class Daemon:
         self.status.flush(force=True)
         ctx = nc.Ctx(self.journal, self.status, self._cancel_or_role_change, self.log, self.echo)
         final = ("idle", "msg.disconnected")
+        fail_detail = None
         try:
             if self.req.get("transport") == "usb":
                 self.run_usb(ctx)
@@ -337,6 +338,10 @@ class Daemon:
         except PTError as e:
             self.log("setup failed: %s" % e)
             final = ("error", e.key)
+            fail_detail = e.detail or None
+            if self.req.get("transport") == "usb":
+                import usbprobe
+                usbprobe.log_probe("usb setup failed: %s %s" % (e.key, e.detail))
         except Exception as e:  # never leave a half-configured system
             self.log("unexpected: %r" % (e,))
             ptlog.log_exc("linkd")
@@ -357,6 +362,8 @@ class Daemon:
                             paired=False, pair_code=None, profile="normal", qos=False,
                             protection={"applied": False, "suspended": [], "refused": []},
                             pair=nc.blank_status()["pair"])
+            if final[0] == "error" and fail_detail:
+                self.status.set(detail=fail_detail)        # why (never a secret): shown in the UI error
             self.status.flush(force=True)
             try:
                 os.unlink(nc.spath(PIDFILE))

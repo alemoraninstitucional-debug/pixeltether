@@ -1,3 +1,5 @@
+> **v0.7 withdrawn / retirada:** its USB mode did not protect against two ports giving power. Use v0.8 or later. / su modo USB no protegía contra dos puertos con energía. Usa v0.8 o posterior.
+
 **PixelTether v0.8: pre-release, AI-generated, NOT tested on real hardware. / Pre-release, generado con IA, SIN probar en consolas reales.**
 
 ## English
@@ -79,3 +81,9 @@ Con un medidor de potencia USB-C, comprueba si el puerto OTG da 5 V:
 
 Comparte además la salida de `cat /sys/class/regulator/*/name /sys/class/regulator/*/state` y una foto de la pantalla
 Estado y diagnóstico de la app.
+
+## Field fixes / Arreglos de campo
+- Miyoo Flip (Knulli): USB networking now works where configfs was not mounted; generic OTG detection for all consoles. / USB ya funciona donde configfs no estaba montado; detección OTG genérica para todas las consolas.
+- New *USB diagnostics* screen with "Save report". / Nueva pantalla *Diagnóstico USB* con "Guardar informe".
+- Stale sessions no longer block Wi-Fi/Cable. / Las sesiones viejas ya no bloquean Wi-Fi/Cable.
+- muOS app without the Cable tile (muOS has Device Link). / App de muOS sin el cuadro Cable (muOS tiene Device Link).

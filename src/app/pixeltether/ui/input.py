@@ -24,6 +24,7 @@ from .pad import Pad
 UP, DOWN, LEFT, RIGHT = "up", "down", "left", "right"
 ACCEPT, BACK, EXIT_COMBO, QUIT = "accept", "back", "exit_combo", "quit"
 LANG = "lang"            # Y button (or the Y key): toggle the language
+STOP = "stop"            # X button (or the X key): stop a waiting / searching session (main grid)
 CAPTURE = "capture"      # a physical face button was pressed while Pad.capturing (see ui/pad.py)
 DIRECTIONS = (UP, DOWN, LEFT, RIGHT)
 
@@ -31,15 +32,15 @@ DIRECTIONS = (UP, DOWN, LEFT, RIGHT)
 C_A, C_B, C_X, C_Y, C_BACK, C_START = 0, 1, 2, 3, 4, 6
 C_DPAD = {11: UP, 12: DOWN, 13: LEFT, 14: RIGHT}
 # Raw joystick fallback (unmapped devices): common handheld layout
-J_A, J_B, J_Y = 0, 1, 3
+J_A, J_B, J_X, J_Y = 0, 1, 2, 3
 J_SELECT = (6, 8)
 J_START = (7, 9)
 HAT = {1: UP, 2: RIGHT, 4: DOWN, 8: LEFT}
 # Keyboard
-K_RETURN, K_KP_ENTER, K_SPACE, K_ESCAPE, K_BACKSPACE, K_Y = 13, 0x40000058, 32, 27, 8, 121
+K_RETURN, K_KP_ENTER, K_SPACE, K_ESCAPE, K_BACKSPACE, K_Y, K_X = 13, 0x40000058, 32, 27, 8, 121, 120
 K_RIGHT, K_LEFT, K_DOWN, K_UP = 0x4000004F, 0x40000050, 0x40000051, 0x40000052
 KEYS = {K_RETURN: ACCEPT, K_KP_ENTER: ACCEPT, K_SPACE: ACCEPT, K_ESCAPE: BACK,
-        K_BACKSPACE: BACK, K_Y: LANG, K_UP: UP, K_DOWN: DOWN, K_LEFT: LEFT, K_RIGHT: RIGHT}
+        K_BACKSPACE: BACK, K_Y: LANG, K_X: STOP, K_UP: UP, K_DOWN: DOWN, K_LEFT: LEFT, K_RIGHT: RIGHT}
 
 AXIS_THRESHOLD = 16000
 REPEAT_DELAY = 0.40
@@ -173,16 +174,16 @@ class InputMapper(object):
             if self._capture(down, "c", n, which, n in (C_A, C_B, C_X, C_Y)):
                 return [CAPTURE]
             role = {C_BACK: "select", C_START: "start"}.get(n) or self._face("c", n, which)
-            if role is None and n == C_Y:
-                return [LANG] if down else []        # Y, unless the calibration gave it to accept/back
+            if role is None and n in (C_X, C_Y):
+                return ([STOP] if n == C_X else [LANG]) if down else []   # unless the calibration gave it to accept/back
             return self._button(role, down, now) if role else []
         if kind == "jbutton":
             n, down = ev[1], ev[2]
             if self._capture(down, "j", n, which, n not in J_SELECT + J_START):
                 return [CAPTURE]
             role = ("select" if n in J_SELECT else "start" if n in J_START else self._face("j", n, which))
-            if role is None and n == J_Y:
-                return [LANG] if down else []        # raw-joystick fallback: button 3
+            if role is None and n in (J_X, J_Y):
+                return ([STOP] if n == J_X else [LANG]) if down else []   # raw-joystick fallback: buttons 2 / 3
             return self._button(role, down, now) if role else []
         if kind == "jhat":
             new = HAT.get(ev[1])

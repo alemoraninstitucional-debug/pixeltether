@@ -155,12 +155,22 @@ def grid_geometry(L, rows, cols, badge):
 
 
 def connected_badge(app):
-    """Text for the small connection badge of the grid, or None when nothing is connected."""
+    """Text for the small status badge of the grid: connected peer, or a waiting / searching session
+    that can be stopped with X; None when idle."""
     st = app.status
-    if (st.get("state") or "idle") != "connected":
-        return None
-    name = st.get("peer_name")
-    return app.tr("grid.connected", name=short_name(name, 0) if name else app.tr("state.connected"))
+    state = st.get("state") or "idle"
+    if state == "connected":
+        name = st.get("peer_name")
+        return app.tr("grid.connected", name=short_name(name, 0) if name else app.tr("state.connected"))
+    if state == "waiting_usb":
+        return app.tr("grid.waiting_cable")
+    if state == "searching":
+        return app.tr("grid.searching")
+    return None
+
+
+def badge_color(app):
+    return OK if (app.status.get("state") or "idle") == "connected" else AMBER
 
 
 def draw_grid(app, c, L):
@@ -177,7 +187,8 @@ def draw_grid(app, c, L):
     frame = int(app.now() * 5) % 4
     for idx, r in enumerate(rows):
         row, col = divmod(idx, cols)
-        x = L.content_x + gap + col * (tw + gap)
+        n_row = min(cols, len(rows) - row * cols)                  # a short last row is centred
+        x = L.content_x + gap + col * (tw + gap) + (cols - n_row) * (tw + gap) // 2
         y = L.body_y + gap + row * (th + gap)
         sel = r.id == scr.sel_id
         if sel:
@@ -201,7 +212,7 @@ def draw_grid(app, c, L):
     if badge:
         s = badge[:L.cols]
         c.text(L.content_x + (L.content_w - L.text_w(s)) // 2, L.body_y + L.body_h - L.lh + (L.lh - L.ch) // 2,
-               s, OK, L.s)
+               s, badge_color(app), L.s)
 
 
 def draw_body(app, c, L):

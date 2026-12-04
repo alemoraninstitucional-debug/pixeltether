@@ -1,4 +1,5 @@
 """Application state machine (no SDL here: driven by abstract input actions)."""
+import os
 import time
 
 from . import backend as backend_mod
@@ -89,6 +90,15 @@ class App(object):
     def info(self, text):
         log.info("dialog info: %s", ptlog.clip(text))
         self.dialog = Dialog("info", text)
+
+    @property
+    def is_muos(self):
+        """muOS (own Device Link: no Cable tile). From the backend's caps once loaded, else the launch env
+        (CFW_NAME / PIXELTETHER_FIRMWARE), so it also works when the PortMaster zip is run on muOS."""
+        fw = getattr(self, "caps_firmware", None)
+        if not fw:
+            fw = os.environ.get("PIXELTETHER_FIRMWARE") or os.environ.get("CFW_NAME") or ""
+        return "muos" in str(fw).lower()
 
     def other_language(self):
         langs = list(self.i18n.LANGS)
@@ -211,6 +221,10 @@ class App(object):
                 scr.cancel_busy()
                 if len(self.stack) > 1:
                     self.pop()
+            return
+        if action == inp.STOP:
+            if hasattr(scr, "on_stop"):
+                scr.on_stop(self)
             return
         if action == inp.LANG:
             if scr.allow_lang(self) and not self.pad.capturing:

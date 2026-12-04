@@ -1,0 +1,340 @@
+"""Read-only USB diagnostics: what the kernel offers for gadget / host / role / power.
+
+`probe()` only reads sysfs, procfs and (when mounted) debugfs. It never writes anything and never
+runs a command. `log_probe()` writes it to the PixelTether log (one line per section); it is called
+whenever a `usb start` fails, so the log always holds the facts needed to understand why.
+"""
+import glob
+import json
+import os
+import re
+
+import ptlog
+
+CONFIG_RE = re.compile(r"^(# )?CONFIG_(USB_GADGET|USB_CONFIGFS|USB_F_|USB_LIBCOMPOSITE|USB_FUNCTIONFS|TUN\b|"
+                       r"USB_DWC3|USB_ROLE_SWITCH|CONFIGFS_FS|USB_MUSB|USB_CDC_COMPOSITE|USB_DUMMY_HCD)")
+MODULE_RE = re.compile(r"usb|gadget|composite|dwc|^tun$|configfs|_f_|rndis|ecm|ncm|cdc|musb|typec|role|extcon", re.I)
+
+
+def _sys():
+    import broker
+    return broker.sys_root()
+
+
+def _proc():
+    import broker
+    return broker.proc_dir()
+
+
+def _rd(path, limit=200):
+    try:
+        with open(path, "rb") as f:
+            return f.read(limit * 4).decode("utf-8", "replace").replace("\0", "").strip()[:limit]
+    except OSError:
+        return None
+
+
+def _names(path):
+    try:
+        return sorted(os.listdir(path))
+    except OSError:
+        return []
+
+
+def configfs_dir():
+    return os.environ.get("PT_CONFIGFS") or "/sys/kernel/config"
+
+
+def udc_dir():
+    return os.environ.get("PT_UDC_DIR") or "/sys/class/udc"
+
+
+def mounted_type(path):
+    """Filesystem type mounted exactly at path (from mountinfo), else None."""
+    src = os.environ.get("PT_MOUNTINFO") if os.environ.get("PT_ALLOW_TEST") == "1" and os.environ.get("PT_MOUNTINFO") \
+        else "/proc/self/mountinfo"
+    try:
+        with open(src) as f:
+            for line in f:
+                head, sep, tail = line.partition(" - ")
+                parts = head.split()
+                if sep and len(parts) >= 5 and parts[4] == path:
+                    return tail.split()[0] if tail.split() else None
+    except OSError:
+        pass
+    return None
+
+
+def kernel_config():
+    """The kernel config lines we care about, or None when /proc/config.gz is not readable."""
+    p = os.path.join(_proc(), "config.gz")
+    try:
+        import gzip
+        with gzip.open(p, "rt", errors="replace") as f:
+            return [ln.strip() for ln in f if CONFIG_RE.match(ln)]
+    except (OSError, EOFError, ValueError):
+        return None
+
+
+def kernel_has(lines, symbol):
+    """True when CONFIG_<symbol> is y or m in the config lines."""
+    for ln in lines or []:
+        if re.match(r"^CONFIG_%s=[ym]$" % re.escape(symbol), ln):
+            return True
+    return False
+
+
+def device_tree_modes(limit=3000):
+    """[{"node", "dr_mode"}] of the device-tree nodes that have a dr_mode property (usb controllers)."""
+    root = os.path.join(_proc(), "device-tree")
+    out, seen = [], 0
+    for dirpath, dirs, files in os.walk(root):
+        seen += 1
+        if seen > limit:
+            break
+        if "dr_mode" in files:
+            out.append({"node": os.path.relpath(dirpath, root), "dr_mode": _rd(os.path.join(dirpath, "dr_mode"), 40)})
+        if dirpath[len(root):].count("/") >= 4:
+            dirs[:] = []
+    return out[:40]
+
+
+def probe():
+    """Everything below as one JSON-able dict. Read-only."""
+    s = _sys()
+    d = {}
+    ud = udc_dir()
+    d["udc"] = [{"name": n, "state": _rd(os.path.join(ud, n, "state"), 40)} for n in _names(ud)]
+    cf = configfs_dir()
+    d["configfs"] = {"path": cf, "mounted": mounted_type(cf) == "configfs" or bool(_names(cf)),
+                     "usb_gadget": os.path.isdir(os.path.join(cf, "usb_gadget")),
+                     "gadgets": _names(os.path.join(cf, "usb_gadget"))}
+    d["usb_role"] = {os.path.basename(os.path.dirname(p)): _rd(p, 40)
+                     for p in sorted(glob.glob(s + "/class/usb_role/*/role"))}
+    try:
+        import broker
+        d["role_switches"] = [{"kind": k, "path": p, "value": _rd(p, 60)} for k, p, _r, _t in broker.role_paths()]
+    except Exception:
+        d["role_switches"] = []
+    d["dwc3"] = {"platform": [n for n in _names(s + "/bus/platform/devices") if "dwc3" in n],
+                 "dt_dr_mode": device_tree_modes()}
+    fsl = (_rd(os.path.join(_proc(), "filesystems"), 4000) or "").split()
+    d["filesystems"] = {"configfs": "configfs" in fsl, "functionfs": "functionfs" in fsl,
+                        "readable": bool(fsl)}
+    try:
+        import net_usb
+        d["selection"] = net_usb.selection()           # what was chosen and WHY
+    except Exception as e:
+        d["selection"] = "error: %s: %s" % (type(e).__name__, e)
+    cfg = kernel_config()
+    d["kernel_config"] = cfg if cfg is not None else "unreadable"
+    mods = []
+    for ln in (_rd(os.path.join(_proc(), "modules"), 200000) or "").splitlines():
+        f = ln.split()
+        if f and MODULE_RE.search(f[0]):
+            mods.append("%s %s" % (f[0], f[2] if len(f) > 2 else ""))
+    d["modules"] = mods[:80]
+    d["regulators"] = [{"name": _rd(os.path.join(s, "class/regulator", n, "name"), 60),
+                        "state": _rd(os.path.join(s, "class/regulator", n, "state"), 20)}
+                       for n in _names(s + "/class/regulator")][:120]
+    d["power_supply"] = [{"name": n, "type": _rd(os.path.join(s, "class/power_supply", n, "type"), 20),
+                          "online": _rd(os.path.join(s, "class/power_supply", n, "online"), 4)}
+                         for n in _names(s + "/class/power_supply")][:40]
+    d["extcon"] = [{"name": _rd(os.path.join(s, "class/extcon", n, "name"), 60) or n,
+                    "state": (_rd(os.path.join(s, "class/extcon", n, "state"), 160) or "").replace("\n", ";")}
+                   for n in _names(s + "/class/extcon")][:20]
+    return d
+
+
+def log_probe(why="", d=None):
+    """The probe, one log line per section. Never raises."""
+    try:
+        d = d or probe()
+        ptlog.log("usb probe (%s)" % (why or "diagnostics"))
+        for k, v in d.items():
+            text = json.dumps(v, sort_keys=True)
+            for i in range(0, max(len(text), 1), 1700):      # ptlog cuts a line at 2000 characters
+                ptlog.log("usb probe %s%s: %s" % (k, "" if i == 0 else " (cont.)", text[i:i + 1700]))
+        return d
+    except Exception:
+        ptlog.log_exc("usb probe")
+        return None
+
+
+# ------------------------------------------------------------------ summary + plain-text report (UI screen)
+ROLE_METHOD = {"usb_role": "usb_role", "rk_otg_mode": "otg_mode", "musb": "musb", "dwc_debugfs": "dwc3"}
+NET_FUNCS = (("ecm", "ECM"), ("ncm", "NCM"), ("rndis", "RNDIS"), ("eem", "EEM"), ("fs", "FS"))
+
+
+def net_functions(cfg):
+    """Gadget functions the kernel has: config y/m, a loaded usb_f_* module or a module file."""
+    s = _sys()
+    import broker
+    out = []
+    for fn, sym in NET_FUNCS:
+        have = kernel_has(cfg, "USB_F_" + sym) or os.path.isdir("%s/module/usb_f_%s" % (s, fn))
+        if not have:
+            try:
+                import net_usb
+                have = bool(glob.glob("%s/*/kernel/drivers/usb/gadget/function/usb_f_%s.ko*" % (net_usb.lib_modules(), fn)))
+            except Exception:
+                pass
+        if have:
+            out.append(fn)
+    return out
+
+
+def summary(d=None):
+    """The facts the UI shows, in one flat dict. Read-only: never mounts, never writes."""
+    import net_usb
+    d = d or probe()
+    cfg = kernel_config()
+    cf = configfs_dir()
+    fs = d.get("filesystems", {})
+    if d["configfs"]["usb_gadget"]:
+        configfs = "mounted"
+    elif fs.get("configfs") and os.path.isdir(cf):
+        configfs = "mountable"
+    else:
+        configfs = "missing"
+    sw = net_usb.role_switch()
+    pw = net_usb.usb_power()
+    try:
+        roles = net_usb.usb_roles()
+    except Exception:
+        roles = {"receive": False, "transmit": False}
+    try:
+        import net_mulink
+        mc = net_mulink.caps()
+    except Exception:
+        mc = {"device": False, "host": False, "missing": ["error"]}
+    can_mulink = bool(mc.get("device") or mc.get("host"))
+    reason = "ok"
+    if not net_usb.udcs():
+        reason = net_usb.gadget_missing_detail() if sw is None else "no UDC listed (device role not set yet)"
+    elif not net_usb.gadget_capable():
+        reason = net_usb.gadget_missing_detail()
+    elif configfs != "mounted":
+        reason = "configfs not mounted (mounted at start)"
+    elif not roles.get("transmit"):
+        reason = "cannot transmit: no role control or no port-specific power signal"
+    return {"udc": [u["name"] for u in d["udc"]], "configfs": configfs, "net_functions": net_functions(cfg),
+            "mulink": can_mulink, "role_method": ROLE_METHOD.get(sw[0]) if sw else None,
+            "role_path": sw[1] if sw else None, "vbus_out": pw["vbus_out"], "vbus_source": pw["out_source"],
+            "power_in": pw["power_in"], "power_source": pw["in_source"],
+            "in_otg_specific": pw["in_otg_specific"], "can_receive": bool(roles.get("receive")),
+            "can_transmit": bool(roles.get("transmit")), "can_mulink": can_mulink,
+            "mulink_missing": mc.get("missing", []), "reason": reason}
+
+
+def _dmesg_usb(n=40):
+    """The last n usb-related kernel log lines (read-only; `dmesg` is only run on a real system)."""
+    if os.environ.get("PT_ALLOW_TEST") == "1":
+        text = _rd(os.environ.get("PT_DMESG_FILE", ""), 100000) if os.environ.get("PT_DMESG_FILE") else ""
+    else:
+        try:
+            import subprocess
+            text = subprocess.run(["dmesg"], capture_output=True, text=True, timeout=1.0).stdout
+        except Exception:
+            text = ""
+    return [ln for ln in text.splitlines() if re.search(r"usb|dwc3|udc|gadget|otg|musb|typec", ln, re.I)][-n:]
+
+
+def _usb_devices():
+    out = []
+    base = _sys() + "/bus/usb/devices"
+    for n in _names(base):
+        v, p = _rd(os.path.join(base, n, "idVendor"), 8), _rd(os.path.join(base, n, "idProduct"), 8)
+        if v and p:
+            out.append("%s %s:%s %s" % (n, v, p, _rd(os.path.join(base, n, "product"), 60) or ""))
+    return out
+
+
+def _net_links():
+    base = _sys() + "/class/net"
+    out = []
+    for n in _names(base):
+        drv = os.path.basename(os.path.realpath(os.path.join(base, n, "device", "driver")))
+        out.append("%s state=%s mac=%s driver=%s" % (n, _rd(os.path.join(base, n, "operstate"), 12),
+                                                     _rd(os.path.join(base, n, "address"), 20),
+                                                     drv if os.path.exists(os.path.join(base, n, "device")) else "-"))
+    return out
+
+
+def _control_files():
+    """Every role control file there is, with its raw value, also the ones we would never write."""
+    import broker
+    out = []
+    for kind, sufs, _rx, _tx in broker.ROLE_KINDS:
+        for suf in sufs:
+            for p in sorted(glob.glob(_sys() + suf)):
+                out.append("%s %s = %s" % (kind, p, _rd(p, 60)))
+    return out
+
+
+def report_text(d=None, s=None):
+    """The full plain-text report (system, model, udc, usb_role, configfs, dr_mode, otg_mode files, kernel
+    config USB lines, modules, tun, regulators, power_supply, extcon, typec, net links, usb devices, usb
+    dmesg) and the chosen-and-why section. Never contains NUL bytes."""
+    d = d or probe()
+    s = s or summary(d)
+    L = []
+
+    def sec(title, lines):
+        L.append("== %s ==" % title)
+        L.extend(lines if lines else ["(none)"])
+        L.append("")
+    try:
+        un = os.uname()
+        system = ["%s %s %s" % (un.sysname, un.release, un.machine)]
+    except Exception:
+        system = []
+    osr = _rd("/etc/os-release", 600) if os.environ.get("PT_ALLOW_TEST") != "1" else _rd(os.path.join(_proc(), "os-release"), 600)
+    system += (osr or "").splitlines()[:4]
+    sec("system", system)
+    sec("model", [_rd(os.path.join(_proc(), "device-tree/model"), 100) or "(no device-tree model)"])
+    sec("udc", ["%s state=%s" % (u["name"], u["state"]) for u in d["udc"]])
+    sec("usb_role", ["%s = %s" % kv for kv in sorted(d["usb_role"].items())])
+    cfd = d["configfs"]
+    sec("configfs", ["path=%s mounted=%s usb_gadget=%s gadgets=%s" % (cfd["path"], cfd["mounted"], cfd["usb_gadget"],
+                                                                     ",".join(cfd["gadgets"]) or "-"),
+                     "filesystems: configfs=%s functionfs=%s" % (d["filesystems"]["configfs"], d["filesystems"]["functionfs"])])
+    sec("dr_mode", ["%s = %s" % (x["node"], x["dr_mode"]) for x in d["dwc3"]["dt_dr_mode"]]
+        + ["dwc3 platform devices: " + (", ".join(d["dwc3"]["platform"]) or "-")])
+    sec("otg_mode / role control files", _control_files())
+    cfg = d["kernel_config"]
+    sec("kernel config (USB lines)", cfg if isinstance(cfg, list) else ["/proc/config.gz not readable"])
+    sec("modules", d["modules"])
+    try:
+        import net_mulink
+        tun = os.path.exists(net_mulink._p("/dev/net/tun"))
+    except Exception:
+        tun = False
+    sec("tun", ["/dev/net/tun %s" % ("present" if tun else "missing")])
+    sec("regulators", ["%s state=%s" % (r["name"], r["state"] or "") for r in d["regulators"]])
+    sec("power_supply", ["%s type=%s online=%s" % (p["name"], p["type"], p["online"]) for p in d["power_supply"]])
+    sec("extcon", ["%s: %s" % (e["name"], e["state"]) for e in d["extcon"]])
+    sec("typec", _names(_sys() + "/class/typec"))
+    sec("net links", _net_links())
+    sec("usb devices", _usb_devices())
+    sec("dmesg (usb, last 40)", _dmesg_usb())
+    sel = d.get("selection")
+    chosen = []
+    if isinstance(sel, dict):
+        for k, v in sel.items():
+            chosen.append("%s: %s" % (k, json.dumps(v, sort_keys=True)))
+    else:
+        chosen.append(str(sel))
+    sec("chosen and why", chosen)
+    sec("summary", ["%s: %s" % (k, json.dumps(v)) for k, v in s.items()])
+    return "\n".join(L).replace("\0", "")
+
+
+def full_probe():
+    """{"summary", "raw", "probe"} for `ptctl usb probe`, also written to the log."""
+    d = probe()
+    s = summary(d)
+    raw = report_text(d, s)
+    ptlog.log("usb probe summary: %s" % json.dumps(s, sort_keys=True))
+    log_probe("usb probe", d)
+    return {"summary": s, "raw": raw, "probe": d}

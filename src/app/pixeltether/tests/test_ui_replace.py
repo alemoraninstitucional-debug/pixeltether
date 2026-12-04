@@ -63,11 +63,17 @@ class ReplaceScreens(UITestCase):
             self.press(app, A, A)
             self.assertIn(msg, self.texts(app))
 
-    def test_restore_reachable_from_wifi_direct_menu(self):
-        app = self.make_app()
-        self.press(app, A)                                       # Wi-Fi Direct
+    def to_restore_system_cores(self, app):
+        app.screen.sel_id = "cores"
+        self.press(app, A)                                       # Cores tile
+        app.screen.sel_id = "restore-cores"
+        self.press(app, A)
         app.screen.sel_id = "restore-originals"
         self.press(app, A)
+
+    def test_restore_reachable_from_cores_tile(self):
+        app = self.make_app()
+        self.to_restore_system_cores(app)
         self.assertEqual(app.screen.__class__.__name__, "ReplaceCoresScreen")
         self.assertEqual(self.calls()[-1], "cores replaced")
         self.assertIn("gpsp_libretro.so", " ".join(self.texts(app)))
@@ -83,9 +89,7 @@ class ReplaceScreens(UITestCase):
             {"path": GPSP, "name": "gpsp_libretro.so", "core": "gpsp", "state": "replaced_by_other",
              "reinstall": True}]}}})
         app = self.make_app(lang="es")
-        self.press(app, A)
-        app.screen.sel_id = "restore-originals"
-        self.press(app, A)
+        self.to_restore_system_cores(app)
         ids = [r.id for r in app.screen.rows(app) if r.selectable]
         for want in ("run", "force", "discard", "reinstall"):
             self.assertIn(want, ids)

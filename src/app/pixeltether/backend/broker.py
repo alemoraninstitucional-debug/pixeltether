@@ -689,12 +689,79 @@ def start_ap_supplicant(iface, conf, pidfile):
 
 
 # ---- USB gadget runtime plumbing
-def usb_prepare_configfs(path):
-    """modprobe libcomposite (runtime only) and mount configfs at the standard location."""
+def _configfs_path(path):
     if not isinstance(path, str) or not re.fullmatch(r"/[A-Za-z0-9_./-]{1,100}", path):
         raise BrokerError("msg.bad_args", "configfs path")
     if path != "/sys/kernel/config" and not _test_mode():
         raise BrokerError("msg.bad_args", "configfs path")
+    return path
+
+
+USB_MODULES = ("libcomposite", "usb_f_ecm", "usb_f_ncm", "usb_f_rndis", "usb_f_fs")
+
+
+def usb_modprobe(module):
+    """modprobe one USB gadget module from the closed list. A failure is not an error (the module may be
+    built in or absent): (rc, output)."""
+    if module not in USB_MODULES:
+        raise BrokerError("msg.bad_args", "module")
+    return _exec(["modprobe", "-q", module], timeout=10)
+
+
+def fs_type_present(name):
+    """Is `name` listed in /proc/filesystems? True when that file cannot be read (no claim)."""
+    try:
+        with open(os.path.join(proc_dir(), "filesystems")) as f:
+            return any(line.split()[-1:] == [name] for line in f)
+    except OSError:
+        return True
+
+
+def configfs_mounted(path):
+    """True when configfs is mounted at path (mountinfo), or the directory already holds entries."""
+    _configfs_path(path)
+    src = os.environ.get("PT_MOUNTINFO") if _test_mode() and os.environ.get("PT_MOUNTINFO") else "/proc/self/mountinfo"
+    try:
+        with open(src) as f:
+            for line in f:
+                head, sep, tail = line.partition(" - ")
+                parts = head.split()
+                if sep and len(parts) >= 5 and parts[4] == path and tail.split()[:1] == ["configfs"]:
+                    return True
+    except OSError:
+        pass
+    try:
+        return bool(os.listdir(path))
+    except OSError:
+        return False
+
+
+def configfs_mount(path):
+    """Mount the virtual configfs at the standard location when it is not mounted (not a remount).
+    Returns True only when THIS call mounted it (the caller journals that and unmounts on restore)."""
+    _configfs_path(path)
+    if configfs_mounted(path):
+        return False
+    if not os.path.isdir(path) or not fs_type_present("configfs"):
+        return False
+    rc, _out = _exec(["mount", "-t", "configfs", "none", path], timeout=5)
+    return rc == 0 and configfs_mounted(path)
+
+
+def configfs_umount(path):
+    """Undo of configfs_mount: only when no gadget is defined any more (never pulls a kept gadget away)."""
+    _configfs_path(path)
+    try:
+        if os.listdir(os.path.join(path, "usb_gadget")):
+            return 1, "gadgets still defined: configfs stays mounted"
+    except OSError:
+        pass
+    return _exec(["umount", path], timeout=5)
+
+
+def usb_prepare_configfs(path):
+    """modprobe libcomposite (runtime only) and mount configfs at the standard location."""
+    _configfs_path(path)
     _exec(["modprobe", "libcomposite"], timeout=10)
     if not os.path.isdir(path) or not os.listdir(path):
         _exec(["mount", "-t", "configfs", "none", path], timeout=5)
@@ -779,6 +846,8 @@ def role_paths():
     for kind, suffixes, rx, tx in ROLE_KINDS:
         for suf in suffixes:
             for p in sorted(_glob.glob(sys_root() + suf)):
+                if kind == "rk_otg_mode" and usb_role_read(p) is None:
+                    continue         # the host-only phy of a Rockchip BSP kernel reads UNKNOWN: never ours
                 if os.path.isfile(p) and (kind, p, rx, tx) not in out:
                     out.append((kind, p, rx, tx))
     return out
@@ -819,6 +888,8 @@ def usb_role_write(path, value):
     v_role_path(path)
     if value not in ROLE_VALUES[os.path.basename(os.path.realpath(path))]:
         raise BrokerError("msg.bad_args", "role value")
+    if os.path.basename(os.path.realpath(path)) == "otg_mode" and usb_role_read(path) is None:
+        raise BrokerError("msg.bad_args", "phy without a controllable role (UNKNOWN): never written")
     t0 = time.monotonic()
     try:
         fd = os.open(path, os.O_WRONLY | os.O_TRUNC)
@@ -1287,7 +1358,8 @@ OPS = {
     "link_set": link_set, "routes": routes, "route_get": route_get,
     "apply_optimizations": apply_optimizations, "restore_optimizations": restore_optimizations,
     "stats": None, "restore": restore, "disconnect": disconnect,
-    "usb_prepare_configfs": usb_prepare_configfs, "iface_add_ap": iface_add_ap, "iface_del": iface_del,
+    "usb_prepare_configfs": usb_prepare_configfs, "usb_modprobe": usb_modprobe, "configfs_mount": configfs_mount,
+    "configfs_umount": configfs_umount, "configfs_mounted": configfs_mounted, "iface_add_ap": iface_add_ap, "iface_del": iface_del,
     "start_hostapd": start_hostapd, "start_ap_supplicant": start_ap_supplicant,
     "netmgr_set_managed": netmgr_set_managed, "get_power_save": get_power_save,
     # Wi-Fi Direct without P2P (access-point link)

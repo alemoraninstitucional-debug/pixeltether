@@ -2,7 +2,13 @@
 
 Rows are rendered, wrapped and scrolled generically by view.py, so no screen can overflow.
 """
+import json
+import os
+
 from . import input as inp
+from . import log as ptlog
+
+log = ptlog.get("screens")
 
 
 class Row(object):
@@ -195,14 +201,37 @@ class MainMenu(Screen):
     ICON = {"wifi": "wifi-direct", "cable": "usb", "aplan": "hotspot", "tools": "status",
             "cores": "install-cores", "exit": "exit"}
 
+    def tiles(self, app):
+        """muOS has its own Device Link: no Cable tile there (5 tiles, 3 + 2 centred)."""
+        return [(i, k) for i, k in self.TILES if not (i == "cable" and app.is_muos)]
+
     def rows(self, app):
-        return [item(i, app.tr(k), icon=self.ICON[i]) for i, k in self.TILES]
+        return [item(i, app.tr(k), icon=self.ICON[i]) for i, k in self.tiles(app)]
+
+    STOPPABLE = ("waiting_usb", "searching")
+
+    def can_stop(self, app):
+        return (app.status.get("state") or "idle") in self.STOPPABLE and not self.busy
 
     def hints(self, app):
-        return [("A", "hint.select"), ("B", "hint.exit"), ("D-pad", "hint.move")]
+        h = [("A", "hint.select"), ("B", "hint.exit")]
+        if self.can_stop(app):
+            h.append(("X", "hint.stop"))
+        return h + [("D-pad", "hint.move")]
+
+    def on_stop(self, app):
+        """X on the grid: stop a waiting / searching session that is not connected (no dialog)."""
+        if not self.can_stop(app):
+            return
+
+        def cb(res):
+            app.refresh_status()
+            if not res.ok:
+                app.info(app.error_text(res))
+        self.job(app, ["disconnect"], "common.working", cb, 30.0)
 
     def on_dir(self, app, action):
-        ids = [i for i, _ in self.TILES]
+        ids = [i for i, _ in self.tiles(app)]
         cur = ids.index(self.sel_id) if self.sel_id in ids else 0
         r, c = divmod(cur, self.COLS)
         nrows = (len(ids) + self.COLS - 1) // self.COLS
@@ -255,7 +284,7 @@ class ApLanMenu(ListMenu):
 class ToolsMenu(ListMenu):
     title_key = "tile.tools"
     ITEMS = [("status", "menu.status", "status"), ("newname", "menu.new_name", "name"),
-             ("diag", "menu.diag", "diag"),
+             ("diag", "menu.diag", "diag"), ("usbdiag", "menu.usb_diag", "usb"),
              ("optimize", "menu.optimize", "optimize"), ("perms", "menu.perms", "perms"),
              ("controls", "menu.controls", "controls"), ("language", "menu.language", "language"),
              ("disconnect", "menu.disconnect", "disconnect")]
@@ -266,6 +295,8 @@ class ToolsMenu(ListMenu):
             app.push(StatusScreen())
         elif i == "newname":
             self._new_name(app)
+        elif i == "usbdiag":
+            app.push(UsbDiagScreen())
         elif i == "diag":
             app.push(DiagScreen())
         elif i == "optimize":
@@ -447,6 +478,8 @@ class TransportScreen(Screen):
                 self.caps, self.caps_err = res.data, None
                 if isinstance(res.data, dict) and res.data.get("device_name"):
                     app.caps_device_name = str(res.data["device_name"])
+                if isinstance(res.data, dict) and res.data.get("firmware"):
+                    app.caps_firmware = str(res.data["firmware"])
             else:
                 self.caps, self.caps_err = None, res
         self.job(app, ["caps"], "tr.checking", cb, 20.0)
@@ -488,9 +521,10 @@ class TransportScreen(Screen):
         if (self.kind == "usb" and self.mode == "menu" and self.caps is not None and not self.busy
                 and self._power_ok is not False and not self.muos_link().get("available")
                 and app.now() >= self._power_next):
-            self._power_next = app.now() + self.POWER_POLL_SECONDS
+            self._power_next = app.now() + 6.0           # safety net until the call finishes
 
             def cb(res):
+                self._power_next = app.now() + self.POWER_POLL_SECONDS
                 if res.ok and isinstance(res.data, dict) and "vbus_out" in res.data:
                     self.power, self._power_ok, self._power_fail = res.data, True, 0
                 else:
@@ -530,7 +564,8 @@ class TransportScreen(Screen):
         def cb(res):
             if not res.ok:
                 self.usb_step, self.sel_id = "choice", "cable-" + self.usb_cable
-                app.info(app.error_text(res))
+                if not self._conflict(app, res, lambda: self._cc_retry(app)):
+                    app.info(app.error_text(res))      # (msg.usb_unsupported carries the backend's precise detail)
                 return
             if app.screen is not self:                   # left while the session was starting: stop it again
                 app.worker.submit(["disconnect"], lambda r: app.refresh_status(), 30.0)
@@ -539,6 +574,10 @@ class TransportScreen(Screen):
             self._power_next = 0.0
             app.refresh_status()
         self.job(app, ["usb", "start", "--role", "receive"], "tr.starting", cb, 60.0)
+
+    def _cc_retry(self, app):
+        self.usb_step, self.sel_id = "cc", None
+        self._cc_enter(app)
 
     def _cc_stop(self, app):
         """Leaving the cable screen before it connected: stop the waiting session (the backend restores the role)."""
@@ -555,7 +594,9 @@ class TransportScreen(Screen):
         def go():
             def cb(res):
                 if not res.ok:
-                    if res.error == "msg.usb_power_incoming":
+                    if self._conflict(app, res, lambda: self._give_power(app)):
+                        pass
+                    elif res.error == "msg.usb_power_incoming":
                         app.info(app.tr("msg.usb_power_incoming"))
                     else:
                         app.info(app.error_text(res))
@@ -633,8 +674,7 @@ class TransportScreen(Screen):
             rows.append(item("retry", t("common.retry")))
             return rows
         if self.kind == "wifi-direct":
-            rows += [item("search", t("tr.search"), ready), item("listen", t("tr.listen"), ready),
-                     item("restore-originals", t("cores.menu_restore_originals"))]
+            rows += [item("search", t("tr.search"), ready), item("listen", t("tr.listen"), ready)]
         elif self.kind == "usb":
             # Step 1: which cable; step 2: the role (cc) or which console has the OTG adapter (otg).
             # When the console already reports "USB not available" the cable text just points to Wi-Fi.
@@ -793,8 +833,6 @@ class TransportScreen(Screen):
         i = row.id
         if i == "retry":
             self.load_caps(app)
-        elif i == "restore-originals":
-            app.push(ReplaceCoresScreen("restore"))
         elif i in ("search", "rescan"):
             self._scan(app)
         elif i == "listen":
@@ -850,10 +888,27 @@ class TransportScreen(Screen):
             self.sel_id = None
         self.job(app, ["wifi-direct", "scan"], "tr.scanning", cb, 45.0)
 
+    def _conflict(self, app, res, retry):
+        """msg.already_active while connected: ask "Disconnect and continue?" instead of a dead-end box."""
+        if res.error != "msg.already_active" or (app.status.get("state") or "idle") != "connected":
+            return False
+
+        def go():
+            def done(r):
+                app.refresh_status()
+                if r.ok:
+                    retry()
+                else:
+                    app.info(app.error_text(r))
+            self.job(app, ["disconnect"], "common.working", done, 30.0)
+        app.ask(app.tr("disc.continue"), go, yes_no=True)
+        return True
+
     def _start(self, app, args, action_key):
         def cb(res):
             if not res.ok:
-                app.info(app.error_text(res))
+                if not self._conflict(app, res, lambda: self._start(app, args, action_key)):
+                    app.info(app.error_text(res))
                 return
             self.reply = res.data
             self.action_key = action_key
@@ -1155,6 +1210,145 @@ class ProfileScreen(Screen):
         self.job(app, ["profile", "set", p], "profile.applying", cb, 60.0)
 
 
+
+# ---------------------------------------------------------------------------------------
+class UsbDiagScreen(Screen):
+    """USB diagnostics: `usb probe` shown as a checklist (summary), plus Save report / Run again."""
+    title_key = "usbdiag.title"
+    FILE = "pixeltether-usb-diag.txt"
+
+    def __init__(self):
+        Screen.__init__(self)
+        self.data = None            # last probe reply
+        self.error = None
+
+    def on_enter(self, app):
+        self.run(app)
+
+    def run(self, app):
+        def cb(res):
+            self.sel_id, self.scroll, self.follow = None, 0, False     # open at the top of the checklist
+            if res.ok:
+                self.data, self.error = res.data, None
+                log.info("usb diag: %s", ptlog.clip(res.data, 2000))
+            else:
+                self.data, self.error = None, app.error_text(res)
+        self.job(app, ["usb", "probe"], "usbdiag.checking", cb, 60.0)
+
+    # -- content ----------------------------------------------------------------------
+    def summary(self):
+        s = (self.data or {}).get("summary")
+        return s if isinstance(s, dict) else {}
+
+    def raw_text(self):
+        d = self.data or {}
+        raw = d.get("raw")
+        if isinstance(raw, str) and raw.strip():
+            return raw
+        return json.dumps(d, indent=2, sort_keys=True, default=str)
+
+    @staticmethod
+    def _mark(ok):
+        return "OK" if ok is True else "NO" if ok is False else "?"
+
+    def checklist(self, app):
+        """[(marker, tone, text)] one per check; tolerant of missing summary fields."""
+        t, s = app.tr, self.summary()
+        out = []
+
+        def add(ok, label, value, bad_tone="warn"):
+            tone = "ok" if ok is True else bad_tone if ok is False else None
+            out.append((self._mark(ok), tone, "%s: %s" % (t(label), value)))
+
+        if "udc" in s:
+            add(bool(s["udc"]), "usbdiag.udc", s["udc"] or t("usbdiag.none"))
+        else:
+            add(None, "usbdiag.udc", t("usbdiag.unknown"))
+        cf = s.get("configfs")
+        if cf in ("mounted", "mountable", "missing"):
+            add(cf != "missing", "usbdiag.config", t("usbdiag.cf_" + cf))
+        else:
+            add(None, "usbdiag.config", t("usbdiag.unknown"))
+        nf = s.get("net_functions")
+        if isinstance(nf, list):
+            add(bool(nf), "usbdiag.net", ", ".join(str(x) for x in nf) if nf else t("usbdiag.missing"))
+        else:
+            add(None, "usbdiag.net", t("usbdiag.unknown"))
+        ml = s.get("mulink")
+        add(ml if isinstance(ml, bool) else None, "usbdiag.mulink",
+            t("usbdiag.yes") if ml is True else t("usbdiag.no") if ml is False else t("usbdiag.unknown"))
+        rm = s.get("role_method")
+        if rm:
+            add(rm != "none", "usbdiag.otg", rm if rm == "none" else ("%s %s" % (rm, s.get("role_path") or "")).strip())
+        else:
+            add(None, "usbdiag.otg", t("usbdiag.unknown"))
+        vo = s.get("vbus_out")
+        src = s.get("vbus_source")
+        vtxt = t("usbdiag.giving") if vo is True else t("usbdiag.nopower") if vo is False else t("usbdiag.unknown")
+        add(None if vo is None else (vo is False), "usbdiag.vout", vtxt + (" (%s)" % src if src else ""))
+        pi = s.get("power_in")
+        psrc = s.get("power_source")
+        ptxt = t("usbdiag.yes") if pi is True else t("usbdiag.no") if pi is False else t("usbdiag.unknown")
+        add(None if pi is None else True, "usbdiag.pin", ptxt + (" (%s)" % psrc if psrc else ""))
+        return out
+
+    def verdict(self, app):
+        t, s = app.tr, self.summary()
+        what = []
+        if s.get("can_receive"):
+            what.append(t("usbdiag.v_rx"))
+        if s.get("can_transmit"):
+            what.append(t("usbdiag.v_tx"))
+        if s.get("can_mulink"):
+            what.append(t("usbdiag.v_ml"))
+        if what:
+            return t("usbdiag.verdict", what=", ".join(what)), "ok"
+        reason = s.get("reason")
+        reason = app.msg(reason) if isinstance(reason, str) and reason.startswith("msg.") else (reason or "")
+        return t("usbdiag.verdict_none", reason=reason or t("usbdiag.unknown")), "warn"
+
+    def rows(self, app):
+        t = app.tr
+        if self.error:
+            return [text(self.error, "bad"), item("again", t("usbdiag.again"))]
+        if self.data is None:
+            return [item("again", t("usbdiag.again"))]
+        rows = [text("%s %s" % (m, line), tone) for m, tone, line in self.checklist(app)]
+        v, tone = self.verdict(app)
+        rows.append(text(v, tone))
+        rows += [item("save", t("usbdiag.save")), item("again", t("usbdiag.again"))]
+        return rows
+
+    # -- actions ----------------------------------------------------------------------
+    def save_dir(self):
+        d = os.environ.get("PIXELTETHER_DIAG_DIR")
+        if d:
+            return d
+        parent = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        for cand in (parent, ptlog.log_dir()):
+            if cand and ptlog._writable_dir(cand):
+                return cand
+        return None
+
+    def on_accept(self, app, row):
+        if row.id == "again":
+            self.run(app)
+        elif row.id == "save":
+            d = self.save_dir()
+            if not d:
+                app.info(app.tr("usbdiag.save_fail", err="no writable folder"))
+                return
+            path = os.path.join(d, self.FILE)
+            try:
+                with open(path, "w") as f:
+                    f.write(self.raw_text() + "\n")
+            except OSError as e:
+                app.info(app.tr("usbdiag.save_fail", err=str(e)))
+                return
+            log.info("usb diag report saved to %s:\n%s", path, self.raw_text())
+            app.info(app.tr("usbdiag.saved", path=path))
+
+
 # ---------------------------------------------------------------------------------------
 class DiagScreen(Screen):
     """Advanced diagnostics. Never started automatically; `diag status` / `diag cancel`."""
@@ -1349,14 +1543,12 @@ class DiagScreen(Screen):
 
 # ---------------------------------------------------------------------------------------
 class CoresActionScreen(Screen):
-    """One screen per cores action: install / update / set-default / restore."""
+    """One screen per cores action: install / update / restore."""
     KINDS = {
         "install": ("cores.menu_install", "cores.install_desc", "cores.run_install", "cores.installing",
                     ["cores", "install"], "cores.installed_ok"),
         "update": ("menu.update_cores", "cores.update_desc", "cores.run_update", "cores.updating",
                    ["cores", "update"], "cores.updated_ok"),
-        "set-default": ("menu.default_cores", "cores.default_desc", "cores.run_default", "cores.setting",
-                        ["cores", "set-default"], "cores.default_ok"),
         "restore": ("menu.restore_cores", "cores.restore_desc", "cores.run_restore", "cores.restoring",
                     ["cores", "restore"], "cores.restored_ok"),
     }
@@ -1397,6 +1589,8 @@ class CoresActionScreen(Screen):
         rows.append(item("run", t(self.run_key), enabled=not blk))
         if self.kind == "install":          # Install / Manage Cores: replace-in-place mode and its undo
             rows += [item("replace", t("cores.menu_replace")), item("restore-originals", t("cores.menu_restore_originals"))]
+        elif self.kind == "restore":        # the Restore entry reaches both kinds: installed cores and replaced system cores
+            rows.append(item("restore-originals", t("cores.menu_restore_originals")))
         for e in self.log:
             if e[0] == "ok":
                 rows.append(text(t(e[1]), "ok"))

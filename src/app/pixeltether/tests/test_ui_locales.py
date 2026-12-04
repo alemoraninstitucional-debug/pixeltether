@@ -121,8 +121,6 @@ class LocaleTests(unittest.TestCase):
             "cable.disconnected": ("Cable Link disconnected. Normal controls restored.",
                                    "Cable Link desconectado. Funciones normales restauradas."),
             "msg.waiting_usb": ("Waiting for USB connection...", "Esperando conexión USB..."),
-            "cores.ask_default": ("Would you like to set these cores as default?",
-                                  "¿Deseas establecer estos cores como predeterminados?"),
         }
         for k, (e, s) in pairs.items():
             self.assertEqual((en[k], es[k]), (e, s), k)

@@ -14,6 +14,7 @@ unset LD_PRELOAD
 if : > "$APP_DIR/log.txt" 2>/dev/null; then exec > >(tee "$APP_DIR/log.txt") 2>&1; fi
 # muOS apps run as root: no sudo wrapper (the backend uses PT_ESUDO only when it is not root)
 export PT_ESUDO=""
+export PIXELTETHER_FIRMWARE=muos          # muOS app: no Cable tile (muOS has its own Device Link)
 export PIXELTETHER_CONF_DIR="$APP_DIR/conf"
 export PIXELTETHER_LOG_DIR="${PIXELTETHER_LOG_DIR:-$APP_DIR}"
 export PYTHONDONTWRITEBYTECODE=1

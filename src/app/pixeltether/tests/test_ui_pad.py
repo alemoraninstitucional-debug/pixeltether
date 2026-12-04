@@ -47,7 +47,7 @@ class Layouts(unittest.TestCase):
         m = self.mapper()
         self.assertEqual(press(m, "cbutton", inp.C_A, CTRL), [A])
         self.assertEqual(press(m, "cbutton", inp.C_B, CTRL), [B])
-        self.assertEqual(press(m, "cbutton", inp.C_X, CTRL), [])
+        self.assertEqual(press(m, "cbutton", inp.C_X, CTRL), [inp.STOP])
 
     def test_east_a_layout_calibrated(self):
         """Nintendo-style pad whose mapping is wrong: the user presses the physical A (east,
@@ -57,7 +57,7 @@ class Layouts(unittest.TestCase):
         m.pad.load(controls)
         self.assertEqual(press(m, "cbutton", 1, CTRL), [A])
         self.assertEqual(press(m, "cbutton", 0, CTRL), [B])
-        self.assertEqual(press(m, "cbutton", 2, CTRL), [])
+        self.assertEqual(press(m, "cbutton", 2, CTRL), [inp.STOP])
 
     def test_xbox_layout_calibrated_to_other_buttons(self):
         m = self.mapper()

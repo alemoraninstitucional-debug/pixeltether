@@ -81,8 +81,8 @@ class MenuNavigation(UITestCase):
         texts = [r.text for r in rows]
         self.assertIn("This console does not allow network changes (no root access).", texts)
         self.assertIn("Wi-Fi Direct is not supported by this console's Wi-Fi.", texts)
-        # only the (local) restore-originals entry stays selectable; the network actions are disabled
-        self.assertEqual([r.id for r in rows if r.selectable], ["restore-originals"])
+        # the network actions are disabled (cores live only in the Cores tile)
+        self.assertEqual([r.id for r in rows if r.selectable], [])
         self.assertEqual(self.calls(), ["caps"])
 
 
@@ -180,7 +180,7 @@ class TransportFlows(UITestCase):
         app = self.make_app()
         self.open(app, 0)
         self.assertEqual([r.id for r in app.screen.rows(app) if r.selectable],
-                         ["search", "listen", "restore-originals"])
+                         ["search", "listen"])
         self.press(app, A)                                     # Search consoles
         self.assertEqual(app.screen.mode, "peers")
         peers = [r for r in app.screen.rows(app) if r.id and r.id.startswith("peer:")]

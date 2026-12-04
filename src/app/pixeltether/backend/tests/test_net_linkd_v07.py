@@ -270,7 +270,8 @@ class SessionServiceTests(Base):
             self.assertNotIn("session_key", nc.read_json(nc.status_path()))
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(ptctl.main(["disconnect", "--json"]), 0)
-        self.assertEqual(open(log).read().split(), ["restore", "apply", "restore"])
+        # status already cleaned the dead session up (restore), disconnect restores again
+        self.assertEqual(open(log).read().split(), ["restore", "apply", "restore", "restore"])
         st = self.status(env)
         self.assertIsNone(sess(env))                            # removed by ptctl disconnect
 

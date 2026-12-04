@@ -41,6 +41,7 @@ import ptlog
 from net_common import PTError
 
 GADGET = "pixeltether"
+FALLBACK_KEYS = ("msg.usb_unsupported", "msg.usb_busy", "msg.internal")   # a mulink fault: try ECM/NCM
 HOST_DRIVERS = ("cdc_ncm", "cdc_ether", "rndis_host", "cdc_eem")
 FUNCS = ("ncm", "ecm")
 
@@ -64,14 +65,47 @@ def gadget_root():
     return os.path.join(configfs(), "usb_gadget")
 
 
+def lib_modules():
+    if os.environ.get("PT_ALLOW_TEST") == "1" and os.environ.get("PT_LIB_MODULES"):
+        return os.environ["PT_LIB_MODULES"]                       # test hook
+    return "/lib/modules"
+
+
+def gadget_modules_dir():
+    """/lib/modules/<release>/kernel/drivers/usb/gadget, or None when the kernel ships no gadget modules
+    (everything built in, as on the Miyoo Flip's Rockchip BSP kernel)."""
+    rel = os.environ.get("PT_KERNEL_RELEASE") if os.environ.get("PT_ALLOW_TEST") == "1" else None
+    d = os.path.join(lib_modules(), rel or os.uname().release, "kernel/drivers/usb/gadget")
+    return d if os.path.isdir(d) else None
+
+
+def _builtin(module):
+    """Listed in modules.builtin of the running kernel: nothing to load."""
+    rel = os.environ.get("PT_KERNEL_RELEASE") if os.environ.get("PT_ALLOW_TEST") == "1" else None
+    try:
+        with open(os.path.join(lib_modules(), rel or os.uname().release, "modules.builtin")) as f:
+            return any(os.path.basename(line.strip()) == module + ".ko" for line in f)
+    except OSError:
+        return False
+
+
+def libcomposite_possible():
+    """libcomposite loaded or loadable, or built into the kernel (config.gz says y/m)."""
+    if libcomposite_available():
+        return True
+    import usbprobe
+    cfg = usbprobe.kernel_config()
+    return cfg is not None and (usbprobe.kernel_has(cfg, "USB_LIBCOMPOSITE") or usbprobe.kernel_has(cfg, "USB_CONFIGFS"))
+
+
 def gadget_capable():
     if not udcs():
         return False
     if os.path.isdir(gadget_root()):
         return os.access(gadget_root(), os.W_OK)
-    # configfs/libcomposite not loaded yet: possible if the module exists (loaded at runtime only)
-    return bool(glob.glob("/lib/modules/*/kernel/drivers/usb/gadget/libcomposite.ko*")
-                or os.path.isdir("/sys/module/libcomposite"))
+    # configfs not mounted yet and/or libcomposite not loaded: possible when the kernel has the configfs
+    # filesystem and libcomposite (module or built in); both are set up at runtime only
+    return broker.fs_type_present("configfs") and libcomposite_possible()
 
 
 def host_net_capable():
@@ -85,8 +119,8 @@ def host_net_capable():
 
 
 def libcomposite_available():
-    return bool(os.path.isdir("/sys/module/libcomposite")
-                or glob.glob("/lib/modules/*/kernel/drivers/usb/gadget/libcomposite.ko*"))
+    return bool(os.path.isdir(broker.sys_root() + "/module/libcomposite")
+                or glob.glob(lib_modules() + "/*/kernel/drivers/usb/gadget/libcomposite.ko*"))
 
 
 def host_ifaces():
@@ -140,6 +174,105 @@ def find_host_iface(exclude=None):
         if drv in HOST_DRIVERS:
             return n
     return None
+
+
+# ------------------------------------------------------------------ gadget support (prepare + diagnose)
+def kernel_lacks_configfs():
+    """True only when /proc/config.gz is readable AND says USB_CONFIGFS is neither y nor m."""
+    import usbprobe
+    cfg = usbprobe.kernel_config()
+    return cfg is not None and not usbprobe.kernel_has(cfg, "USB_CONFIGFS")
+
+
+def configfs_mounted():
+    try:
+        return broker.configfs_mounted(configfs())
+    except broker.BrokerError:
+        return False
+
+
+def gadget_missing_detail():
+    """What is missing for gadget mode, as one of the exact details the UI knows:
+    "kernel lacks USB_CONFIGFS", "no configfs", "no libcomposite", "no UDC after device role"."""
+    if kernel_lacks_configfs():
+        return "kernel lacks USB_CONFIGFS"
+    if not (configfs_mounted() or os.path.isdir(gadget_root())):
+        return "no configfs"
+    if not (os.path.isdir(gadget_root()) or libcomposite_possible()):
+        return "no libcomposite"
+    if not udcs():
+        return "no UDC after device role"
+    return "no configfs"                  # usb_gadget present but not writable
+
+
+def gadget_unavailable_detail():
+    """Read-only. None when gadget mode works now OR can still be brought up by the runtime preparation
+    of ensure_gadget_support (configfs mount, modprobe, device role); else the precise detail."""
+    if gadget_capable():
+        return None
+    if kernel_lacks_configfs():
+        return "kernel lacks USB_CONFIGFS"
+    if udcs() or broker.role_paths():     # a controller exists, or a role switch may make it appear
+        return None
+    return gadget_missing_detail()
+
+
+def _device_role_for_udc(ctx):
+    """No UDC listed: dwc3 / rockchip OTG controllers often expose it only in device mode. Set the
+    device role FIRST (journaled, the existing role code), wait up to 2 s for /sys/class/udc, and put
+    the role back when nothing appeared. True when a UDC is there."""
+    wait = float(os.environ.get("PT_USB_UDC_WAIT", 2.0)) if os.environ.get("PT_ALLOW_TEST") == "1" else 2.0
+    sleep = getattr(ctx, "sleep", time.sleep)
+    for sw in broker.role_paths():
+        if broker.usb_role_read(sw[1]) in ("device", "peripheral"):
+            continue                       # already there: the UDC is missing for another reason
+        mark = len(ctx.journal.ops)
+        try:
+            _set_role(ctx, sw, sw[2])
+        except PTError:
+            ctx.journal.undo_since(mark)
+            continue
+        end = time.monotonic() + wait
+        while not udcs() and time.monotonic() < end:
+            sleep(0.1)
+        if udcs():
+            return True
+        ctx.journal.undo_since(mark)
+    return bool(udcs())
+
+
+def ensure_gadget_support(ctx):
+    """Try harder before giving up on gadget mode (every step through the broker's closed ops):
+    a) mount configfs if it is not mounted (journaled; unmounted again on restore only because we
+    mounted it), b) modprobe libcomposite + the usb_f_* functions (failures ignored), c) no UDC but a
+    role switch: device role first, wait up to 2 s. Returns None when gadget mode is possible, else
+    the precise detail (what was missing); then everything changed here is undone."""
+    ready = lambda: gadget_capable() and os.path.isdir(gadget_root())        # noqa: E731
+    if ready():
+        return None
+    mark = len(ctx.journal.ops)
+    cf = configfs()
+    try:
+        if not os.path.isdir(gadget_root()) and not configfs_mounted() and broker.configfs_mount(cf):
+            ctx.journal.add("configfs_mount", path=cf)          # we mounted it: unmounted again on restore
+    except broker.BrokerError as e:
+        ptlog.log("configfs mount refused: %s" % e)
+    if gadget_modules_dir():                # no gadget module directory = everything is built in: no modprobe
+        for m in broker.USB_MODULES:
+            if _builtin(m):
+                continue
+            try:
+                broker.usb_modprobe(m)
+            except broker.BrokerError:
+                pass
+    if not udcs():
+        _device_role_for_udc(ctx)
+    if ready():
+        return None
+    detail = gadget_missing_detail()
+    ctx.journal.undo_since(mark)
+    ptlog.log("gadget mode unavailable: %s" % detail)
+    return detail
 
 
 # ------------------------------------------------------------------ gadget
@@ -227,7 +360,7 @@ def ensure_gadget():
     import net_muos
     net_muos.refuse_if_owned()
     if not udcs():
-        raise PTError("msg.usb_unsupported", "gadget mode unsupported: no_udc (no USB device controller)")
+        raise PTError("msg.usb_unsupported", "no UDC after device role")
     root = gadget_root()
     if not os.path.isdir(root):
         # runtime-only: load libcomposite and mount configfs if missing (nothing persistent)
@@ -338,52 +471,135 @@ def _sys(*parts):
     return broker.sys_root() + "/" + "/".join(parts)
 
 
+GENERIC_COMPS = {"platform", "udc", "soc", "power", "subsystem", "class", "sys"}
+
+
+def dev_comps(path):
+    """Device names on the sysfs path of `path` (after /devices, generic components dropped): how a
+    role switch, phy, extcon or regulator consumer is tied to the same hardware as the UDC."""
+    try:
+        comps = os.path.realpath(path).split("/")
+    except OSError:
+        return set()
+    if "devices" not in comps:
+        return set()
+    return {c for c in comps[comps.index("devices") + 1:] if c and c not in GENERIC_COMPS}
+
+
+def udc_owner():
+    """Device names of the UDC's platform device chain (e.g. usbdrd, fcc00000.dwc3)."""
+    out = set()
+    for u in udcs():
+        out |= dev_comps(os.path.join(udc_dir(), u))
+        out.add(u)
+    return out
+
+
+def role_candidates():
+    """All role controls in the order usb_role (mainline), Rockchip BSP otg_mode (only a phy that reads
+    otg/peripheral/host), musb mode, dwc3 debugfs mode; inside one kind the control linked to the UDC's
+    platform device comes first. [(sw, linked)]"""
+    order = {k[0]: i for i, k in enumerate(broker.ROLE_KINDS)}
+    owner = udc_owner()
+    cands = [(sw, bool(owner & (dev_comps(sw[1]) | {os.path.basename(os.path.dirname(sw[1]))})))
+             for sw in broker.role_paths()]
+    cands.sort(key=lambda c: (order[c[0][0]], 0 if c[1] else 1))
+    return cands
+
+
 def role_switch():
-    """(kind, path, receive_value, transmit_value) of the first usb role switch, or None."""
-    found = broker.role_paths()
-    return found[0] if found else None
+    """(kind, path, receive_value, transmit_value) of the usb role control of the OTG controller, or None."""
+    c = role_candidates()
+    return c[0][0] if c else None
+
+
+def otg_owner_names():
+    """Names that identify the OTG port's hardware: the UDC chain, the chosen role control's device
+    chain, the phy directory of a Rockchip otg_mode."""
+    names = set(udc_owner())
+    sw = role_switch()
+    if sw:
+        names |= dev_comps(sw[1])
+        if sw[0] == "rk_otg_mode":
+            names.add(os.path.basename(os.path.dirname(sw[1])))
+    return names
+
+
+def host_only_phys():
+    """Phys that have an otg_mode file but are not the OTG one (UNKNOWN: the host-only port)."""
+    import glob as _g
+    base = broker.sys_root() + "/devices/platform"
+    found = set()
+    for pat in ("/*/*usb2-phy*/otg_mode", "/*usb2-phy*/otg_mode"):
+        for p in _g.glob(base + pat):
+            found.add(os.path.basename(os.path.dirname(p)))
+    return found - otg_owner_names()
+
+
+CHARGE_KEYS = ("USB", "CHG", "SDP", "CDP", "DCP", "SLOW-CHARGER", "FAST-CHARGER")   # extcon cables: power comes IN
+
+
+def _extcon_state(n):
+    """{"KEY": "val"} of /sys/class/extcon/<n>/state (multi-line NAME=val; "NAME=val" tokens on one line
+    are accepted too)."""
+    vals = {}
+    for line in _rd(os.path.join(_sys("class", "extcon"), n, "state")).splitlines():
+        for tok in line.split():
+            if "=" in tok:
+                k, v = tok.split("=", 1)
+                vals[k.strip().upper()] = v.strip()
+    return vals
+
+
+def _extcon_owner(n):
+    """Names (extcon `name` file, parent device dir names) that identify which device an extcon is of."""
+    base = os.path.join(_sys("class", "extcon"), n)
+    names = {_rd(os.path.join(base, "name")), n}
+    names |= dev_comps(base)
+    return {x for x in names if x}
+
+
+def extcon_choice(names):
+    """(used, ignored): which extcons carry the OTG port's signals and why the others do not. The extcon
+    of the OTG phy / UDC parent is THE signal; one of a host-only port is never used; with no way to tell,
+    every extcon that is not a host-only one is used."""
+    owners, host = otg_owner_names(), host_only_phys()
+    mine = [n for n in names if _extcon_owner(n) & owners]
+    used, ignored = [], []
+    for n in names:
+        if _extcon_owner(n) & host:
+            ignored.append({"name": n, "why": "belongs to a host-only port (otg_mode UNKNOWN)"})
+        elif mine and n not in mine:
+            ignored.append({"name": n, "why": "not the OTG phy / controller's extcon"})
+        else:
+            used.append({"name": n, "why": "extcon of the OTG phy / controller" if mine else
+                         "no extcon is tied to the OTG phy: all non host-only ones are read"})
+    return used, ignored, bool(mine)
 
 
 def power_state(after_switch=False):
     """Is something already feeding power into the USB port? Read-only.
-    {"readable": bool, "present": bool, "sources": [..]}. Sources: power_supply type USB* online=1,
-    extcon USB/CHG lines, typec partner (typec only BEFORE switching: after we became host the other
-    console legitimately shows up as a partner)."""
+    {"readable": bool, "present": bool, "sources": [..], "specific": bool}. Sources: extcon cables (USB/CHG/
+    SDP/CDP/DCP/SLOW-CHARGER = 1) of the OTG phy, a typec partner (only BEFORE switching: after we became
+    host the other console legitimately shows up as a partner), and a power_supply of type USB*. "specific"
+    = the signal belongs to the OTG port itself: an extcon / typec of that port, or (no better signal at
+    all) the one and only USB power_supply."""
     readable, present, sources = False, False, []
-    specific = False        # a signal that belongs to the OTG port itself (extcon USB/CHG, typec, a usb/otg/vbus supply)
-    ps = _sys("class", "power_supply")
-    try:
-        names = sorted(os.listdir(ps))
-    except OSError:
-        names = []
-    for n in names:
-        if not _rd(os.path.join(ps, n, "type")).upper().startswith("USB"):
-            continue
-        online = _rd(os.path.join(ps, n, "online"))
-        if online in ("0", "1"):
-            readable = True
-            if re.search(r"usb|otg|vbus", n.lower()):
-                specific = True          # a charger / dc_det supply is the DC jack, not this port
-            if online == "1":
-                present = True
-                sources.append("power_supply/" + n)
+    specific = False
     ex = _sys("class", "extcon")
     try:
-        names = sorted(os.listdir(ex))
+        ex_names = sorted(os.listdir(ex))
     except OSError:
-        names = []
-    for n in names:
-        txt = _rd(os.path.join(ex, n, "state"))
-        vals = {}
-        for line in txt.splitlines():
-            if "=" in line:
-                k, v = line.split("=", 1)
-                vals[k.strip().upper()] = v.strip()
-        usbish = {k: v for k, v in vals.items() if k in ("USB", "CHG", "USB-HOST") or k.startswith("USB")}
+        ex_names = []
+    used, _ignored, _mine = extcon_choice(ex_names)
+    for u in used:
+        n = u["name"]
+        vals = _extcon_state(n)
+        usbish = {k: v for k, v in vals.items() if k in CHARGE_KEYS or k == "USB-HOST" or k.startswith("USB")}
         if usbish:
             readable = True
             specific = True
-            if any(usbish.get(k) == "1" for k in ("USB", "CHG")):
+            if any(usbish.get(k) == "1" for k in CHARGE_KEYS):
                 present = True
                 sources.append("extcon/" + n)
     tc = _sys("class", "typec")
@@ -398,32 +614,74 @@ def power_state(after_switch=False):
             if partners:
                 present = True
                 sources.append("typec/" + partners[0])
+    ps = _sys("class", "power_supply")
+    try:
+        names = sorted(os.listdir(ps))
+    except OSError:
+        names = []
+    usb_ps = [n for n in names if _rd(os.path.join(ps, n, "type")).upper().startswith("USB")
+              and _rd(os.path.join(ps, n, "online")) in ("0", "1")]
+    better = specific
+    for n in usb_ps:
+        readable = True
+        if _rd(os.path.join(ps, n, "online")) == "1":
+            present = True
+            sources.append("power_supply/" + n)
+    if usb_ps and not better and len(usb_ps) == 1 and re.search(r"usb|otg|vbus", usb_ps[0].lower()):
+        specific = True        # exactly one USB connector and no better signal; a charger / dc_det supply is not this
     return {"readable": readable, "present": present, "sources": sources, "specific": specific,
             "vbus_out": vbus_out()}
 
 
 # ------------------------------------------------------------------ VBUS regulator (read-only)
-VBUS_NAMES = ("otg_switch", "vcc_host", "otg-vbus", "otg_vbus", "usb_otg_vbus", "vcc5v0_otg", "vcc_otg")
+VBUS_RE = re.compile(r"otg[_-]?switch|otg[_-]?vbus|vbus[_-]?otg|usb[_-]?otg|vcc[0-9v_.]*otg|otg[_-]?vcc|otg5v",
+                     re.I)
 
 
-def vbus_regulator():
-    """The regulator gating VBUS on the OTG port, read-only: {"name", "enabled": True/False/None,
-    "path"} or None. /sys/class/regulator/*/{name,state} are only ever READ, never written."""
+def vbus_candidates():
+    """[{"name","enabled","path","linked","why"}]: regulators that may gate VBUS of the OTG port, plus the
+    ones refused with the reason. Names must look like an OTG supply; host-port supplies (name contains
+    "host") and generic boost / *_usb supplies never count. Read-only."""
     base = _sys("class", "regulator")
     try:
         names = sorted(os.listdir(base))
     except OSError:
-        return None
-    best = None
+        return []
+    owners = otg_owner_names()
+    out = []
     for n in names:
         nm = _rd(os.path.join(base, n, "name")).strip().lower()
-        if nm in VBUS_NAMES:
-            st = _rd(os.path.join(base, n, "state")).strip().lower()
-            cand = {"name": nm, "enabled": True if st == "enabled" else False if st == "disabled" else None,
-                    "path": os.path.join(base, n)}
-            if best is None or nm == "otg_switch":
-                best = cand
-    return best
+        if not nm:
+            continue
+        st = _rd(os.path.join(base, n, "state")).strip().lower()
+        enabled = True if st == "enabled" else False if st == "disabled" else None
+        cand = {"name": nm, "enabled": enabled, "path": os.path.join(base, n), "linked": False}
+        if "host" in nm:
+            cand["why"] = "refused: host-port supply"
+        elif not VBUS_RE.search(nm):
+            cand["why"] = "refused: not an OTG vbus name"
+        else:
+            try:
+                for e in os.listdir(cand["path"]):          # consumer links, when sysfs shows them
+                    fp = os.path.join(cand["path"], e)
+                    if os.path.islink(fp) and (any(o in e for o in owners) or (dev_comps(fp) & owners)):
+                        cand["linked"] = True
+            except OSError:
+                pass
+            cand["why"] = "candidate" + (" (consumer linked to the OTG controller/phy)" if cand["linked"] else "")
+        out.append(cand)
+    return out
+
+
+def vbus_regulator():
+    """The regulator gating VBUS on the OTG port, read-only: {"name", "enabled": True/False/None,
+    "path"} or None. Preference: consumer linked to the OTG controller/phy, then otg_switch, then the
+    first. /sys/class/regulator/*/{name,state} are only ever READ, never written."""
+    cands = [c for c in vbus_candidates() if c["why"].startswith("candidate")]
+    if not cands:
+        return None
+    best = sorted(cands, key=lambda c: (not c["linked"], "otg_switch" not in c["name"]))[0]
+    return {"name": best["name"], "enabled": best["enabled"], "path": best["path"]}
 
 
 def vbus_out():
@@ -432,8 +690,28 @@ def vbus_out():
     return None if r is None else r["enabled"]
 
 
-def _role_name():
+def role_switch_cached(ttl=600):
+    """role_switch() with the discovered paths remembered in the state dir (the sysfs/debugfs globs are
+    the slow part of `usb power`, which the UI polls). Only paths that still exist are used."""
+    f = os.path.join(nc.state_dir(), "rolepaths.json")
+    root = broker.sys_root()
+    d = nc.read_json(f)
+    if isinstance(d, dict) and d.get("root") == root and time.time() - d.get("t", 0) < ttl:
+        for item in d.get("paths", []):
+            if isinstance(item, list) and len(item) == 4 and os.path.isfile(item[1]):
+                return tuple(item)
     sw = role_switch()
+    if sw:
+        try:
+            nc.ensure_state_dir()
+            nc.write_json_atomic(f, {"root": root, "t": time.time(), "paths": [list(sw)]}, 0o644)
+        except OSError:
+            pass
+    return sw
+
+
+def _role_name(cached=False):
+    sw = role_switch_cached() if cached else role_switch()
     if not sw:
         return None, None
     v = broker.usb_role_read(sw[1])
@@ -450,7 +728,7 @@ def usb_power():
     """Read-only, sysfs only (fast): {vbus_out, power_in, out_source, in_source, in_otg_specific, role}.
     vbus_out: regulator state, else role == host as a hint, else None. power_in is only true/false
     when the signal belongs to the OTG port; otherwise None."""
-    role, sw = _role_name()
+    role, sw = _role_name(cached=True)
     reg = vbus_regulator()
     out, out_src = None, None
     if reg and reg["enabled"] is not None:
@@ -464,6 +742,42 @@ def usb_power():
         in_src = st["sources"][0] if st["sources"] else None
     return {"vbus_out": out, "power_in": inn, "out_source": out_src, "in_source": in_src,
             "in_otg_specific": bool(st["specific"]), "role": role}
+
+
+def selection():
+    """Which controller / role control / regulator / extcon the logic picked, and why (for `usb probe`)."""
+    cands = role_candidates()
+    ex = _sys("class", "extcon")
+    try:
+        ex_names = sorted(os.listdir(ex))
+    except OSError:
+        ex_names = []
+    used, ignored, mine = extcon_choice(ex_names)
+    reg = vbus_regulator()
+    ps = _sys("class", "power_supply")
+    try:
+        ps_names = [n for n in sorted(os.listdir(ps)) if _rd(os.path.join(ps, n, "type")).upper().startswith("USB")]
+    except OSError:
+        ps_names = []
+    p = power_state()
+    return {
+        "udc": udcs(), "udc_owner": sorted(udc_owner()),
+        "role_switch": ({"kind": cands[0][0][0], "path": cands[0][0][1], "linked_to_udc": cands[0][1],
+                         "why": "first of kind order usb_role > otg_mode > musb > dwc3 debugfs; a linked control wins "
+                                "inside its kind"} if cands else None),
+        "role_candidates": [{"kind": c[0][0], "path": c[0][1], "linked_to_udc": c[1]} for c in cands],
+        "otg_owner_names": sorted(otg_owner_names()), "host_only_phys": sorted(host_only_phys()),
+        "vbus_regulator": (dict(reg, why="OTG-named regulator (linked consumer > otg_switch > first)") if reg else None),
+        "vbus_candidates": vbus_candidates(),
+        "extcon_used": used, "extcon_ignored": ignored, "extcon_tied_to_otg_phy": mine,
+        "power_supply_usb": ps_names, "typec": os.path.isdir(_sys("class", "typec")),
+        "power_in": {"present": p["present"], "sources": p["sources"], "readable": p["readable"],
+                     "otg_specific": p["specific"]},
+        "gadget": {"capable": gadget_capable(), "missing": None if gadget_capable() else gadget_missing_detail(),
+                   "usb_gadget_dir": os.path.isdir(gadget_root()), "configfs_mounted": configfs_mounted(),
+                   "configfs_in_proc_filesystems": broker.fs_type_present("configfs"),
+                   "gadget_modules_dir": gadget_modules_dir(), "libcomposite_possible": libcomposite_possible()},
+    }
 
 
 def both_powered(journal):
@@ -574,8 +888,9 @@ def prepare_receive(ctx):
     """RECEIVE: device role (when the port has a role switch), foreign gadgets paused."""
     import net_muos
     net_muos.refuse_if_owned()
-    if not gadget_capable():
-        raise PTError("msg.usb_unsupported", "gadget mode unavailable")
+    detail = ensure_gadget_support(ctx)
+    if detail:
+        raise PTError("msg.usb_unsupported", detail)
     sw = role_switch()
     if sw:
         mark = len(ctx.journal.ops)
@@ -626,7 +941,7 @@ def _link(ctx, iface, role, local_mac=None, peer_mac=None, alive=None):
     nc.netmgr_pause(ctx.journal, iface)
     nc.assign_ip(ctx.journal, iface, local, network=network, exclusive=True)
     link = {"transport": "usb", "role": role, "iface": iface, "local_ip": local, "peer_ip": peer,
-            "peer_name": None}
+            "peer_name": None, "usb_via": "ecm"}
     if alive:
         link["alive"] = alive
     link["guard"] = both_powered          # linkd calls it about once a second while the session runs
@@ -697,6 +1012,7 @@ def setup(ctx, role=None, hotplug=False):
         prepare_transmit(ctx)
         role = "host"
     side = {"receive": "device", "device": "device", "transmit": "host", "host": "host"}.get(orig)
+    mulink_failure = None
     if side and not net_muos.is_muos():
         import net_mulink
         if net_mulink.usable(side):      # 1st choice: the muOS Device Link protocol (talks to stock muOS)
@@ -705,20 +1021,48 @@ def setup(ctx, role=None, hotplug=False):
                 power_guard()
                 if both_powered(ctx.journal):
                     ctx.status(usb_warning="msg.usb_both_powered")
-            return net_mulink.setup(ctx, side, hotplug, tick)
+            mmark = len(ctx.journal.ops)
+            try:
+                return net_mulink.setup(ctx, side, hotplug, tick)
+            except nc.Cancelled:
+                raise
+            except Exception as e:
+                key = e.key if isinstance(e, PTError) else "msg.usb_unsupported"
+                if key not in FALLBACK_KEYS:        # no cable yet / power refusals are not a mulink fault
+                    raise
+                detail = e.detail if isinstance(e, PTError) else "%s: %s" % (type(e).__name__, e)
+                mulink_failure = detail or key
+                ptlog.log("mulink start failed (%s %s): tearing it down, trying ECM/NCM" % (key, detail))
+                import usbprobe
+                usbprobe.log_probe("mulink start failed: %s %s" % (key, detail))
+                ctx.journal.undo_since(mmark)       # gadget / FunctionFS / TAP / address of the failed attempt
+    try:
+        return _setup_ecm(ctx, role, orig, hotplug, power_guard)
+    except PTError as e:
+        if mulink_failure and e.key in FALLBACK_KEYS:
+            raise PTError(e.key, "mulink: %s; ecm: %s" % (mulink_failure, e.detail or e.key))
+        raise
+
+
+def _setup_ecm(ctx, role, orig, hotplug, power_guard):
+    """The classic path: our ECM/NCM gadget (device) or a usb-ethernet host interface (host)."""
     own = None
     if role in ("auto", "host"):
         h = find_host_iface()
         if h:
             power_guard()
             return _host_link(ctx, h)
+    if orig == "device" and not gadget_capable():            # RECEIVES already ran the preparation
+        detail = ensure_gadget_support(ctx)
+        if detail:
+            raise PTError("msg.usb_unsupported", detail)
     can_gadget = gadget_capable()
     if role == "device" and not can_gadget:
-        raise PTError("msg.usb_unsupported", "gadget mode unavailable")
+        raise PTError("msg.usb_unsupported", gadget_missing_detail())
     if role == "host" and not host_net_capable():
         raise PTError("msg.usb_unsupported", "no usb ethernet host drivers")
     if role == "auto" and not can_gadget and not host_net_capable():
-        raise PTError("msg.usb_unsupported", "neither gadget nor host drivers")
+        raise PTError("msg.usb_unsupported", "neither gadget nor host drivers (%s)" % gadget_missing_detail())
     if role != "host" and can_gadget:
         own, _created = ensure_gadget()
         deadline_wait = time.monotonic() + 3

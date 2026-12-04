@@ -19,7 +19,7 @@ from fakes import EchoPeer, FakeEnv, free_port, wait_for  # noqa: E402
 PEER = "02:00:00:00:00:02"
 FIELDS = {"version", "state", "transport", "role", "iface", "local_ip", "peer_ip", "peer_name", "since",
           "rtt_ms", "jitter_ms", "loss_pct", "rom_share", "message", "daemon_pid", "updated", "capabilities",
-          "session_key", "paired", "pair_code", "profile", "qos", "protection", "pair", "usb_via", "device_name", "usb_power", "usb_warning"}
+          "session_key", "paired", "pair_code", "profile", "qos", "protection", "pair", "usb_via", "device_name", "usb_power", "usb_warning", "stale"}
 
 
 def call(*argv):
@@ -81,8 +81,17 @@ class BasicTests(CliBase):
         s = nc.Status()
         s.set(state="connected", transport="usb", peer_ip="192.168.77.2")
         s.flush(force=True)
-        d, _ = call("status")
-        self.assertEqual((d["state"], d["message"]), ("error", "msg.link_down"))
+        d, _ = call("status")                       # root: the dead session is cleaned up at once
+        self.assertEqual((d["state"], d["message"], d["cleaned_stale"], d["stale"]), ("idle", "msg.disconnected", True, False))
+
+    def test_stale_status_without_daemon_and_without_root_is_reported_stale(self):
+        s = nc.Status()
+        s.set(state="waiting_usb", transport="usb")
+        s.flush(force=True)
+        with mock.patch("net_common.is_root", return_value=False), mock.patch("net_common.sudo_ok", return_value=False):
+            d, _ = call("status", "--brief")
+        self.assertEqual((d["state"], d["message"], d["stale"]), ("error", "msg.link_down", True))
+        self.assertNotIn("capabilities", d)           # --brief: no caps, no device name probing
 
     def test_rom_share_toggle_persists_in_status_file(self):
         d, code = call("rom-share", "on")

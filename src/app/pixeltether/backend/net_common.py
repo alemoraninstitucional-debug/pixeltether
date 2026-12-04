@@ -533,6 +533,8 @@ def _undo_one_raw(op):
             rc, out = broker.usb_role_write(op["path"], op["prev"])
             if rc:
                 raise PTError("msg.restore_failed", "usb role: " + out[:80])
+    elif k == "configfs_mount":          # we mounted configfs ourselves: unmount it (not when a gadget is kept)
+        broker.configfs_umount(op["path"])
     elif k == "mulink_ffs":              # our FunctionFS gadget of the muOS-protocol link
         import net_mulink
         net_mulink.release_device(op["gadget"], op["mnt"])

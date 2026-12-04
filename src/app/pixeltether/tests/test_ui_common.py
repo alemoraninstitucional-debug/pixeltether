@@ -45,6 +45,7 @@ class UITestCase(unittest.TestCase):
         self._env = dict(os.environ)
         os.environ["PIXELTETHER_CONF_DIR"] = self.conf
         os.environ["PIXELTETHER_STATUS"] = self.status_path
+        os.environ["PIXELTETHER_DIAG_DIR"] = self.tmp
         os.environ["PT_FAKE_LOG"] = self.log
         os.environ["PT_FAKE_SCENARIO"] = self.scenario_path
         self.addCleanup(self._restore_env)
@@ -91,17 +92,17 @@ class UITestCase(unittest.TestCase):
         return lines if keep_info else [ln for ln in lines if ln not in ("cores info", "usb power")]
 
     ROUTES = {"wifi-direct": ("wifi",), "usb": ("cable",), "hotspot": ("aplan", "hotspot"),
-              "lan": ("aplan", "lan"), "status": ("tools", "status"), "diag": ("tools", "diag"),
+              "lan": ("aplan", "lan"), "status": ("tools", "status"), "diag": ("tools", "diag"), "usbdiag": ("tools", "usbdiag"),
               "optimize": ("tools", "optimize"), "perms": ("tools", "perms"), "controls": ("tools", "controls"),
               "language": ("tools", "language"), "disconnect": ("tools", "disconnect"),
               "install": ("cores", "install-cores"), "restore": ("cores", "restore-cores")}
 
     def goto(self, app, name):
         """Open a screen the way the user does: pick tiles / submenu items of the grid by id and accept.
-        ("update" and "default" have no menu entry any more: pushed directly.)"""
+        ("update" has no menu entry any more: pushed directly.)"""
         from ui.screens import CoresActionScreen
-        if name in ("update", "default"):
-            app.push(CoresActionScreen("update" if name == "update" else "set-default"))
+        if name == "update":
+            app.push(CoresActionScreen("update"))
             self.pump(app)
             return
         for step in self.ROUTES[name]:

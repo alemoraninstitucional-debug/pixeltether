@@ -166,7 +166,7 @@ class UsbWaitingTests(CliBase):
         with mock.patch("net_usb.host_net_capable", return_value=False):
             d, code = call("usb", "start")
         self.assertEqual((code, d["error"]), (1, "msg.usb_unsupported"))
-        self.assertIn("no_udc", d["detail"])
+        self.assertEqual(d["detail"], "no UDC after device role")
 
     def test_foreign_ipv4_on_the_interface_is_left_alone(self):
         self.fe.fake_udc(state="configured")

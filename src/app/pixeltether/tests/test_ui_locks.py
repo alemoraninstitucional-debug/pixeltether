@@ -3,6 +3,7 @@
 Every screen is opened the way the user does (grid tile -> submenu item), in several backend states, and
 every selectable row is accepted once; afterwards B (and, as a last resort, A on a dialog) must always lead
 back to the grid within a few presses, and B on the grid leaves the app. A running job never blocks B."""
+import os
 import unittest
 
 from test_ui_common import UITestCase
@@ -20,8 +21,8 @@ STATES = (
     {"state": "connected", "transport": "usb", "role": "transmit", "peer_name": "Pocket"},
     {"state": "error", "message": "msg.peer_not_found"},
 )
-SCREENS = ("wifi-direct", "usb", "hotspot", "lan", "status", "diag", "optimize", "perms", "controls",
-           "language", "disconnect", "install", "restore", "update", "default")
+SCREENS = ("wifi-direct", "usb", "hotspot", "lan", "status", "diag", "usbdiag", "optimize", "perms", "controls",
+           "language", "disconnect", "install", "restore", "update")
 
 
 class Locks(UITestCase):
@@ -191,8 +192,7 @@ class LanguageButton(UITestCase):
                 self.goto(app, name)
                 self.press(app, inp.LANG)
                 self.press(app, inp.LANG)
-                loc = Locks()
-                loc.__dict__.update(self.__dict__)
+                self.press(app, inp.STOP)               # X never blocks or crashes anywhere either
                 self.assertEqual(app.i18n.lang in ("en", "es"), True)
                 for n in range(10):
                     if isinstance(app.screen, MainMenu) and not app.dialog:
@@ -244,6 +244,258 @@ class NewNameAndPeers(UITestCase):
         self.pump(app)
         row = [r for r in app.screen.rows(app) if r.id == "usb-give"][0]
         self.assertTrue(row.selectable)
+
+
+class FieldLogFixes(UITestCase):
+    def test_stale_waiting_session_no_dialog_and_x_stops_it(self):
+        from ui import view
+        for lang, badge, stop in (("en", "Waiting for cable...", "X Stop"), ("es", "Esperando el cable...", "X Parar")):
+            self.set_status(state="waiting_usb", transport="usb", role="receive", stale=True)
+            app = self.make_app(lang=lang)
+            app.tick()
+            self.assertIsNone(app.dialog)                       # nothing blocks on start-up
+            self.assertEqual(view.connected_badge(app), badge)
+            self.assertIn(stop, view.hint_text(app, view.screen_hints(app, app.screen), 60))
+            self.set_status(state="idle")
+            self.press(app, inp.STOP)
+            self.assertIn("disconnect", self.calls())
+            self.assertIsNone(app.dialog)
+
+    def test_waiting_grid_fits_every_resolution_both_languages(self):
+        from test_ui_layout import RESOLUTIONS, check_canvas
+        from ui import view
+        from ui.render import RecordCanvas
+        from ui.runner import layout_for
+        for lang, badge, stop in (("en", "Waiting for cable...", "X Stop"), ("es", "Esperando el cable...", "X Parar")):
+            for st in ("waiting_usb", "searching"):
+                self.set_status(state=st, transport="usb")
+                app = self.make_app(lang=lang)
+                for w, h in RESOLUTIONS:
+                    L = layout_for(app.i18n, w, h)
+                    c = RecordCanvas(w, h)
+                    view.draw(app, c, L)
+                    check_canvas(self, c, L, "waiting grid %s %s %dx%d" % (lang, st, w, h))
+                    strings = [o[3] for o in c.texts()]
+                    self.assertTrue(any(x.startswith(app.tr("grid.waiting_cable" if st == "waiting_usb" else "grid.searching")) for x in strings))
+                    foot = [o[3] for o in c.texts() if o[2] >= L.footer_y]
+                    self.assertTrue(any(stop in f for f in foot), "%s %s %dx%d %r" % (lang, st, w, h, foot))
+
+    def test_x_does_nothing_when_idle_or_connected_and_never_off_grid(self):
+        from ui import view
+        self.set_status(state="connected", transport="usb", peer_name="P")
+        app = self.make_app()
+        self.press(app, inp.STOP)
+        self.assertEqual(self.calls(), [])
+        self.assertNotIn("X", [h[0] for h in view.screen_hints(app, app.screen)])
+        self.set_status(state="waiting_usb", transport="usb")
+        app = self.make_app()
+        self.goto(app, "status")
+        self.press(app, inp.STOP)
+        self.assertEqual(self.calls(), [])
+
+    def test_already_active_while_connected_offers_disconnect_and_continue(self):
+        from ui.screens import TransportScreen
+        self.set_status(state="connected", transport="lan", role="host")
+        self.scenario({"hotspot start": {"exit": 1, "reply": {"error": "msg.already_active"}}})
+        app = self.make_app(lang="en")
+        self.goto(app, "hotspot")
+        self.press(app, A)
+        self.assertEqual(app.dialog.kind, "confirm")
+        self.assertEqual(app.dialog.text, "Disconnect and continue?")
+        self.scenario({})
+        self.set_status(state="idle")
+        self.press(app, A)
+        calls = self.calls()
+        self.assertEqual([c for c in calls if c in ("disconnect", "hotspot start")][-2:], ["disconnect", "hotspot start"])
+
+    def test_already_active_not_connected_is_plain_info(self):
+        self.set_status(state="idle")
+        self.scenario({"hotspot start": {"exit": 1, "reply": {"error": "msg.already_active"}}})
+        app = self.make_app()
+        self.goto(app, "hotspot")
+        self.press(app, A)
+        self.assertEqual(app.dialog.kind, "info")
+
+    def test_usb_power_polls_never_stack_and_wait_after_each_call(self):
+        from test_ui_usbroles import caps, power, sc
+        from ui.screens import TransportScreen
+        self.scenario(sc(caps(), power(False)))
+        app = self.make_app()
+        app.push(TransportScreen("usb"))
+        self.pump(app)
+        scr = app.screen
+        scr.usb_step = "cc"
+        app.worker.wait_idle(5.0)
+        n0 = len([c for c in self.calls(keep_info=True) if c == "usb power"])
+        scr._power_next = 0.0
+        app.tick()                                              # issues one poll
+        issued = scr._power_next
+        self.assertGreater(issued, app.now())                    # next poll not due right away
+        app.tick()
+        app.tick()
+        app.worker.wait_idle(5.0)
+        n = len([c for c in self.calls(keep_info=True) if c == "usb power"])
+        self.assertEqual(n, n0 + 1)
+
+    def test_usb_unsupported_shows_backend_detail(self):
+        from test_ui_usbroles import caps, power, sc
+        from ui.screens import TransportScreen
+        self.scenario(sc(caps(), power(False), {"usb start": {"exit": 1, "reply": {
+            "error": "msg.usb_unsupported", "detail": "no UDC after device role"}}}))
+        app = self.make_app()
+        app.push(TransportScreen("usb"))
+        self.pump(app)
+        self.press(app, A)
+        self.assertIn("no UDC after device role", app.dialog.text)
+
+    def test_usb_diag_screen_checklist_save_again_both_languages(self):
+        import os
+        want = {
+            "en": ["OK UDC: fcc00000.dwc3", "OK Config: can be mounted", "OK Net: ecm, ncm", "OK Device Link: yes",
+                   "OK OTG ctl: otg_mode fe8a0000.usb2-phy", "OK Power out: no power (otg_switch)",
+                   "OK Power in: no (extcon fe8a0000.usb2-phy)", "This console can RECEIVE, GIVE POWER, use muOS Device Link."],
+            "es": ["OK UDC: fcc00000.dwc3", "OK Config: se puede montar", "OK Red: ecm, ncm", "OK Device Link: sí",
+                   "OK Ctl OTG: otg_mode fe8a0000.usb2-phy", "OK Energía sale: sin energía (otg_switch)",
+                   "OK Energía entra: no (extcon fe8a0000.usb2-phy)",
+                   "Esta consola puede RECIBIR, DAR ENERGÍA, usar muOS Device Link."]}
+        for lang in ("en", "es"):
+            app = self.make_app(lang=lang)
+            self.goto(app, "usbdiag")
+            self.assertIn("usb probe", self.calls())
+            texts = [r.text for r in app.screen.rows(app) if r.kind == "text"]
+            self.assertEqual(texts, want[lang])
+            tones = [r.tone for r in app.screen.rows(app) if r.kind == "text"]
+            self.assertEqual(set(tones), {"ok"})
+            app.screen.sel_id = "save"
+            self.press(app, A)
+            path = os.path.join(self.tmp, "pixeltether-usb-diag.txt")
+            self.assertTrue(os.path.exists(path))
+            self.assertIn("fcc00000.dwc3", open(path).read())
+            self.assertIn(path, app.dialog.text)
+            self.press(app, A)
+            n = self.calls().count("usb probe")
+            app.screen.sel_id = "again"
+            self.press(app, A)
+            self.assertEqual(self.calls().count("usb probe"), n + 1)
+
+    def test_usb_diag_tolerates_missing_fields_and_shows_reason(self):
+        self.scenario({"usb probe": {"reply": {"summary": {"udc": None, "configfs": "missing", "net_functions": [],
+                                                              "vbus_out": True, "reason": "no UDC after device role"}}}})
+        app = self.make_app()
+        self.goto(app, "usbdiag")
+        texts = [r.text for r in app.screen.rows(app) if r.kind == "text"]
+        self.assertIn("NO UDC: none", texts)
+        self.assertIn("NO Config: missing", texts)
+        self.assertIn("? Device Link: unknown", texts)
+        self.assertIn("NO Power out: giving power", texts)
+        self.assertEqual(texts[-1], "This console cannot link by USB: no UDC after device role")
+        self.scenario({"usb probe": {"reply": {}}})
+        app = self.make_app()
+        self.goto(app, "usbdiag")                 # no summary at all: still renders
+        self.assertTrue(app.screen.rows(app))
+
+    def test_usb_diag_error_and_b_cancels_while_checking(self):
+        self.scenario({"usb probe": {"exit": 1, "reply": {"error": "msg.usb_unsupported"}}})
+        app = self.make_app()
+        self.goto(app, "usbdiag")
+        self.assertTrue(app.screen.rows(app)[0].tone == "bad")
+        slow = {"usb probe": {"sleep": 1.0, "reply": {}}}
+        self.scenario(slow)
+        app = self.make_app()
+        app.screen.sel_id = "tools"
+        app.handle(A)
+        app.screen.sel_id = "usbdiag"
+        app.handle(A)
+        self.assertEqual(app.screen.__class__.__name__, "UsbDiagScreen")
+        self.assertTrue(app.screen.busy)
+        app.handle(B)                                   # cancels the check and goes back
+        self.assertEqual(app.screen.__class__.__name__, "ToolsMenu")
+        app.worker.wait_idle(5.0)
+
+    def test_usb_diag_layout_every_resolution_both_languages(self):
+        from test_ui_layout import RESOLUTIONS, check_canvas
+        from ui import view
+        from ui.render import RecordCanvas
+        from ui.runner import layout_for
+        for lang in ("en", "es"):
+            app = self.make_app(lang=lang)
+            self.goto(app, "usbdiag")
+            for w, h in RESOLUTIONS:
+                L = layout_for(app.i18n, w, h)
+                c = RecordCanvas(w, h)
+                app.screen.scroll = 0
+                view.draw(app, c, L)
+                check_canvas(self, c, L, "usbdiag %s %dx%d" % (lang, w, h))
+                self.assertTrue(any("UDC" in o[3] for o in c.texts()))
+
+
+class MuosGrid(UITestCase):
+    def setUp(self):
+        UITestCase.setUp(self)
+        os.environ["CFW_NAME"] = "muOS"
+
+    def test_five_tiles_without_cable_and_usb_diag_kept(self):
+        for lang, labels in (("en", ["Wi-Fi", "AP & LAN", "Status & diagnostics", "Cores", "Exit"]),
+                             ("es", ["Wi-Fi", "AP y LAN", "Diagnóstico y estado", "Instalar cores", "Salir"])):
+            app = self.make_app(lang=lang)
+            self.assertEqual([r.text for r in app.screen.rows(app)], labels)
+            self.assertNotIn("cable", [r.id for r in app.screen.rows(app)])
+            app.screen.sel_id = "tools"
+            self.press(app, A)
+            self.assertIn(app.tr("menu.usb_diag"), [r.text for r in app.screen.rows(app)])
+
+    def test_navigation_wraps_over_five_tiles(self):
+        app = self.make_app()
+        seen = []
+        for _ in range(6):
+            seen.append(app.screen.sel_id)
+            self.press(app, inp.RIGHT)
+        self.assertEqual(seen[1:3], ["aplan", "tools"])
+        self.assertNotIn("cable", seen)
+
+    def test_caps_firmware_detects_muos_without_env(self):
+        del os.environ["CFW_NAME"]
+        os.environ.pop("PIXELTETHER_FIRMWARE", None)
+        self.scenario({"caps": {"reply": {"root": True, "firmware": "muos", "notes": []}}})
+        app = self.make_app()
+        self.assertEqual(len(app.screen.rows(app)), 6)
+        self.goto(app, "wifi-direct")
+        self.to_grid_simple(app)
+        self.assertEqual(len(app.screen.rows(app)), 5)
+
+    def to_grid_simple(self, app):
+        for _ in range(5):
+            app.handle(B)
+            app.tick()
+
+    def test_short_row_is_centred_and_layout_fits_everywhere(self):
+        from test_ui_layout import RESOLUTIONS, check_canvas
+        from ui import view
+        from ui.render import RecordCanvas
+        from ui.runner import layout_for
+        for lang in ("en", "es"):
+            app = self.make_app(lang=lang)
+            for w, h in RESOLUTIONS:
+                L = layout_for(app.i18n, w, h)
+                c = RecordCanvas(w, h)
+                view.draw(app, c, L)
+                check_canvas(self, c, L, "muos grid %s %dx%d" % (lang, w, h))
+                drawn = [o[3] for o in c.texts()]
+                self.assertTrue(any(app.tr("tile.tools").split()[0] in d for d in drawn))
+                self.assertFalse(any(d == app.tr("tile.cable") for d in drawn))
+
+    def test_back_returns_to_grid_everywhere_on_muos(self):
+        for name in SCREENS:
+            if name == "usb":
+                continue                                 # (the Cable screen is unreachable on muOS)
+            self.set_status(state="idle")
+            app = self.make_app()
+            self.goto(app, name)
+            for _ in range(10):
+                if isinstance(app.screen, MainMenu) and not app.dialog:
+                    break
+                self.press(app, B)
+            self.assertIsInstance(app.screen, MainMenu, name)
 
 
 if __name__ == "__main__":

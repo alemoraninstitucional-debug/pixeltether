@@ -79,3 +79,10 @@ Design:
 - Cores: PixelTether<->PixelTether over that IP needs NO core changes (cores accept any IPv4 from
   status). Playing against muOS stock Pickles: GB via Gambatte Network Server/Client mode (feasible);
   GBA needs Pickles netplay v4 over TLS (big; not planned).
+
+## NEXT VERSION (user, 2026-12-04): netplay core pack
+- Add link/netplay cores beyond GBA/GB: SNES, NES, N64 (and maybe PS1 - doubtful: big ISOs, both
+  consoles need the same disc image). Pick the best netplay-capable libretro core per system.
+- The core assigns the controller port to each player over netplay automatically.
+- Same rules as the GBA cable link: fast-forward, pause, save/load states end the session.
+- Same install/replace/restore flow as gpSP/Gambatte. NES+SNES(+N64) planned for the next version, not v0.8.

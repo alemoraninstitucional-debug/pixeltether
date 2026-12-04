@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """ptctl: PixelTether backend CLI. One JSON object on stdout; exit 0 on success.
 
-  status | caps | perms | disconnect | rom-share on|off | name show|new
-  diag [--count N | --seconds S] [--pattern input60|cablelink|rom|savestate|bidir] [--size B]
+  status [--brief] | caps [--refresh] | perms | disconnect | rom-share on|off | name show|new
+  diag probe | diag [--count N | --seconds S] [--pattern input60|cablelink|rom|savestate|bidir] [--size B]
        [--rate PPS] [--background] | diag status | diag cancel
   pair status | confirm | reject
   profile get | set normal|low_latency|turbo|auto
   protection check | apply | restore   (forwarded to protection.py)
   wifi-direct scan | connect <addr> | listen
-  usb start [--role auto|host|device|receive|transmit|muos-link] | usb release | usb roles
+  usb start [--role auto|host|device|receive|transmit|muos-link] | usb release | usb roles | usb probe
+  usb power | usb power-off
   hotspot start | scan | join [--ssid S] --pass P|-   (`-` reads the passphrase from stdin)
   lan start [--peer IP] | lan peers
   cores <sub> ...   (forwarded to cores.main(argv), imported lazily)
@@ -31,6 +32,29 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
+
+
+def _fast_usb_power(argv):
+    """`usb power` is polled by the UI: sysfs reads only, none of the heavy modules (linkd, diag, ...),
+    no caps, no firmware detection, no log line on success. None = not applicable / failed: the normal
+    path then runs (and reports the error the usual way)."""
+    if [a for a in argv if a != "--json"] != ["usb", "power"]:
+        return None
+    try:
+        import net_usb
+        out = net_usb.usb_power()
+    except Exception:
+        return None
+    sys.stdout.write(json.dumps(out) + "\n")
+    sys.stdout.flush()
+    return 0
+
+
+if __name__ == "__main__":
+    _fast = _fast_usb_power(sys.argv[1:])
+    if _fast is not None:
+        sys.exit(_fast)
+
 import broker  # noqa: E402
 import contract  # noqa: E402
 import diag  # noqa: E402
@@ -40,7 +64,7 @@ import ptlog  # noqa: E402
 from net_common import PTError  # noqa: E402
 
 NEED_ROOT = {"wifi-direct", "usb", "hotspot", "lan", "disconnect"}
-READONLY_SUBS = {("lan", "peers"), ("usb", "roles"), ("usb", "power")}   # everything else touches the supplicant / netlink
+READONLY_SUBS = {("lan", "peers"), ("usb", "roles"), ("usb", "power"), ("usb", "probe")}   # everything else touches the supplicant / netlink
 
 
 class Usage(Exception):
@@ -69,7 +93,40 @@ def take(args, name, default=None, flag=False):
 
 
 # ------------------------------------------------------------------ daemon control
+ACTIVE_STATES = ("searching", "connecting", "pairing", "waiting_usb")   # a session that is not connected (yet)
+STALE_AFTER = 600.0                                                        # seconds waiting without the app
+
+
+def invalidate_caps():
+    try:
+        os.unlink(nc.spath("caps.json"))
+    except OSError:
+        pass
+
+
+def stop_stale_session():
+    """Every start command goes through here. A connected link is never touched (msg.already_active).
+    Any session that is NOT connected (waiting_usb, searching, connecting, pairing, error, or a status
+    left by a dead daemon) is stopped cleanly first: daemon, journal undo, session files. Returns an
+    error pair or None."""
+    alive, _pid = linkd.daemon_alive()
+    st = nc.read_status()
+    if alive and st["state"] == "connected":
+        return err("msg.already_active")
+    if alive or st["state"] in ACTIVE_STATES:
+        ptlog.log("stopping the previous session (state=%s, daemon %s) before a new start"
+                  % (st["state"], "alive" if alive else "gone"))
+        undone, errors, hard = stop_daemon_and_restore()
+        if hard:
+            return err("msg.restore_failed", "; ".join(hard))
+    invalidate_caps()
+    return None
+
+
 def start_daemon(req):
+    r = stop_stale_session()
+    if r:
+        return r
     alive, _ = linkd.daemon_alive()
     if alive:
         return err("msg.already_active")
@@ -88,10 +145,12 @@ def start_daemon(req):
             return {"started": True, "pid": pid}, 0
         time.sleep(0.05)
     st = nc.read_status()
-    return err(st["message"] if st["state"] == "error" and st["message"] else "msg.internal", "daemon did not start")
+    return err(st["message"] if st["state"] == "error" and st["message"] else "msg.internal",
+               st.get("detail") or "daemon did not start")
 
 
 def stop_daemon_and_restore():
+    invalidate_caps()
     undone, errors, e2 = broker.disconnect(float(os.environ.get("PT_DISCONNECT_WAIT", 15)))
     for n in (linkd.PIDFILE,):
         try:
@@ -115,7 +174,7 @@ def cmd_disconnect(args):
 
 
 # ------------------------------------------------------------------ simple commands
-def caps_cached(force=False, ttl=30):
+def caps_cached(force=False, ttl=60):
     p = nc.spath("caps.json")
     if not force:
         d = nc.read_json(p)
@@ -131,16 +190,66 @@ def caps_cached(force=False, ttl=30):
     return d
 
 
+def _app_seen_age():
+    try:
+        return max(0.0, time.time() - os.stat(nc.spath("app_seen")).st_mtime)
+    except OSError:
+        return None
+
+
+def _touch_app_seen():
+    try:
+        nc.ensure_state_dir()
+        with open(nc.spath("app_seen"), "w") as f:
+            f.write(str(int(time.time())))
+    except OSError:
+        pass
+
+
+def _clean_dead_session():
+    """linkd is gone but the status still says searching / waiting / connected: undo what it left
+    (journal, session files, status). Root directly, else through the validated elevation. True = done."""
+    try:
+        if nc.is_root():
+            stop_daemon_and_restore()
+            return True
+        if nc.sudo_ok():
+            cmd = broker.elevate_argv(os.path.abspath(__file__), ["disconnect"])
+            return subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL, timeout=40).returncode == 0
+    except Exception:
+        ptlog.log_exc("clean dead session")
+    return False
+
+
 def cmd_status(args):
+    args = list(args)
+    brief = take(args, "--brief", flag=True)
+    if args:
+        raise Usage("status [--brief]")
     st = nc.read_status()
     alive, pid = linkd.daemon_alive()
+    age = _app_seen_age()
+    stale = False
     if alive:
         st["daemon_pid"] = pid
-    elif st["state"] in ("searching", "connecting", "pairing", "waiting_usb", "connected"):
-        nc.scrub_status()
-        st.update(state="error", message="msg.link_down", daemon_pid=None, rtt_ms=None, jitter_ms=None,
-                  paired=False, pair_code=None)
+        # waiting for a cable / peer for more than 10 minutes while no app looked at it
+        stale = st["state"] in ACTIVE_STATES and (age is None or age > STALE_AFTER)
+    elif st["state"] in ACTIVE_STATES + ("connected",):
+        ptlog.log("status: daemon is gone but the status says %s: cleaning up" % st["state"])
+        if _clean_dead_session():
+            st = nc.read_status()
+            st["cleaned_stale"] = True
+        else:
+            nc.scrub_status()
+            st.update(state="error", message="msg.link_down", daemon_pid=None, rtt_ms=None, jitter_ms=None,
+                      paired=False, pair_code=None)
+            stale = True
+    st["stale"] = stale
+    _touch_app_seen()
     st["session_key"] = None            # the key lives only in session.json (0600), never printed
+    if brief:
+        return st, 0
     if st.get("transport") == "hotspot" and st.get("role") == "host":
         h = nc.read_json(nc.spath("hotspot.json"))
         if h:
@@ -157,7 +266,8 @@ def cmd_status(args):
 
 
 def cmd_caps(args):
-    return caps_cached(force=True), 0
+    """Cached for 60 s (start / disconnect / name new drop the cache); --refresh forces a fresh probe."""
+    return caps_cached(force="--refresh" in args), 0
 
 
 def cmd_name(args):
@@ -208,9 +318,12 @@ def _diag_view(d):
 
 
 def cmd_diag(args):
-    sub = args[0] if args and args[0] in ("status", "cancel") else None
+    sub = args[0] if args and args[0] in ("status", "cancel", "probe") else None
     if sub:
         args = args[1:]
+    if sub == "probe":                      # no link needed: the USB facts for "Advanced diagnostics"
+        import usbprobe
+        return {"usb_probe": usbprobe.log_probe("diag")}, 0
     if sub == "status":
         d = diag.read_status()
         alive = linkd.daemon_alive()[0]
@@ -333,8 +446,10 @@ def cmd_wifi_direct(args):
 
     if sub == "connect" and (len(args) != 1 or not valid_peer(args[0])):
         return err("msg.bad_args", "peer address")
-    if sub in ("scan", "connect", "listen") and linkd.daemon_alive()[0]:
-        return err("msg.already_active")
+    if sub in ("scan", "connect", "listen"):
+        r = stop_stale_session()            # a session that is not connected is stopped first
+        if r:
+            return r
     # Wi-Fi Direct = real P2P when the supplicant has it, otherwise an access-point link (net_wfd).
     if sub in ("scan", "connect", "listen") and net_wfd.wifi_direct_mode() == "none":
         return err("msg.p2p_unsupported")
@@ -349,26 +464,53 @@ def cmd_wifi_direct(args):
 
 
 def cmd_usb(args):
+    sub = args[0] if args else ""
+    try:
+        out, code = _cmd_usb(args)
+    except (PTError, broker.BrokerError) as e:
+        if sub == "start":
+            _log_probe("usb start failed: %s %s" % (e.key, e.detail))
+        raise
+    if sub == "start" and code != 0 and isinstance(out, dict):
+        _log_probe("usb start failed: %s %s" % (out.get("error"), out.get("detail", "")))
+    return out, code
+
+
+def _log_probe(why):
+    try:
+        import usbprobe
+        usbprobe.log_probe(why)
+    except Exception:
+        ptlog.log_exc("usb probe")
+
+
+def _cmd_usb(args):
     sub = args.pop(0) if args else ""
     import net_usb
     if sub == "release":
         if linkd.daemon_alive()[0]:
             return err("msg.already_active")
+        invalidate_caps()
         return {"released": net_usb.release_gadget()}, 0
-    if sub == "power":                 # read-only, sysfs only: the UI polls it
+    if sub == "power":                 # read-only, sysfs only: the UI polls it (normally the fast path)
         return net_usb.usb_power(), 0
+    if sub == "probe":                 # read-only diagnostics dump, also written to the log
+        import usbprobe
+        return usbprobe.full_probe(), 0
     if sub == "power-off":             # device role, no link: the port stops giving power
         if linkd.daemon_alive()[0]:
             return err("msg.already_active")
+        invalidate_caps()
         return net_usb.power_off(nc.Journal()), 0
     if sub == "roles":                 # read-only: what this console can do and the power state
         return {"usb_roles": net_usb.usb_roles(), "power": net_usb.power_state()}, 0
     if sub != "start":
-        raise Usage("usb start|release|roles|power|power-off")
+        raise Usage("usb start|release|roles|power|power-off|probe")
     role = take(args, "--role", "auto")
     if role not in ("auto", "host", "device", "receive", "transmit", "muos-link"):
         return err("msg.bad_args", "role")
     import net_muos
+    gadget_detail = None
     if role == "muos-link":
         # muOS Device Link owns the cable: never our gadget / role switch, never a muOS setting write
         try:
@@ -377,28 +519,31 @@ def cmd_usb(args):
             return err(e.key, e.detail)
     elif net_muos.owns_usb():
         return err("msg.muos_link_active", "muOS Device Link owns the USB port: use --role muos-link")
-    elif not (net_usb.gadget_capable() or net_usb.host_net_capable()):
-        d = net_usb.usb_detect()
-        return err("msg.usb_unsupported", "gadget mode unsupported (%s); no usb ethernet host driver" % d["gadget_reason"])
+    else:
+        # None = gadget mode works or can still be brought up by the preparation the daemon runs
+        # (configfs mount, modprobe, device role); else exactly what is missing
+        gadget_detail = net_usb.gadget_unavailable_detail()
+        if gadget_detail and not net_usb.host_net_capable():
+            return err("msg.usb_unsupported", gadget_detail)
     if role == "transmit":             # refuse BEFORE starting anything when power is present / unknown
         if not net_usb.host_net_capable():
             return err("msg.usb_unsupported", "no usb ethernet host drivers")
         net_usb.check_transmit()
-    if role == "receive" and not net_usb.gadget_capable():
-        return err("msg.usb_unsupported", "gadget mode unavailable")
+    if role in ("receive", "device") and gadget_detail:
+        return err("msg.usb_unsupported", gadget_detail)
     if linkd.daemon_alive()[0] and role in ("transmit", "receive") and nc.read_status().get("transport") == "usb":
         # in-place switch of the running USB session (power was re-checked above for transmit: a
         # refusal leaves the receive session running)
         return linkd.rpc_call("usb.role", {"role": role}), 0
     r, code = start_daemon({"transport": "usb", "action": "start", "role": role})
     if code == 0:                      # report "waiting_usb" as soon as the daemon got that far
-        end = time.monotonic() + 1.5
+        end = time.monotonic() + float(os.environ.get("PT_USB_START_WAIT", 6.0))
         st = nc.read_status()
-        while time.monotonic() < end and st["state"] in ("idle", "searching"):
+        while time.monotonic() < end and st["state"] in ("idle", "searching") and linkd.daemon_alive()[0]:
             time.sleep(0.1)
             st = nc.read_status()
         if st["state"] == "error" and st.get("message") and not linkd.daemon_alive()[0]:
-            return err(st["message"], "usb setup failed")
+            return err(st["message"], st.get("detail") or "usb setup failed")
         r["state"] = st["state"]
         if st["state"] == "waiting_usb":
             r["message"] = "msg.waiting_usb"

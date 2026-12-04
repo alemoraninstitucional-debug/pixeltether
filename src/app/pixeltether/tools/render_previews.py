@@ -85,6 +85,9 @@ def scenes():
     def main_sel(app):
         app.screen.sel_id = "tools"
 
+    def main_muos(app):
+        app.caps_firmware = "muos"                   # muOS has its own Device Link: no Cable tile
+
     def main_connected(app):
         app.screen.sel_id = "cable"
 
@@ -167,11 +170,6 @@ def scenes():
             app.screen.log = log
         return setup
 
-    def ask_default(app):
-        app.push(S.CoresActionScreen("install"))
-        app.screen.log = [("ok", "cores.installed_ok"), ("kv", "cores.list_installed", ", ".join(CORES))]
-        app.ask(app.tr("cores.ask_default"), lambda: None, yes_no=True)
-
     def ask_authorize(app):
         app.push(S.CoresActionScreen("install"))
         app.ask(app.tr("cores.authorize", path="/mnt/sdcard/MUOS/core/pixeltether_libretro_cores"),
@@ -191,6 +189,10 @@ def scenes():
             sc.usb_step, sc.cc_active = "cc", True
             sc.power, sc._power_ok = {"vbus_out": vbus, "power_in": False, "role": "device"}, True
         return setup
+
+    def usb_diag(app):
+        app.push(S.UsbDiagScreen())
+        app.worker.wait_idle()
 
     def usb_roles(app):
         app.push(S.TransportScreen("usb"))
@@ -236,7 +238,9 @@ def scenes():
                ("warn", "msg.auto_default_unsupported")]
     return [("main", main, None, None), ("main_status_selected", main_sel, None, None),
             ("main_end", main_end, None, None),
+            ("main_muos", main_muos, None, None),
             ("main_connected", main_connected, None, dict(CONNECTED, device_name="blue123")),
+            ("main_waiting", main_connected, None, dict(WAITING_USB, device_name="blue123")),
             ("menu_aplan", menu_aplan, None, None), ("menu_tools", menu_tools, None, None),
             ("menu_cores", menu_cores, None, None),
             ("wifi_peers_named", peers_named, None, None),
@@ -253,7 +257,6 @@ def scenes():
             ("install_authorize", ask_authorize, None, None),
             ("update_cores", cores_screen("update", [("ok", "cores.updated_ok"),
                                                       ("kv", "cores.list_updated", ", ".join(CORES))]), None, None),
-            ("default_cores", cores_screen("set-default", [("err", "msg.auto_default_unsupported", "")]), None, None),
             ("restore_cores", cores_screen("restore", [("ok", "cores.restored_ok")]), None, None),
             ("perms", perms, None, None), ("perms_missing", perms, PERMS_MISSING, None),
             ("language", language, None, None), ("controls", controls, None, None),
@@ -265,6 +268,7 @@ def scenes():
             ("usb_power_on", usb_power(True), USB_ROLES_OK, None),
             ("usb_power_off", usb_power(False), USB_ROLES_OK, None),
             ("usb_power_unknown", usb_power(None), USB_ROLES_OK, None),
+            ("usb_diag", usb_diag, None, None),
             ("usb_roles", usb_roles, USB_ROLES_OK, None),
             ("usb_roles_no_transmit", usb_roles, USB_ROLES_NO_TX, None),
             ("usb_roles_transmitting", usb_transmitting, USB_ROLES_OK,

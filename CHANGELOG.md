@@ -2,6 +2,9 @@
 
 ## v0.8 "Cable, Permissions & muOS Device Link" — 2026-12-04 (pre-release, AI-generated, NOT tested on real hardware)
 
+> **v0.7 withdrawn / retirada:** its USB mode did not protect against two ports giving power. Use v0.8 or later. / su modo USB no protegía contra dos puertos con energía. Usa v0.8 o posterior.
+
+
 Honest status: everything below was built and checked on PC, under QEMU emulation and with simulated firmware.
 No real console has run it yet, so please treat it as a pre-release and tell us what you see.
 
@@ -52,6 +55,15 @@ No real console has run it yet, so please treat it as a pre-release and tell us 
   and which side muOS picks as host is up to muOS.
 - Some consoles cannot read incoming USB power or switch roles; the app refuses to give power there.
 - Testers wanted: R36S OTG power (see the release notes), RG353V/dArkOS permissions, Knulli boot overlay, muOS ↔ muOS cable-only link.
+
+### Field fixes (first real-hardware report, Miyoo Flip / Knulli)
+- USB: mounts configfs when the firmware has not (cause of "gadget mode unavailable"); generic OTG port,
+  VBUS-regulator and incoming-power detection for every console (usb_role, Rockchip otg_mode, musb, dwc3).
+- A leftover, never-connected session no longer blocks Wi-Fi/Cable ("connection already active").
+- New in-app "USB diagnostics" screen (checklist + "Save report" to pixeltether-usb-diag.txt).
+- Cable falls back to plain USB networking if the muOS-compatible mode fails to start.
+- muOS app: no Cable tile (muOS has its own Device Link); USB diagnostics kept.
+- Removed leftover options (restore cores inside Wi-Fi, set-default flow). Faster power/caps checks.
 
 ## v0.7 "Universal Compatibility, Performance & Stability" — 2026-12-03 (not tested on hardware)
 

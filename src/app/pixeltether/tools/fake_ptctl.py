@@ -35,6 +35,7 @@ DEFAULT = {
                                    {"addr": "aa:bb:cc:33:44:55", "name": "Console-Red"}]},
     "wifi-direct connect": {"started": True},
     "wifi-direct listen": {"started": True},
+    "usb probe": {"summary": {'udc': 'fcc00000.dwc3', 'configfs': 'mountable', 'net_functions': ['ecm', 'ncm'], 'mulink': True, 'role_method': 'otg_mode', 'role_path': 'fe8a0000.usb2-phy', 'vbus_out': False, 'vbus_source': 'otg_switch', 'power_in': False, 'power_source': 'extcon fe8a0000.usb2-phy', 'can_receive': True, 'can_transmit': True, 'can_mulink': True, 'reason': None}, "raw": "udc: fcc00000.dwc3\nconfigfs: mountable\nnet: ecm ncm\n"},
     "name new": {"device_name": "green456", "previous": "blue123"},
     "usb power": {"vbus_out": False, "power_in": False, "role": "device"},
     "usb power-off": {"vbus_out": False, "power_in": False, "role": "device"},
@@ -76,7 +77,6 @@ DEFAULT = {
     "cores install": {"installed": CORE_FILES, "core_dir": "/mnt/mmc/MUOS/core",
                       "default_supported": True, "warnings": []},
     "cores update": {"updated": CORE_FILES, "unchanged": []},
-    "cores set-default": {"defaults": {"gba": CORE_FILES[0], "gb": CORE_FILES[1], "gbc": CORE_FILES[1]}},
     "cores restore": {"restored": CORE_FILES},
     "cores scan": {"found": [
         {"path": "/mnt/mmc/MUOS/core/gpsp_libretro.so", "name": "gpsp_libretro.so", "core": "gpsp", "arch": "aarch64",

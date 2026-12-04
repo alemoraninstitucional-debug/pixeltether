@@ -280,6 +280,16 @@ class FakeEnv:
             with open(p, "w") as f:
                 f.write(text)
             os.chmod(p, os.stat(p).st_mode | stat.S_IXUSR)
+        # modprobe / mount / umount never reach the host: they only append their argv to FAKE_CMDS
+        self.cmds = j("cmds.log")
+        open(self.cmds, "w").close()
+        extra = {"mount": 'if [ "$2" = configfs ]; then mkdir -p "$4/usb_gadget"; fi\n',      # the kernel shows usb_gadget
+                 "umount": 'rmdir "$1/usb_gadget" 2>/dev/null\n'}
+        for name in ("modprobe", "mount", "umount"):
+            p = os.path.join(self.bin, name)
+            with open(p, "w") as f:
+                f.write('#!/bin/sh\necho "%s $*" >> "$FAKE_CMDS"\n' % name + extra.get(name, "") + "exit 0\n")
+            os.chmod(p, os.stat(p).st_mode | stat.S_IXUSR)
         self.nm, self.cm, self.iwd, self.connman_dir = j("nm"), j("cm"), j("iwd"), j("connman")
         os.makedirs(self.connman_dir)
         self.vars = {
@@ -287,13 +297,16 @@ class FakeEnv:
             "PT_CONNMAN_DIR": self.connman_dir, "PT_WFD_SCAN_WAIT": "0", "PT_JOIN_TIMEOUT": "6",
             "PT_STATE_DIR": self.state, "PT_WPA_DIRS": self.wpa, "PT_SYSFS_NET": self.sysfs,
             "PT_CONFIGFS": self.configfs, "PT_UDC_DIR": self.udc, "PT_NO_SUDO": "1",
-            "FAKE_LOG": self.log, "FAKE_IP_STATE": self.ip_state, "FAKE_ROUTES": self.routes,
+            "FAKE_LOG": self.log, "FAKE_CMDS": self.cmds, "FAKE_IP_STATE": self.ip_state, "FAKE_ROUTES": self.routes,
             "FAKE_SURVEY": self.survey, "FAKE_SYSFS": self.sysfs, "FAKE_PS": j("ps"), "FAKE_LINK": j("link"),
             "PATH": self.bin + os.pathsep + os.environ.get("PATH", ""),
             "PT_ALLOW_TEST": "1", "PT_NO_PAIR": "1", "PT_SCAN_SECONDS": "2", "PT_P2P_TIMEOUT": "5",
             "PIXELTETHER_STATUS": j("state", "status.json"),
             "PIXELTETHER_CONF_DIR": j("conf"), "PT_MULINK_ROOT": j("mulink"),
+            "PT_PROC_DIR": j("emptyproc"), "PT_SYS_ROOT": j("emptysys"),       # empty trees: never the host's real ones
         }
+        for d in (j("emptyproc"), j("emptysys")):
+            os.makedirs(d)
         self._old = {}
 
     def apply(self, **extra):

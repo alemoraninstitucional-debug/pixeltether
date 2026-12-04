@@ -241,7 +241,7 @@ class LayoutTests(UITestCase):
             app = self.make_app(lang=lang)
             app.push(CoresActionScreen("install"))
             for text, yes_no in ((app.tr("cores.authorize", path="/mnt/sdcard/MUOS/core/pixeltether_libretro_cores"), True),
-                                 (app.tr("cores.ask_default"), True), (app.tr("profile.turbo_confirm"), False)):
+                                 (app.tr("profile.turbo_confirm"), False)):
                 app.ask(text, lambda: None, yes_no=yes_no)
                 for w, h in RESOLUTIONS:
                     L = layout_for(app.i18n, w, h)

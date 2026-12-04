@@ -42,7 +42,7 @@ class MainMenuV07(ScreenCase):
 
     def test_menu_items_open_expected_screens(self):
         for name, cls in (("optimize", "ProfileScreen"), ("diag", "DiagScreen"), ("install", "CoresActionScreen"),
-                          ("update", "CoresActionScreen"), ("default", "CoresActionScreen"),
+                          ("update", "CoresActionScreen"),
                           ("restore", "CoresActionScreen"), ("perms", "PermsScreen")):
             app = self.make_app()
             self.open(app, name)
@@ -356,13 +356,6 @@ class CoresActions(ScreenCase):
             self.assertIn(msg, self.texts(app))
             self.assertIsNone(app.dialog)
 
-    def test_auto_default_unsupported_verbatim_from_error(self):
-        self.scenario({"cores set-default": {"exit": 1, "reply": {"error": "msg.auto_default_unsupported"}}})
-        app = self.make_app(lang="es")
-        self.open(app, "default")
-        self.press(app, A)
-        self.assertIn("Configuración automática no compatible con este sistema operativo.", self.texts(app))
-
     def test_needs_authorization_asks_with_path_then_retries(self):
         self.scenario({
             "cores install": {"exit": 1, "reply": {"needs_authorization": "/mnt/x/core"}},
@@ -392,14 +385,10 @@ class CoresActions(ScreenCase):
         self.assertEqual(self.calls()[-1], "cores update")
         self.assertIn("Cores updated.", self.texts(app))
         self.press(app, B)
-        self.open(app, "default")
-        self.press(app, A)
-        self.assertEqual(self.calls()[-1], "cores set-default")
-        self.press(app, B)
         self.open(app, "restore")
         self.press(app, A)
         self.assertEqual(app.dialog.kind, "confirm")
-        self.assertEqual(self.calls()[-1], "cores set-default")  # nothing yet: asks first
+        self.assertEqual(self.calls()[-1], "cores update")       # nothing yet: asks first
         self.press(app, A)
         self.assertEqual(self.calls()[-1], "cores restore")
         self.assertIn("Original cores restored.", self.texts(app))
