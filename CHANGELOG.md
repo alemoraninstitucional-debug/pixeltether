@@ -63,7 +63,7 @@ No real console has run it yet, so please treat it as a pre-release and tell us 
 - New in-app "USB diagnostics" screen (checklist + "Save report" to pixeltether-usb-diag.txt).
 - Cable falls back to plain USB networking if the muOS-compatible mode fails to start.
 - muOS app: no Cable tile (muOS has its own Device Link); USB diagnostics kept.
-- gpSP: new core option "Start Link Connection" (first, above Link Cable Mode and Input Buffer) to start or retry the link search at any time.
+- gpSP: new core option "Start Link Connection" (first, above Link Cable Mode and Input Buffer) to start or retry the link: the console pauses and waits until the other console also chooses it, then both resume linked. Change it again to cancel.
 - Removed leftover options (restore cores inside Wi-Fi, set-default flow). Faster power/caps checks.
 
 ## v0.7 "Universal Compatibility, Performance & Stability" — 2026-12-03 (not tested on hardware)

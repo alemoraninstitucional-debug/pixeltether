@@ -10,6 +10,7 @@ void replica_detach_content(void);
 void replica_request_start(void);
 void replica_stop(const char *reason);
 int replica_user_connect(bool mode_is_twin);
+bool replica_waiting(void);
 void replica_frame_tick(void);
 bool replica_is_frozen(void);
 bool replica_session_protected(void);

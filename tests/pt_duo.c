@@ -39,7 +39,7 @@ struct dev {
   const char *port_base, *peer_port_base;
   const char *serial;
   const char *connect;   /* gpsp_link_connect */
-  volatile int refuse_set, nset, msgs_search, msgs_needmode, msgs_already;
+  volatile int refuse_set, nset, msgs_search, msgs_needmode, msgs_already, msgs_waiting, msgs_cancel;
   volatile int updated;
   uint32_t frame;
   volatile int paused, stop;
@@ -116,6 +116,8 @@ static bool env_common(struct dev *d, unsigned cmd, void *data)
     if (strstr(m->msg, "Searching")) d->msgs_search++;
     if (strstr(m->msg, "Two local GBAs first")) d->msgs_needmode++;
     if (strstr(m->msg, "Already linked")) d->msgs_already++;
+    if (strstr(m->msg, "Waiting for the other")) d->msgs_waiting++;
+    if (strstr(m->msg, "Link cancelled")) d->msgs_cancel++;
     printf("[%c f%u] message: %s\n", d->tag, d->frame, m->msg);
     fflush(stdout);
     return true;
@@ -349,7 +351,7 @@ int main(int argc, char **argv)
   /* both consoles share the paired key unless a test overrides it */
   setenv("PIXELTETHER_SESSION_KEY", "5d1f0c7e2a9b4c3d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d", 0);
   setenv("PIXELTETHER_SESSION_ID", "a1b2c3d4e5f60718", 0);
-  if (!strcmp(scenario, "wrongkey")) proc_mode = 1;   /* B needs its own environment */
+  if (!strcmp(scenario, "wrongkey") || !strcmp(scenario, "wait") || !strcmp(scenario, "wait_nopeer")) proc_mode = 1;   /* B needs its own environment */
   D = mmap(NULL, 2 * sizeof(struct dev), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
   if (D == MAP_FAILED) return 2;
   D[0] = (struct dev){ .tag = 'A', .port_base = "47872", .peer_port_base = "47972", .serial = "mul_twin", .seed = 0x1234 };
@@ -359,6 +361,7 @@ int main(int argc, char **argv)
 
   const bool trigger = !strcmp(scenario, "trigger");
   if (trigger) D[0].serial = "disabled";
+  if (!strcmp(scenario, "wait") || !strcmp(scenario, "wait_nopeer")) D[0].serial = D[1].serial = "disabled";   /* no load-time search */
   const bool solo = !strcmp(scenario, "nopeer") || trigger;
   pid_t child = -1;
   if (proc_mode && !solo) {
@@ -394,34 +397,71 @@ int main(int argc, char **argv)
   if (trigger) {
     int bad = 0;
 #define EXPECT(c, ...) do { bad += !(c); printf((c) ? "  ok: " : "  FAIL: "); printf(__VA_ARGS__); putchar(10); } while (0)
+#define PROG(i) (D[i].ram4[1])
     sleep(1);
-    D[0].connect = "go"; D[0].updated = 1; sleep(2);                 /* 1: mode disabled */
-    EXPECT(D[0].msgs_needmode == 1 && D[0].msgs_search == 0, "trigger with mode disabled: message x%d, no search (%d)", D[0].msgs_needmode, D[0].msgs_search);
+    D[0].connect = "go"; D[0].updated = 1; sleep(2);                 /* trigger with the mode disabled */
+    EXPECT(D[0].msgs_needmode == 1 && D[0].msgs_search == 0 && D[0].msgs_waiting == 0, "mode disabled: message x%d, no search, no wait", D[0].msgs_needmode);
     EXPECT(D[0].nset == 1, "core put the value back with SET_VARIABLE (nset=%d)", D[0].nset);
     sleep(1);
-    EXPECT(D[0].msgs_needmode == 1 && D[0].msgs_search == 0, "SET_VARIABLE echo did not re-trigger (needmode=%d search=%d)", D[0].msgs_needmode, D[0].msgs_search);
-    D[0].serial = "mul_twin"; D[0].updated = 1; sleep(2);            /* mode switch starts the search (existing behaviour) */
-    EXPECT(D[0].msgs_search == 1, "switching the mode to Two local GBAs still auto-starts (search=%d)", D[0].msgs_search);
-    D[0].connect = "go"; D[0].updated = 1; sleep(1);                 /* 2: while searching -> ignored */
-    EXPECT(D[0].msgs_search == 1 && D[0].msgs_needmode == 1, "trigger while searching is ignored (search=%d)", D[0].msgs_search);
-    for (int i = 0; i < 20 && D[0].msgs_notfound < 1; i++) sleep(1);
-    EXPECT(D[0].msgs_notfound == 1, "first search ended 'not found' (%d)", D[0].msgs_notfound);
-    sleep(1);
-    D[0].connect = "go"; D[0].updated = 1; sleep(2);                 /* 3: idle, mode ok -> exactly one start */
-    EXPECT(D[0].msgs_search == 2, "trigger when idle starts exactly one search (search=%d)", D[0].msgs_search);
-    D[0].connect = "go"; D[0].updated = 1; sleep(1);
-    EXPECT(D[0].msgs_search == 2, "second trigger while searching ignored (search=%d)", D[0].msgs_search);
-    for (int i = 0; i < 20 && D[0].msgs_notfound < 2; i++) sleep(1);
-    sleep(1);
-    D[0].refuse_set = 1;                                              /* frontend without SET_VARIABLE */
-    D[0].connect = "go"; D[0].updated = 1; sleep(2);
-    EXPECT(D[0].msgs_search == 3, "trigger works without SET_VARIABLE support (search=%d)", D[0].msgs_search);
-    EXPECT(D[0].nset == 4, "no SET_VARIABLE accepted when refused (nset=%d)", D[0].nset);
-    D[0].updated = 1; sleep(1);                                       /* unchanged value: no trigger */
-    EXPECT(D[0].msgs_search == 3, "update with unchanged value does not trigger (search=%d)", D[0].msgs_search);
+    EXPECT(D[0].msgs_needmode == 1, "SET_VARIABLE echo did not re-trigger (needmode=%d)", D[0].msgs_needmode);
+    D[0].serial = "mul_twin"; D[0].updated = 1; sleep(2);            /* mode switch: automatic search (10 s window) */
+    EXPECT(D[0].msgs_search == 1 && D[0].msgs_waiting == 0, "mode switch auto-starts the 10 s search (search=%d)", D[0].msgs_search);
+    D[0].connect = "go"; D[0].updated = 1; sleep(2);                 /* trigger during the auto search -> WAIT */
+    EXPECT(D[0].msgs_waiting >= 1, "trigger turns the search into a wait: waiting message (%d)", D[0].msgs_waiting);
+    { uint32_t f0 = PROG(0); sleep(3); EXPECT(PROG(0) == f0, "frozen while waiting (game progress %u -> %u)", f0, PROG(0)); }
+    sleep(9);                                                         /* past the 10 s window: no time limit */
+    EXPECT(D[0].msgs_notfound == 0 && D[0].msgs_search == 1, "no 'not found' after 12 s of waiting (%d)", D[0].msgs_notfound);
+    D[0].connect = "go"; D[0].updated = 1; sleep(2);                 /* change again -> cancel */
+    EXPECT(D[0].msgs_cancel == 1, "changing the option again cancels: 'Link cancelled' (%d)", D[0].msgs_cancel);
+    { uint32_t f0 = PROG(0); sleep(2); EXPECT(PROG(0) > f0, "unfrozen after cancel (%u -> %u)", f0, PROG(0)); }
+    EXPECT(D[0].msgs_search == 1 && D[0].msgs_connected == 0, "cancel started no session (search=%d)", D[0].msgs_search);
+    D[0].connect = "go"; D[0].updated = 1; sleep(2);                 /* idle + mode ok -> wait */
+    EXPECT(D[0].msgs_waiting >= 2 && D[0].msgs_search == 1, "trigger when idle waits without the 10 s search (search=%d)", D[0].msgs_search);
+    { uint32_t f0 = PROG(0); sleep(2); EXPECT(PROG(0) == f0, "frozen again"); }
+    D[0].serial = "disabled"; D[0].updated = 1; sleep(2);            /* mode away -> cancel */
+    EXPECT(D[0].msgs_cancel == 2, "switching the mode away cancels (%d)", D[0].msgs_cancel);
+    { uint32_t f0 = PROG(0); sleep(2); EXPECT(PROG(0) > f0, "unfrozen after mode switch"); }
+    D[0].serial = "mul_twin"; D[0].updated = 1; sleep(1);
+    D[0].refuse_set = 1; D[0].connect = "go"; D[0].updated = 1; sleep(2);   /* frontend without SET_VARIABLE */
+    EXPECT(D[0].msgs_waiting >= 3, "trigger works without SET_VARIABLE support");
+    D[0].updated = 1; sleep(1);
+    EXPECT(D[0].msgs_cancel == 2, "unchanged value does not toggle (%d)", D[0].msgs_cancel);
     printf("RESULT trigger=%s", bad ? "FAIL" : "PASS"); putchar(10);
     D[0].stop = 1;
     pthread_join(t[0], NULL);
+    return bad != 0;
+  }
+  if (!strcmp(scenario, "wait") || !strcmp(scenario, "wait_nopeer")) {
+    int bad = 0;
+    const bool nopeer = !strcmp(scenario, "wait_nopeer");
+    sleep(1);
+    D[0].serial = "mul_twin"; D[0].connect = "go"; D[0].updated = 1; sleep(2);   /* A: mode + trigger -> waits */
+    EXPECT(D[0].msgs_waiting >= 1, "A is waiting (message x%d)", D[0].msgs_waiting);
+    { uint32_t f0 = PROG(0); sleep(4); EXPECT(PROG(0) == f0, "A frozen for 4 s (progress %u -> %u)", f0, PROG(0)); }
+    { D[0].fe_done = 0; D[0].fe_action = 1;                          /* savestate while waiting */
+      for (int i = 0; i < 500 && !D[0].fe_done; i++) usleep(10000);
+      EXPECT(D[0].fe_done && !D[0].fe_ok, "savestate refused while waiting (done=%d ok=%d)", D[0].fe_done, D[0].fe_ok); }
+    { uint32_t b0 = PROG(1); sleep(2); EXPECT(PROG(1) > b0, "B keeps running its game (%u -> %u)", b0, PROG(1)); }
+    EXPECT(D[0].msgs_connected == 0 && D[1].msgs_connected == 0, "no link yet: the other console has not triggered");
+    if (nopeer) {
+      sleep(6);
+      EXPECT(D[0].msgs_connected == 0 && D[0].msgs_notfound == 0, "A (armed) does not pair with a console that is not searching (waited 12 s)");
+      { uint32_t f0 = PROG(0); sleep(2); EXPECT(PROG(0) == f0, "A still frozen and waiting"); }
+    } else {
+      D[1].serial = "mul_twin"; D[1].connect = "go"; D[1].updated = 1;   /* B triggers later */
+      for (int i = 0; i < 30 && !(D[0].msgs_connected && D[1].msgs_connected); i++) sleep(1);
+      EXPECT(D[0].msgs_connected && D[1].msgs_connected, "both linked after B triggered (A=%d B=%d)", D[0].msgs_connected, D[1].msgs_connected);
+      uint32_t a0 = PROG(0), b0 = PROG(1);
+      sleep(3);
+      EXPECT(PROG(0) > a0 && PROG(1) > b0, "both resumed (A %u -> %u, B %u -> %u)", a0, PROG(0), b0, PROG(1));
+      report("wait-linked");
+      EXPECT(linked_ok, "session is up on both (open=1, hashes>=1)");
+      EXPECT(D[0].msgs_disconnected == 0 && D[1].msgs_disconnected == 0, "no disconnect");
+    }
+    printf("RESULT %s=%s", scenario, bad ? "FAIL" : "PASS"); putchar(10);
+    D[0].stop = D[1].stop = 1;
+    pthread_join(t[0], NULL);
+    join_b(t[1], child);
     return bad != 0;
   }
   if (solo) {

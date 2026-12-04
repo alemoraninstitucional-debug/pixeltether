@@ -976,6 +976,12 @@ bool pt_protected(void)
    if (twin_is_shadow)
       return false;
 #endif
+#ifdef GPSP_TWIN
+   /* waiting for the other console after "Start Link Connection": frozen, no
+    * fast-forward, savestates refused */
+   if (replica_waiting())
+      return true;
+#endif
    return pt_replica_linked() || pt_conv_linked();
 }
 
@@ -1273,8 +1279,13 @@ bool replica_core_frozen_frame(void)
 {
    if (!replica_is_frozen())
       return false;
-   /* Waiting for the other console: repeat the last frame. */
+   /* Waiting for the other console: repeat the last frame, silence. */
    video_cb(NULL, GBA_SCREEN_WIDTH, GBA_SCREEN_HEIGHT, GBA_SCREEN_PITCH * 2);
+   if (replica_waiting())
+   {
+      static int16_t silence[735 * 2];
+      audio_batch_cb(silence, 735);
+   }
    return true;
 }
 #endif
@@ -1856,6 +1867,10 @@ void retro_run(void)
       replica_frame_tick();      /* lets the session start/stop between frames */
       twin_host_frame_begin();
       if (replica_core_frozen_frame()) {
+         /* waiting for the other console: the user must still be able to cancel */
+         bool upd = false;
+         if (replica_waiting() && environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &upd) && upd)
+            check_variables(false);
          twin_host_frame_end();
          return;
       }

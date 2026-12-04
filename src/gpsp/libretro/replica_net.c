@@ -54,6 +54,7 @@
 #define PORT_INPUT        47774
 
 #define SEARCH_MS         10000
+#define RP_BEACON_ARMED   0x80000000u   /* beacon port field: sender is searching on purpose / at load */
 #define PREPARE_MS        30000
 #define PEER_SILENT_MS    3000
 #define INPUT_STALL_MS    2500
@@ -211,6 +212,8 @@ static struct {
 
   /* main <-> net handshakes (guarded by lock) */
   bool want_snapshot, have_snapshot, frozen;
+  volatile bool waiting;   /* user armed "Start Link Connection": frozen, searching without limit */
+  unsigned wait_tick;
   uint8_t *own_state;
   bool want_install, install_done, install_ok;
   bool overrides_applied;
@@ -271,7 +274,7 @@ static int64_t now_us(void)
 /* ---- user messages (shown by the main thread) ------------------------- */
 
 enum { T_SEARCH, T_NOTFOUND, T_CONNECTED, T_DISCONNECTED, T_PREPARING,
-       T_INCOMPATIBLE, T_NO_ROM, T_LOW_MEMORY, T_FAILED, T_NEED_MODE, T_ALREADY };
+       T_INCOMPATIBLE, T_NO_ROM, T_LOW_MEMORY, T_FAILED, T_NEED_MODE, T_ALREADY, T_CANCELLED, T_WAITING };
 
 static const char *text(unsigned id)
 {
@@ -281,14 +284,16 @@ static const char *text(unsigned id)
     "Preparing Cable Link...", "The other console is not compatible.",
     "The other game is not available on this console.",
     "Insufficient memory for replicated Cable Link.", "Cable Link could not start.",
-    "Set Link Cable Mode to Two local GBAs first", "Already linked" };
+    "Set Link Cable Mode to Two local GBAs first", "Already linked", "Link cancelled",
+    "Waiting for the other console... Choose Start Link Connection on the other console too. Change this option again to cancel." };
   static const char *es[] = {
     "Buscando conexión...", "Conexión no encontrada.",
     "Cable Link conectado.", "Cable Link desconectado. Funciones normales restauradas.",
     "Preparando Cable Link...", "La otra consola no es compatible.",
     "El juego de la otra consola no está disponible en esta.",
     "Memoria insuficiente para iniciar Cable Link replicado.", "No se pudo iniciar Cable Link.",
-    "Primero elige Dos GBA locales en Modo de cable Link", "Ya conectado" };
+    "Primero elige Dos GBA locales en Modo de cable Link", "Ya conectado", "Enlace cancelado",
+    "Esperando a la otra consola... Elige Iniciar conexion de enlace tambien en la otra consola. Cambia esta opcion otra vez para cancelar." };
   return rp.spanish ? es[id] : en[id];
 }
 
@@ -978,7 +983,7 @@ static bool discover(void)
    * re-reading it every PT_MUOS_RECHECK_MS (hot-plug), within the search window. */
   int64_t wait_until = now_ms() + SEARCH_MS;
   while (!load_security()) {
-    if (!pt_muos_candidate() || rp.stop_req || now_ms() >= wait_until) {
+    if (!pt_muos_candidate() || rp.stop_req || (!rp.waiting && now_ms() >= wait_until)) {
       logf_("no paired session key: link not started");
       return false;
     }
@@ -1005,11 +1010,12 @@ static bool discover(void)
   bool have_cand = false;
   uint64_t cand_nonce = 0;
 
-  while (!rp.stop_req && now_ms() < deadline && rp.tcp < 0) {
+  /* A user-armed wait has no time limit; the automatic search keeps its window. */
+  while (!rp.stop_req && (rp.waiting || now_ms() < deadline) && rp.tcp < 0) {
     if (now_ms() >= next_beacon) {
       uint32_t b[5 + RP_TAG / 4] = { htonl(RP_MAGIC_BEACON), htonl(RP_PROTO),
                         htonl((uint32_t)(rp.nonce >> 32)), htonl((uint32_t)rp.nonce),
-                        htonl(rp.port_base) };
+                        htonl(rp.port_base | RP_BEACON_ARMED) };   /* every beaconing console is armed */
       tag_make('B', 0, b, 20, NULL, 0, (uint8_t *)(b + 5));
       struct sockaddr_in to = { 0 };
       to.sin_family = AF_INET;
@@ -1034,11 +1040,12 @@ static bool discover(void)
                            hint.s_addr == from.sin_addr.s_addr;
       if (n != sizeof(b) || !from_ok || !tag_ok('B', 0, b, 20, NULL, 0, (uint8_t *)(b + 5)))
         sec.bad += n > 0;
-      else if (ntohl(b[0]) == RP_MAGIC_BEACON && ntohl(b[1]) == RP_PROTO) {
+      else if (ntohl(b[0]) == RP_MAGIC_BEACON && ntohl(b[1]) == RP_PROTO &&
+               (ntohl(b[4]) & RP_BEACON_ARMED)) {   /* pair only with an armed peer */
         uint64_t nn = ((uint64_t)ntohl(b[2]) << 32) | ntohl(b[3]);
         if (nn != rp.nonce) {
           cand = from;
-          cand.sin_port = htons((unsigned)ntohl(b[4]) + 1);
+          cand.sin_port = htons((unsigned)(ntohl(b[4]) & ~RP_BEACON_ARMED) + 1);
           cand_nonce = nn;
           have_cand = true;
         }
@@ -1443,6 +1450,7 @@ static bool run_session(void)
 static void running_loop(void)
 {
   rp.phase = RP_RUNNING;
+  rp.waiting = false;       /* both sides resume now */
   rp.last_rx_us = rp.last_input_rx_us = now_us();
   rp.last_ping_us = rp.last_nack_us = 0;
   uint32_t stalled_at = rp.rx_next;
@@ -1586,10 +1594,12 @@ static void *net_main(void *unused)
       break;
     rp.start_req = 0;
     rp.phase = RP_SEARCH;
-    post(T_SEARCH);
+    if (!rp.waiting)
+      post(T_SEARCH);
     if (!discover()) {
       if (!rp.stop_req)
         post(T_NOTFOUND);
+      rp.waiting = false;
       rp.phase = RP_IDLE;
       continue;
     }
@@ -1608,6 +1618,7 @@ static void *net_main(void *unused)
       if (rp.phase >= RP_PREPARE)
         post(T_FAILED);
       teardown(false, "start failed");
+      rp.waiting = false;
       rp.phase = RP_IDLE;
       continue;
     }
@@ -1676,25 +1687,44 @@ void replica_request_start(void)
 }
 
 /* "Start Link Connection" option: explicit user trigger. Returns what happened:
- * 0 started, 1 ignored (already searching), 2 already linked, 3 mode not Two local GBAs. */
+ * 0 waiting (search started), 1 ignored, 2 already linked, 3 mode not Two local GBAs,
+ * 4 wait cancelled. While waiting the visible GBA is frozen and the search has no time limit. */
 int replica_user_connect(bool mode_is_twin)
 {
   if (!mode_is_twin) {
     post(T_NEED_MODE);
     return 3;
   }
+  if (rp.waiting) {
+    replica_stop("cancelled");      /* posts "Link cancelled" */
+    return 4;
+  }
   if (rp.phase == RP_RUNNING) {
     post(T_ALREADY);
     return 2;
   }
-  if (rp.phase != RP_IDLE || rp.start_req)
+  if (rp.phase == RP_SEARCH || rp.start_req) {   /* automatic search in progress: make it a wait */
+    rp.waiting = true;
     return 1;
+  }
+  if (rp.phase != RP_IDLE)
+    return 1;
+  rp.waiting = true;
   replica_request_start();
   return 0;
 }
 
+bool replica_waiting(void)
+{
+  return rp.waiting;
+}
+
 void replica_stop(const char *reason)
 {
+  if (rp.waiting) {
+    rp.waiting = false;
+    post(T_CANCELLED);
+  }
   if (!rp.thread_up) {
     if (rp.start_req == 2)
       rp.start_req = 0;
@@ -1724,7 +1754,7 @@ unsigned replica_bad_frames(void)
 
 bool replica_is_frozen(void)
 {
-  return rp.frozen;
+  return rp.frozen || rp.waiting;
 }
 
 void replica_frame_tick(void)
@@ -1740,6 +1770,14 @@ void replica_frame_tick(void)
       fprintf(stderr, "pixeltether: local twin failed: %s\n", twin_host_reason());
     return;
   }
+
+  if (rp.waiting && rp.env) {          /* persistent notice while frozen */
+    if (rp.wait_tick++ % 120 == 0) {
+      struct retro_message w = { text(T_WAITING), 150 };
+      rp.env(RETRO_ENVIRONMENT_SET_MESSAGE, &w);
+    }
+  } else
+    rp.wait_tick = 0;
 
   pthread_mutex_lock(&rp.lock);
   /* Show queued messages (environment calls belong to this thread). */
