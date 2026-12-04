@@ -65,6 +65,14 @@ DIAG_RUNNING = {"diag status": {"reply": {"state": "running", "progress": 0.37, 
 DIAG_RESULT = {"min": 1.1, "p50": 3.2, "p95": 6.8, "p99": 9.4, "p999": 14.2, "max": 18.7, "jitter": 0.8,
                "loss": 0.0, "dup": 0, "reorder": 0, "throughput": 4.6, "cpu": 11.5,
                "signal_dbm": -52, "freq_mhz": 5180, "width_mhz": 40}
+USB_CAPS = {"root": True, "sudo": False, "wifi_p2p": True, "softap": True, "usb_gadget": True,
+            "usb_host_net": True, "lan": True, "firmware": "muos", "notes": []}
+USB_ROLES_OK = {"caps": {"reply": dict(USB_CAPS, usb_roles={"receive": True, "transmit": True, "how": "usb_role"})}}
+USB_ROLES_NO_TX = {"caps": {"reply": dict(USB_CAPS, usb_roles={"receive": True, "transmit": False, "how": "none"})}}
+USB_MUOS_LINK = {"caps": {"reply": dict(
+    USB_CAPS, usb_gadget=False, usb_host_net=False,
+    usb_muos_link={"available": True, "enabled": True, "cable": "disconnected", "iface": "usb0"},
+    usb_roles={"receive": False, "transmit": False, "how": "muos-link"})}}
 CORES = ["gpsp_pixeltether_libretro.so", "gambatte_pixeltether_libretro.so"]
 
 
@@ -75,7 +83,23 @@ def scenes():
         pass
 
     def main_sel(app):
-        app.screen.sel_id = "status"
+        app.screen.sel_id = "tools"
+
+    def main_connected(app):
+        app.screen.sel_id = "cable"
+
+    def menu_aplan(app):
+        app.push(S.ApLanMenu())
+
+    def menu_tools(app):
+        app.push(S.ToolsMenu())
+
+    def menu_cores(app):
+        app.push(S.CoresMenu())
+
+    def peers_named(app):
+        app.caps_device_name = "blue123"
+        peers(app)
 
     def wifi(app):
         app.push(S.TransportScreen("wifi-direct"))
@@ -159,6 +183,48 @@ def scenes():
     def language(app):
         app.push(S.LanguageScreen())
 
+    def usb_power(vbus):
+        def setup(app):
+            app.push(S.TransportScreen("usb"))
+            app.worker.wait_idle()
+            sc = app.screen
+            sc.usb_step, sc.cc_active = "cc", True
+            sc.power, sc._power_ok = {"vbus_out": vbus, "power_in": False, "role": "device"}, True
+        return setup
+
+    def usb_roles(app):
+        app.push(S.TransportScreen("usb"))
+        app.worker.wait_idle()
+        app.screen.usb_step, app.screen.cc_active = "cc", True
+
+    def usb_choice(app):
+        app.push(S.TransportScreen("usb"))
+
+    def usb_otg(role, adapter_here):
+        def setup(app):
+            app.push(S.TransportScreen("usb"))
+            app.worker.wait_idle()
+            sc = app.screen
+            sc.usb_cable, sc.usb_step = "otg", "otg"
+            if role:
+                sc.mode, sc.action_key, sc.usb_role = "progress", "tr.starting", role
+        return setup
+
+    def usb_transmitting(app):
+        app.push(S.TransportScreen("usb"))
+        app.worker.wait_idle()
+        sc = app.screen
+        sc.mode, sc.action_key, sc.usb_role = "progress", "tr.starting", "transmit"
+
+    def controls(app):
+        app.start_controls(first_run=True)
+
+    def controls_back(app):
+        app.start_controls()
+        app.screen.accept = {"kind": "c", "id": 1, "which": None}
+        app.screen.step = "back"
+        app.screen.same = True
+
     def dialog(app):
         app.ask(app.tr("disc.confirm"), lambda: None)
 
@@ -170,6 +236,10 @@ def scenes():
                ("warn", "msg.auto_default_unsupported")]
     return [("main", main, None, None), ("main_status_selected", main_sel, None, None),
             ("main_end", main_end, None, None),
+            ("main_connected", main_connected, None, dict(CONNECTED, device_name="blue123")),
+            ("menu_aplan", menu_aplan, None, None), ("menu_tools", menu_tools, None, None),
+            ("menu_cores", menu_cores, None, None),
+            ("wifi_peers_named", peers_named, None, None),
             ("wifi_direct", wifi, None, None), ("wifi_problems", wifi_problems, NO_ROOT_CAPS, None),
             ("wifi_peers", peers, None, None), ("hotspot_progress", hotspot, None, CONNECTING),
             ("usb_waiting", usb_waiting, None, WAITING_USB),
@@ -180,14 +250,26 @@ def scenes():
             ("diag_running", diag_running, DIAG_RUNNING, CONNECTED), ("diag_result", diag_result, None, CONNECTED),
             ("install_cores", cores_screen("install", inst_ok), None, None),
             ("install_dir_not_found", cores_screen("install", [("err", "msg.core_dir_not_found", "")]), None, None),
-            ("install_ask_default", ask_default, None, None),
             ("install_authorize", ask_authorize, None, None),
             ("update_cores", cores_screen("update", [("ok", "cores.updated_ok"),
                                                       ("kv", "cores.list_updated", ", ".join(CORES))]), None, None),
             ("default_cores", cores_screen("set-default", [("err", "msg.auto_default_unsupported", "")]), None, None),
             ("restore_cores", cores_screen("restore", [("ok", "cores.restored_ok")]), None, None),
             ("perms", perms, None, None), ("perms_missing", perms, PERMS_MISSING, None),
-            ("language", language, None, None),
+            ("language", language, None, None), ("controls", controls, None, None),
+            ("usb_cable_choice", usb_choice, USB_ROLES_OK, None),
+            ("usb_otg", usb_otg(None, True), USB_ROLES_OK, None),
+            ("usb_otg_here_waiting", usb_otg("host", True), USB_ROLES_OK, dict(WAITING_USB, role="host")),
+            ("usb_otg_receive", usb_otg("receive", False), USB_ROLES_OK, dict(WAITING_USB, role="receive")),
+            ("usb_muos_link", usb_choice, USB_MUOS_LINK, None),
+            ("usb_power_on", usb_power(True), USB_ROLES_OK, None),
+            ("usb_power_off", usb_power(False), USB_ROLES_OK, None),
+            ("usb_power_unknown", usb_power(None), USB_ROLES_OK, None),
+            ("usb_roles", usb_roles, USB_ROLES_OK, None),
+            ("usb_roles_no_transmit", usb_roles, USB_ROLES_NO_TX, None),
+            ("usb_roles_transmitting", usb_transmitting, USB_ROLES_OK,
+             dict(WAITING_USB, role="transmit")),
+            ("controls_back", controls_back, None, None),
             ("confirm_disconnect", dialog, None, None), ("exit_connected", exit_connected, None, CONNECTED)]
 
 

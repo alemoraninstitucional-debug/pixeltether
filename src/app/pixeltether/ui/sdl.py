@@ -40,6 +40,10 @@ class Rect(ctypes.Structure):
     _fields_ = [("x", ctypes.c_int), ("y", ctypes.c_int), ("w", ctypes.c_int), ("h", ctypes.c_int)]
 
 
+class GUID(ctypes.Structure):
+    _fields_ = [("data", ctypes.c_uint8 * 16)]
+
+
 class DisplayMode(ctypes.Structure):
     _fields_ = [("format", ctypes.c_uint32), ("w", ctypes.c_int), ("h", ctypes.c_int),
                 ("refresh_rate", ctypes.c_int), ("driverdata", ctypes.c_void_p)]
@@ -88,9 +92,23 @@ def bind():
         "SDL_RWFromFile": (vp, [cs, cs]),
         "SDL_GameControllerAddMappingsFromRW": (i, [vp, i]),
     }
+    # Older SDL2 builds on some firmwares lack these: optional
+    optional = {
+        "SDL_JoystickGetDeviceGUID": (GUID, [i]), "SDL_JoystickGetGUIDString": (None, [GUID, cs, i]),
+        "SDL_JoystickNameForIndex": (cs, [i]), "SDL_JoystickGetDeviceInstanceID": (i, [i]),
+        "SDL_GameControllerTypeForIndex": (i, [i]),
+        "SDL_GameControllerMappingForDeviceIndex": (vp, [i]), "SDL_free": (None, [vp]),
+        "SDL_GetVersion": (None, [vp]),
+    }
     for name, (res, args) in sig.items():
         fn = getattr(lib, name)
         fn.restype, fn.argtypes = res, args
+    for name, (res, args) in optional.items():
+        try:
+            fn = getattr(lib, name)
+            fn.restype, fn.argtypes = res, args
+        except AttributeError:
+            pass
     return lib
 
 

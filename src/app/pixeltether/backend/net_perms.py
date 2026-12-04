@@ -69,7 +69,9 @@ def report():
             if broker.get_power_save(w["name"]) is not None:
                 ps = w["name"]
                 break
-    p2p = nc.find_p2p_ctrl() is not None
+    import net_wfd
+    wfd_mode = net_wfd.wifi_direct_mode()
+    p2p = wfd_mode != "none"
     softap = bool(broker.which("iw") and (broker.which("hostapd") or broker.which("wpa_supplicant")))
     fid = (fw or {}).get("id") or nc.firmware_id()
     cores_dir = (fw or {}).get("cores_dir")
@@ -83,7 +85,9 @@ def report():
         "user": user,
         "net_manager": net_manager(),
         "auth": mode,
-        "wifi_direct": _ok(root_ok and p2p, need if not root_ok else "p2p-capable wpa_supplicant control socket"),
+        "wifi_direct": _ok(root_ok and p2p, need if not root_ok else "p2p wpa_supplicant, NetworkManager, ConnMan, iwd or hostapd"),
+        "wifi_direct_mode": wfd_mode,
+        "usb_roles": net_usb.usb_roles(),
         "softap": _ok(root_ok and softap, need if not root_ok else "iw+hostapd/wpa_supplicant"),
         "usb_gadget": _ok(root_ok and det["gadget"], need if not root_ok else (det["gadget_reason"] or "gadget")),
         "ip_config": _ok(root_ok and bool(broker.which("ip")), need if not root_ok else "ip"),
@@ -94,4 +98,5 @@ def report():
                                 "writable cores directory" if cores_dir else "cores directory (firmware unknown)"),
         "default_core_support": _ok(bool(da.get("method")), "default-core assignment method"),
         "backend_integrity": broker.check_backend_integrity()[:3],
+        "backend_integrity_note": broker.INTEGRITY_NOTES[:1],     # e.g. check skipped on exFAT/vfat
     }

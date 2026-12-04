@@ -152,6 +152,23 @@ def console(c, sp, x, y, u, body, lcd="heart", phase=0.0, glow=None):
     return x + sp.port * u, y + sp.h * u          # port position (left unit of the 2-unit port)
 
 
+BOLT = ["..XX.", ".XX..", "XXXX.", "..XX.", ".XX.."]
+
+
+def bolt(c, x, y, u, phase=0.0):
+    """Small amber lightning bolt (5x5 units) meaning 'this console gives power'; it breathes slowly."""
+    k = 0.8 + 0.2 * math.sin(phase * 3.0)
+    blit(c, x, y, u, BOLT, {"X": mix(INK, AMBER, k)})
+
+
+OTG = ["MMMM", "XDDX", "XXXX"]
+
+
+def otg_adapter(c, x, y, u):
+    """Short USB-A socket block (4x3 units): the OTG adapter plugged into a console's USB-C plug."""
+    blit(c, x, y, u, OTG, {"M": METAL, "X": PLUG, "D": INK})
+
+
 def plug_down(c, px, py, u):
     """USB-C plug hanging from a port at (px, py): returns the cable start (x, y)."""
     c.rect(px, py, 2 * u, u, METAL)
@@ -215,18 +232,23 @@ def waves(c, cx, cy, u, facing, level, color=WIFI, dim=None):
 # ------------------------------------------------------------------ menu icons (7x7)
 ICONS = {
     "wifi-direct": [".......", ".XXXXX.", "X.....X", "..XXX..", ".X...X.", "...X...", "......."],
-    "usb": ["..XXX..", "..X.X..", "..XXX..", ".XXXXX.", ".XXXXX.", ".XXXXX.", "...X..."],
+    "usb": [".XXXXX.", ".X...X.", ".XXXXX.", "XXXXXXX", "XXXXXXX", "...X...", "...X..."],
     "hotspot": ["X.....X", ".X...X.", "..X.X..", "...X...", "...X...", "..XXX..", ".XXXXX."],
     "lan": ["..XXX..", "..XXX..", "...X...", "XXXXXXX", "X..X..X", "XX.X.XX", "XX.X.XX"],
     "status": [".......", ".....X.", ".....X.", "...X.X.", "...X.X.", ".X.X.X.", ".X.X.X."],
     "optimize": ["....XX.", "...XX..", "..XX...", ".XXXXX.", "...XX..", "..XX...", ".XX...."],
     "diag": ["..XXX..", ".X...X.", ".X...X.", ".X...X.", "..XXX..", "....XX.", ".....XX"],
-    "install-cores": ["...X...", "...X...", "...X...", ".XXXXX.", "..XXX..", "...X...", "XXXXXXX"],
+    "install-cores": [".X.X.X.", "XXX.XXX", "XXX.XXX", "X.....X", "XX...XX", "XXX.XXX", "XXXXXXX"],
     "update-cores": ["..XXXX.", ".X...X.", "X...XXX", "X......", "X.....X", ".X...X.", "..XXX.."],
     "default-cores": ["...X...", "...X...", "XXXXXXX", ".XXXXX.", "..XXX..", ".XX.XX.", "X.....X"],
     "restore-cores": [".X.....", "XXXXX..", ".X...X.", "......X", "......X", ".....X.", "..XXX.."],
     "perms": ["..XXX..", ".X...X.", ".X...X.", "XXXXXXX", "XXX.XXX", "XXX.XXX", "XXXXXXX"],
     "language": ["..XXX..", ".X.X.X.", "XXXXXXX", "X..X..X", "XXXXXXX", ".X.X.X.", "..XXX.."],
+    "controls": [".XXXXX.", "X.....X", "X.X.XXX", "X..XXXX", "X.X.XXX", "X.....X", ".XXXXX."],
+    "pwr-on": [".....XX", "....XX.", "...XX..", "..XXXXX", ".XXXX..", "..XX...", ".XX...."],
+    "pwr-off": ["..XXX..", ".X...X.", "X.....X", "X.....X", "X.....X", ".X...X.", "..XXX.."],
+    "pwr-unknown": [".XXXXX.", "X.....X", "....XX.", "...XX..", "...X...", ".......", "...X..."],
+    "name": ["XXXXXXX", "X.....X", "X.XX..X", "X.XX.XX", "X.....X", "X.XXXXX", "XXXXXXX"],
     "disconnect": ["X.....X", ".X...X.", "..X.X..", "...X...", "..X.X..", ".X...X.", "X.....X"],
     "exit": ["XXXX...", "X..X...", "X..X.X.", "X..XXXX", "X..X.X.", "X..X...", "XXXX..."],
 }

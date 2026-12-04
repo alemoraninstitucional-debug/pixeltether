@@ -1,5 +1,58 @@
 # Changelog
 
+## v0.8 "Cable, Permissions & muOS Device Link" — 2026-12-04 (pre-release, AI-generated, NOT tested on real hardware)
+
+Honest status: everything below was built and checked on PC, under QEMU emulation and with simulated firmware.
+No real console has run it yet, so please treat it as a pre-release and tell us what you see.
+
+### Permissions
+- Elevation now works like the firmware's own Wi-Fi app: as root when already root, otherwise PortMaster's `$ESUDO`, otherwise `sudo -n`.
+- exFAT/vfat integrity fix for the "no permission" report on the RG353V / dArkOS (those filesystems have no Unix permissions, so the checks no longer trip on them).
+
+### Wi-Fi
+- "Fake Wi-Fi Direct": when the console has no P2P support, one console starts an access point and the other joins it,
+  using nmcli, connman, iwd or hostapd, whichever the firmware has.
+- Fixed addresses 192.168.77.1 and 192.168.77.2.
+- Your own Wi-Fi connection is restored afterwards.
+
+### Cable / USB
+- New safe flow: entering Cable turns this console's OTG power off and waits. Plug in the cable, then press
+  "Give power" on ONE console only.
+- Live OTG power indicator and a "Turn off port power" action.
+- Both-powered guard: if both ports give power the app warns and goes back to receiving.
+- Transmit is refused when incoming power cannot be read (R36S family).
+- Hot-plug relink: unplug and plug again and the link comes back.
+- OTG adapter option.
+- Link-local addresses 169.254.N.1 / .2, the same scheme as muOS.
+
+### muOS Device Link compatibility
+- On muOS the app uses muOS's native Device Link.
+- On other firmwares, an independent clean-room implementation of the Device Link USB protocol (experimental).
+  It needs TUN plus FunctionFS (to receive) or usbfs (to give power).
+- The gpSP and Gambatte cores read the muOS link status (or the `usblink` interface) and link with no PixelTether session,
+  so two muOS consoles only need the cable plus the cores.
+- This cable-only mode uses a key derived from the link addresses: it protects integrity only, it is not a secret.
+
+### Cores
+- Installed per firmware: overlay firmwares, the muOS manifest, and the Knulli boot overlay via `custom.sh`.
+- The default core is assigned automatically only when the stock core could not be replaced; "Set default cores" is gone from the menu.
+
+### App
+- New grid main menu: Wi-Fi, Cable, AP & LAN, Status & diagnostics, Cores, Exit, with animated icons.
+- Bigger connection scenes at 640x480 and up.
+- The Y button toggles the language.
+- Random fun console names ("Your console is called blue123") and a "New console name" action.
+- Controls follow PortMaster's SDL mapping with no first-run question; calibration is optional.
+- Menu lock audit.
+- Real logging to `pixeltether.log`.
+
+### Known limits / needs testers
+- Not tested on any real console. Cable power control (OTG regulators, role switches) is the riskiest part.
+- muOS Device Link on non-muOS firmwares is experimental: TUN/FunctionFS/usbfs behaviour is unverified on real kernels,
+  and which side muOS picks as host is up to muOS.
+- Some consoles cannot read incoming USB power or switch roles; the app refuses to give power there.
+- Testers wanted: R36S OTG power (see the release notes), RG353V/dArkOS permissions, Knulli boot overlay, muOS ↔ muOS cable-only link.
+
 ## v0.7 "Universal Compatibility, Performance & Stability" — 2026-12-03 (not tested on hardware)
 
 ### Compatibility

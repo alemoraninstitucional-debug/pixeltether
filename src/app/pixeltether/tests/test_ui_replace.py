@@ -14,7 +14,7 @@ class ReplaceScreens(UITestCase):
         return [r.text for r in app.screen.rows(app)]
 
     def open_replace(self, app):
-        self.press(app, *([DOWN] * 7 + [A]))                    # Install / Manage Cores
+        self.goto(app, "install")                               # Install / update cores
         app.screen.sel_id = "replace"
         self.press(app, A)
         self.assertEqual(app.screen.__class__.__name__, "ReplaceCoresScreen")

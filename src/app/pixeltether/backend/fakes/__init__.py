@@ -23,6 +23,7 @@ case "$args" in
   *"route show"*) [ -f "$FAKE_ROUTES" ] && cat "$FAKE_ROUTES"; exit 0;;
   *"route get"*)
     peer="${@: -1}"
+    prev=""; for a in "$@"; do [ "$prev" = "get" ] && peer="$a"; prev="$a"; done
     line=$(head -n1 "$st" 2>/dev/null)
     [ -z "$line" ] && exit 2
     iface=${line%% *}; cidr=${line##* }; src=${cidr%%/*}
@@ -213,7 +214,12 @@ class FakeWpa:
             if i in self.networks:
                 self.networks[i] = True
             return "OK"
-        if cmd == "RECONNECT":
+        if cmd.startswith("DISABLE_NETWORK "):
+            i = int(cmd.split()[1])
+            if i in self.networks:
+                self.networks[i] = False
+            return "OK"
+        if cmd in ("RECONNECT", "DISCONNECT"):
             return "OK"
         return "UNKNOWN COMMAND"
 
@@ -274,7 +280,11 @@ class FakeEnv:
             with open(p, "w") as f:
                 f.write(text)
             os.chmod(p, os.stat(p).st_mode | stat.S_IXUSR)
+        self.nm, self.cm, self.iwd, self.connman_dir = j("nm"), j("cm"), j("iwd"), j("connman")
+        os.makedirs(self.connman_dir)
         self.vars = {
+            "FAKE_NM": self.nm, "FAKE_CM": self.cm, "FAKE_IWD": self.iwd, "CONNMAN_DIR": self.connman_dir,
+            "PT_CONNMAN_DIR": self.connman_dir, "PT_WFD_SCAN_WAIT": "0", "PT_JOIN_TIMEOUT": "6",
             "PT_STATE_DIR": self.state, "PT_WPA_DIRS": self.wpa, "PT_SYSFS_NET": self.sysfs,
             "PT_CONFIGFS": self.configfs, "PT_UDC_DIR": self.udc, "PT_NO_SUDO": "1",
             "FAKE_LOG": self.log, "FAKE_IP_STATE": self.ip_state, "FAKE_ROUTES": self.routes,
@@ -282,6 +292,7 @@ class FakeEnv:
             "PATH": self.bin + os.pathsep + os.environ.get("PATH", ""),
             "PT_ALLOW_TEST": "1", "PT_NO_PAIR": "1", "PT_SCAN_SECONDS": "2", "PT_P2P_TIMEOUT": "5",
             "PIXELTETHER_STATUS": j("state", "status.json"),
+            "PIXELTETHER_CONF_DIR": j("conf"), "PT_MULINK_ROOT": j("mulink"),
         }
         self._old = {}
 
@@ -327,6 +338,34 @@ class FakeEnv:
     def log_text(self):
         with open(self.log) as f:
             return f.read()
+
+    def install_tool(self, name):
+        """Put a fake nmcli / connmanctl / iwctl on PATH (they start absent)."""
+        from fakes.netmgrs import SCRIPTS
+        p = os.path.join(self.bin, name)
+        with open(p, "w") as f:
+            f.write(SCRIPTS[name])
+        os.chmod(p, os.stat(p).st_mode | stat.S_IXUSR)
+        return p
+
+    def remove_tool(self, name):
+        try:
+            os.unlink(os.path.join(self.bin, name))
+        except OSError:
+            pass
+
+    def read_state(self, kind, name, default=""):
+        try:
+            with open(os.path.join(getattr(self, kind), name)) as f:
+                return f.read()
+        except OSError:
+            return default
+
+    def write_state(self, kind, name, text):
+        d = getattr(self, kind)
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, name), "w") as f:
+            f.write(text)
 
     def fake_wpa(self, name="wlan0", **kw):
         return FakeWpa(os.path.join(self.wpa, name), sysfs=self.sysfs, **kw).start()

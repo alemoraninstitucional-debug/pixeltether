@@ -57,7 +57,9 @@ class ValidatorTests(unittest.TestCase):
               'SET_NETWORK 3 bgscan ""', "GET_NETWORK 3 bgscan", "P2P_PEER NEXT-02:00:00:00:00:02"]
         for c in ok:
             self.assertEqual(broker.check_wpa_command(c), c)
-        bad = ["DISCONNECT", "TERMINATE", "SAVE_CONFIG", "SET country US", "SET device_name a\nTERMINATE",
+        for c in ("DISCONNECT", "DISABLE_NETWORK 3"):          # AP on the station interface (hotspot fallback)
+            self.assertEqual(broker.check_wpa_command(c), c)
+        bad = ["DISABLE_NETWORK x", "DISCONNECT now", "TERMINATE", "SAVE_CONFIG", "SET country US", "SET device_name a\nTERMINATE",
                "P2P_CONNECT 02:00:00:00:00:02 pbc go_intent=10 freq=5260", "P2P_CONNECT x pbc go_intent=10",
                'SET_NETWORK 0 psk "a;b c d e f"', "P2P_FIND 99999", "SET_NETWORK 0 key_mgmt NONE",
                "P2P_GROUP_REMOVE ../etc", "SET wps_cred_processing 2", "GET_NETWORK 0 psk"]
@@ -71,7 +73,15 @@ class ValidatorTests(unittest.TestCase):
             "p2p_group_remove", "p2p_pair", "set_ip", "del_ip", "link_set", "routes", "route_get",
             "apply_optimizations", "restore_optimizations", "stats", "restore", "disconnect",
             "usb_prepare_configfs", "iface_add_ap", "iface_del", "start_hostapd", "start_ap_supplicant",
-            "netmgr_set_managed", "get_power_save"})
+            "netmgr_set_managed", "get_power_save",
+            # Wi-Fi Direct access-point fallback
+            "nm_wifi_device", "nm_active_wifi", "nm_ap_up", "nm_wifi_join", "nm_conn", "nm_list_ssids",
+            "cm_wifi_present", "cm_enable_wifi", "cm_services", "cm_scan", "cm_tether", "cm_connect",
+            "cm_disconnect", "cm_provision", "cm_unprovision", "iwd_devices", "iwd_ap_start", "iwd_ap_stop",
+            "iwd_join", "iwd_connected", "iwd_disconnect", "iwd_forget", "iwd_reconnect", "iwd_scan",
+            "iface_set_managed", "iw_scan_ssids",
+            "usb_role_read", "usb_role_write", "proc_signal", "usb_udc_write",
+            "mulink_modprobe", "mulink_mount_ffs", "mulink_umount_ffs", "usb_devnode"})
         with self.assertRaises(broker.BrokerError):
             broker.call("run_shell", "rm -rf /")
         with self.assertRaises(broker.BrokerError):
@@ -167,10 +177,21 @@ class PrivilegeTests(unittest.TestCase):
         os.environ.pop("PT_NO_SUDO", None)
         broker.reset_cache()
         sudo = os.path.join(self.fe.bin, "mysudo")      # a fake wrapper named like PortMaster's ESUDO
-        with open(sudo, "w") as f:
-            f.write("#!/bin/bash\n[ \"$1\" = -n ] && shift\nwhile [[ \"$1\" == --preserve-env* ]]; do shift; done\nexec \"$@\"\n")
+        with open(sudo, "w") as f:       # `sudo -n id -u` answers 0 like a real passwordless sudo
+            f.write("#!/bin/bash\n[ \"$1\" = -n ] && shift\nwhile [[ \"$1\" == --preserve-env* ]]; do shift; done\n"
+                    "[ \"$1\" = id ] && { echo 0; exit 0; }\nexec \"$@\"\n")
         os.chmod(sudo, 0o755)
         os.symlink(sudo, os.path.join(self.fe.bin, "sudo"))
+        real_which, fake = broker.which, os.path.join(self.fe.bin, "sudo")
+
+        def which(name):                  # the machine's own sudo must never leak into these tests
+            if name == "sudo":
+                return fake if os.path.exists(fake) else None
+            return real_which(name)
+
+        p = mock.patch("broker.which", which)
+        p.start()
+        self.addCleanup(p.stop)
 
     def tearDown(self):
         broker.reset_cache()
@@ -190,10 +211,45 @@ class PrivilegeTests(unittest.TestCase):
     def test_esudo_used_when_not_root(self):
         self.assertEqual(self.mode(1000, "sudo --preserve-env=PT_STATE_DIR"), "esudo")
 
-    def test_empty_esudo_never_falls_back_to_bare_sudo(self):
-        # a working `sudo` exists in PATH, but PortMaster's ESUDO is empty: msg.no_root path
+    def sudo_path(self):
+        return os.path.join(self.fe.bin, "sudo")
+
+    def test_empty_esudo_falls_back_to_plain_sudo_n(self):
+        # field report RG353V/dArkOS: PT_ESUDO not exported but the user has passwordless sudo
+        for esudo in ("", None, "bash -c id"):
+            broker.reset_cache()
+            with mock.patch("broker.os.geteuid", return_value=1000):
+                with mock.patch.dict(os.environ, {} if esudo is None else {"PT_ESUDO": esudo}):
+                    if esudo is None:
+                        os.environ.pop("PT_ESUDO", None)
+                    mode, prefix = broker.auth_mode()
+            self.assertEqual(mode, "sudo-n", esudo)
+            self.assertEqual(prefix, [self.sudo_path(), "-n"])
+            self.assertTrue(os.path.isabs(prefix[0]))
+        self.assertTrue(broker.can_elevate())
+
+    def test_sudo_n_fallback_requires_a_sudo_that_really_works(self):
+        # a stub sudo (ROCKNIX/AmberELEC style) exits 0 but is not root: stay "none"
+        with open(self.sudo_path() + ".real", "w") as f:
+            f.write("#!/bin/bash\nexit 0\n")
+        os.chmod(self.sudo_path() + ".real", 0o755)
+        os.unlink(self.sudo_path())
+        os.rename(self.sudo_path() + ".real", self.sudo_path())
+        self.assertEqual(self.mode(1000, ""), "none")
+        with open(self.sudo_path(), "w") as f:                      # password required: exits 1
+            f.write("#!/bin/bash\necho 'sudo: a password is required'; exit 1\n")
+        self.assertEqual(self.mode(1000, ""), "none")
+        os.unlink(self.sudo_path())                                # no sudo at all
         self.assertEqual(self.mode(1000, ""), "none")
         self.assertEqual(self.mode(1000), "none")
+
+    def test_sudo_n_mode_elevates_the_backend(self):
+        with mock.patch("broker.os.geteuid", return_value=1000), mock.patch.dict(os.environ, {"PT_ESUDO": ""}), \
+                mock.patch("broker.check_backend_integrity", return_value=[]):
+            broker.reset_cache()
+            argv = broker.elevate_argv(os.path.join(BACKEND, "ptctl.py"), ["status"])
+        self.assertEqual(argv[:2], [self.sudo_path(), "-n"])
+        self.assertIn("-I", argv)
 
     def test_esudo_parsing_is_strict(self):
         self.assertEqual(broker.parse_esudo("sudo"), ["sudo", "-n"])
@@ -204,7 +260,8 @@ class PrivilegeTests(unittest.TestCase):
             self.assertIsNone(broker.parse_esudo(bad), bad)
         self.assertEqual(broker.parse_esudo("/usr/bin/sudo -n")[0], "/usr/bin/sudo")
 
-    def test_invalid_esudo_means_no_root(self):
+    def test_invalid_esudo_is_never_used(self):
+        os.unlink(self.sudo_path())          # without a real sudo an invalid wrapper gives nothing
         self.assertEqual(self.mode(1000, "bash -c id"), "none")
 
     def test_elevate_argv_pins_script_and_scrubs_environment(self):
@@ -244,7 +301,11 @@ class PrivilegeTests(unittest.TestCase):
             self.assertEqual(ok[-3:], ["_priv", "replace", "0123456789ab"])
             broker.elevate_argv(cores, ["_priv", "restore", "0123456789ab", "--force"])
             broker.elevate_argv(cores, ["_probe"])
-            for bad in (["install"], ["_priv", "replace", "/etc/passwd"], ["_priv", "rm", "0123456789ab"],
+            self.assertEqual(broker.elevate_argv(cores, ["_priv", "ovl", "up"])[-3:], ["_priv", "ovl", "up"])
+            self.assertEqual(broker.elevate_argv(cores, ["_priv", "ovl", "down"])[-3:], ["_priv", "ovl", "down"])
+            for bad in (["_priv", "ovl"], ["_priv", "ovl", "up", "x"], ["_priv", "ovl", "down", "--force"],
+                        ["_priv", "ovl", "UP"], ["_priv", "ovl", "sideways"], ["ovl", "up"],
+                        ["_priv", "ovl", "up", "--root", "/"], ["install"], ["_priv", "replace", "/etc/passwd"], ["_priv", "rm", "0123456789ab"],
                         ["_priv", "replace", "0123456789ab", "--root", "/"], []):
                 with self.assertRaises(broker.BrokerError) as cm:
                     broker.elevate_argv(cores, bad)
@@ -258,6 +319,7 @@ class PrivilegeTests(unittest.TestCase):
             broker.reset_cache()
 
     def test_no_privilege_means_no_root_error(self):
+        os.unlink(self.sudo_path())
         with mock.patch("broker.os.geteuid", return_value=1000), mock.patch.dict(os.environ, {"PT_ESUDO": ""}):
             broker.reset_cache()
             with self.assertRaises(broker.BrokerError) as cm:
@@ -296,6 +358,148 @@ class PrivilegeTests(unittest.TestCase):
             broker.set_ip("usb0", "192.168.78.2/24")      # privileged: through the (fake) sudo wrapper
             broker.iface_ipv4s("usb0")                      # read-only: direct
         self.assertEqual(self.fe.ip_entries(), ["usb0 192.168.78.2/24"])
+
+
+MOUNTINFO = """\
+22 1 8:2 / / rw,relatime shared:1 - ext4 /dev/root rw
+40 22 179:3 / {mp} rw,relatime shared:9 - {fs} /dev/mmcblk0p3 rw,uid=0,gid=0,fmask=0000
+41 40 8:7 / {mp}/real rw,relatime shared:10 - ext4 /dev/sda7 rw
+"""
+PROC_MOUNTS = """\
+/dev/root / ext4 rw,relatime 0 0
+/dev/mmcblk0p3 {mp} {fs} rw,relatime 0 0
+"""
+
+
+class FsIntegrityTests(unittest.TestCase):
+    """Field report RG353V/dArkOS: the ports folder sits on exFAT/vfat where every file is 0777, so
+    the writable-bit check made elevation impossible (msg.no_root)."""
+
+    def setUp(self):
+        self.fe = FakeEnv().apply()
+        os.environ.pop("PT_NO_SUDO", None)
+        broker.reset_cache()
+        self.d = os.path.realpath(tempfile.mkdtemp(prefix="ptfs"))
+        self.app = os.path.join(self.d, "app")
+        self.be = os.path.join(self.app, "backend")
+        os.makedirs(self.be)
+        self.script = os.path.join(self.be, "ptctl.py")
+        open(self.script, "w").close()
+        for p in (self.app, self.be, self.script):
+            os.chmod(p, 0o777)                  # what exFAT/vfat reports for everything
+        broker.INTEGRITY_NOTES[:] = []
+
+    def tearDown(self):
+        import shutil
+        broker.reset_cache()
+        shutil.rmtree(self.d, ignore_errors=True)
+        self.fe.cleanup()
+
+    def mountinfo(self, fs, fmt="mountinfo", mp=None):
+        p = os.path.join(self.d, "mi")
+        tpl = MOUNTINFO if fmt == "mountinfo" else PROC_MOUNTS
+        with open(p, "w") as f:
+            f.write(tpl.format(mp=(mp or self.d).replace(" ", "\\040"), fs=fs))
+        return mock.patch.dict(os.environ, {"PT_MOUNTINFO": p})
+
+    def test_unix_filesystem_keeps_the_check(self):
+        with self.mountinfo("ext4"):
+            bad = broker.check_backend_integrity(self.be)
+        self.assertTrue(any("ptctl.py" in b for b in bad), bad)
+        self.assertEqual(broker.INTEGRITY_NOTES, [])
+
+    def test_permissionless_filesystems_skip_the_check_and_log_it(self):
+        for fs in ("vfat", "exfat", "msdos", "ntfs", "ntfs3", "fuseblk"):
+            broker.INTEGRITY_NOTES[:] = []
+            with self.mountinfo(fs):
+                self.assertEqual(broker.fs_type_of(self.be), fs)
+                self.assertEqual(broker.check_backend_integrity(self.be), [], fs)
+            self.assertTrue(broker.INTEGRITY_NOTES and fs in broker.INTEGRITY_NOTES[0], fs)
+        self.assertIn("integrity check skipped", open(os.path.join(self.fe.state, "broker.log")).read())
+
+    def test_proc_mounts_format_and_escaped_mountpoints(self):
+        with self.mountinfo("exfat", fmt="mounts"):
+            self.assertEqual(broker.check_backend_integrity(self.be), [])
+        with self.mountinfo("vfat", mp=self.d + " x"):         # mount point with a space: no match
+            self.assertEqual(broker.fs_type_of(self.be), "ext4")
+
+    def test_longest_mount_point_wins(self):
+        os.makedirs(os.path.join(self.d, "real"))
+        with self.mountinfo("exfat"):
+            self.assertEqual(broker.fs_type_of(os.path.join(self.d, "real")), "ext4")
+            self.assertEqual(broker.fs_type_of(os.path.join(self.d, "app")), "exfat")
+
+    def test_mountinfo_hook_ignored_outside_test_mode(self):
+        with self.mountinfo("exfat"), mock.patch.dict(os.environ, {"PT_ALLOW_TEST": "0"}):
+            self.assertNotEqual(broker.fs_type_of(self.be), "exfat")
+
+    def test_elevation_works_on_exfat_but_not_on_a_real_unix_fs(self):
+        sudo = os.path.join(self.fe.bin, "sudo")
+        with open(sudo, "w") as f:
+            f.write("#!/bin/bash\n[ \"$1\" = -n ] && shift\n[ \"$1\" = id ] && { echo 0; exit 0; }\nexec \"$@\"\n")
+        os.chmod(sudo, 0o755)
+        with mock.patch("broker.os.geteuid", return_value=1000), mock.patch("broker.HERE", self.be), \
+                mock.patch.dict(os.environ, {"PT_ESUDO": "sudo"}):
+            broker.reset_cache()
+            with self.mountinfo("exfat"):
+                argv = broker.elevate_argv(self.script, ["status"])
+            self.assertIn(os.path.realpath(self.script), argv)
+            with self.mountinfo("ext4"):
+                with self.assertRaises(broker.BrokerError) as cm:
+                    broker.elevate_argv(self.script, ["status"])
+            self.assertIn("refusing to elevate", cm.exception.detail)
+
+    def test_ownership_check_also_skipped_on_exfat(self):
+        os.chmod(self.script, 0o644)
+        for p in (self.app, self.be):
+            os.chmod(p, 0o755)
+        with mock.patch("broker.os.geteuid", return_value=4242), self.mountinfo("exfat"):
+            self.assertEqual(broker.check_backend_integrity(self.be), [])
+        if os.geteuid() == 0:                                   # on ext4 a foreign owner is refused
+            with mock.patch("broker.os.geteuid", return_value=4242), self.mountinfo("ext4"):
+                os.chown(self.script, 1234, 1234)
+                self.assertTrue(any("foreign owner" in b for b in broker.check_backend_integrity(self.be)))
+
+
+class AccessPointValidatorTests(unittest.TestCase):
+    def test_ssid_must_carry_the_prefix_and_safe_characters(self):
+        self.assertEqual(broker.v_ssid("PixelTether-rg353v-ab12"), "PixelTether-rg353v-ab12")
+        for bad in ("HomeWifi", "PixelTether-", "PixelTether-a b", "PixelTether-a;id", "PixelTether-" + "x" * 21,
+                    "pixeltether-x", "PixelTether-x\n", "", None, 5, "-PixelTether-x"):
+            with self.assertRaises(broker.BrokerError, msg=repr(bad)):
+                broker.v_ssid(bad)
+        self.assertEqual(len(broker.v_ssid("PixelTether-" + "x" * 20)), 32)
+
+    def test_psk_uuid_and_service_validators(self):
+        self.assertEqual(broker.v_psk("0123456789abcdef"), "0123456789abcdef")
+        for bad in ("short", "a b c d e f g h", "x" * 64, 'quote"quote', None):
+            with self.assertRaises(broker.BrokerError):
+                broker.v_psk(bad)
+        broker.v_uuid("2f9a1c3e-4b5d-4e6f-8a7b-9c0d1e2f3a4b")
+        for bad in ("../x", "2f9a1c3e", "--help", "2f9a1c3e-4b5d-4e6f-8a7b-9c0d1e2f3a4b;id"):
+            with self.assertRaises(broker.BrokerError):
+                broker.v_uuid(bad)
+        broker.v_cm_service("wifi_dc85de828967_506978656c54657468_managed_psk")
+        broker.v_cm_service("wifi_dc85de828967_hidden_managed_psk")
+        for bad in ("ethernet_dc85de828967_cable", "wifi_x_y_managed_psk", "wifi_dc85de828967_aa_managed_psk;id"):
+            with self.assertRaises(broker.BrokerError):
+                broker.v_cm_service(bad)
+
+    def test_operations_refuse_foreign_ssids_without_running_anything(self):
+        fe = FakeEnv().apply()
+        try:
+            for fn, args in ((broker.nm_ap_up, ("wlan0", "HomeWifi", "0123456789abcdef")),
+                             (broker.nm_conn, ("delete", "HomeWifi")),
+                             (broker.cm_tether, (True, "HomeWifi", "0123456789abcdef")),
+                             (broker.iwd_forget, ("HomeWifi",)),
+                             (broker.iwd_join, ("wlan0", "HomeWifi", "0123456789abcdef")),
+                             (broker.cm_connect, ("wifi_not_a_service",)),
+                             (broker.nm_conn, ("modify", "PixelTether-x"))):
+                with self.assertRaises(broker.BrokerError):
+                    fn(*args)
+            self.assertEqual(fe.log_text(), "")
+        finally:
+            fe.cleanup()
 
 
 if __name__ == "__main__":

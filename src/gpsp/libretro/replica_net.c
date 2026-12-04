@@ -41,6 +41,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "pt_sha256.h"
+#include "pt_muos_link.h"
 
 #define RP_PROTO          2   /* v0.7: authenticated framing */
 #define RP_MAGIC_TCP      0x50545253u   /* PTRS */
@@ -86,6 +87,8 @@ static struct {
   unsigned bad;
   char local_ip[64];
   bool qos;
+  bool muos;               /* parameters came from the muOS link file */
+  char muos_peer[16];
 } sec;
 
 static void hmac8(uint8_t dom, uint64_t seq, const void *a, size_t al,
@@ -946,17 +949,43 @@ static bool load_security(void)
   sec.qos = !strcmp(q, "1") || !strcmp(q, "true");
   sec.have = unhex(k, sec.key, 32) && unhex(id, sec.id, 8);
   memset(k, 0, sizeof(k));
+  /* Fallback: no usable PixelTether session (absent, incomplete, or the
+   * service says it is not connected) -> muOS Device Link file. */
+  {
+    char st[24] = "";
+    bool stale = sec.have && status_value("state", st, sizeof(st)) && strcmp(st, "connected");
+    pt_muos_link ml;
+    if ((!sec.have || stale) && pt_muos_get(&ml)) {
+      memset(&sec, 0, sizeof(sec));
+      memcpy(sec.key, ml.key, 32);
+      memcpy(sec.id, ml.id, 8);
+      snprintf(sec.local_ip, sizeof(sec.local_ip), "%s", ml.local_ip);
+      snprintf(sec.muos_peer, sizeof(sec.muos_peer), "%s", ml.peer_ip);
+      sec.muos = true;
+      sec.have = true;
+      logf_("using muOS Device Link: %s -> %s (%s)", ml.local_ip, ml.peer_ip, ml.host ? "host" : "guest");
+    }
+  }
   return sec.have;
 }
 
 static bool discover(void)
 {
   char peer_ip[64] = "";
-  if (!load_security()) {
-    logf_("no paired session key: link not started");
-    return false;
+  /* No session: if a muOS link file exists, wait for the cable/pairing,
+   * re-reading it every PT_MUOS_RECHECK_MS (hot-plug), within the search window. */
+  int64_t wait_until = now_ms() + SEARCH_MS;
+  while (!load_security()) {
+    if (!pt_muos_candidate() || rp.stop_req || now_ms() >= wait_until) {
+      logf_("no paired session key: link not started");
+      return false;
+    }
+    for (int i = 0; i < PT_MUOS_RECHECK_MS / 50 && !rp.stop_req; i++)
+      usleep(50000);
   }
-  bool have_hint = rp.peer_override[0] || status_value("peer_ip", peer_ip, sizeof(peer_ip));
+  bool have_hint = rp.peer_override[0] || sec.muos || status_value("peer_ip", peer_ip, sizeof(peer_ip));
+  if (sec.muos && !rp.peer_override[0])
+    snprintf(peer_ip, sizeof(peer_ip), "%s", sec.muos_peer);
   if (rp.peer_override[0])
     snprintf(peer_ip, sizeof(peer_ip), "%s", rp.peer_override);
 

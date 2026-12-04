@@ -6,7 +6,7 @@ environment (PT_PORT_DIAG ...) ONLY for tests; production never sets them.
 import ipaddress
 import os
 
-APP_VERSION = "0.7"
+APP_VERSION = "0.8"
 PROTO = "pt7"           # pairing handshake protocol id (contract section 3)
 APP_NAME = "PixelTether"
 
@@ -27,6 +27,18 @@ USB_GUEST = "192.168.78.2"
 USB_NETWORK = ipaddress.IPv4Network(USB_HOST + "/" + str(PREFIX_LEN), strict=False)
 # The only subnets the broker may ever configure (set_ip) or route to.
 ALLOWED_NETWORKS = (NETWORK, USB_NETWORK)
+# muOS Device Link (USB cable): firmware-owned interface with auto link-local addresses. These are
+# accepted ONLY on that interface (see link_networks), never added to ALLOWED_NETWORKS.
+MUOS_LINK_IFACE = "usblink0"
+LINKLOCAL_NETWORK = ipaddress.IPv4Network("169.254.0.0/16")
+
+
+def link_networks(iface, link_iface=MUOS_LINK_IFACE):
+    """Networks a peer address may be in when routing via `iface` (link-local only on `link_iface`,
+    the one interface muOS Device Link reported)."""
+    if iface == link_iface:
+        return (LINKLOCAL_NETWORK,)
+    return ALLOWED_NETWORKS
 
 # Defaults, see INTERFACES.md
 DIAG_PORT = 47771       # UDP echo / heartbeat
@@ -53,6 +65,44 @@ def peer_port(name):
     """Port on the peer; tests may differ (PT_PEER_PORT_<NAME>)."""
     v = os.environ.get("PT_PEER_PORT_" + name)
     return int(v) if v else port(name)
+
+
+def fnv1a32(data):
+    """32-bit FNV-1a hash of `data` (bytes)."""
+    h = 0x811C9DC5
+    for b in data:
+        h = ((h ^ b) * 0x01000193) & 0xFFFFFFFF
+    return h
+
+
+def mac_bytes(mac):
+    """6 raw bytes of "aa:bb:cc:dd:ee:ff", or None when it is not a usable unicast MAC."""
+    import re
+    if not isinstance(mac, str) or not re.fullmatch(r"[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}", mac):
+        return None
+    b = bytes(int(x, 16) for x in mac.split(":"))
+    return None if b == bytes(6) else b
+
+
+def peer_mac(mac):
+    """The other end's MAC when it is derived from ours: same address, low bit of the last byte flipped.
+    Our own USB gadget sets its dev_addr this way, so both consoles know both MACs of a link."""
+    b = mac_bytes(mac)
+    if b is None:
+        return None
+    return ":".join("%02x" % x for x in b[:5] + bytes([b[5] ^ 1]))
+
+
+def usb_link_addresses(local_mac, peer_mac_):
+    """Link-local addresses of an own USB link: N = FNV-1a32(lowMAC || highMAC) % 254 + 1, the lower
+    MAC (byte-wise) gets 169.254.N.1, the other .2. Returns (local_ip, peer_ip) or None when a MAC
+    is unusable (callers then fall back to the fixed 192.168.78.x pair)."""
+    a, b = mac_bytes(local_mac), mac_bytes(peer_mac_)
+    if a is None or b is None or a == b:
+        return None
+    n = fnv1a32(min(a, b) + max(a, b)) % 254 + 1
+    mine, theirs = (1, 2) if a < b else (2, 1)
+    return "169.254.%d.%d" % (n, mine), "169.254.%d.%d" % (n, theirs)
 
 
 def pair_for_role(role, transport=None):

@@ -1,9 +1,11 @@
 """Persistent settings: <app>/conf/settings.json, written atomically (tmp + rename)."""
 import json
 import os
-import sys
 
+from . import log as ptlog
 from . import paths
+
+log = ptlog.get("settings")
 
 LANGUAGES = ("en", "es")
 VERSION = 1
@@ -23,7 +25,11 @@ def load(path=None):
         if isinstance(raw, dict):
             for k, v in raw.items():
                 data[k] = v
-    except (OSError, ValueError):
+    except (OSError, ValueError) as e:
+        if os.path.exists(path):
+            log.warning("settings unreadable (%s), using defaults: %s", path, e)
+        else:
+            log.info("no settings file yet (%s)", path)
         return defaults()
     if data.get("language") not in LANGUAGES:
         data["language"] = "en"
@@ -45,7 +51,7 @@ def save(data, path=None):
         os.replace(tmp, path)
         return True
     except OSError as e:
-        sys.stderr.write("pixeltether: cannot save settings: %s\n" % e)
+        log.error("cannot save settings to %s: %s", path, e)
         try:
             os.unlink(tmp)
         except OSError:
@@ -61,6 +67,29 @@ class Settings:
     @property
     def language(self):
         return self.data["language"]
+
+    @property
+    def controls(self):
+        """Saved button calibration (dict) or None when the user was never asked."""
+        c = self.data.get("controls")
+        return c if isinstance(c, dict) and c.get("mode") in ("custom", "default") else None
+
+    def set_controls(self, controls):
+        self.data["controls"] = controls
+        self.data["version"] = VERSION
+        return save(self.data, self.path)
+
+    @property
+    def usb_cable(self):
+        """Last USB Direct connection choice: "cc" (USB-C to USB-C) or "otg" (adapter + cable)."""
+        return self.data.get("usb_cable") if self.data.get("usb_cable") in ("cc", "otg") else "cc"
+
+    def set_usb_cable(self, value):
+        if value not in ("cc", "otg"):
+            return False
+        self.data["usb_cable"] = value
+        self.data["version"] = VERSION
+        return save(self.data, self.path)
 
     def set_language(self, lang):
         if lang not in LANGUAGES:

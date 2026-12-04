@@ -8,7 +8,7 @@
 
 <p align="center"><b><a href="#english">English</a></b> · <b><a href="#español">Español</a></b></p>
 
-> **Status / Estado: v0.7 pre-release — not yet tested on a real console. / aún sin probar en una consola real.**
+> **Status / Estado: v0.8 pre-release, AI-generated, NOT tested on real hardware. / pre-release v0.8, generado con IA, SIN probar en consolas reales.**
 > Everything was verified on PC builds, ARM builds under QEMU emulation, loopback networking and simulated firmware.
 > Todo se verificó con compilaciones de PC, compilaciones ARM bajo emulación QEMU, red local simulada y firmwares simulados.
 
@@ -49,10 +49,13 @@ Get the files from **[Releases](../../releases)**:
 
 | File | For |
 |---|---|
-| `pixeltether.zip` | PortMaster (most firmwares) |
-| `PixelTether-v0.7-Universal.muxapp` | muOS |
-| `PixelTether-v0.7-cores-aarch64.zip` / `-armhf.zip` | the two link cores alone (gpSP + Gambatte), for manual install |
-| `SHA256SUMS` | checksums |
+| `pixeltether.zip` | PortMaster app (most firmwares). Includes both cores. |
+| `PixelTether-v0.8.muxapp` | muOS app. Includes both cores. |
+| `PixelTether-v0.8-gpSP-core.zip` | the gpSP link core alone (aarch64 + armhf), for manual install |
+| `PixelTether-v0.8-Gambatte-core.zip` | the Gambatte link core alone (aarch64 + armhf), for manual install |
+| `PixelTether-v0.8-Source.zip` | source code snapshot |
+
+Checksums are listed in the release notes.
 
 No games, BIOS images or RetroArch are included. Use your own legally obtained games.
 
@@ -86,7 +89,7 @@ muOS → install the `.muxapp` from Applications → Archive Manager.
 
 <img align="right" src="docs/screenshots/en_install_cores.png" width="280" alt="Install cores">
 
-Open **PixelTether** → **Install GBA and GB/GBC cores**. The app copies the gpSP and Gambatte PixelTether cores
+Open **PixelTether** → **Cores**. The app copies the gpSP and Gambatte PixelTether cores
 next to RetroArch's cores. Alternative, in the same screen: **Replace system cores** finds your system's
 gpSP/Gambatte cores on any partition and replaces them, keeping a backup you can bring back at any time with
 **Restore system cores**. If they are already ours it says *"Cores already installed."*
@@ -96,7 +99,7 @@ gpSP/Gambatte cores on any partition and replaces them, keeping a backup you can
 
 | Method | Best for | How |
 |---|---|---|
-| **USB Direct** (USB-C cable) | lowest latency | **Start USB Direct** on both. The two consoles wait (*"Waiting for connection"*); plug in a USB-C ↔ USB-C **data** cable and they join: *"Connection successful!"* |
+| **Cable** (USB-C) | lowest latency | **Cable** on both, then the 3 steps below. Charge-only cables do not work. **Never connect two ports that are both giving power.** |
 | **Wi-Fi Direct** | default, no router | Console 1: **Wait for connection**. Console 2: **Search consoles** → the consoles found float on screen with their short name → choose console 1. Check that **the same 4-digit code** shows on both and choose **Confirm: the codes match** on both. |
 | **SoftAP** (local hotspot) | no Wi-Fi Direct | Console 1: **Start SoftAP (host)**. Console 2: **Join the other console's SoftAP**. |
 | **LAN** | same home Wi-Fi | **Start LAN connection** on both. |
@@ -107,6 +110,65 @@ gpSP/Gambatte cores on any partition and replaces them, keeping a backup you can
   <img src="docs/screenshots/en_usb_connected.png" width="260" alt="USB Direct connected">
 </p>
 <p align="center"><i>Consoles found · pairing code · USB Direct connected</i></p>
+
+#### Cable usage (USB-C), the 3 steps
+
+1. **Open Cable on both consoles.** Choose *USB-C to USB-C cable* (or *OTG adapter + USB cable* if that console uses an OTG adapter).
+   Entering Cable turns this console's OTG power **off** and waits, so nothing is powered when you plug in.
+   The screen shows a live power indicator; *Turn off port power* is there if you need it again.
+2. **Plug in the USB-C data cable.**
+3. **Press "Give power (this console)" on ONE console only.** That console powers the cable and the other one receives.
+   PixelTether refuses to give power if power is already coming in, or if it cannot read the incoming power (R36S family).
+
+> **Safety: never connect two ports that are giving power.** If both are powered the app warns you and switches back
+> to receiving. Charge-only cables do not work. Plugging and unplugging again relinks by itself (hot-plug).
+
+**OTG adapter:** if one console uses an OTG adapter (USB-C male to USB-A female) plus a USB-A to USB-C data cable
+into the other console's OTG port, choose the *OTG adapter + USB cable* option on that console. **Never use a USB-A to USB-A cable.**
+Cable addresses are link-local `169.254.N.1` / `.2`, the same scheme muOS uses.
+
+#### How to connect with a muOS console
+
+muOS has its own USB link, **Device Link**. PixelTether works with it in two ways.
+
+**A. muOS ↔ muOS (cable only; the app is needed just to install the cores)**
+
+1. On both consoles, install the cores once: open **PixelTether → Cores → Install / update cores**.
+2. On both: **Configuration → Connectivity → Direct Link → "USB Cable" = On**.
+3. Connect a USB-C **data** cable between the two consoles' USB ports. muOS decides who powers the link.
+4. Wait until muOS shows the link as paired. Optional: open **PixelTether → Status & diagnostics** to see *"USB link: muOS Device Link"*.
+5. Open the game on both. GBA uses the gpSP core with link enabled; GB/GBC uses Gambatte with *Direct Link* selected in the core options.
+   They find each other automatically (gpSP searches for about 10 s; Gambatte keeps retrying every 2 s).
+
+In this cable-only mode the cores use a key derived from the two link addresses: it protects integrity only, it is not a secret.
+
+**B. Any other console (ArkOS / dArkOS / ROCKNIX / Knulli / ...) ↔ muOS (experimental, untested on hardware)**
+
+PixelTether includes an independent, clean-room implementation of the Device Link USB protocol for non-muOS firmwares.
+
+1. muOS console: enable Direct Link **"USB Cable"** as in A2, and have the PixelTether cores installed.
+2. Other console: open **PixelTether → Cable → "USB-C to USB-C cable"**. It turns its port power off and waits as a USB
+   device (it uses its own FunctionFS gadget, never muOS's). If you use an OTG adapter on the other console, choose the *OTG adapter + USB cable* option.
+3. Plug in the cable. PixelTether does not control muOS's role logic and we have not verified on hardware which side muOS
+   picks, so we cannot promise that muOS becomes host by itself. If nothing happens after about 10 s, press **Give power**
+   on the non-muOS console, but only if its power indicator shows "no power" and nothing is coming in: it then becomes
+   the USB host and looks for the muOS console. If power is already coming in, PixelTether refuses to give power.
+4. When it shows *Connected*, start the game on both consoles as in A5.
+
+Requirements on the other console: TUN plus FunctionFS (to receive) or USB host access (to give power). **Status & diagnostics →
+Permissions and compatibility** shows whether "muOS Device Link" is supported.
+
+**C. Troubleshooting**
+- Charge-only cables do not work.
+- Use the OTG / data port.
+- If it says *"Device Link is off"*, enable **USB Cable** in muOS.
+- Never connect two ports that are both giving power.
+- If it fails, send `pixeltether.log`.
+
+**The app.** The main menu is a grid: **Wi-Fi, Cable, AP & LAN, Status & diagnostics, Cores, Exit**, with animated icons.
+Press **Y** to switch the language between English and Spanish. Your console gets a random fun name
+("Your console is called blue123"); use **New console name** for another one. Controls follow PortMaster's SDL mapping
+with no first-run question (calibration is optional). The app writes a real log, `pixeltether.log`.
 
 **4. Check the link (optional).** **Connection status** shows the link type, the other console's name,
 latency and signal, and that *Cable Link protection* is on.
@@ -234,10 +296,13 @@ Los archivos están en **[Releases](../../releases)**:
 
 | Archivo | Para |
 |---|---|
-| `pixeltether.zip` | PortMaster (la mayoría de firmwares) |
-| `PixelTether-v0.7-Universal.muxapp` | muOS |
-| `PixelTether-v0.7-cores-aarch64.zip` / `-armhf.zip` | solo los dos cores de enlace (gpSP + Gambatte), para instalar a mano |
-| `SHA256SUMS` | sumas de verificación |
+| `pixeltether.zip` | app para PortMaster (la mayoría de firmwares). Incluye los dos cores. |
+| `PixelTether-v0.8.muxapp` | app para muOS. Incluye los dos cores. |
+| `PixelTether-v0.8-gpSP-core.zip` | solo el core de enlace gpSP (aarch64 + armhf), para instalar a mano |
+| `PixelTether-v0.8-Gambatte-core.zip` | solo el core de enlace Gambatte (aarch64 + armhf), para instalar a mano |
+| `PixelTether-v0.8-Source.zip` | copia del código fuente |
+
+Las sumas de verificación están en las notas de la versión.
 
 No incluye juegos, BIOS ni RetroArch. Usa tus propios juegos obtenidos legalmente.
 
@@ -271,7 +336,7 @@ muOS → instala el `.muxapp` desde Aplicaciones → Archive Manager.
 
 <img align="right" src="docs/screenshots/es_install_cores.png" width="280" alt="Instalar cores">
 
-Abre **PixelTether** → **Instalar cores de GBA y GBC/GB**. La app copia los cores gpSP y Gambatte PixelTether junto
+Abre **PixelTether** → **Cores**. La app copia los cores gpSP y Gambatte PixelTether junto
 a los cores de RetroArch. Alternativa, en la misma pantalla: **Reemplazar cores del sistema** busca los cores
 gpSP/Gambatte del sistema en cualquier partición y los reemplaza, guardando una copia que puedes devolver cuando
 quieras con **Restaurar cores del sistema**. Si ya son los nuestros responde *"Cores ya instalados."*
@@ -281,7 +346,7 @@ quieras con **Restaurar cores del sistema**. Si ya son los nuestros responde *"C
 
 | Método | Mejor para | Cómo |
 |---|---|---|
-| **USB Direct** (cable USB-C) | menor latencia | **Iniciar USB Direct** en las dos. Las consolas esperan (*"Esperando conexión"*); conecta un cable USB-C ↔ USB-C **de datos** y se unen: *"¡Conexión exitosa!"* |
+| **Cable** (USB-C) | menor latencia | **Cable** en las dos, y luego los 3 pasos de abajo. Los cables solo de carga no sirven. **Nunca conectes dos puertos que estén dando energía.** |
 | **Wi-Fi Direct** | por defecto, sin router | Consola 1: **Esperar conexión**. Consola 2: **Buscar consolas** → las consolas encontradas aparecen flotando con su nombre corto → elige la consola 1. Comprueba que se vea **el mismo código de 4 dígitos** en las dos y elige **Confirmar: los códigos coinciden** en las dos. |
 | **SoftAP** (punto de acceso local) | sin Wi-Fi Direct | Consola 1: **Iniciar SoftAP (anfitrión)**. Consola 2: **Unirse al SoftAP de la otra consola**. |
 | **LAN** | misma Wi-Fi de casa | **Iniciar conexión LAN** en las dos. |
@@ -292,6 +357,65 @@ quieras con **Restaurar cores del sistema**. Si ya son los nuestros responde *"C
   <img src="docs/screenshots/es_usb_connected.png" width="260" alt="USB Direct conectado">
 </p>
 <p align="center"><i>Consolas encontradas · código de emparejamiento · USB Direct conectado</i></p>
+
+#### Uso del cable (USB-C), los 3 pasos
+
+1. **Abre Cable en las dos consolas.** Elige *Cable USB-C a USB-C* (o *Adaptador OTG + cable USB* si esa consola usa un adaptador OTG).
+   Al entrar en Cable se **apaga** la energía OTG de esta consola y espera, así nada da corriente al enchufar.
+   La pantalla muestra un indicador de energía en vivo; *Apagar energía del puerto* está ahí por si lo necesitas de nuevo.
+2. **Enchufa el cable USB-C de datos.**
+3. **Pulsa "Dar energía (esta consola)" en UNA sola consola.** Esa consola alimenta el cable y la otra recibe.
+   PixelTether se niega a dar energía si ya entra energía, o si no puede leer la energía entrante (familia R36S).
+
+> **Seguridad: nunca conectes dos puertos que estén dando energía.** Si los dos la dan, la app avisa y vuelve a modo
+> receptor. Los cables solo de carga no sirven. Desenchufar y volver a enchufar reconecta solo (hot-plug).
+
+**Adaptador OTG:** si una consola usa un adaptador OTG (USB-C macho a USB-A hembra) más un cable USB-A a USB-C de datos
+hacia el puerto OTG de la otra, elige la opción *Adaptador OTG + cable USB* en esa consola. **Nunca uses un cable USB-A a USB-A.**
+Las direcciones del cable son link-local `169.254.N.1` / `.2`, el mismo esquema que usa muOS.
+
+#### Cómo conectar con una consola muOS
+
+muOS tiene su propio enlace USB, **Device Link**. PixelTether funciona con él de dos maneras.
+
+**A. muOS ↔ muOS (solo cable; la app solo hace falta para instalar los cores)**
+
+1. En las dos consolas, instala los cores una vez: abre **PixelTether → Cores → Instalar / actualizar cores**.
+2. En las dos: **Configuración → Conectividad → Direct Link → "USB Cable" = Activado**.
+3. Conecta un cable USB-C **de datos** entre los puertos USB de las dos consolas. muOS decide quién da energía.
+4. Espera a que muOS muestre el enlace como emparejado. Opcional: abre **PixelTether → Estado y diagnóstico** para ver *"Enlace USB: muOS Device Link"*.
+5. Abre el juego en las dos. GBA usa el core gpSP con el enlace activado; GB/GBC usa Gambatte con *Direct Link* elegido en las opciones del core.
+   Se encuentran solas (gpSP busca unos 10 s; Gambatte reintenta cada 2 s).
+
+En este modo solo-cable los cores usan una clave derivada de las dos direcciones del enlace: protege la integridad, no es un secreto.
+
+**B. Cualquier otra consola (ArkOS / dArkOS / ROCKNIX / Knulli / ...) ↔ muOS (experimental, sin probar en hardware)**
+
+PixelTether incluye una implementación independiente (clean-room) del protocolo USB de Device Link para firmwares que no son muOS.
+
+1. Consola muOS: activa Direct Link **"USB Cable"** como en A2 y ten instalados los cores de PixelTether.
+2. Otra consola: abre **PixelTether → Cable → "Cable USB-C a USB-C"**. Apaga la energía de su puerto y espera como
+   dispositivo USB (usa su propio gadget FunctionFS, nunca el de muOS). Si usas un adaptador OTG en la otra consola, elige la opción *Adaptador OTG + cable USB*.
+3. Enchufa el cable. PixelTether no controla la lógica de roles de muOS y no hemos verificado en hardware qué lado elige
+   muOS, así que no podemos prometer que muOS sea anfitrión por sí solo. Si tras unos 10 s no pasa nada, pulsa **Dar energía**
+   en la consola que no es muOS, pero solo si su indicador muestra "sin energía" y no entra nada: entonces pasa a ser el
+   anfitrión USB y busca la consola muOS. Si ya entra energía, PixelTether se niega a darla.
+4. Cuando muestre *Conectado*, inicia el juego en las dos como en A5.
+
+Requisitos en la otra consola: TUN más FunctionFS (para recibir) o acceso a USB host (para dar energía). **Estado y diagnóstico →
+Permisos y compatibilidad** indica si "muOS Device Link" es compatible.
+
+**C. Solución de problemas**
+- Los cables solo de carga no sirven.
+- Usa el puerto OTG / de datos.
+- Si dice *"Device Link está apagado"*, activa **USB Cable** en muOS.
+- Nunca conectes dos puertos que estén dando energía.
+- Si falla, envía `pixeltether.log`.
+
+**La app.** El menú principal es una cuadrícula: **Wi-Fi, Cable, AP y LAN, Estado y diagnóstico, Cores, Salir**, con iconos animados.
+Pulsa **Y** para cambiar el idioma entre inglés y español. Tu consola recibe un nombre divertido al azar
+("Tu consola se llama blue123"); usa **Nuevo nombre de consola** para otro. Los controles siguen el mapeo SDL de PortMaster
+sin pregunta en el primer uso (la calibración es opcional). La app escribe un registro real, `pixeltether.log`.
 
 **4. Revisa el enlace (opcional).** **Estado de la conexión** muestra el tipo de enlace, el nombre de la otra
 consola, la latencia y la señal, y que la *Protección Cable Link* está activada.

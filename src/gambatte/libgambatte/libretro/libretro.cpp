@@ -11,6 +11,7 @@
 #ifdef HAVE_NETWORK
 #include "net_serial.h"
 #include "pt_directlink.h"
+#include "pt_muos_link.h"
 #endif
 
 #if defined(__DJGPP__) && defined(__STRICT_ANSI__)
@@ -1652,6 +1653,9 @@ static int gb_NetworkPort = 12345;
 static std::string gb_NetworkClientAddr;
 #ifdef PT_DIRECTLINK
 static PtLink gb_pt_link;
+static bool gb_pt_muos_wait; /* direct mode on, keep (quietly) retrying every 2 s */
+static bool gb_pt_series_notified; /* "not found" shown once per attempt series */
+static bool gb_pt_last_muos;       /* the last start used the muOS link info */
 #endif
 static bool gb_direct_prev = false; /* was Direct Link Auto selected at the previous options read */
 
@@ -2638,16 +2642,26 @@ static void check_variables(bool startup)
    else if (startup || !gb_direct_prev)
    {
       PtStatus pt_status;
+      gb_pt_series_notified = false;
       if (pt_read_status(pt_status) && gb_pt_link.start(pt_status))
+      {
+         gb_pt_last_muos = pt_status.transport == "muos";
          gb.setSerialIO(&gb_pt_link); /* pending until the peer shows up */
+      }
       else
+      {
          pt_notify(PT_MSG_NOT_FOUND);
+         gb_pt_series_notified = true;
+         gb_pt_muos_wait = true; /* hot-plug: retry from retro_run while no link info */
+      }
    }
 #else
    if (direct_now && (startup || !gb_direct_prev))
       pt_notify(PT_MSG_NOT_FOUND);
 #endif
    gb_direct_prev = direct_now;
+   if (!direct_now)
+      gb_pt_muos_wait = false;
 
    switch(gb_serialMode)
    {
@@ -3189,11 +3203,19 @@ static void pt_handle_event(PtLink::Event e)
 {
    if (e == PtLink::EV_CONNECTED)
    {
+      gb_pt_series_notified = false;
+      gb_pt_muos_wait = false;
       pt_notify(PT_MSG_CONNECTED);
       pt_prot_begin();
    }
    else if (e == PtLink::EV_FAILED)
-      pt_notify(PT_MSG_NOT_FOUND);
+   {
+      if (!gb_pt_series_notified)
+         pt_notify(PT_MSG_NOT_FOUND);
+      gb_pt_series_notified = true;
+      if (gb_pt_last_muos && pt_link_mode_is_direct())
+         gb_pt_muos_wait = true; /* keep trying quietly while Direct Link is selected */
+   }
    else if (e == PtLink::EV_AUTH_FAILED)
       pt_notify(PT_MSG_AUTH);
    else if (e == PtLink::EV_VERSION)
@@ -3216,6 +3238,23 @@ static void pt_prot_sync(void)
 void retro_run()
 {
 #ifdef PT_DIRECTLINK
+   /* muOS Device Link hot-plug: while direct mode is on and no link info was
+    * available, look again at most every PT_MUOS_RECHECK_MS (never busy-poll). */
+   if (gb_pt_muos_wait && !gb_pt_link.active())
+   {
+      static int64_t next_check = 0;
+      int64_t now = pt_muos_now_ms();
+      if (now >= next_check)
+      {
+         PtStatus st;
+         next_check = now + PT_MUOS_RECHECK_MS;
+         if (pt_read_status(st) && gb_pt_link.start(st))
+         {
+            gb_pt_last_muos = st.transport == "muos";
+            gb.setSerialIO(&gb_pt_link);
+         }
+      }
+   }
    gb_pt_link.runBegin();
    pt_handle_event(gb_pt_link.poll());
    pt_throttle_check();

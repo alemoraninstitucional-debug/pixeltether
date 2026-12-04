@@ -2,6 +2,7 @@
 
 Rows are rendered, wrapped and scrolled generically by view.py, so no screen can overflow.
 """
+from . import input as inp
 
 
 class Row(object):
@@ -40,6 +41,12 @@ def item(id, t, enabled=True, icon=None):
 
 
 SHORT_NAME = 12
+
+
+def device_rows(app):
+    """'Your console is called X' (hidden when the backend reports no device_name)."""
+    name = app.device_name
+    return [text(app.tr("dev.name", name=short_name(name, 0)), "muted")] if name else []
 
 
 def short_name(name, index):
@@ -113,6 +120,10 @@ class Screen(object):
     def spinning(self, app):
         return False
 
+    def allow_lang(self, app):
+        """May the Y button toggle the language here? Not while a job runs or a progress view is shown."""
+        return not self.busy and not self.spinning(app)
+
     def scene(self, app):
         """Optional illustration above the rows (see ui/scenes.py). Purely visual."""
         return None
@@ -123,6 +134,13 @@ class Screen(object):
     # -- events -----------------------------------------------------------------------
     def on_enter(self, app):
         pass
+
+    def on_capture(self, app, capture):
+        pass
+
+    def on_dir(self, app, action):
+        """Direction keys handled by the screen itself (2D grid). True = consumed."""
+        return False
 
     def on_tick(self, app):
         pass
@@ -168,45 +186,110 @@ class Screen(object):
 
 # ---------------------------------------------------------------------------------------
 class MainMenu(Screen):
+    """First screen: a grid of big tiles (3 columns x 2 rows, see view.draw_grid). The D-pad moves in 2D."""
     show_title = False
-    ITEMS = [("wifi-direct", "menu.wifi_direct"), ("usb", "menu.usb"), ("hotspot", "menu.hotspot"),
-             ("lan", "menu.lan"), ("status", "menu.status"), ("optimize", "menu.optimize"),
-             ("diag", "menu.diag"), ("install-cores", "cores.menu_install"),
-             ("update-cores", "menu.update_cores"), ("default-cores", "menu.default_cores"),
-             ("restore-cores", "menu.restore_cores"), ("perms", "menu.perms"),
-             ("language", "menu.language"), ("disconnect", "menu.disconnect"), ("exit", "menu.exit")]
-    CORE_KINDS = {"install-cores": "install", "update-cores": "update",
-                  "default-cores": "set-default", "restore-cores": "restore"}
+    grid = True
+    COLS = 3
+    TILES = [("wifi", "tile.wifi"), ("cable", "tile.cable"), ("aplan", "tile.aplan"),
+             ("tools", "tile.tools"), ("cores", "tile.cores"), ("exit", "tile.exit")]
+    ICON = {"wifi": "wifi-direct", "cable": "usb", "aplan": "hotspot", "tools": "status",
+            "cores": "install-cores", "exit": "exit"}
 
     def rows(self, app):
-        return [item(i, app.tr(k), icon=i) for i, k in self.ITEMS]
-
-    def scene(self, app):
-        return {"kind": "hero"}
+        return [item(i, app.tr(k), icon=self.ICON[i]) for i, k in self.TILES]
 
     def hints(self, app):
         return [("A", "hint.select"), ("B", "hint.exit"), ("D-pad", "hint.move")]
 
+    def on_dir(self, app, action):
+        ids = [i for i, _ in self.TILES]
+        cur = ids.index(self.sel_id) if self.sel_id in ids else 0
+        r, c = divmod(cur, self.COLS)
+        nrows = (len(ids) + self.COLS - 1) // self.COLS
+        if action == inp.UP:
+            r = (r - 1) % nrows
+        elif action == inp.DOWN:
+            r = (r + 1) % nrows
+        elif action == inp.LEFT:
+            c = (c - 1) % self.COLS
+        elif action == inp.RIGHT:
+            c = (c + 1) % self.COLS
+        self.sel_id = ids[min(r * self.COLS + c, len(ids) - 1)]
+        return True
+
     def on_accept(self, app, row):
         i = row.id
-        if i in ("wifi-direct", "usb", "hotspot", "lan"):
-            app.push(TransportScreen(i))
-        elif i == "status":
+        if i == "wifi":
+            app.push(TransportScreen("wifi-direct"))
+        elif i == "cable":
+            app.push(TransportScreen("usb"))
+        elif i == "aplan":
+            app.push(ApLanMenu())
+        elif i == "tools":
+            app.push(ToolsMenu())
+        elif i == "cores":
+            app.push(CoresMenu())
+        elif i == "exit":
+            app.request_exit()         # never disconnects: linkd keeps running
+
+    def on_back(self, app):
+        app.request_exit()
+
+
+class ListMenu(Screen):
+    """Submenu: a list with an icon per item. ITEMS = [(id, label_key, icon)]."""
+    ITEMS = []
+
+    def rows(self, app):
+        return [item(i, app.tr(k), icon=ic) for i, k, ic in self.ITEMS]
+
+
+class ApLanMenu(ListMenu):
+    title_key = "tile.aplan"
+    ITEMS = [("hotspot", "menu.hotspot", "hotspot"), ("lan", "menu.lan", "lan")]
+
+    def on_accept(self, app, row):
+        app.push(TransportScreen(row.id))
+
+
+class ToolsMenu(ListMenu):
+    title_key = "tile.tools"
+    ITEMS = [("status", "menu.status", "status"), ("newname", "menu.new_name", "name"),
+             ("diag", "menu.diag", "diag"),
+             ("optimize", "menu.optimize", "optimize"), ("perms", "menu.perms", "perms"),
+             ("controls", "menu.controls", "controls"), ("language", "menu.language", "language"),
+             ("disconnect", "menu.disconnect", "disconnect")]
+
+    def on_accept(self, app, row):
+        i = row.id
+        if i == "status":
             app.push(StatusScreen())
-        elif i == "optimize":
-            app.push(ProfileScreen())
+        elif i == "newname":
+            self._new_name(app)
         elif i == "diag":
             app.push(DiagScreen())
-        elif i in self.CORE_KINDS:
-            app.push(CoresActionScreen(self.CORE_KINDS[i]))
+        elif i == "optimize":
+            app.push(ProfileScreen())
         elif i == "perms":
             app.push(PermsScreen())
+        elif i == "controls":
+            app.start_controls()
         elif i == "language":
             app.push(LanguageScreen())
         elif i == "disconnect":
             app.ask(app.tr("disc.confirm"), lambda: self._disconnect(app))
-        elif i == "exit":
-            app.request_exit()         # never disconnects: linkd keeps running
+
+    def _new_name(self, app):
+        def cb(res):
+            if not res.ok:
+                app.info(app.error_text(res))      # msg.already_active: "A connection is already active. Disconnect first."
+                return
+            n = res.data.get("device_name")
+            if n:
+                app.caps_device_name = str(n)
+                app.refresh_status()
+                app.info(app.tr("dev.name", name=short_name(n, 0)))
+        self.job(app, ["name", "new"], "common.working", cb, 20.0)
 
     def _disconnect(self, app):
         def cb(res):
@@ -214,8 +297,25 @@ class MainMenu(Screen):
             app.info(app.tr("msg.disconnected") if res.ok else app.error_text(res))
         self.job(app, ["disconnect"], "common.working", cb, 30.0)
 
-    def on_back(self, app):
-        app.request_exit()
+
+class CoresMenu(ListMenu):
+    title_key = "tile.cores"
+    ITEMS = [("install-cores", "cores.menu_install_update", "install-cores"),
+             ("restore-cores", "menu.restore_cores", "restore-cores")]
+
+    def on_accept(self, app, row):
+        app.push(CoresActionScreen("install" if row.id == "install-cores" else "restore"))
+
+
+def menu_labels(i18n):
+    """Every label of the grid and its submenus, in all languages (sizes the layout)."""
+    keys = [k for _, k in MainMenu.TILES]
+    for m in (ApLanMenu, ToolsMenu, CoresMenu):
+        keys += [k for _, k, _ in m.ITEMS]
+    out = []
+    for code in i18n.LANGS:
+        out += [i18n.tables[code].get(k, "") for k in keys]
+    return out
 
 
 # ---------------------------------------------------------------------------------------
@@ -231,6 +331,79 @@ class LanguageScreen(Screen):
 
     def on_accept(self, app, row):
         app.set_language(row.id)
+
+
+# ---------------------------------------------------------------------------------------
+class ControlsScreen(Screen):
+    """Button calibration: press the button to use for ACCEPT, then the one for BACK.
+
+    While a step is waiting, Pad.capturing is on and the next face button press arrives as
+    on_capture(). START (or the keyboard) accepts the "use default buttons" row at any step.
+    """
+    title_key = "pad.title"
+
+    def __init__(self, first_run=False):
+        super().__init__()
+        self.first_run = first_run
+        self.step = "accept"          # accept -> back -> done
+        self.accept = None
+        self.same = False             # the BACK press repeated the ACCEPT button
+
+    def on_enter(self, app):
+        app.pad.capturing = True
+        app.pad.last_capture = None
+        self.sel_id = "default"
+
+    def _stop(self, app):
+        app.pad.capturing = False
+
+    def rows(self, app):
+        t = app.tr
+        if self.step == "done":
+            a, b = app.pad.label("A", t), app.pad.label("B", t)
+            return [text(t("pad.saved"), "ok"), text(t("pad.summary", a=a, b=b)),
+                    item("done", t("hint.ok"))]
+        rows = [text(t("pad.press_accept" if self.step == "accept" else "pad.press_back"))]
+        if self.same:
+            rows.append(text(t("pad.different"), "warn"))
+        rows.append(text(t("pad.keep_start"), "muted"))
+        rows.append(item("default", t("pad.use_default")))
+        return rows
+
+    def hints(self, app):
+        if self.step == "done":
+            return [("A", "hint.ok")]
+        return [("START", "pad.hint_default"), ("SELECT", "pad.hint_cancel")]
+
+    def on_capture(self, app, cap):
+        if not cap:
+            return
+        if self.step == "accept":
+            self.accept = cap
+            self.step = "back"
+            self.same = False
+        elif self.step == "back":
+            if (cap["kind"], cap["id"]) == (self.accept["kind"], self.accept["id"]):
+                self.same = True
+                return
+            app.set_controls(app.pad.make_controls(self.accept, cap))
+            self._stop(app)
+            self.step = "done"
+            self.same = False
+            self.sel_id = "done"
+
+    def on_accept(self, app, row):
+        if row.id == "done":
+            self.on_back(app)
+        elif row.id == "default":
+            app.set_controls({"mode": "default"})
+            self._stop(app)
+            self.step = "done"
+            self.sel_id = "done"
+
+    def on_back(self, app):
+        self._stop(app)
+        app.pop()
 
 
 # ---------------------------------------------------------------------------------------
@@ -250,17 +423,30 @@ class TransportScreen(Screen):
         self.reply = {}
         self.started = 0.0
         self.action_key = "tr.starting"
+        self.usb_role = None        # "receive" | "transmit" | "host" once started from this screen
+        self.power = None           # last `usb power` reply (USB Direct steps)
+        self._power_ok = None       # None: not asked yet, True: backend answers, False: old backend
+        self._power_fail = 0
+        self._power_next = 0.0
+        self.cc_active = False      # USB-C cable: a waiting `usb start --role receive` session runs from this screen
+        self.usb_step = "choice"    # USB Direct: choice (cable type) -> cc (waits for the cable) | otg (adapter side)
+        self.usb_cable = "cc"       # cable type picked in step 1
         self._anim_state = None     # last state seen by scene(), for the plug-in animation
         self._anim_since = 0.0
 
     # -- capabilities -----------------------------------------------------------------
     def on_enter(self, app):
         self.load_caps(app)
+        if self.kind == "usb":
+            self.usb_cable = app.settings.usb_cable
+            self.sel_id = "cable-" + self.usb_cable      # preselect the last choice
 
     def load_caps(self, app):
         def cb(res):
             if res.ok:
                 self.caps, self.caps_err = res.data, None
+                if isinstance(res.data, dict) and res.data.get("device_name"):
+                    app.caps_device_name = str(res.data["device_name"])
             else:
                 self.caps, self.caps_err = None, res
         self.job(app, ["caps"], "tr.checking", cb, 20.0)
@@ -274,11 +460,143 @@ class TransportScreen(Screen):
             out.append("msg.p2p_unsupported")
         if self.kind == "hotspot" and c.get("softap") is False:
             out.append("msg.softap_unsupported")
-        if self.kind == "usb" and c.get("usb_gadget") is False and c.get("usb_host_net") is False:
+        if (self.kind == "usb" and c.get("usb_gadget") is False and c.get("usb_host_net") is False
+                and not self.muos_link().get("available")):
             out.append("msg.usb_unsupported")
         if self.kind == "lan" and c.get("lan") is False:
             out.append("msg.lan_unavailable")
         return out
+
+    def can_transmit(self):
+        """caps.usb_roles.transmit; an old backend without usb_roles keeps both roles enabled."""
+        roles = (self.caps or {}).get("usb_roles")
+        return not (isinstance(roles, dict) and roles.get("transmit") is False)
+
+    # -- USB port power indicator (polled while the screen is on top; leaving it stops the polling) ----
+    POWER_POLL_SECONDS = 1.0
+    POWER_KEY = {"on": "usb.power_on", "off": "usb.power_off", "unknown": "usb.power_unknown"}
+
+    def power_state(self):
+        """'on' (giving power) / 'off' / 'unknown' (cannot be read), or None when the backend has no `usb power`."""
+        if not self._power_ok or not isinstance(self.power, dict):
+            return None
+        v = self.power.get("vbus_out")
+        return "on" if v is True else "off" if v is False else "unknown"
+
+    def on_tick(self, app):
+        self.on_tick_cc(app)
+        if (self.kind == "usb" and self.mode == "menu" and self.caps is not None and not self.busy
+                and self._power_ok is not False and not self.muos_link().get("available")
+                and app.now() >= self._power_next):
+            self._power_next = app.now() + self.POWER_POLL_SECONDS
+
+            def cb(res):
+                if res.ok and isinstance(res.data, dict) and "vbus_out" in res.data:
+                    self.power, self._power_ok, self._power_fail = res.data, True, 0
+                else:
+                    self._power_fail += 1
+                    if self._power_fail >= 2:           # old backend / unreadable: hide the indicator
+                        self._power_ok, self.power = False, None
+            self.poll_job(app, ["usb", "power"], cb, 5.0)
+
+    def power_badge(self, app):
+        """The indicator, drawn pinned inside the scene (never scrolls): {"icon", "text", "tone"} or None."""
+        st = self.power_state()
+        if not st or self.muos_link().get("available"):
+            return None
+        return {"icon": "pwr-" + st, "text": app.tr(self.POWER_KEY[st]),
+                "tone": {"on": "warn", "off": "ok", "unknown": None}[st]}
+
+    def _power_off(self, app):
+        def cb(res):
+            if not res.ok:
+                app.info(app.error_text(res))
+                return
+            if isinstance(res.data, dict) and "vbus_out" in res.data:
+                self.power, self._power_ok = res.data, True
+            self._power_next = 0.0                       # refresh the indicator right away
+        self.job(app, ["usb", "power-off"], "common.working", cb, 15.0)
+
+    def needs_power_confirm(self):
+        """Ask before giving power only when the port power or the incoming power cannot be read."""
+        if self.power_state() in (None, "unknown"):
+            return True
+        return self.power.get("power_in") is None
+
+    def _cc_enter(self, app):
+        """USB-C to USB-C: this console stops giving power and waits for the cable (hot-plug), no question asked."""
+        self.usb_role = "receive"
+
+        def cb(res):
+            if not res.ok:
+                self.usb_step, self.sel_id = "choice", "cable-" + self.usb_cable
+                app.info(app.error_text(res))
+                return
+            if app.screen is not self:                   # left while the session was starting: stop it again
+                app.worker.submit(["disconnect"], lambda r: app.refresh_status(), 30.0)
+                return
+            self.cc_active, self.reply, self.started = True, res.data, app.now()
+            self._power_next = 0.0
+            app.refresh_status()
+        self.job(app, ["usb", "start", "--role", "receive"], "tr.starting", cb, 60.0)
+
+    def _cc_stop(self, app):
+        """Leaving the cable screen before it connected: stop the waiting session (the backend restores the role)."""
+        if self.cc_active:
+            self.cc_active = False
+            self.usb_role = None
+            app.worker.submit(["disconnect"], lambda r: app.refresh_status(), 30.0)
+
+    def on_leave(self, app):
+        if self.mode == "menu":
+            self._cc_stop(app)
+
+    def _give_power(self, app):
+        def go():
+            def cb(res):
+                if not res.ok:
+                    if res.error == "msg.usb_power_incoming":
+                        app.info(app.tr("msg.usb_power_incoming"))
+                    else:
+                        app.info(app.error_text(res))
+                    self._power_next = 0.0
+                    return
+                self.cc_active, self.usb_role = False, "transmit"
+                self.reply, self.action_key = res.data, "tr.starting"
+                self.mode, self.started, self.sel_id = "progress", app.now(), None
+                app.refresh_status()
+            self.job(app, ["usb", "start", "--role", "transmit"], "tr.starting", cb, 60.0)
+        if self.needs_power_confirm():
+            app.ask(self.transmit_confirm_text(app), go, yes_no=True)
+        else:
+            go()
+
+    def on_tick_cc(self, app):
+        if self.cc_active and (app.status.get("state") or "idle") in ("connected", "error"):
+            self.cc_active, self.mode, self.sel_id = False, "progress", None
+
+    def transmit_confirm_text(self, app):
+        t = app.tr
+        s = t("tr.usb_transmit_confirm")
+        st = self.power_state()
+        if st:
+            s += "\n" + t(self.POWER_KEY[st])
+            if st == "unknown":
+                s += "\n" + t("tr.usb_power_unreadable")
+        return s
+
+    def muos_link(self):
+        """caps.usb_muos_link ({available, enabled, cable, iface}); {} on other firmwares / old backends."""
+        m = (self.caps or {}).get("usb_muos_link")
+        return m if isinstance(m, dict) else {}
+
+    def can_receive(self):
+        roles = (self.caps or {}).get("usb_roles")
+        return not (isinstance(roles, dict) and roles.get("receive") is False)
+
+    def has_host_net(self):
+        """caps.usb_host_net: USB-ethernet host drivers (needed to talk to a gadget through an OTG adapter)."""
+        return (self.caps or {}).get("usb_host_net") is not False
 
     def notes(self):
         probs = set(self.problems())
@@ -309,7 +627,7 @@ class TransportScreen(Screen):
             rows.append(head(t("tr.notes")))
             rows += [text(app.msg(n)) for n in notes]
         ready = self.caps is not None and not probs
-        if ready:
+        if ready and self.kind != "usb":      # (the USB screen needs the room for its two role rows)
             rows.append(text(t("tr.ready"), "ok"))
         if self.caps_err is not None:
             rows.append(item("retry", t("common.retry")))
@@ -318,7 +636,41 @@ class TransportScreen(Screen):
             rows += [item("search", t("tr.search"), ready), item("listen", t("tr.listen"), ready),
                      item("restore-originals", t("cores.menu_restore_originals"))]
         elif self.kind == "usb":
-            rows.append(item("usb", t("tr.start_usb"), ready))
+            # Step 1: which cable; step 2: the role (cc) or which console has the OTG adapter (otg).
+            # When the console already reports "USB not available" the cable text just points to Wi-Fi.
+            cable_warn = text(t("tr.usb_cable_short" if "msg.usb_unsupported" in probs else "tr.usb_cable"), "warn")
+            if self.muos_link().get("available"):
+                # muOS links the consoles itself (Device Link): no cable / role / OTG questions
+                on = self.muos_link().get("enabled") is not False
+                rows.append(text(t("tr.muos_link_info")))
+                if not on:
+                    rows.append(text(t("tr.muos_link_off"), "warn"))
+                rows.append(item("usb-muos", t("tr.muos_link_start"), ready and on))
+                rows.append(text(t("tr.usb_cable_data"), "warn"))
+            elif self.usb_step == "choice":
+                rows.append(text(t("tr.usb_connect_with")))
+                rows.append(item("cable-cc", t("tr.usb_cable_cc"), ready))
+                rows.append(item("cable-otg", t("tr.usb_cable_otg"), ready))
+                rows.append(cable_warn)
+            elif self.usb_step == "otg":
+                can_host, can_rx = self.has_host_net(), self.can_receive()
+                rows.append(text(t("tr.usb_otg_info")))
+                rows.append(item("usb-otg-here", t("tr.usb_otg_here"), ready and can_host))
+                rows.append(item("usb-otg-other", t("tr.usb_otg_other"), ready and can_rx))
+                if not can_host and self.caps is not None:
+                    rows.append(text(t("tr.usb_otg_no_host"), "warn"))
+                if not can_rx and self.caps is not None:
+                    rows.append(text(t("tr.usb_otg_no_receive"), "warn"))
+            else:
+                can_tx = self.can_transmit()
+                rows += [text(t("tr.usb_step1")), text(t("tr.usb_step2")), text(t("tr.usb_step3"))]
+                rows.append(item("usb-give", t("tr.usb_give_power"), ready and self.cc_active))
+                if not can_tx and self.caps is not None:
+                    rows.append(text(t("tr.usb_no_transmit"), "warn"))
+                rows.append(cable_warn)
+            if (self.power_state() == "on" and not self.muos_link().get("available")
+                    and (app.status.get("state") or "idle") in ("idle", "error")):
+                rows.append(item("usb-power-off", t("tr.usb_power_off")))
         elif self.kind == "hotspot":
             rows += [item("hotspot-start", t("tr.start_hotspot"), ready),
                      item("hotspot-join", t("tr.join_hotspot"), ready)]
@@ -327,11 +679,14 @@ class TransportScreen(Screen):
         return rows
 
     def peer_names(self):
+        base = [short_name(p.get("name"), i) for i, p in enumerate(self.peers)]
         names = []
         for i, p in enumerate(self.peers):
-            n = short_name(p.get("name"), i)
-            if n in names:                    # same name twice: tell them apart by number
-                n = (n[:SHORT_NAME - 3] + " %d" % (i + 1))[:SHORT_NAME]
+            n = base[i]
+            if base.count(n) > 1:             # same name twice: tell them apart by the MAC tail, else by number
+                tail = str(p.get("mac_tail") or "")
+                suffix = " (%s)" % tail if tail else " %d" % (i + 1)
+                n = (n[:SHORT_NAME - len(suffix)] + suffix)
             names.append(n)
         return names
 
@@ -342,13 +697,35 @@ class TransportScreen(Screen):
             if self.sel_id and self.sel_id.startswith("peer:"):
                 sel = int(self.sel_id.split(":")[1])
             return {"kind": "peers", "names": self.peer_names(), "sel": sel}   # scene picks the visible window
+        sc = self._scene_state(app, t)
+        if self.kind == "usb" and self.mode == "progress":
+            role = usb_role_of(app.status) or self.usb_role
+            if app.status.get("usb_via") == "muos-link" or self.usb_role == "muos-link":
+                role = None                     # muOS decides the power direction: plain cable picture
+            if role in ("transmit", "host"):
+                sc["power"] = "left"            # this console (left in the drawing) gives power
+            if role == "host":
+                sc["adapter"] = "left"          # OTG adapter plugged into this console
+            elif role == "receive" and self.usb_cable == "otg" and self.usb_step == "otg":
+                sc["adapter"] = "right"         # the adapter is on the other console
+        return sc
+
+    def _scene_state(self, app, t):
         kind = "cable" if self.kind == "usb" else "wifi"
         state = app.status.get("state") or "idle"
         now = app.now()
         if self.mode != "progress":
             searching = bool(self.busy) and self.kind == "wifi-direct"
-            return {"kind": kind, "state": "waiting" if searching else "idle",
-                    "label": t("tr.scanning") if searching else None, "tone": "warn"}
+            sc = {"kind": kind, "state": "waiting" if searching else "idle",
+                  "label": t("tr.scanning") if searching else None, "tone": "warn"}
+            if self.kind == "usb":
+                sc["lines"] = 3      # smaller picture: the steps below must stay visible
+                if self.cc_active:
+                    sc.update(state="waiting", label=t("tr.art_waiting"))
+                b = self.power_badge(app)
+                if b:
+                    sc["badge"], sc["lines"] = b, 4
+            return sc
         if state != self._anim_state:
             # first look already connected: no animation; otherwise animate from now
             self._anim_since = now - (10.0 if self._anim_state is None else 0.0)
@@ -364,7 +741,7 @@ class TransportScreen(Screen):
 
     def _peer_rows(self, app):
         t = app.tr
-        rows = []
+        rows = device_rows(app)
         if self.peers:
             rows.append(head(t("tr.peers")))
             for i, n in enumerate(self.peer_names()):
@@ -378,7 +755,7 @@ class TransportScreen(Screen):
         t = app.tr
         st = app.status
         state = st.get("state") or "idle"
-        rows = [kv(t("status.state"), t("state." + state) if app.i18n.has("state." + state) else state)]
+        rows = device_rows(app) + [kv(t("status.state"), t("state." + state) if app.i18n.has("state." + state) else state)]
         ssid = self.reply.get("ssid")
         pw = self.reply.get("passphrase") or self.reply.get("psk") or self.reply.get("password")
         if ssid:
@@ -408,6 +785,9 @@ class TransportScreen(Screen):
             return False
         return (app.status.get("state") or "idle") in self.ACTIVE_STATES
 
+    def allow_lang(self, app):
+        return self.mode != "progress" and not self.busy       # a running link/progress view: no surprises
+
     # -- actions ----------------------------------------------------------------------
     def on_accept(self, app, row):
         i = row.id
@@ -422,8 +802,27 @@ class TransportScreen(Screen):
         elif i.startswith("peer:"):
             p = self.peers[int(i.split(":")[1])]
             self._start(app, ["wifi-direct", "connect", p.get("addr", "")], "tr.connecting")
-        elif i == "usb":
-            self._start(app, ["usb", "start"], "tr.starting")
+        elif i in ("cable-cc", "cable-otg"):
+            self.usb_cable = i[len("cable-"):]
+            self.usb_step = self.usb_cable
+            self.sel_id = None
+            if not app.settings.set_usb_cable(self.usb_cable):
+                app.info(app.tr("msg.settings_not_saved"))
+            if self.usb_cable == "cc":
+                self._cc_enter(app)
+        elif i == "usb-muos":
+            self.usb_role = "muos-link"        # muOS decides who gives power: no confirm
+            self._start(app, ["usb", "start", "--role", "muos-link"], "tr.starting")
+        elif i == "usb-otg-here":
+            self.usb_role = "host"            # the adapter decides who powers: no confirm, no power check
+            self._start(app, ["usb", "start", "--role", "host"], "tr.starting")
+        elif i == "usb-otg-other":
+            self.usb_role = "receive"
+            self._start(app, ["usb", "start", "--role", "receive"], "tr.starting")
+        elif i == "usb-give":
+            self._give_power(app)
+        elif i == "usb-power-off":
+            self._power_off(app)
         elif i == "hotspot-start":
             self._start(app, ["hotspot", "start"], "tr.starting")
         elif i == "hotspot-join":
@@ -477,6 +876,10 @@ class TransportScreen(Screen):
         if self.mode == "peers":
             self.mode, self.sel_id = "menu", None
             return
+        if self.kind == "usb" and self.mode == "menu" and self.usb_step != "choice":
+            self._cc_stop(app)
+            self.usb_step, self.sel_id = "choice", "cable-" + self.usb_cable
+            return
         app.pop()      # progress: leave the screen, the backend keeps running
 
 
@@ -514,6 +917,9 @@ class PairScreen(Screen):
     def spinning(self, app):
         return (app.status.get("state") or "idle") == "pairing" and not self.code(app)
 
+    def allow_lang(self, app):
+        return False                                             # the pairing code is being confirmed
+
     def scene(self, app):
         state = app.status.get("state") or "idle"
         if state == "connected":
@@ -526,7 +932,7 @@ class PairScreen(Screen):
     def rows(self, app):
         t, st = app.tr, app.status
         state = st.get("state") or "idle"
-        rows = []
+        rows = device_rows(app)
         if state == "connected":
             rows.append(text(t("msg.connected"), "ok"))
             rows.append(item("open-status", t("menu.status")))
@@ -585,6 +991,14 @@ class PairScreen(Screen):
 
 
 # ---------------------------------------------------------------------------------------
+def usb_role_of(status):
+    """'receive' / 'transmit' from the status of a USB link, else None (old backends, other links)."""
+    if status.get("transport") != "usb":
+        return None
+    role = status.get("role")
+    return role if role in ("receive", "transmit", "host") else None
+
+
 class StatusScreen(Screen):
     title_key = "status.title"
 
@@ -605,10 +1019,14 @@ class StatusScreen(Screen):
         prof = st.get("profile")
         prot = st.get("protection") if isinstance(st.get("protection"), dict) else {}
         sid = st.get("session_id")
-        rows = [
+        muos = tr_ == "usb" and st.get("usb_via") == "muos-link"
+        rows = device_rows(app) + [
             kv(t("status.state"), t("state." + state) if app.i18n.has("state." + state) else state),
             kv(t("status.transport"), t("transport." + tr_) if tr_ else t("common.none")),
-            kv(t("status.role"), t("role." + role) if role else t("common.none")),
+            kv(t("status.usb_link"), t("status.muos_link")) if muos else
+            kv(t("status.usb_role" if usb_role_of(st) else "status.role"),
+               (t("role.usb_host" if usb_role_of(st) == "host" else "role." + role)
+                if app.i18n.has("role." + role) else role) if role else t("common.none")),
             kv(t("status.local_ip"), st.get("local_ip") or "-"),
             kv(t("status.peer_ip"), st.get("peer_ip") or "-"),
             kv(t("status.peer_name"), short_name(st.get("peer_name"), 0) if st.get("peer_name") else "-"),
@@ -950,23 +1368,48 @@ class CoresActionScreen(Screen):
         self.kind = kind
         (self.title_key, self.desc_key, self.run_key, self.busy_key, self.args, self.ok_key) = self.KINDS[kind]
         self.log = []               # ("ok"|"warn"|"err"|"kv", ...) entries, translated lazily
+        self.plan = None            # install_plan of `cores info` (install/update screens)
+        self.authorized = set()     # paths the user already said yes to: never asked twice
+
+    def on_enter(self, app):
+        if self.kind in ("install", "update"):
+            def cb(res):
+                if res.ok and isinstance(res.data, dict) and isinstance(res.data.get("install_plan"), dict):
+                    self.plan = res.data["install_plan"]
+            self.poll_job(app, ["cores", "info"], cb, 30.0)
+
+    def blocker(self):
+        """(key, detail) when `cores info` says installing is impossible here, else None. Needing the
+        user's authorization is not a blocker (the question comes when they run it)."""
+        p = self.plan
+        if p and p.get("can_install") is False and p.get("blocker"):
+            return p["blocker"], p.get("blocker_detail")
+        return None
 
     def rows(self, app):
         t = app.tr
-        rows = [text(t(self.desc_key)), item("run", t(self.run_key))]
+        blk = self.blocker()
+        rows = [text(t(self.desc_key))]
+        if blk:
+            rows.append(text(app.msg(blk[0]), "warn"))
+            if blk[1]:
+                rows.append(text(str(blk[1]).strip()[:160], "muted"))
+        rows.append(item("run", t(self.run_key), enabled=not blk))
         if self.kind == "install":          # Install / Manage Cores: replace-in-place mode and its undo
             rows += [item("replace", t("cores.menu_replace")), item("restore-originals", t("cores.menu_restore_originals"))]
         for e in self.log:
             if e[0] == "ok":
                 rows.append(text(t(e[1]), "ok"))
             elif e[0] == "warn":
-                rows.append(text(app.msg(e[1]), "warn"))
+                rows.append(text(t(e[1]) if e[1].startswith("cores.") else app.msg(e[1]), "warn"))
             elif e[0] == "err":
                 rows.append(text(app.msg(e[1]), "bad"))
                 if e[2]:
                     rows.append(text(str(e[2]).strip()[:160], "muted"))
             elif e[0] == "kv":
                 rows.append(kv(t(e[1]), e[2]))
+            elif e[0] == "fmt":
+                rows.append(text(t(e[1], **e[2]), e[3]))
         return rows
 
     def on_accept(self, app, row):
@@ -985,8 +1428,7 @@ class CoresActionScreen(Screen):
 
     def _begin(self, app):
         self.log = []
-        after = self._after_install if self.kind == "install" else None
-        self._exec(app, list(self.args), self.busy_key, self.ok_key, after)
+        self._exec(app, list(self.args), self.busy_key, self.ok_key)
 
     def _exec(self, app, args, busy_key, ok_key, after=None):
         def cb(res):
@@ -995,7 +1437,12 @@ class CoresActionScreen(Screen):
                 path = str(auth)
 
                 def go():
+                    self.authorized.add(path)
                     self._exec(app, args + ["--authorize", path], busy_key, ok_key, after)
+
+                if path in self.authorized:        # already said yes in this screen: do not ask again
+                    go()
+                    return
 
                 def no():
                     self.log.append(("warn", "msg.cancelled"))
@@ -1015,22 +1462,38 @@ class CoresActionScreen(Screen):
             names = [fmt_entry(e) for e in as_list(data.get(key))]
             if names:
                 self.log.append(("kv", label, ", ".join(names)))
+        # install assigns the default cores itself; each line only when the backend reported its field
+        if data.get("default_assigned") is True:
+            systems = ", ".join(str(x).upper() for x in as_list(data.get("default_systems")))
+            if systems:
+                self.log.append(("fmt", "cores.default_set_for", {"systems": systems}, "ok"))
+        reason = str(data.get("default_reason") or "")
+        if data.get("default_assigned") is not True:
+            if reason == "needs_authorization":
+                self.log.append(("warn", "cores.default_needs_auth"))
+            elif reason.startswith("failed"):
+                self.log.append(("warn", "cores.default_failed"))
+        for field, key in (("overlay_active", "cores.overlay_active"), ("boot_hook", "cores.boot_hook"),
+                           ("overlay_unmounted", "cores.overlay_unmounted")):
+            if data.get(field):
+                self.log.append(("fmt", key, {}, "muted"))
         dflt = data.get("defaults")
         if isinstance(dflt, dict) and dflt:
             self.log.append(("kv", "cores.list_defaults", ", ".join(sorted(str(k) for k in dflt))))
-        for w in as_list(data.get("warnings")):
-            if isinstance(w, str):
-                self.log.append(("warn", w))
-
-    def _after_install(self, app, data):
         warns = [w for w in as_list(data.get("warnings")) if isinstance(w, str)]
-        if data.get("default_supported") is False or "msg.auto_default_unsupported" in warns:
-            if "msg.auto_default_unsupported" not in warns:
-                self.log.append(("warn", "msg.auto_default_unsupported"))
-            return
-        app.ask(app.tr("cores.ask_default"),
-                lambda: self._exec(app, ["cores", "set-default"], "cores.setting", "cores.default_ok"),
-                yes_no=True)
+        plan = data.get("install_plan") if isinstance(data.get("install_plan"), dict) else {}
+        # result fields back up the warning list (never shown twice)
+        if data.get("active_after_reboot"):
+            warns.append("msg.cores_active_after_reboot")
+        if data.get("needs_frontend_restart"):
+            warns.append("msg.cores_restart_frontend")
+        if plan.get("register_supported") is False and not data.get("registered"):
+            warns.append("msg.core_register_unsupported")
+        seen = set()
+        for w in warns:
+            if w not in seen:
+                seen.add(w)
+                self.log.append(("warn", w))
 
 
 # ---------------------------------------------------------------------------------------

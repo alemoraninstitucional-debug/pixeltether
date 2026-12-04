@@ -44,7 +44,7 @@ class PackageTests(unittest.TestCase):
 
     def test_builds(self):
         self.assertEqual(self.r1.returncode, 0, self.r1.stdout)
-        for n in ("pixeltether.zip", "PixelTether-v0.7-Universal.muxapp", "SHA256SUMS"):
+        for n in ("pixeltether.zip", "PixelTether-v0.8-Universal.muxapp", "SHA256SUMS"):
             self.assertTrue(os.path.exists(os.path.join(self.d1, n)), n)
 
     def test_listing_portmaster(self):
@@ -62,21 +62,21 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(z.getinfo("PixelTether.sh").external_attr >> 16 & 0o777, 0o755)
 
     def test_listing_muxapp(self):
-        names = zipfile.ZipFile(os.path.join(self.d1, "PixelTether-v0.7-Universal.muxapp")).namelist()
+        names = zipfile.ZipFile(os.path.join(self.d1, "PixelTether-v0.8-Universal.muxapp")).namelist()
         self.assertIn("PixelTether/mux_launch.sh", names)
-        z = zipfile.ZipFile(os.path.join(self.d1, "PixelTether-v0.7-Universal.muxapp"))
+        z = zipfile.ZipFile(os.path.join(self.d1, "PixelTether-v0.8-Universal.muxapp"))
         head = z.read("PixelTether/mux_launch.sh").decode().splitlines()
         self.assertTrue(any(l.startswith("# HELP:") for l in head))
         self.assertTrue(any(l.startswith("# ICON:") for l in head))
         self.assertTrue(all(n.startswith("PixelTether/") for n in names))
 
     def test_no_rom_bios_or_marks_in_names(self):
-        for pkg in ("pixeltether.zip", "PixelTether-v0.7-Universal.muxapp"):
+        for pkg in ("pixeltether.zip", "PixelTether-v0.8-Universal.muxapp"):
             for n in zipfile.ZipFile(os.path.join(self.d1, pkg)).namelist():
                 self.assertFalse(n.lower().endswith(FORBIDDEN), n)
                 self.assertNotRegex(n.lower(), r"bios")
                 self.assertIsNone(NAME_MARKS.search(n), n)
-        self.assertFalse(os.path.exists(os.path.join(self.d1, "GameBoy-Link-v0.7-Universal.muxapp")))
+        self.assertFalse(os.path.exists(os.path.join(self.d1, "GameBoy-Link-v0.8-Universal.muxapp")))
 
     def test_legacy_alias(self):
         # D13: gameboylink.zip is the spec's file name, byte-identical to
@@ -120,7 +120,7 @@ class PackageTests(unittest.TestCase):
         self.assertIn('id -u', pm)
         # never runs sudo itself
         self.assertNotRegex(pm, r"(?m)^\s*(sudo|\$ESUDO)\s")
-        mx = zipfile.ZipFile(os.path.join(self.d1, "PixelTether-v0.7-Universal.muxapp")).read(
+        mx = zipfile.ZipFile(os.path.join(self.d1, "PixelTether-v0.8-Universal.muxapp")).read(
             "PixelTether/mux_launch.sh").decode()
         self.assertIn('PT_ESUDO=""', mx)
         self.assertNotRegex(mx, r"(?m)^\s*sudo\s")

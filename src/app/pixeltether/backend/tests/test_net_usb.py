@@ -6,6 +6,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import net_common as nc  # noqa: E402
+import contract  # noqa: E402
 import net_usb  # noqa: E402
 from fakes import FakeEnv  # noqa: E402
 
@@ -79,8 +80,12 @@ class USBTests(unittest.TestCase):
         ctx, j = self.ctx()
         link = net_usb.setup(ctx, "device")
         self.assertEqual((link["transport"], link["role"], link["iface"]), ("usb", "guest", "usb0"))
-        self.assertEqual((link["local_ip"], link["peer_ip"]), ("192.168.78.2", "192.168.78.1"))
-        self.assertEqual(self.fe.ip_entries(), ["usb0 192.168.78.2/24"])
+        exp = contract.usb_link_addresses(contract.peer_mac(net_usb.gadget_host_mac()), net_usb.gadget_host_mac())     # link-local pair from the two MACs
+        self.assertEqual((link["local_ip"], link["peer_ip"]), exp)
+        me, peer = contract.peer_mac(net_usb.gadget_host_mac()), net_usb.gadget_host_mac()
+        want = ".1" if me.lower() < peer.lower() else ".2"             # lower MAC gets .1 (host MAC is random per run)
+        self.assertTrue(exp[0].startswith("169.254.") and exp[0].endswith(want), (exp, me, peer))
+        self.assertEqual(self.fe.ip_entries(), ["usb0 %s/24" % exp[0]])
         _, errors = j.undo_all()
         self.assertEqual(errors, [])
         self.assertEqual(self.fe.ip_entries(), [])

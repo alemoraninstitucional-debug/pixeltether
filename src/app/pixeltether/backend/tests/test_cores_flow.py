@@ -16,7 +16,7 @@ class InstallFlowTests(FwBase):
         self.assertEqual(rc, 0, r)
         self.assertEqual(r["installed"], ["gambatte", "gpsp"])
         self.assertEqual(r["unchanged"], [])
-        self.assertTrue(r["ask_default"])
+        self.assertFalse(r["ask_default"])
         self.assertEqual(r["default_mapping"], {"gb": "gambatte", "gbc": "gambatte", "gba": "gpsp"})
         self.assertTrue(r["default_supported"])
         self.assertEqual(r["probe"]["gpsp"]["api_version"], 1)
@@ -161,7 +161,7 @@ class AbiTests(FwBase):
         self.assertEqual(rc, 0, r)
         self.assertEqual(r["per_core"]["gpsp"]["arch"], "armhf")
         self.assertEqual(r["per_core"]["gambatte"]["arch"], "aarch64")
-        d = os.path.join(self.root, "usr/lib/libretro")
+        d = os.path.join(self.root, "storage/cores")     # /tmp/cores is not an overlay mount here -> persistent dir
         self.assertTrue(open(os.path.join(d, "gpsp_pixeltether_libretro.so"), "rb").read().startswith(b"ARMHF-"))
         self.assertTrue(open(os.path.join(d, "gambatte_pixeltether_libretro.so"), "rb").read().startswith(b"A64-"))
 
@@ -399,8 +399,9 @@ class EsSettingsFlow(EsDefaultFlow):
 
 
 class KvDefaultFlow(FwBase):
-    kind = "knulli"
-    cfgp = "/userdata/system/batocera.conf"
+    """<system>.emulator/.core flow. ROCKNIX stands in for the batocera family (Knulli cannot install: read-only)."""
+    kind = "rocknix"
+    cfgp = "/storage/.config/system/configs/system.cfg"
 
     def test_set_and_restore_byte_identical(self):
         self.run_cmd("install")
@@ -410,7 +411,7 @@ class KvDefaultFlow(FwBase):
         t = self.read(self.cfgp).decode()
         self.assertIn("gba.core=gpsp_pixeltether\n", t)
         self.assertIn("gb.core=gambatte_pixeltether\n", t)
-        self.assertIn("gbc.emulator=libretro\n", t)
+        self.assertIn("gbc.emulator=retroarch\n", t)
         self.assertEqual(t.count("gba.core="), 1)               # replaced in place, not duplicated
         self.assertIn("global.language=en", t)
         for d in r["defaults"]:
@@ -458,7 +459,7 @@ class KvDefaultFlow(FwBase):
         entries = [(1, "/", "/dev/root")]
         from cores_testlib import mountinfo
         real_ro = cores._statvfs_ro
-        cfgdir = os.path.realpath(os.path.join(self.root, "userdata/system"))
+        cfgdir = os.path.realpath(os.path.join(self.root, "storage/.config/system"))
 
         def ro(path):
             return os.path.realpath(path).startswith(cfgdir) or real_ro(path)
@@ -486,9 +487,12 @@ class KvFamilyTests(FwBase):
                 rc, r = self.run_cmd("set-default")
                 self.assertEqual(rc, 0, r)
                 self.assertTrue(all(d["verified_config"] for d in r["defaults"]))
-                self.assertIn("gba.core=gpsp_pixeltether", self.read("/storage/.config/system/configs/system.cfg").decode())
+                cfg = ("/storage/.config/distribution/configs/distribution.conf" if kind == "amberelec"
+                       else "/storage/.config/system/configs/system.cfg")
+                self.assertIn("gba.core=gpsp_pixeltether", self.read(cfg).decode())
+                self.assertIn("gba.emulator=retroarch", self.read(cfg).decode())
                 self.assertEqual(self.run_cmd("restore")[0], 0)
-                self.assertNotIn("pixeltether", self.read("/storage/.config/system/configs/system.cfg").decode())
+                self.assertNotIn("pixeltether", self.read(cfg).decode())
 
 
 class InfoTests(FwBase):

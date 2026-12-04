@@ -9,8 +9,10 @@ Privilege selection (contract section 7), see privilege():
   euid 0            -> direct
   PT_ESUDO (non-empty, validated: sudo|doas + -n/-E/--preserve-env[=LIST]) -> that wrapper
                       (always non-interactive; must pass a `true` probe)
-  otherwise         -> none (callers report msg.no_root). Bare `sudo -n` is deliberately NOT tried
-                      (coordinator decision from the PortMaster research: ESUDO empty = no sudo).
+  PT_ESUDO empty/rejected -> plain `sudo -n id -u` (absolute sudo from SYSTEM_PATH) when it really
+                      yields uid 0 without a password (ArkOS/dArkOS ports call sudo directly; field
+                      report RG353V). A stub sudo (ROCKNIX/AmberELEC) fails that probe.
+  otherwise         -> none (callers report msg.no_root).
 
 Elevating the whole Python process (ptctl re-exec) is the one place where Python code that may
 live on a writable SD card runs as root. elevate_argv() mitigates that (resolved script path,
@@ -31,6 +33,7 @@ import sys
 import time
 
 import contract
+import ptlog
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SYSTEM_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -43,6 +46,7 @@ class BrokerError(Exception):
         Exception.__init__(self, key + (": " + detail if detail else ""))
         self.key = key
         self.detail = detail
+        ptlog.log("BrokerError %s %s" % (key, detail))
 
 
 def _test_mode():
@@ -94,12 +98,35 @@ def v_ipv4(x, networks=None):
     return str(ip)
 
 
-def v_cidr(x):
+def is_usb_link_iface(iface):
+    """True for the USB link interfaces WE create/use: a USB-ethernet host interface (cdc_ncm,
+    cdc_ether, rndis_host, cdc_eem) or our own gadget's function interface. Nothing else may carry a
+    169.254.0.0/16 address configured by us."""
+    try:
+        v_iface(iface)
+        import net_usb
+        return net_usb.is_usb_link_iface(iface)
+    except Exception:
+        return False
+
+
+def v_cidr(x, iface=None):
+    """CIDR inside the contract subnets; 169.254.N.x/24 only together with a USB link interface."""
     if not isinstance(x, str) or x.count("/") != 1:
         raise BrokerError("msg.bad_args", "cidr")
     ip, plen = x.split("/")
     if plen != str(contract.PREFIX_LEN):
         raise BrokerError("msg.bad_args", "prefix length")
+    try:
+        link_local = re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", ip) and ipaddress.IPv4Address(ip) in contract.LINKLOCAL_NETWORK
+    except ValueError:
+        link_local = False
+    if link_local:
+        if not iface or not is_usb_link_iface(iface):
+            raise BrokerError("msg.bad_args", "link-local address only on the usb link interface")
+        if ip.rsplit(".", 1)[1] in ("0", "255"):
+            raise BrokerError("msg.bad_args", "network/broadcast address")
+        return "%s/%s" % (ip, plen)
     return "%s/%s" % (v_ipv4(ip), plen)
 
 
@@ -154,16 +181,19 @@ def parse_esudo(value):
 
 def _plain_run(argv, timeout=8, input=None):
     """Execute a fully built argv. Private: only the operations below call it."""
+    t0 = time.monotonic()
     try:
         p = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                            universal_newlines=True, timeout=timeout, input=input,
                            stdin=subprocess.DEVNULL if input is None else None,
                            env=_child_env())
-        return p.returncode, p.stdout.strip()
+        res = p.returncode, p.stdout.strip()
     except subprocess.TimeoutExpired:
-        return 124, os.path.basename(argv[0]) + ": timeout"
+        res = 124, os.path.basename(argv[0]) + ": timeout"
     except OSError as e:
-        return 126, str(e)
+        res = 126, str(e)
+    ptlog.log_exec(argv, res[0], time.monotonic() - t0, res[1])      # redacted: no secret reaches the file
+    return res
 
 
 def _child_env():
@@ -177,6 +207,29 @@ def which(name):
     return shutil.which(name, path=path)
 
 
+_SUDO_WHY = []
+
+
+def _sudo_n_prefix():
+    """["/abs/sudo", "-n"] when a real sudo gives root without a password, else None. The probe
+    (`sudo -n id -u` == 0) also rejects stub sudo scripts that merely exec their arguments."""
+    _SUDO_WHY[:] = []
+    exe = which("sudo")
+    if not exe:
+        _SUDO_WHY.append("sudo not installed")
+        return None
+    rc, out = _plain_run([exe, "-n", "id", "-u"], timeout=4)
+    if rc == 0 and out.strip().splitlines()[-1:] == ["0"]:
+        return [exe, "-n"]
+    if "password" in out.lower():
+        _SUDO_WHY.append("sudo needs a password")
+    elif rc == 0:
+        _SUDO_WHY.append("sudo is a stub: did not give uid 0")
+    else:
+        _SUDO_WHY.append("sudo -n id -u rc=%s" % rc)
+    return None
+
+
 def auth_mode(refresh=False):
     """("root"|"esudo"|"sudo-n"|"none", prefix list or None)."""
     if os.geteuid() == 0:
@@ -185,14 +238,33 @@ def auth_mode(refresh=False):
         return "none", None
     if refresh or "v" not in _AUTH_CACHE:
         res = ("none", None)
-        es = parse_esudo(os.environ.get("PT_ESUDO", ""))
-        if es and which(es[0]):
+        why = []
+        raw = os.environ.get("PT_ESUDO", "")
+        es = parse_esudo(raw)
+        if not raw.strip():
+            why.append("PT_ESUDO empty")
+        elif not es:
+            why.append("PT_ESUDO rejected (not a plain sudo/doas with harmless flags)")
+        elif not which(es[0]):
+            why.append("PT_ESUDO program %s not found" % es[0])
+        else:
             rc, _ = _plain_run([which(es[0])] + es[1:] + ["true"], timeout=4)
             if rc == 0:
                 res = ("esudo", [which(es[0])] + es[1:])
-        # No bare `sudo -n` fallback: when PortMaster's ESUDO is empty and we are not root, the
-        # firmware has no usable sudo (stub sudo on ROCKNIX/AmberELEC/UnofficialOS) -> msg.no_root.
+                why.append("PT_ESUDO works")
+            else:
+                why.append("PT_ESUDO probe failed rc=%s" % rc)
+        if res[0] == "none":
+            # PT_ESUDO empty or rejected: ArkOS/dArkOS launchers may not export it although their
+            # user has passwordless sudo. Only a sudo that really works counts.
+            pre = _sudo_n_prefix()
+            if pre:
+                res = ("sudo-n", pre)
+                why.append("plain sudo -n works")
+            else:
+                why.append("no usable sudo (%s)" % (_SUDO_WHY[0] if _SUDO_WHY else "?"))
         _AUTH_CACHE["v"] = res
+        ptlog.log("auth_mode=%s euid=%d prefix=%s because: %s" % (res[0], os.geteuid(), res[1], "; ".join(why)))
     return _AUTH_CACHE["v"]
 
 
@@ -210,6 +282,62 @@ def reset_cache():
 
 
 # ---------------------------------------------------------------- elevation of the python process
+# Filesystems that cannot store Unix owner/mode: every file reports one fixed mode (usually 0777)
+# and the mount's uid. ArkOS/dArkOS keep the ports folder on the ROMS partition (exFAT/vfat), so the
+# writable-bit / owner check is meaningless there and would make elevation impossible.
+NO_UNIX_PERMS_FS = frozenset(("vfat", "exfat", "msdos", "ntfs", "ntfs3", "fuseblk", "fuse.exfat",
+                              "fuse.ntfs-3g", "ntfs-3g", "fat", "umsdos"))
+INTEGRITY_NOTES = []
+
+
+def _mount_table():
+    """[(mountpoint, fstype)] from /proc/self/mountinfo (or /proc/mounts). Test hook: PT_MOUNTINFO
+    (honoured only with PT_ALLOW_TEST=1) names a file in either format."""
+    paths = ["/proc/self/mountinfo", "/proc/mounts"]
+    if _test_mode() and os.environ.get("PT_MOUNTINFO"):
+        paths = [os.environ["PT_MOUNTINFO"]]
+    for path in paths:
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                lines = f.read().splitlines()
+        except OSError:
+            continue
+        table = []
+        for line in lines:
+            parts = line.split()
+            if len(parts) >= 9 and "-" in parts[6:]:         # mountinfo: "... - fstype source opts"
+                try:
+                    dash = parts.index("-", 6)
+                    mp, fs = parts[4], parts[dash + 1]
+                except (ValueError, IndexError):
+                    continue
+            elif len(parts) >= 3:                              # /proc/mounts: "dev mp fstype opts"
+                mp, fs = parts[1], parts[2]
+            else:
+                continue
+            mp = re.sub(r"[\\]([0-7]{3})", lambda m: chr(int(m[1], 8)), mp)
+            table.append((mp, fs.lower()))
+        if table:
+            return table
+    return []
+
+
+def fs_type_of(path):
+    """Filesystem type of the mount that contains path (longest mount point wins), or None."""
+    real = os.path.realpath(path)
+    best, fs = -1, None
+    for mp, t in _mount_table():
+        if (real == mp or real.startswith(mp.rstrip("/") + "/") or mp == "/") and len(mp) > best:
+            best, fs = len(mp), t
+    return fs
+
+
+def _note(msg):
+    if msg not in INTEGRITY_NOTES:
+        INTEGRITY_NOTES.append(msg)
+        ptlog.log(msg)
+
+
 def _unsafe_mode(path):
     try:
         m = os.stat(path).st_mode
@@ -220,7 +348,9 @@ def _unsafe_mode(path):
 
 def check_backend_integrity(root=None):
     """Return a list of problems (empty = ok): backend dir/app dir/*.py/__pycache__ must not be
-    group- or world-writable and must be owned by root or the invoking user."""
+    group- or world-writable and must be owned by root or the invoking user. Paths on a filesystem
+    that cannot store Unix permissions (vfat/exfat/ntfs...) are skipped (and the skip is logged):
+    there every file shows mode 0777 whatever its real protection."""
     root = os.path.realpath(root or HERE)
     problems = []
     dirs = [root, os.path.dirname(root)]
@@ -228,7 +358,18 @@ def check_backend_integrity(root=None):
     if os.path.isdir(pyc):
         dirs.append(pyc)
     files = [os.path.join(root, n) for n in sorted(os.listdir(root)) if n.endswith(".py")]
+    skipped = {}
+
+    def skip(p):
+        fs = fs_type_of(p)
+        if fs in NO_UNIX_PERMS_FS:
+            skipped.setdefault(fs, p)
+            return True
+        return False
+
     for p in dirs + files:
+        if skip(p):
+            continue
         if _unsafe_mode(p):
             problems.append("group/world-writable: " + p)
             continue
@@ -241,12 +382,14 @@ def check_backend_integrity(root=None):
     if os.path.isdir(pyc):
         for n in os.listdir(pyc):
             q = os.path.join(pyc, n)
-            if _unsafe_mode(q):
+            if not skip(q) and _unsafe_mode(q):
                 problems.append("group/world-writable: " + q)
+    for fs, p in skipped.items():
+        _note("integrity check skipped on %s (cannot store unix permissions): %s" % (fs, p))
     return problems
 
 
-FORWARD_ENV = ("PIXELTETHER_STATUS", "PIXELTETHER_CONF_DIR")
+FORWARD_ENV = ("PIXELTETHER_STATUS", "PIXELTETHER_CONF_DIR", "PIXELTETHER_LOG_DIR")
 
 # Closed list of what may run elevated: script basename -> argv validator.
 # ptctl.py validates its own closed COMMANDS table; cores.py may only act on a manifest entry id.
@@ -255,8 +398,8 @@ _EID = re.compile(r"[0-9a-f]{12}")
 
 def _cores_argv_ok(argv):
     a = list(argv)
-    if a == ["_probe"]:
-        return True
+    if a == ["_probe"] or a == ["_priv", "ovl", "up"] or a == ["_priv", "ovl", "down"]:
+        return True      # _priv ovl up|down: Knulli boot-overlay activation (exact lists only)
     if len(a) in (3, 4) and a[0] == "_priv" and a[1] in ("replace", "restore") and _EID.fullmatch(a[2]):
         return len(a) == 3 or a[3] == "--force"
     return False
@@ -288,6 +431,8 @@ def elevate_argv(script, argv):
         env = ["%s=%s" % (k, v) for k, v in os.environ.items() if k.startswith(("PT_", "PIXELTETHER_"))]
     else:
         env = ["%s=%s" % (k, os.environ[k]) for k in FORWARD_ENV if k in os.environ]
+    # the UI's log directory travels through elevation only when it is a sane absolute path
+    env = [e for e in env if not e.startswith("PIXELTETHER_LOG_DIR=") or ptlog.valid_dir(e.split("=", 1)[1])]
     exe = os.path.realpath(sys.executable)
     return prefix + ["env", "-i", "PATH=" + SYSTEM_PATH, "LC_ALL=C"] + env + [exe, "-I", "-B", real] + list(argv)
 
@@ -471,13 +616,13 @@ def iface_ipv4s(iface):
 def set_ip(iface, cidr):
     """Add cidr (inside the contract subnets) to iface. (rc, out); 'File exists' is success."""
     v_iface(iface)
-    cidr = v_cidr(cidr)
+    cidr = v_cidr(cidr, iface)
     return _exec(["ip", "addr", "add", cidr, "dev", iface])
 
 
 def del_ip(iface, cidr):
     v_iface(iface)
-    cidr = v_cidr(cidr)
+    cidr = v_cidr(cidr, iface)
     return _exec(["ip", "addr", "del", cidr, "dev", iface])
 
 
@@ -490,8 +635,18 @@ def routes():
     return _ok(["ip", "-4", "route", "show", "table", "all"], "msg.route_conflict", root=False)
 
 
-def route_get(peer):
-    return _ok(["ip", "-4", "route", "get", v_ipv4(peer)], "msg.route_conflict", root=False)
+def route_get(peer, iface=None):
+    """`ip route get`; 169.254.0.0/16 peers are accepted only together with iface == usblink0
+    (muOS Device Link), where the route is also pinned to that interface."""
+    if iface is None:
+        return _ok(["ip", "-4", "route", "get", v_ipv4(peer)], "msg.route_conflict", root=False)
+    v_iface(iface)
+    import net_muos
+    nets = contract.link_networks(iface, net_muos.link_iface())
+    if nets == contract.ALLOWED_NETWORKS and is_usb_link_iface(iface):
+        nets = (contract.LINKLOCAL_NETWORK,) + contract.ALLOWED_NETWORKS     # our own usb link
+    return _ok(["ip", "-4", "route", "get", v_ipv4(peer, nets), "dev", iface],
+               "msg.route_conflict", root=False)
 
 
 # ---- network manager / virtual interfaces
@@ -545,9 +700,202 @@ def usb_prepare_configfs(path):
         _exec(["mount", "-t", "configfs", "none", path], timeout=5)
 
 
+# ---- muOS-protocol USB link (net_mulink): FunctionFS mount, modules, usbfs device node. Exact arguments only.
+MULINK_MODULES = ("libcomposite", "usb_f_fs", "tun")
+
+
+def v_ffs_mount(path):
+    """The one FunctionFS mount point PixelTether uses: <state dir>/mulink-ffs (no other path)."""
+    import net_common as nc
+    want = os.path.join(nc.state_dir(), "mulink-ffs")
+    if not isinstance(path, str) or path != want or ".." in path.split("/"):
+        raise BrokerError("msg.bad_args", "functionfs mount point")
+    return path
+
+
+def mulink_modprobe(module):
+    if module not in MULINK_MODULES:
+        raise BrokerError("msg.bad_args", "module")
+    return _exec(["modprobe", "-q", module], timeout=10)
+
+
+def mulink_mount_ffs(mnt):
+    v_ffs_mount(mnt)
+    try:
+        with open(os.environ.get("PT_MOUNTINFO") if _test_mode() and os.environ.get("PT_MOUNTINFO") else "/proc/self/mountinfo") as f:
+            if any(" %s " % mnt in line for line in f):
+                return                                    # already mounted
+    except OSError:
+        pass
+    _ok(["mount", "-t", "functionfs", "mulink", mnt], "msg.usb_unsupported", timeout=10)
+
+
+def mulink_umount_ffs(mnt):
+    v_ffs_mount(mnt)
+    return _exec(["umount", mnt], timeout=10)
+
+
+def usb_devnode(bus, dev):
+    """/dev/bus/usb/BBB/DDD for a bus/device number pair we found ourselves (integers only)."""
+    for x in (bus, dev):
+        if isinstance(x, bool) or not isinstance(x, int) or not 1 <= x <= 999:
+            raise BrokerError("msg.bad_args", "usb bus/device number")
+    root = os.environ.get("PT_MULINK_ROOT", "") if _test_mode() else ""
+    path = "%s/dev/bus/usb/%03d/%03d" % (root, bus, dev)
+    if not os.path.exists(path):
+        raise BrokerError("msg.usb_unsupported", "no such usb device node")
+    return path
+
+
+# ---- USB role control (receive = device / transmit = host) and the muOS gadget daemon
+# Only these sysfs/debugfs attributes may ever be written, each with a closed value set. Regulator and
+# GPIO files are refused by name, whatever a symlink resolves to.
+def sys_root():
+    if _test_mode() and os.environ.get("PT_SYS_ROOT"):
+        return os.environ["PT_SYS_ROOT"]
+    return "/sys"
+
+
+# kind, glob suffixes under sys_root(), value to RECEIVE (device), value to TRANSMIT (host)
+ROLE_KINDS = (
+    ("usb_role", ("/class/usb_role/*/role",), "device", "host"),
+    ("rk_otg_mode", ("/devices/platform/*/*usb2-phy*/otg_mode", "/devices/platform/*usb2-phy*/otg_mode"),
+     "peripheral", "host"),
+    ("musb", ("/devices/platform/*/musb-hdrc*/mode", "/devices/platform/*/*/musb-hdrc*/mode"),
+     "peripheral", "host"),
+    ("dwc_debugfs", ("/kernel/debug/usb/*/mode",), "device", "host"),
+)
+ROLE_VALUES = {"role": ("host", "device", "none"), "otg_mode": ("otg", "peripheral", "host"),
+               "mode": ("host", "peripheral", "device", "otg")}
+ROLE_DENY_RE = re.compile(r"regulator|gpio", re.I)
+PAUSABLE_PROCS = ("usb_gadgetd",)
+UDC_NAME_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
+
+
+def role_paths():
+    """[(kind, path, receive_value, transmit_value)] of the role switches that exist on this console."""
+    import glob as _glob
+    out = []
+    for kind, suffixes, rx, tx in ROLE_KINDS:
+        for suf in suffixes:
+            for p in sorted(_glob.glob(sys_root() + suf)):
+                if os.path.isfile(p) and (kind, p, rx, tx) not in out:
+                    out.append((kind, p, rx, tx))
+    return out
+
+
+def v_role_path(p):
+    """A role attribute: matches a known glob, resolves inside /sys (incl. debugfs), no regulator/gpio."""
+    import fnmatch
+    if not isinstance(p, str) or "\0" in p or not os.path.isabs(p) or ".." in p.split("/"):
+        raise BrokerError("msg.bad_args", "role path")
+    root = os.path.realpath(sys_root())
+    real = os.path.realpath(p)
+    if not real.startswith(root + "/") or ROLE_DENY_RE.search(real[len(root):]) \
+            or ROLE_DENY_RE.search(p[len(sys_root()):]):
+        raise BrokerError("msg.bad_args", "role path outside /sys or forbidden")
+    if os.path.basename(real) not in ROLE_VALUES:
+        raise BrokerError("msg.bad_args", "role attribute")
+    if not any(fnmatch.fnmatchcase(p, sys_root() + suf) for _k, sufs, _r, _t in ROLE_KINDS for suf in sufs):
+        raise BrokerError("msg.bad_args", "not a known role attribute")
+    return p
+
+
+def usb_role_read(path):
+    """Current role string ("host", "device", "peripheral", "otg", "none") or None. Read-only."""
+    v_role_path(path)
+    try:
+        with open(path) as f:
+            txt = f.read().strip()
+    except OSError:
+        return None
+    m = re.search(r"\[(\w+)\]", txt)            # "[otg] peripheral host" style
+    val = m[1] if m else (txt.split() or [""])[0]
+    return val if val in ROLE_VALUES[os.path.basename(os.path.realpath(path))] else None
+
+
+def usb_role_write(path, value):
+    """Write one validated role value. Returns (rc, message); never touches anything else."""
+    v_role_path(path)
+    if value not in ROLE_VALUES[os.path.basename(os.path.realpath(path))]:
+        raise BrokerError("msg.bad_args", "role value")
+    t0 = time.monotonic()
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_TRUNC)
+        try:
+            os.write(fd, (value + "\n").encode())
+        finally:
+            os.close(fd)
+        res = (0, "")
+    except OSError as e:
+        res = (1, str(e))
+    ptlog.log("usb_role_write %s=%s rc=%d %dms %s" % (path, value, res[0], int((time.monotonic() - t0) * 1000), res[1]))
+    return res
+
+
+def proc_dir():
+    if _test_mode() and os.environ.get("PT_PROC_DIR"):
+        return os.environ["PT_PROC_DIR"]
+    return "/proc"
+
+
+def find_procs(name):
+    """PIDs whose /proc/<pid>/comm equals name (name must be on the pausable list)."""
+    if name not in PAUSABLE_PROCS:
+        raise BrokerError("msg.bad_args", "process not allowed")
+    pids = []
+    try:
+        entries = os.listdir(proc_dir())
+    except OSError:
+        return pids
+    for n in entries:
+        if n.isdigit():
+            try:
+                with open(os.path.join(proc_dir(), n, "comm")) as f:
+                    if f.read().strip() == name:
+                        pids.append(int(n))
+            except OSError:
+                pass
+    return sorted(pids)
+
+
+def proc_signal(pid, name, sig):
+    """SIGSTOP / SIGCONT to a process named usb_gadgetd (muOS gadget daemon): pause, never kill."""
+    v_int(pid, 2, 4194304, "pid")
+    if sig not in ("STOP", "CONT") or pid not in find_procs(name):
+        raise BrokerError("msg.bad_args", "process signal")
+    try:
+        os.kill(pid, signal.SIGSTOP if sig == "STOP" else signal.SIGCONT)
+    except OSError as e:
+        return 1, str(e)
+    ptlog.log("proc_signal %s %s pid=%d" % (sig, name, pid))
+    return 0, ""
+
+
+def usb_udc_write(gadget_dir, value):
+    """Bind ("<udc name>") or unbind ("") a configfs gadget: gadget_dir must be a direct child of
+    <configfs>/usb_gadget. Returns (rc, message)."""
+    import net_usb
+    root = os.path.realpath(os.path.join(net_usb.configfs(), "usb_gadget"))
+    if not isinstance(gadget_dir, str) or "\0" in gadget_dir or os.path.dirname(os.path.realpath(gadget_dir)) != root:
+        raise BrokerError("msg.bad_args", "gadget directory")
+    if value != "" and (not isinstance(value, str) or not UDC_NAME_RE.fullmatch(value)):
+        raise BrokerError("msg.bad_args", "udc name")
+    try:
+        with open(os.path.join(gadget_dir, "UDC"), "w") as f:
+            f.write(value + "\n")
+        res = (0, "")
+    except OSError as e:
+        res = (1, str(e))
+    ptlog.log("usb_udc_write %s UDC=%r rc=%d %s" % (gadget_dir, value, res[0], res[1]))
+    return res
+
+
 # ---- wpa_supplicant control commands (the P2P part of the closed list)
 WPA_ALLOWED = [re.compile(p) for p in (
     r"^(ATTACH|PING|STATUS|LIST_NETWORKS|ADD_NETWORK|SCAN|SCAN_RESULTS|RECONNECT|P2P_STOP_FIND|P2P_CANCEL)$",
+    r"^DISCONNECT$",                                # AP on the station interface: release it first
+    r"^DISABLE_NETWORK \d{1,3}$",
     r"^GET_CAPABILITY modes$",
     r"^GET device_name$",
     r"^SET device_name [^\x00-\x1f\x7f]{0,64}$",
@@ -587,6 +935,316 @@ def p2p_pair(ctrl, mac, go_intent=10, auth=False, freq=None):
     if freq is not None:
         cmd += " freq=%d" % v_freq(freq)
     return ctrl.cmd(cmd)
+
+
+# ---- "Wi-Fi Direct without P2P": access-point link through the firmware's own network manager
+# Every operation below only ever touches an SSID that starts with contract.P2P_NAME_PREFIX (the
+# ones PixelTether creates) plus, for the restore path, the connection that was active before.
+SSID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,32}$")
+PSK_RE = re.compile(r"^[A-Za-z0-9_.-]{8,63}$")
+UUID_RE = re.compile(r"^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$")
+CM_SERVICE_RE = re.compile(r"^wifi_[0-9a-f]{12}_([0-9a-f]{2,128}|hidden)_(managed|adhoc)(_[a-z0-9]{2,12})?$")
+KNOWN_SSID_RE = re.compile(r"^[A-Za-z0-9_.][A-Za-z0-9_. -]{0,31}$")   # a previous (user) network, restore only
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+def v_ssid(x):
+    """A PixelTether access-point name: prefix + [A-Za-z0-9_.-], at most 32 bytes."""
+    if not isinstance(x, str) or not SSID_RE.fullmatch(x) or not x.startswith(contract.P2P_NAME_PREFIX) \
+            or len(x) <= len(contract.P2P_NAME_PREFIX):
+        raise BrokerError("msg.bad_args", "ssid")
+    return x
+
+
+def v_psk(x):
+    if not isinstance(x, str) or not PSK_RE.fullmatch(x):
+        raise BrokerError("msg.bad_args", "passphrase")
+    return x
+
+
+def v_uuid(x):
+    if not isinstance(x, str) or not UUID_RE.fullmatch(x):
+        raise BrokerError("msg.bad_args", "uuid")
+    return x
+
+
+def v_cm_service(x):
+    if not isinstance(x, str) or not CM_SERVICE_RE.fullmatch(x):
+        raise BrokerError("msg.bad_args", "connman service id")
+    return x
+
+
+def v_known_ssid(x):
+    if not isinstance(x, str) or not KNOWN_SSID_RE.fullmatch(x):
+        raise BrokerError("msg.bad_args", "network name")
+    return x
+
+
+def _clean(out):
+    return ANSI_RE.sub("", out or "")
+
+
+def _host_cidr():
+    return "%s/%d" % (contract.HOST, contract.PREFIX_LEN)
+
+
+def _guest_cidr():
+    return "%s/%d" % (contract.GUEST, contract.PREFIX_LEN)
+
+
+# NetworkManager
+def nm_wifi_device():
+    """Name of a usable Wi-Fi device of a RUNNING NetworkManager, else None. Read-only."""
+    if not which("nmcli"):
+        return None
+    rc, out = _exec(["nmcli", "-t", "-f", "RUNNING", "general"], root=False)
+    if rc or out.strip() != "running":
+        return None
+    rc, out = _exec(["nmcli", "-t", "-f", "DEVICE,TYPE,STATE", "device"], root=False)
+    if rc:
+        return None
+    for line in out.splitlines():
+        p = line.split(":")
+        if len(p) >= 3 and p[1] == "wifi" and p[2] not in ("unavailable", "unmanaged") and IFACE_RE.fullmatch(p[0]):
+            return p[0]
+    return None
+
+
+def nm_active_wifi(iface):
+    """UUID of the Wi-Fi connection currently active on iface (to bring back later), or None."""
+    v_iface(iface)
+    rc, out = _exec(["nmcli", "-t", "-f", "UUID,TYPE,DEVICE", "connection", "show", "--active"], root=False)
+    if rc:
+        return None
+    for line in out.splitlines():
+        p = line.split(":")
+        if len(p) >= 3 and p[1] == "802-11-wireless" and p[2] == iface and UUID_RE.fullmatch(p[0]):
+            return p[0]
+    return None
+
+
+def _nm_add(iface, ssid, psk, cidr, ap):
+    v_iface(iface)
+    v_ssid(ssid)
+    v_psk(psk)
+    _exec(["nmcli", "connection", "delete", ssid], timeout=15)            # stale leftover, may not exist
+    argv = ["nmcli", "connection", "add", "type", "wifi", "ifname", iface, "con-name", ssid, "ssid", ssid]
+    if ap:
+        argv += ["802-11-wireless.mode", "ap"]
+    argv += ["802-11-wireless-security.key-mgmt", "wpa-psk", "802-11-wireless-security.psk", psk,
+             "ipv4.method", "manual", "ipv4.addresses", cidr, "ipv6.method", "ignore",
+             "connection.autoconnect", "no"]
+    rc, out = _exec(argv, timeout=20)
+    if rc:
+        return rc, out
+    return _exec(["nmcli", "-w", "60", "connection", "up", ssid, "ifname", iface], timeout=75)
+
+
+def nm_ap_up(iface, ssid, psk):
+    """Create (autoconnect off) and activate an AP connection with the fixed host address. (rc, out)."""
+    return _nm_add(iface, ssid, psk, _host_cidr(), True)
+
+
+def nm_wifi_join(iface, ssid, psk):
+    """Create and activate a station connection with the fixed guest address (no DHCP wait)."""
+    return _nm_add(iface, ssid, psk, _guest_cidr(), False)
+
+
+def nm_conn(action, ref):
+    """action: down|delete on one of OUR connections (ref = ssid); up on a previous one (ref = uuid)."""
+    if action == "up":
+        return _exec(["nmcli", "-w", "30", "connection", "up", "uuid", v_uuid(ref)], timeout=45)
+    if action in ("down", "delete"):
+        return _exec(["nmcli", "connection", action, v_ssid(ref)], timeout=20)
+    raise BrokerError("msg.bad_args", "nmcli action")
+
+
+def nm_list_ssids(iface):
+    """SSIDs (PixelTether ones only) in range. Triggers a rescan, hence privileged."""
+    v_iface(iface)
+    rc, out = _exec(["nmcli", "-t", "-f", "SSID", "device", "wifi", "list", "ifname", iface, "--rescan", "yes"],
+                    timeout=30)
+    if rc:
+        return []
+    return sorted({l.strip() for l in out.splitlines()
+                   if SSID_RE.fullmatch(l.strip()) and l.strip().startswith(contract.P2P_NAME_PREFIX)})
+
+
+# ConnMan
+def cm_wifi_present():
+    """True when connmanctl exists and ConnMan knows a Wi-Fi technology. Read-only."""
+    if not which("connmanctl"):
+        return False
+    rc, out = _exec(["connmanctl", "technologies"], root=False)
+    return rc == 0 and re.search(r"Type\s*=\s*wifi", out) is not None
+
+
+def cm_enable_wifi():
+    rc, out = _exec(["connmanctl", "enable", "wifi"])
+    return rc == 0 or "already" in out.lower()
+
+
+def cm_services():
+    """[{"flags","name","id"}] from `connmanctl services` (Wi-Fi services only). Read-only."""
+    rc, out = _exec(["connmanctl", "services"], root=False)
+    res = []
+    if rc:
+        return res
+    for line in out.splitlines():
+        toks = line.split()
+        if not toks or not CM_SERVICE_RE.fullmatch(toks[-1]):
+            continue
+        res.append({"flags": line[:4].strip(), "name": line[4:].rsplit(None, 1)[0].strip() if len(toks) > 1 else "",
+                    "id": toks[-1]})
+    return res
+
+
+def cm_scan():
+    return _exec(["connmanctl", "scan", "wifi"], timeout=25)[0] == 0
+
+
+def cm_tether(on, ssid=None, psk=None):
+    """`connmanctl tether wifi on <ssid> <psk>` / `off`. (rc, out)."""
+    if on:
+        return _exec(["connmanctl", "tether", "wifi", "on", v_ssid(ssid), v_psk(psk)], timeout=25)
+    return _exec(["connmanctl", "tether", "wifi", "off"], timeout=15)
+
+
+def cm_connect(service):
+    return _exec(["connmanctl", "connect", v_cm_service(service)], timeout=45)
+
+
+def cm_disconnect(service):
+    return _exec(["connmanctl", "disconnect", v_cm_service(service)], timeout=20)
+
+
+def connman_dir():
+    if _test_mode() and os.environ.get("PT_CONNMAN_DIR"):
+        return os.environ["PT_CONNMAN_DIR"]
+    return "/var/lib/connman"
+
+
+def _cm_file(ssid):
+    return os.path.join(connman_dir(), "pixeltether-%s.config" % v_ssid(ssid))
+
+
+def cm_provision(ssid, psk):
+    """Write a ConnMan provisioning file (connman-service.config(5)) so a service for our SSID exists
+    with the passphrase and the fixed guest address: no agent / no DHCP. Refuses read-only or missing
+    directories. Mode 0600 (it holds the passphrase)."""
+    v_ssid(ssid)
+    v_psk(psk)
+    d = connman_dir()
+    if not os.path.isdir(d) or not os.access(d, os.W_OK):
+        raise BrokerError("msg.softap_unsupported", "connman provisioning directory not writable")
+    path = _cm_file(ssid)
+    tmp = path + ".tmp"
+    text = ("[service_pixeltether]\nType = wifi\nName = %s\nSecurity = psk\nPassphrase = %s\n"
+            "IPv4 = %s/255.255.255.0\n" % (ssid, psk, contract.GUEST))
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    os.replace(tmp, path)
+    return path
+
+
+def cm_unprovision(ssid):
+    try:
+        os.unlink(_cm_file(ssid))
+        return True
+    except FileNotFoundError:
+        return False
+
+
+# iwd
+def iwd_devices():
+    """Device names iwd manages (`iwctl device list`), [] when iwd is absent/not running. Read-only."""
+    if not which("iwctl"):
+        return []
+    rc, out = _exec(["iwctl", "device", "list"], root=False)
+    if rc:
+        return []
+    names = []
+    for line in _clean(out).splitlines():
+        p = line.split()
+        if len(p) >= 4 and p[0] != "Name" and IFACE_RE.fullmatch(p[0]) and p[-1] in ("station", "ap", "ad-hoc"):
+            names.append(p[0])
+    return names
+
+
+def iwd_ap_start(iface, ssid, psk):
+    v_iface(iface)
+    v_ssid(ssid)
+    v_psk(psk)
+    rc, out = _exec(["iwctl", "device", iface, "set-property", "Mode", "ap"], timeout=15)
+    if rc:
+        return rc, out
+    return _exec(["iwctl", "ap", iface, "start", ssid, psk], timeout=25)
+
+
+def iwd_ap_stop(iface):
+    v_iface(iface)
+    _exec(["iwctl", "ap", iface, "stop"], timeout=15)
+    return _exec(["iwctl", "device", iface, "set-property", "Mode", "station"], timeout=15)
+
+
+def iwd_join(iface, ssid, psk):
+    v_iface(iface)
+    return _exec(["iwctl", "--passphrase", v_psk(psk), "station", iface, "connect", v_ssid(ssid)], timeout=60)
+
+
+def iwd_connected(iface):
+    """Name of the network the station is connected to (restore), or None. Read-only."""
+    v_iface(iface)
+    rc, out = _exec(["iwctl", "station", iface, "show"], root=False)
+    if rc:
+        return None
+    m = re.search(r"^\s*Connected network\s+(.+?)\s*$", _clean(out), re.M)
+    if m and KNOWN_SSID_RE.fullmatch(m[1]):
+        return m[1]
+    return None
+
+
+def iwd_disconnect(iface):
+    return _exec(["iwctl", "station", v_iface(iface), "disconnect"], timeout=15)
+
+
+def iwd_forget(ssid):
+    """iwd stores a passphrase profile for every network joined with --passphrase: drop ours."""
+    return _exec(["iwctl", "known-networks", v_ssid(ssid), "forget"], timeout=15)
+
+
+def iwd_reconnect(iface, name):
+    return _exec(["iwctl", "station", v_iface(iface), "connect", v_known_ssid(name)], timeout=45)
+
+
+def iwd_scan(iface):
+    """PixelTether SSIDs in range through iwd."""
+    v_iface(iface)
+    _exec(["iwctl", "station", iface, "scan"], timeout=15)
+    rc, out = _exec(["iwctl", "station", iface, "get-networks"], timeout=15)
+    if rc:
+        return []
+    found = set()
+    for tok in re.findall(r"[A-Za-z0-9_.-]{1,32}", _clean(out)):
+        if tok.startswith(contract.P2P_NAME_PREFIX) and len(tok) > len(contract.P2P_NAME_PREFIX):
+            found.add(tok)
+    return sorted(found)
+
+
+# plain interface helpers for the hostapd-on-the-station-interface path
+def iface_set_managed(iface):
+    """Give an interface back to station mode after hostapd used it (`iw dev X set type managed`)."""
+    v_iface(iface)
+    _exec(["ip", "link", "set", "dev", iface, "down"])
+    return _exec(["iw", "dev", iface, "set", "type", "managed"])
+
+
+def iw_scan_ssids(iface):
+    """PixelTether SSIDs from a raw `iw dev X scan` (last-resort scan)."""
+    out = scan(iface)
+    return sorted({m for m in re.findall(r"^\s*SSID:\s*(\S+)\s*$", out, re.M)
+                   if SSID_RE.fullmatch(m) and m.startswith(contract.P2P_NAME_PREFIX)})
 
 
 # ---- journal restore / disconnect
@@ -632,6 +1290,22 @@ OPS = {
     "usb_prepare_configfs": usb_prepare_configfs, "iface_add_ap": iface_add_ap, "iface_del": iface_del,
     "start_hostapd": start_hostapd, "start_ap_supplicant": start_ap_supplicant,
     "netmgr_set_managed": netmgr_set_managed, "get_power_save": get_power_save,
+    # Wi-Fi Direct without P2P (access-point link)
+    "nm_wifi_device": nm_wifi_device, "nm_active_wifi": nm_active_wifi, "nm_ap_up": nm_ap_up,
+    "nm_wifi_join": nm_wifi_join, "nm_conn": nm_conn, "nm_list_ssids": nm_list_ssids,
+    "cm_wifi_present": cm_wifi_present, "cm_enable_wifi": cm_enable_wifi, "cm_services": cm_services,
+    "cm_scan": cm_scan, "cm_tether": cm_tether, "cm_connect": cm_connect, "cm_disconnect": cm_disconnect,
+    "cm_provision": cm_provision, "cm_unprovision": cm_unprovision,
+    "iwd_devices": iwd_devices, "iwd_ap_start": iwd_ap_start, "iwd_ap_stop": iwd_ap_stop,
+    "iwd_join": iwd_join, "iwd_connected": iwd_connected, "iwd_disconnect": iwd_disconnect,
+    "iwd_forget": iwd_forget, "iwd_reconnect": iwd_reconnect, "iwd_scan": iwd_scan,
+    "iface_set_managed": iface_set_managed, "iw_scan_ssids": iw_scan_ssids,
+    # USB role choice
+    "usb_role_read": usb_role_read, "usb_role_write": usb_role_write, "proc_signal": proc_signal,
+    "usb_udc_write": usb_udc_write,
+    # muOS-protocol USB link
+    "mulink_modprobe": mulink_modprobe, "mulink_mount_ffs": mulink_mount_ffs,
+    "mulink_umount_ffs": mulink_umount_ffs, "usb_devnode": usb_devnode,
 }
 
 

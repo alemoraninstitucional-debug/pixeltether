@@ -11,7 +11,10 @@ import tempfile
 import threading
 import time
 
+from . import log as ptlog
 from . import paths
+
+log = ptlog.get("backend")
 
 
 class Result:
@@ -53,6 +56,24 @@ class Backend:
         return list(base) + [str(a) for a in args] + ["--json"]
 
     def call(self, args, timeout=None):
+        """Run one backend command and log it (command, duration, ok/error, detail, stderr)."""
+        shown = " ".join(ptlog.redact_args([str(a) for a in args]))
+        t0 = time.time()
+        log.info("backend call: %s", shown)
+        try:
+            res = self._call(args, timeout)
+        except Exception:
+            log.exception("backend call crashed: %s", shown)
+            raise
+        ms = int((time.time() - t0) * 1000)
+        if res.ok:
+            log.info("backend ok: %s (%d ms) keys=%s", shown, ms, ",".join(sorted(res.data)[:12]))
+        else:
+            log.warning("backend FAILED: %s (%d ms) error=%s detail=%s", shown, ms, res.error,
+                        ptlog.clip(res.detail))
+        return res
+
+    def _call(self, args, timeout=None):
         timeout = self.default_timeout if timeout is None else timeout
         argv = self.command(args)
         # Temp files instead of pipes: a daemon spawned by ptctl that inherits stdout
@@ -63,6 +84,7 @@ class Backend:
             try:
                 p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=err)
             except (OSError, ValueError) as e:
+                log.error("cannot start backend %s: %s", ptlog.redact_args(argv[:2]), e)
                 return Result(False, error="msg.backend_missing", detail=str(e))
             try:
                 code = p.wait(timeout=timeout)
@@ -72,7 +94,9 @@ class Backend:
                     p.wait(timeout=2)
                 except subprocess.TimeoutExpired:
                     pass
-                return Result(False, error="msg.timeout", detail=" ".join(args))
+                log.error("backend TIMEOUT after %.0fs: %s", timeout,
+                          " ".join(ptlog.redact_args([str(a) for a in args])))
+                return Result(False, error="msg.timeout", detail=" ".join(ptlog.redact_args([str(a) for a in args])))
             out.seek(0)
             err.seek(0)
             sout = out.read().decode("utf-8", "replace")
@@ -81,6 +105,11 @@ class Backend:
             out.close()
             err.close()
         data = _parse_json(sout)
+        if code != 0 or data is None:
+            log.warning("backend exit=%s stdout=%s stderr=%s", code, ptlog.clip(sout[:400]),
+                        ptlog.clip(serr[-600:], 500))
+        elif serr.strip():
+            log.debug("backend stderr: %s", ptlog.clip(serr[-600:], 500))
         if code != 0:
             if isinstance(data, dict) and data.get("error"):
                 return Result(False, data, str(data["error"]), str(data.get("detail", "")))
@@ -130,6 +159,8 @@ class Worker:
             try:
                 res = self.backend.call(job.args, job.timeout)
             except Exception as e:  # never kill the worker
+                log.exception("worker: backend job crashed: %s",
+                              " ".join(ptlog.redact_args([str(a) for a in job.args])))
                 res = Result(False, error="msg.unknown_error", detail=repr(e))
             self._done.put((job, res))
 
@@ -145,7 +176,14 @@ class Worker:
                 self._pending -= 1
             n += 1
             if job.cb and not job.cancelled:
-                job.cb(res)
+                try:
+                    job.cb(res)
+                except Exception:
+                    log.exception("callback of backend job %s failed",
+                                  " ".join(ptlog.redact_args([str(a) for a in job.args])))
+                    raise
+            elif job.cancelled:
+                log.debug("backend result dropped (job cancelled)")
 
     def wait_idle(self, timeout=10.0):
         """Test helper: poll until no job is pending."""

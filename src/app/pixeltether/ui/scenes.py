@@ -26,7 +26,10 @@ def lines_for(scene, L, top):
     if not scene:
         return 0
     want = scene.get("lines") or LINES.get(scene.get("kind"), 4)
-    k = min(want, L.body_lines - top - 4)
+    if L.w >= 640:        # roomy screens: the illustration takes about half of the body (text goes below it)
+        want = max(want, (L.body_lines + 1) // 2)
+    reserve = 3 if (L.w >= 1600 and L.body_lines <= 9) else 4      # lines kept for the text below
+    k = min(want, L.body_lines - top - reserve)
     return k if k >= 3 else 0
 
 
@@ -51,20 +54,37 @@ def _pair_geometry(L, x, w, gy, gh, units_h, gap_units, right=art.COMPACT, left=
     return u, (lx, ly), (rx, ry)
 
 
+def _badge(c, L, y, badge):
+    """Pinned status badge (icon + text, tone colour) on the last line of the scene: never scrolls."""
+    col = TONE.get(badge.get("tone"), TONE[None])
+    u = max(1, L.ch // 8)
+    s = badge["text"][:L.cols - 3]
+    total = 7 * u + L.cw + L.text_w(s)
+    x0 = L.text_x + (L.cols * L.cw - total) // 2
+    art.icon(c, badge["icon"], x0, y + (L.lh - 7 * u) // 2, u, col)
+    c.text(x0 + 7 * u + L.cw, y + (L.lh - L.ch) // 2, s, col, L.s)
+
+
 def draw(c, L, scene, x, y, w, k, now):
     kind = scene.get("kind")
     label = scene.get("label")
-    gh = (k - (1 if label is not None or kind == "peers" else 0)) * L.lh - L.pad
+    badge = scene.get("badge")
+    show_label = label is not None and not (badge and k < 4)     # tight scene: the badge wins over the label
+    nb = 1 if badge else 0
+    gh = (k - nb - (1 if show_label or kind == "peers" else 0)) * L.lh - L.pad
     gy = y + L.pad // 2
+    label_y = y + (k - 1 - nb) * L.lh
     fn = {"hero": _hero, "cable": _cable, "wifi": _wifi, "peers": _peers, "pair": _pair, "status": _status}.get(kind)
     if fn:
-        fn(c, L, scene, x, gy, w, gh, now, y + (k - 1) * L.lh)
-    if kind != "peers":
-        _label(c, L, y + (k - 1) * L.lh, label, scene.get("tone"))
+        fn(c, L, scene, x, gy, w, gh, now, label_y)
+    if kind != "peers" and show_label:
+        _label(c, L, label_y, label, scene.get("tone"))
+    if badge:
+        _badge(c, L, y + (k - 1) * L.lh, badge)
 
 
 # ------------------------------------------------------------------ cable (USB-C)
-def _cable_drawing(c, u, left, right, state, p, now, lpos, rpos):
+def _cable_drawing(c, u, left, right, state, p, now, lpos, rpos, power=None, adapter=None):
     lcd = {"idle": "blank", "waiting": "dots", "joining": "dots", "connected": "heart"}[state]
     if state == "connected" and p < 1:
         lcd = "dots"
@@ -74,6 +94,12 @@ def _cable_drawing(c, u, left, right, state, p, now, lpos, rpos):
     bx, by = art.plug_down(c, rp[0], rp[1], u)
     ax -= u // 2
     bx -= u // 2
+    if power == "left" and state != "idle":      # this console gives power: amber bolt beside its plug
+        art.bolt(c, ax - 7 * u, ay - 3 * u, u, now)
+    if adapter == "left":                        # OTG adapter on this console's plug (inside the gap)
+        art.otg_adapter(c, ax + 2 * u, ay - 3 * u, u)
+    elif adapter == "right":
+        art.otg_adapter(c, bx - 5 * u, by - 3 * u, u)
     yb = max(ay, by) + 2 * u
     art.vline(c, ax, ay, yb, u)
     art.vline(c, bx, by, yb, u)
@@ -99,7 +125,8 @@ def _cable(c, L, sc, x, gy, w, gh, now, label_y):
     geo = _pair_geometry(L, x, w, gy, gh, art.VERTICAL.h + 7, 20)
     if geo:
         u, lpos, rpos = geo
-        _cable_drawing(c, u, art.VERTICAL, art.COMPACT, sc.get("state", "idle"), sc.get("p", 1.0), now, lpos, rpos)
+        _cable_drawing(c, u, art.VERTICAL, art.COMPACT, sc.get("state", "idle"), sc.get("p", 1.0), now, lpos, rpos,
+                       sc.get("power"), sc.get("adapter"))
 
 
 # ------------------------------------------------------------------ Wi-Fi

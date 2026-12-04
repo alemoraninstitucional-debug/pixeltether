@@ -2,7 +2,7 @@
 """Reproducible PixelTether packager (stdlib only). Used by tools/package.sh.
 
 Outputs in dist/: pixeltether.zip (PortMaster), gameboylink.zip (legacy-name alias, only
-when no console-maker mark appears inside), PixelTether-v0.7-Universal.muxapp, SHA256SUMS,
+when no console-maker mark appears inside), PixelTether-v0.8-Universal.muxapp, SHA256SUMS,
 BUILD-NOTES.txt. Nothing is uploaded or published.
 """
 import argparse
@@ -19,7 +19,7 @@ import zlib
 FIXED_TIME = (2026, 1, 1, 0, 0, 0)
 HERE = os.path.dirname(os.path.abspath(__file__))
 MARKS = re.compile(rb"nintendo|game[ _-]?boy", re.I)
-VERSION = "0.7"
+VERSION = "0.8"
 
 
 def _vkey(v):

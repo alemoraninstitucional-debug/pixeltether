@@ -9,6 +9,7 @@ Test overrides: PT_LAN_LOCAL_IP, PT_LAN_BROADCAST (target address), PT_LAN_BIND.
 import ipaddress
 import json
 import os
+import re
 import select
 import secrets
 import socket
@@ -37,15 +38,16 @@ def _bsock(local, iface=None):
 
 
 def _name():
-    try:
-        return socket.gethostname()[:32] or "PixelTether"
-    except OSError:
-        return "PixelTether"
+    import net_name
+    return net_name.device_name()
 
 
-def _beacon(nonce, local):
-    return json.dumps({"app": "pixeltether", "v": contract.APP_VERSION, "name": _name(),
-                       "nonce": nonce, "ip": local}).encode()
+def _beacon(nonce, local, iface=None):
+    d = {"app": "pixeltether", "v": contract.APP_VERSION, "name": _name(), "nonce": nonce, "ip": local}
+    tail = nc.mac_tail(iface)
+    if tail:
+        d["mac_tail"] = tail
+    return json.dumps(d).encode()
 
 
 def _parse(data, addr, nonce, local):
@@ -58,11 +60,13 @@ def _parse(data, addr, nonce, local):
     ip = addr[0]
     if ip == local:
         return None
-    return {"ip": ip, "name": str(d.get("name", ""))[:32], "nonce": str(d.get("nonce", "")), "v": str(d.get("v", ""))}
+    tail = str(d.get("mac_tail", ""))
+    return {"ip": ip, "name": str(d.get("name", ""))[:32], "nonce": str(d.get("nonce", "")), "v": str(d.get("v", "")),
+            "mac_tail": tail if re.fullmatch(r"[0-9a-f]{4}", tail) else None}
 
 
-def _target():
-    return os.environ.get("PT_LAN_BROADCAST") or "255.255.255.255"
+def _target(default="255.255.255.255"):
+    return os.environ.get("PT_LAN_BROADCAST") or default
 
 
 def discover(duration=6.0, local=None):
@@ -72,14 +76,15 @@ def discover(duration=6.0, local=None):
         raise PTError("msg.no_lan")
     nonce = secrets.token_hex(8)
     found = {}
-    s = _bsock(local, None if os.environ.get("PT_LAN_LOCAL_IP") else nc.default_route_iface())
+    iface = None if os.environ.get("PT_LAN_LOCAL_IP") else nc.default_route_iface()
+    s = _bsock(local, iface)
     try:
         end = time.monotonic() + duration
         nxt = 0.0
         while time.monotonic() < end:
             if time.monotonic() >= nxt:
                 try:
-                    s.sendto(_beacon(nonce, local), (_target(), contract.peer_port("BEACON")))
+                    s.sendto(_beacon(nonce, local, iface), (_target(), contract.peer_port("BEACON")))
                 except OSError:
                     pass
                 nxt = time.monotonic() + 1.0
@@ -102,8 +107,15 @@ def setup(ctx, peer_ip=None):
     if not local or (not iface and not os.environ.get("PT_LAN_LOCAL_IP")):
         raise PTError("msg.no_lan")
     ctx.status(state="searching", message="msg.searching")
+    return run(ctx, local, iface, peer_ip)
+
+
+def run(ctx, local, iface, peer_ip=None, target=None, accept=None, bind_ip=None, extra=None):
+    """Beacon discovery + echo verification on one interface. `target` is the beacon destination
+    (default: the limited broadcast), `accept(ip)` filters candidate peers (default: all), `bind_ip`
+    is the address the echo sockets bind to (default: `local`), `extra` is merged into the link."""
     ctx.echo.iface = iface
-    ctx.echo.open(local)
+    ctx.echo.open(bind_ip or local)
     nonce = secrets.token_hex(8)
     period = float(os.environ.get("PT_BEACON_PERIOD", 3))
     end = time.monotonic() + float(os.environ.get("PT_LAN_TIMEOUT", 120))
@@ -119,7 +131,7 @@ def setup(ctx, peer_ip=None):
                 cands.append({"ip": peer_ip, "name": None, "nonce": ""})
             if now >= nxt:
                 try:
-                    s.sendto(_beacon(nonce, local), (_target(), contract.peer_port("BEACON")))
+                    s.sendto(_beacon(nonce, local, iface), (_target(target or "255.255.255.255"), contract.peer_port("BEACON")))
                 except OSError:
                     pass
                 nxt = now + period
@@ -140,6 +152,8 @@ def setup(ctx, peer_ip=None):
                 if ip != local:
                     cands.append({"ip": ip, "name": None, "nonce": ""})
             for p in cands:
+                if accept and not accept(p["ip"]):
+                    continue
                 if tried.get(p["ip"], 0) > time.monotonic():
                     continue
                 tried[p["ip"]] = time.monotonic() + 1.5
@@ -150,8 +164,10 @@ def setup(ctx, peer_ip=None):
                         break
                 if ok is not None:
                     host = ipaddress.ip_address(local) > ipaddress.ip_address(p["ip"])   # same rule on both sides
-                    return {"transport": "lan", "role": "host" if host else "guest", "iface": iface,
+                    link = {"transport": "lan", "role": "host" if host else "guest", "iface": iface,
                             "local_ip": local, "peer_ip": p["ip"], "peer_name": p["name"]}
+                    link.update(extra or {})
+                    return link
         raise PTError("msg.peer_not_found", "no PixelTether console answered on the LAN")
     finally:
         s.close()

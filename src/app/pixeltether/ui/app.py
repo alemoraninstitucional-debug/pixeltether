@@ -3,7 +3,11 @@ import time
 
 from . import backend as backend_mod
 from . import input as inp
+from . import log as ptlog
+from .pad import Pad
 from .screens import MainMenu, PairScreen
+
+log = ptlog.get("app")
 
 EXIT_NOTICE_SECONDS = 1.5
 STATUS_POLL_SECONDS = 1.0
@@ -20,10 +24,12 @@ class Dialog(object):
 
 
 class App(object):
-    def __init__(self, i18n, settings, worker, status_path=None, clock=None, wall=None):
+    def __init__(self, i18n, settings, worker, status_path=None, clock=None, wall=None, pad=None):
         self.i18n = i18n
         self.settings = settings
         self.worker = worker
+        self.pad = pad if pad is not None else Pad()
+        self.pad.load(settings.controls)
         self.status_path = status_path
         self._clock = clock or time.monotonic
         self._wall = wall or time.time
@@ -65,22 +71,55 @@ class App(object):
 
     def push(self, screen):
         self.stack.append(screen)
+        log.info("screen push: %s (depth %d)", type(screen).__name__, len(self.stack))
         screen.on_enter(self)
 
     def pop(self):
         if len(self.stack) > 1:
-            self.stack.pop()
+            gone = self.stack.pop()
+            if hasattr(gone, "on_leave"):
+                gone.on_leave(self)
+            log.info("screen pop: %s -> %s (depth %d)", type(gone).__name__,
+                     type(self.stack[-1]).__name__, len(self.stack))
 
     def ask(self, text, on_yes, yes_no=False, on_no=None):
+        log.info("dialog confirm: %s", ptlog.clip(text))
         self.dialog = Dialog("confirm", text, on_yes, yes_no, on_no)
 
     def info(self, text):
+        log.info("dialog info: %s", ptlog.clip(text))
         self.dialog = Dialog("info", text)
+
+    def other_language(self):
+        langs = list(self.i18n.LANGS)
+        return langs[(langs.index(self.i18n.lang) + 1) % len(langs)]
+
+    def toggle_language(self):
+        self.set_language(self.other_language())
 
     def set_language(self, lang):
         self.i18n.set_language(lang)
+        log.info("language set: %s", lang)
         if not self.settings.set_language(lang):
             self.info(self.tr("msg.settings_not_saved"))
+
+    @property
+    def device_name(self):
+        """This console's network name (status first, else the last `caps` reply); None when unknown."""
+        n = self.status.get("device_name") or getattr(self, "caps_device_name", None)
+        return str(n) if n else None
+
+    def set_controls(self, controls):
+        """Persist a calibration ({"mode": "custom"|"default", ...}) and apply it now."""
+        self.pad.load(controls)
+        log.info("controls set: %s", ptlog.clip(controls))
+        if not self.settings.set_controls(controls):
+            self.info(self.tr("msg.settings_not_saved"))
+
+    def start_controls(self, first_run=False):
+        from .screens import ControlsScreen
+        if not isinstance(self.screen, ControlsScreen):
+            self.push(ControlsScreen(first_run))
 
     # -- status -----------------------------------------------------------------------
     def refresh_status(self):
@@ -91,12 +130,24 @@ class App(object):
             state = "idle"                       # stale file from a dead daemon
         st = dict(st)
         st["state"] = state
+        if st.get("state") != self.status.get("state"):
+            log.info("link state: %s -> %s%s", self.status.get("state"), st["state"],
+                     (" error=" + ptlog.clip(st.get("error"))) if st.get("error") else "")
         self.status = st
         self._next_status = self.now() + STATUS_POLL_SECONDS
 
     @property
     def connected(self):
         return self.status.get("state") == "connected"
+
+    def _watch_usb_warning(self):
+        """status.usb_warning (e.g. msg.usb_both_powered): one warn dialog per occurrence."""
+        w = self.status.get("usb_warning")
+        if not w:
+            self._usb_warned = None
+        elif w != getattr(self, "_usb_warned", None) and not self.dialog:
+            self._usb_warned = w
+            self.info(self.msg(w))
 
     def _watch_pairing(self):
         """Open the pairing screen once each time the link enters the `pairing` state."""
@@ -128,18 +179,26 @@ class App(object):
     def handle(self, action):
         if self.exit_at is not None or self.quit:
             return
+        log.debug("input: %s (screen %s%s)", action, type(self.screen).__name__,
+                  ", dialog" if self.dialog else "")
         if action == inp.QUIT:
             self.dialog = None
             self.do_exit()
+            return
+        if action == inp.CAPTURE:
+            if self.pad.capturing and not self.dialog:
+                self.screen.on_capture(self, self.pad.last_capture)
             return
         if self.dialog:
             d = self.dialog
             if action == inp.ACCEPT:
                 self.dialog = None
+                log.info("dialog accepted (%s): %s", d.kind, ptlog.clip(d.text, 120))
                 if d.kind == "confirm" and d.on_yes:
                     d.on_yes()
             elif action == inp.BACK:
                 self.dialog = None
+                log.info("dialog dismissed (%s): %s", d.kind, ptlog.clip(d.text, 120))
                 if d.kind == "confirm" and d.on_no:
                     d.on_no()
             return
@@ -152,6 +211,12 @@ class App(object):
                 scr.cancel_busy()
                 if len(self.stack) > 1:
                     self.pop()
+            return
+        if action == inp.LANG:
+            if scr.allow_lang(self) and not self.pad.capturing:
+                self.toggle_language()
+            return
+        if action in inp.DIRECTIONS and scr.on_dir(self, action):
             return
         rows = scr.rows(self)
         sel = [r for r in rows if r.selectable]
@@ -169,8 +234,10 @@ class App(object):
             cur = [r for r in sel if r.id == scr.sel_id] or sel[:1]
             if cur:
                 scr.sel_id = cur[0].id
+                log.info("accept: %s row=%s", type(scr).__name__, cur[0].id)
                 scr.on_accept(self, cur[0])
         elif action == inp.BACK:
+            log.info("back: %s", type(scr).__name__)
             scr.on_back(self)
 
     # -- time -------------------------------------------------------------------------
@@ -180,6 +247,7 @@ class App(object):
         if now >= self._next_status:
             self.refresh_status()
         self._watch_pairing()
+        self._watch_usb_warning()
         self.screen.on_tick(self)
         if self.exit_at is not None and now >= self.exit_at:
             self.quit = True

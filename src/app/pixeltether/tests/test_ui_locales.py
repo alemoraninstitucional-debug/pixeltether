@@ -87,24 +87,24 @@ class LocaleTests(unittest.TestCase):
         self.assertEqual(load("en")["exit.remains"], "Connection will remain active.")
         self.assertEqual(load("es")["exit.remains"], "La conexión seguirá activa.")
 
-    ORDER = ["menu.wifi_direct", "menu.usb", "menu.hotspot", "menu.lan", "menu.status", "menu.optimize",
-             "menu.diag", "cores.menu_install", "menu.update_cores", "menu.default_cores",
-             "menu.restore_cores", "menu.perms", "menu.language", "menu.disconnect", "menu.exit"]
+    ORDER = ["tile.wifi", "tile.cable", "tile.aplan", "tile.tools", "tile.cores", "tile.exit"]
 
     def test_menu_labels(self):
         en, es = load("en"), load("es")
         self.assertEqual([en[k] for k in self.ORDER],
-                         ["Wi-Fi Direct", "USB Direct", "SoftAP", "LAN connection", "Connection status",
-                          "Network optimization", "Advanced diagnostics", "Install GBA and GB/GBC cores",
-                          "Update cores", "Set default cores", "Restore original cores",
-                          "Permissions and Compatibility", "Language", "Disconnect", "Exit keeping connection"])
-        self.assertEqual(es["cores.menu_install"], "Instalar cores de GBA y GBC/GB")
+                         ["Wi-Fi", "Cable", "AP & LAN", "Status & diagnostics", "Cores", "Exit"])
+        self.assertEqual([es[k] for k in self.ORDER],
+                         ["Wi-Fi", "Cable", "AP y LAN", "Diagnóstico y estado", "Instalar cores", "Salir"])
+        self.assertEqual(en["menu.perms"], "Permissions and Compatibility")
         self.assertEqual(es["menu.perms"], "Permisos y compatibilidad")
-        self.assertEqual(len(self.ORDER), 15)
+        self.assertEqual(en["cores.menu_install_update"], "Install / update cores")
+        self.assertEqual(es["menu.controls"], "Controles")
+        self.assertEqual(en["dev.name"].format(name="blue123"), "Your console is called blue123")
+        self.assertEqual(es["dev.name"].format(name="blue123"), "Tu consola se llama blue123")
 
     def test_main_menu_class_matches_locale_order(self):
         from ui.screens import MainMenu
-        self.assertEqual([k for _, k in MainMenu.ITEMS], self.ORDER)
+        self.assertEqual([k for _, k in MainMenu.TILES], self.ORDER)
 
     def test_required_exact_strings(self):
         en, es = load("en"), load("es")

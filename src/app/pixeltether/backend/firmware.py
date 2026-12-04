@@ -22,6 +22,25 @@ Sources (checked while writing this module; see docs/COMPATIBILITY.md):
   UnofficialOS  no primary source reached: everything unverified.
   AmberELEC https://github.com/AmberELEC/AmberELEC ; global es_systems.cfg in
             /usr/config/emulationstation (community wiki, secondary source).
+
+Core install strategies (``core_install``; research 2026-12-04, sources read from GitHub raw files):
+  dir             cores dir is a normal writable directory (muOS, ArkOS, dArkOS).
+  overlay         RetroArch loads from /tmp/cores, an overlayfs (lower /usr/lib/libretro read-only
+                  squashfs, upper /storage/cores) -> ROCKNIX / UnofficialOS / AmberELEC
+                  (tmp-cores.mount + runemu -L /tmp/cores/<core>_libretro.so + retroarch.cfg
+                  libretro_directory/libretro_info_path = /tmp/cores). Writes go through the merged
+                  mount and persist in the upper dir.
+  readonly_image  (no firmware uses it now) cores only inside a read-only image: install refused.
+  boot_overlay    Knulli/Batocera: configgen hard-codes -L /usr/lib/libretro/<core>_libretro.so and requires
+                  /usr/share/libretro/info/<core>_libretro.info (libretroPaths.py / libretroGenerator.py), both on the
+                  read-only squashfs. Our cores live in /userdata/system/pixeltether/cores; a marked block in
+                  /userdata/system/custom.sh (S99userservices runs `bash /userdata/system/custom.sh start|stop`)
+                  mounts a NEW overlay (tmpfs upper/work, because /userdata may be exFAT) over both directories
+                  at boot. Never a remount, never a write into the squashfs.
+Selection (``register``): es_overlay = es_systems_pixeltether_<system>.cfg in the user ES dir adds the core to
+the system's emulator list (ES-next SystemData::loadAdditionnalConfig replaces <emulators> per system;
+getCore() ignores <system>.core when the core is not in that list); muos_manifest = user system definition
+in <store>/info/manifest/core/<namespace>/<system>.json (MustardOS script/var/manifest.sh, frontend coredb.c).
 """
 import os
 
@@ -100,7 +119,14 @@ def _muos(root, osr):
         # verified: lr-general.sh launches `-L "$MUOS_SHARE_DIR/core/$CORE"`
         "cores_dir": "/opt/muos/share/core",
         # unverified: where muOS keeps libretro .info files
-        "core_info_dir": "/opt/muos/share/info/core_info",
+        "core_info_dir": "/opt/muos/share/emulator/retroarch/info",   # verified: retroarch.default.cfg
+        "core_info_dirs": ["/opt/muos/share/emulator/retroarch/info", "/opt/muos/share/info/core_info"],
+        "core_install": {
+            "strategy": "dir", "register": "muos_manifest", "frontend_restart": False,
+            "manifest_base": "/opt/muos/share/info/manifest/core",      # verified: manifest.sh CORE_MANIFEST_DIR
+            "manifest_user": "/run/muos/storage/info/manifest/core",    # verified: CORE_MANIFEST_USER
+            "select_via": "muOS Core Assign (user manifest entry); per-folder default via override script",
+        },
         "default_assign": {
             "adapter": "muos", "method": "muos-override-script",
             "override_dir": "/opt/muos/share/info/override",   # verified (mux/launch.sh)
@@ -110,8 +136,8 @@ def _muos(root, osr):
             "verified": True,
         },
         "frontends": ["muxapp", "retroarch", "pickles"],
-        "evidence": ev + ["/opt/muos/share/core (verified: lr-general.sh)",
-                          "/opt/muos/share/info/core_info (unverified)"],
+        "evidence": ev + ["/opt/muos/share/core (verified: lr-general.sh, retroarch.default.cfg)",
+                          "/opt/muos/share/emulator/retroarch/info (verified: retroarch.default.cfg)"],
         "retroarch_cfg": ["/opt/muos/share/info/config/retroarch.cfg"],  # verified: retro.sh RA_CONF
         "retroarch_cfg_verified": True,
     }
@@ -141,9 +167,19 @@ def _knulli(root, osr):
     return {
         "id": "knulli", "version": version,
         # wiki.batocera.org/notable_files: cores at /usr/lib/libretro, not for manual placement
-        "cores_dir": "/usr/lib/libretro", "core_info_dir": None,
+        "cores_dir": "/usr/lib/libretro", "core_info_dir": "/usr/share/libretro/info",
+        "core_install": {
+            "strategy": "boot_overlay", "register": "es_overlay", "frontend_restart": True,
+            "emulator": "libretro", "es_user_dir": "/userdata/system/configs/emulationstation",   # configgen: libretro
+            "src_dir": "/userdata/system/pixeltether/cores", "run_dir": "/run/pixeltether-ovl",
+            "custom_sh": "/userdata/system/custom.sh",
+            "overlay_targets": [["lib", "/usr/lib/libretro", ".so"], ["info", "/usr/share/libretro/info", ".info"]],
+            "es_base": ["/userdata/system/configs/emulationstation/es_systems.cfg",
+                        "/usr/share/emulationstation/es_systems.cfg", "/etc/emulationstation/es_systems.cfg"],
+            "select_via": "batocera.conf <system>.emulator=libretro / <system>.core + es_systems_pixeltether_*.cfg",
+        },
         "default_assign": {"adapter": "kv", "method": "batocera.conf (<system>.emulator / <system>.core)",
-                           "path": "/userdata/system/batocera.conf",
+                           "path": "/userdata/system/batocera.conf", "emulator": "libretro",
                            "verified": False},
         "frontends": ["emulationstation", "retroarch", "portmaster"],
         "evidence": ev + ["/usr/lib/libretro (verified for Batocera; Knulli unverified; image is read-only)",
@@ -160,13 +196,24 @@ def _rocknix_like(fid, root, osr, markers, verified_src):
     version = osr.get("VERSION_ID") or osr.get("OS_VERSION") or osr.get("VERSION")
     return {
         "id": fid, "version": version,
-        "cores_dir": "/usr/lib/libretro", "core_info_dir": None,
+        # verified (ROCKNIX tmp-cores.mount, retroarch.cfg, runemu.sh): RetroArch loads /tmp/cores (overlay)
+        "cores_dir": "/tmp/cores", "core_info_dir": "/tmp/cores",
+        "core_install": {
+            "strategy": "overlay", "register": "es_overlay", "frontend_restart": True,
+            "runtime_dir": "/tmp/cores", "lower_dir": "/usr/lib/libretro", "persist_dir": "/storage/cores",
+            "emulator": "retroarch", "es_user_dir": "/storage/.config/emulationstation",   # Paths.cpp (ES-next)
+            "es_base": ["/storage/.config/emulationstation/es_systems_custom.cfg",
+                        "/storage/.config/emulationstation/es_systems.cfg",
+                        "/etc/emulationstation/es_systems.cfg", "/usr/config/emulationstation/es_systems.cfg"],
+            "select_via": "system.cfg <system>.emulator=retroarch / <system>.core + es_systems_pixeltether_*.cfg",
+        },
         "default_assign": {"adapter": "kv", "method": "system.cfg",
-                           "path": "/storage/.config/system/configs/system.cfg",
+                           "path": "/storage/.config/system/configs/system.cfg", "emulator": "retroarch",
                            "verified": False},
         "frontends": ["emulationstation", "retroarch", "portmaster"],
         "evidence": ["/etc/os-release name matched %s (unverified field names)" % "/".join(markers),
-                     "/usr/lib/libretro (unverified; image is read-only squashfs)",
+                     "/tmp/cores overlay (lower /usr/lib/libretro squashfs, upper /storage/cores): verified for ROCKNIX "
+                     "and UnofficialOS in tmp-cores.mount; UnofficialOS emulator/ES names unverified",
                      verified_src],
         "retroarch_cfg": ["/storage/.config/retroarch/retroarch.cfg"],
         "retroarch_cfg_verified": False,
@@ -179,15 +226,27 @@ def _amberelec(root, osr):
         return None
     return {
         "id": "amberelec", "version": osr.get("VERSION_ID") or osr.get("OS_VERSION") or osr.get("VERSION"),
-        "cores_dir": "/usr/lib/libretro", "core_info_dir": None,
-        "default_assign": {"adapter": "kv", "method": "system.cfg (<system>.core)",
-                           "path": "/storage/.config/system/configs/system.cfg",
-                           "es_custom": "/storage/.config/emulationstation/es_systems_custom.cfg",
+        # verified (AmberELEC tmp-cores.mount, retroarch.cfg, runemu.py): RetroArch loads /tmp/cores (overlay)
+        "cores_dir": "/tmp/cores", "core_info_dir": "/tmp/cores",
+        "core_install": {
+            "strategy": "overlay", "register": "es_overlay", "frontend_restart": True,
+            "runtime_dir": "/tmp/cores", "lower_dir": "/usr/lib/libretro", "persist_dir": "/storage/cores",
+            "emulator": "retroarch",
+            # AmberELEC ES: Paths.cpp = $HOME/.emulationstation (HOME=/storage: unverified)
+            "es_user_dir": "/storage/.emulationstation",
+            "es_base": ["/storage/.emulationstation/es_systems_custom.cfg",
+                        "/storage/.emulationstation/es_systems.cfg", "/usr/config/emulationstation/es_systems.cfg",
+                        "/etc/emulationstation/es_systems.cfg"],
+            "select_via": "distribution.conf <system>.emulator=retroarch / <system>.core + es_systems_pixeltether_*.cfg",
+        },
+        # verified: AmberELEC ES Paths.cpp mSystemConfFilePath
+        "default_assign": {"adapter": "kv", "method": "distribution.conf (<system>.emulator / <system>.core)",
+                           "path": "/storage/.config/distribution/configs/distribution.conf", "emulator": "retroarch",
                            "verified": False},
         "frontends": ["emulationstation", "retroarch"],
         "evidence": ["/etc/os-release name matched AmberELEC (unverified field names)",
                      "/usr/config/emulationstation/es_systems.cfg is global (secondary source)",
-                     "/usr/lib/libretro core dir: unverified"],
+                     "/tmp/cores overlay (upper /storage/cores): verified in tmp-cores.mount / retroarch.cfg / runemu.py"],
         "retroarch_cfg": ["/storage/.config/retroarch/retroarch.cfg"],
         "retroarch_cfg_verified": False,
     }
@@ -211,6 +270,8 @@ def _ark_family(root, osr):
     return {
         "id": fid, "version": osr.get("VERSION_ID") or osr.get("VERSION"),
         "cores_dir": base + "/cores", "core_info_dir": base + "/cores",
+        "core_install": {"strategy": "dir", "register": None, "frontend_restart": True,
+                         "select_via": "es_settings.cfg + es_systems.cfg core list (set-default step)"},
         "default_assign": {"adapter": "es_systems",
                            "method": "es_systems.cfg -L core + playlist default_core_path",
                            "es_settings": "/home/ark/.emulationstation/es_settings.cfg",
@@ -241,9 +302,13 @@ def detect(root="/"):
     if info is None:
         return {"id": "unknown", "version": None, "cores_dir": None, "core_info_dir": None,
                 "default_assign": {"method": None, "verified": False}, "frontends": [],
-                "partition": None, "evidence": ["no firmware marker matched"],
+                "partition": None, "evidence": ["no firmware marker matched"], "core_install": {"strategy": None},
                 "cores_writable": False}
     cd = info["cores_dir"]
+    for cand in info.get("core_info_dirs", []):       # first existing candidate wins (layouts differ by release)
+        if _exists(root, cand):
+            info["core_info_dir"] = cand
+            break
     info["partition"] = _mountpoint(root, cd) if cd else None
     info["cores_writable"] = _is_writable_dir(root, cd)
     return info

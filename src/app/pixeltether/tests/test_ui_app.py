@@ -8,8 +8,7 @@ from ui import input as inp
 from ui import sdl
 from ui.screens import MainMenu
 
-ORDER = ["wifi-direct", "usb", "hotspot", "lan", "status", "optimize", "diag", "install-cores",
-         "update-cores", "default-cores", "restore-cores", "perms", "language", "disconnect", "exit"]
+ORDER = ["wifi", "cable", "aplan", "tools", "cores", "exit"]
 A, B, UP, DOWN = inp.ACCEPT, inp.BACK, inp.UP, inp.DOWN
 
 
@@ -18,24 +17,40 @@ class MenuNavigation(UITestCase):
         app = self.make_app()
         rows = app.screen.rows(app)
         self.assertEqual([r.id for r in rows], ORDER)
-        self.assertEqual(rows[0].text, "Wi-Fi Direct")
-        self.assertEqual(rows[-1].text, "Exit keeping connection")
+        self.assertEqual([r.text for r in rows],
+                         ["Wi-Fi", "Cable", "AP & LAN", "Status & diagnostics", "Cores", "Exit"])
+        es = self.make_app(lang="es")
+        self.assertEqual([r.text for r in es.screen.rows(es)],
+                         ["Wi-Fi", "Cable", "AP y LAN", "Diagnóstico y estado", "Instalar cores", "Salir"])
 
-    def test_up_down_wrap(self):
+    def test_grid_moves_in_2d_and_wraps(self):
         app = self.make_app()
         app.screen.rows(app)
-        app.handle(UP)                     # first row -> wraps to last
+        L, R = inp.LEFT, inp.RIGHT
+        app.handle(DOWN)                   # row 2, same column
+        self.assertEqual(app.screen.sel_id, "tools")
+        app.handle(DOWN)                   # wraps to row 1
+        self.assertEqual(app.screen.sel_id, "wifi")
+        app.handle(UP)
+        self.assertEqual(app.screen.sel_id, "tools")
+        app.handle(R)
+        self.assertEqual(app.screen.sel_id, "cores")
+        app.handle(R)
         self.assertEqual(app.screen.sel_id, "exit")
-        app.handle(DOWN)
-        self.assertEqual(app.screen.sel_id, "wifi-direct")
-        app.handle(DOWN)
-        self.assertEqual(app.screen.sel_id, "usb")
+        app.handle(R)                      # wraps inside the row
+        self.assertEqual(app.screen.sel_id, "tools")
+        app.handle(L)
+        self.assertEqual(app.screen.sel_id, "exit")
+        app.handle(UP)
+        self.assertEqual(app.screen.sel_id, "aplan")
 
     def test_a_opens_and_b_goes_back(self):
         app = self.make_app()
-        self.press(app, DOWN, DOWN, DOWN, DOWN, A)             # Connection Status
+        self.press(app, DOWN, A)                               # Status & diagnostics tile
+        self.assertEqual(app.screen.__class__.__name__, "ToolsMenu")
+        self.press(app, A)                                     # Connection status (first item)
         self.assertEqual(app.screen.__class__.__name__, "StatusScreen")
-        self.press(app, B)
+        self.press(app, B, B)
         self.assertIsInstance(app.screen, MainMenu)
 
     def test_b_on_main_menu_opens_exit_prompt_and_b_cancels_it(self):
@@ -74,13 +89,13 @@ class MenuNavigation(UITestCase):
 class LanguageFlow(UITestCase):
     def test_language_screen_applies_immediately(self):
         app = self.make_app()
-        self.press(app, *([DOWN] * 12 + [A]))  # Language
+        self.goto(app, "language")
         self.assertEqual(app.screen.__class__.__name__, "LanguageScreen")
         self.press(app, DOWN, A)                                # Espanol
         self.assertEqual(app.i18n.lang, "es")
         self.assertEqual(app.screen.title(app), "Idioma")
-        self.press(app, B)
-        self.assertEqual(app.screen.rows(app)[-1].text, "Salir manteniendo la conexión")
+        self.press(app, B, B)
+        self.assertEqual(app.screen.rows(app)[-1].text, "Salir")
         self.assertEqual(self.make_app().i18n.lang, "es")
 
 
@@ -124,7 +139,8 @@ class ExitBehaviour(UITestCase):
 
     def test_exit_menu_item(self):
         app = self.make_app()
-        self.press(app, UP, A)           # Exit item
+        app.screen.sel_id = "exit"
+        self.press(app, A)               # Exit tile
         self.assertEqual(app.dialog.kind, "confirm")
         self.press(app, A)
         self.assertTrue(app.quit)
@@ -140,7 +156,7 @@ class ExitBehaviour(UITestCase):
 class DisconnectFlow(UITestCase):
     def test_cancel_does_not_call_backend_confirm_does(self):
         app = self.make_app()
-        self.press(app, *([DOWN] * 13 + [A]))   # Disconnect
+        self.goto(app, "disconnect")
         self.assertEqual(app.dialog.kind, "confirm")
         self.press(app, B)
         self.assertEqual(self.calls(), [])
@@ -151,13 +167,14 @@ class DisconnectFlow(UITestCase):
     def test_disconnect_error_is_translated(self):
         self.scenario({"disconnect": {"exit": 1, "reply": {"error": "msg.low_memory"}}})
         app = self.make_app(lang="es")
-        self.press(app, *([DOWN] * 13 + [A, A]))
+        self.goto(app, "disconnect")
+        self.press(app, A)
         self.assertIn("Poca memoria", app.dialog.text)
 
 
 class TransportFlows(UITestCase):
     def open(self, app, index):
-        self.press(app, *([DOWN] * index + [A]))
+        self.goto(app, ["wifi-direct", "usb", "hotspot", "lan"][index])
 
     def test_wifi_direct_scan_select_connect(self):
         app = self.make_app()
@@ -204,9 +221,10 @@ class TransportFlows(UITestCase):
     def test_error_state_shows_translated_backend_message(self):
         app = self.make_app(lang="es")
         self.open(app, 1)                                      # USB
-        self.press(app, A)
+        self.press(app, A)                                     # USB-C cable: waits for the cable
         self.set_status(state="error", message="msg.peer_not_found")
         app.refresh_status()
+        app.tick()
         self.assertTrue(any(r.text == "No se encontró la otra consola." for r in app.screen.rows(app)))
 
     def test_softap_shows_random_passphrase_from_reply(self):
@@ -222,9 +240,10 @@ class TransportFlows(UITestCase):
         self.scenario({"usb start": {"exit": 1, "reply": {"error": "msg.usb_unsupported"}}})
         app = self.make_app()
         self.open(app, 1)
-        self.press(app, A)
+        self.press(app, A)                                     # USB-C cable: starts waiting right away
         self.assertIn("USB networking", app.dialog.text)
         self.assertEqual(app.screen.mode, "menu")
+        self.assertEqual(app.screen.usb_step, "choice")
 
     def test_cancel_in_progress_calls_disconnect_after_confirm(self):
         app = self.make_app()
@@ -245,7 +264,7 @@ class StatusAndRomShare(UITestCase):
                         peer_ip="192.168.77.2", peer_name="Blue", since=self.wall - 3725,
                         rtt_ms=3.25, jitter_ms=0.8, loss_pct=0.0)
         app = self.make_app()
-        self.press(app, DOWN, DOWN, DOWN, DOWN, A)
+        self.goto(app, "status")
         kv = {r.label: r.text for r in app.screen.rows(app) if r.kind == "kv"}
         self.assertEqual(kv["State"], "Connected")
         self.assertEqual(kv["Role"], "Host")
@@ -257,13 +276,15 @@ class StatusAndRomShare(UITestCase):
 
     def test_status_diag_item_opens_advanced_diagnostics_without_running_it(self):
         app = self.make_app()
-        self.press(app, DOWN, DOWN, DOWN, DOWN, A, A)
+        self.goto(app, "status")
+        self.press(app, A)
         self.assertEqual(app.screen.__class__.__name__, "DiagScreen")
         self.assertEqual(self.calls(), ["diag status"])        # only a status peek, never a start
 
     def test_rom_share_toggle_calls_backend(self):
         app = self.make_app()
-        self.press(app, DOWN, DOWN, DOWN, DOWN, A, DOWN, A)
+        self.goto(app, "status")
+        self.press(app, DOWN, A)
         self.assertEqual(self.calls(), ["rom-share on"])
         item = [r for r in app.screen.rows(app) if r.id == "rom"][0]
         self.assertTrue(item.text.endswith("ON"))
@@ -273,7 +294,8 @@ class StatusAndRomShare(UITestCase):
     def test_rom_share_unsupported_backend_reports_error(self):
         self.scenario({"rom-share": {"exit": 2, "reply": {"error": "msg.unknown_error", "detail": "unknown command"}}})
         app = self.make_app()
-        self.press(app, DOWN, DOWN, DOWN, DOWN, A, DOWN, A)
+        self.goto(app, "status")
+        self.press(app, DOWN, A)
         self.assertIn("Something went wrong", app.dialog.text)
         item = [r for r in app.screen.rows(app) if r.id == "rom"][0]
         self.assertTrue(item.text.endswith("OFF"))

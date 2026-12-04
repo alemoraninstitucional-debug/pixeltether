@@ -16,6 +16,8 @@
 #include <sys/socket.h>
 #include <pthread.h>
 #include <stdio.h>
+#include <sched.h>
+#include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
@@ -76,7 +78,7 @@ static bool env_common(struct dev *d, unsigned cmd, void *data)
     else if (!strcmp(k, "gpsp_drc")) v->value = drc;
     else if (!strcmp(k, "gpsp_bios")) v->value = "builtin";
     else if (!strcmp(k, "pixeltether_port_base")) v->value = d->port_base;
-    else if (!strcmp(k, "pixeltether_peer")) v->value = "127.0.0.1";
+    else if (!strcmp(k, "pixeltether_peer")) v->value = getenv("PT_MUOS_TEST") ? "" : "127.0.0.1";   /* PT_MUOS_TEST: peer comes from the muOS link info */
     else if (!strcmp(k, "pixeltether_peer_port_base")) v->value = d->peer_port_base;
     else if (!strcmp(k, "pixeltether_rom_share")) v->value = share;
     else if (!strcmp(k, "gpsp_link_buffer")) v->value = getenv("BUF");
@@ -347,6 +349,13 @@ int main(int argc, char **argv)
     child = fork();
     if (child == 0) {                      /* console B process */
       prctl(PR_SET_PDEATHSIG, SIGKILL);    /* never outlive console A */
+      if (getenv("PT_MUOS_LINK_FILE_B")) setenv("PT_MUOS_LINK_FILE", getenv("PT_MUOS_LINK_FILE_B"), 1);
+      if (getenv("PT_NETNS_B")) {
+        char np[200]; snprintf(np, sizeof(np), "/var/run/netns/%s", getenv("PT_NETNS_B"));
+        int nfd = open(np, O_RDONLY);
+        if (nfd < 0 || setns(nfd, CLONE_NEWNET)) { perror("setns"); _exit(2); }
+        close(nfd);
+      }
       if (getenv("KEY_B")) setenv("PIXELTETHER_SESSION_KEY", getenv("KEY_B"), 1);
       else if (!strcmp(scenario, "wrongkey"))
         setenv("PIXELTETHER_SESSION_KEY", "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff", 1);

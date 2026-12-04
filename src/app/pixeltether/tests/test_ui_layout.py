@@ -83,25 +83,56 @@ class LayoutTests(UITestCase):
             self.assertGreaterEqual(L.content_x, 0)
             self.assertLessEqual(L.content_x + L.content_w, w)
 
-    def test_main_menu_every_label_reachable_and_fully_drawn_every_size_and_language(self):
-        """15 items scroll: walking the selection must show each label whole, never clipped."""
+    def test_grid_every_label_drawn_whole_with_icons_every_size_and_language(self):
+        """6 tiles at every resolution: each label whole (no clipped word), icons fit, no overlaps."""
         for lang in ("en", "es"):
             app = self.make_app(lang=lang)
             labels = [r.text for r in app.screen.rows(app)]
-            self.assertEqual(len(labels), 15)
+            self.assertEqual(len(labels), 6)
             for w, h in RESOLUTIONS:
                 L = layout_for(app.i18n, w, h)
-                seen = set()
-                app.screen.sel_id, app.screen.scroll, app.screen.follow = None, 0, True
-                for _ in range(len(labels) + 1):
-                    c = RecordCanvas(w, h)
-                    view.draw(app, c, L)
-                    seen |= {t[3] for t in c.texts()}
-                    check_canvas(self, c, L, "main %s %dx%d" % (lang, w, h))
-                    self.assertIn("PixelTether", [t[3] for t in c.texts()])
-                    app.handle("down")
-                for lab in labels:
-                    self.assertIn(lab, seen, "%s %dx%d: %r clipped or hidden" % (lang, w, h, lab))
+                for sel in [r.id for r in app.screen.rows(app)]:
+                    for connected in (False, True):
+                        app.screen.sel_id = sel
+                        app.status = {"state": "connected", "peer_name": "Console-Blue-With-Long-Name"} if connected else {"state": "idle"}
+                        c = RecordCanvas(w, h)
+                        view.draw(app, c, L)
+                        check_canvas(self, c, L, "grid %s %dx%d %s" % (lang, w, h, sel))
+                        drawn = [t[3] for t in c.texts()]
+                        tw, th, gap, inner, nlines, nr = view.grid_geometry(L, app.screen.rows(app), 3, connected)
+                        self.assertGreaterEqual(th, nlines * L.lh + 2 * L.pad, (lang, w, h))
+                        for lab in labels:
+                            for part in wrap(lab, inner):
+                                self.assertIn(part, drawn, "%s %dx%d: %r clipped" % (lang, w, h, lab))
+                        for lab in labels:
+                            for word in lab.split():
+                                self.assertLessEqual(len(word), inner, "%s %dx%d: word %r hard-broken" % (lang, w, h, word))
+                        self.assertEqual(any(d.startswith(app.tr("grid.connected", name="")[:9]) for d in drawn), connected)
+
+    def test_grid_icons_drawn_big_enough(self):
+        """Every resolution leaves room for a real icon (>= 2 px per icon pixel) above the labels."""
+        app = self.make_app()
+        for w, h in RESOLUTIONS:
+            L = layout_for(app.i18n, w, h)
+            tw, th, gap, inner, nlines, nr = view.grid_geometry(L, app.screen.rows(app), 3, True)
+            ah = th - nlines * L.lh - 2 * L.pad
+            self.assertGreaterEqual(min(ah // 8, (tw - 2 * L.pad) // 8), 2, (w, h))
+
+    def test_selected_tile_animates_and_others_stand_still(self):
+        app = self.make_app()
+        L = layout_for(app.i18n, 640, 480)
+
+        def shot(t):
+            self.clock.t = t
+            c = RecordCanvas(640, 480)
+            view.draw(app, c, L)
+            return c.ops
+        app.screen.sel_id = "wifi"
+        ops = [shot(1000.0 + k * 0.2) for k in range(4)]
+        self.assertTrue(any(ops[0] != o for o in ops[1:]))             # the selected tile moves
+        # a tile that is not selected is drawn identically in every frame
+        icon_rects = lambda o: [r for r in o if r[0] == "rect" and r[1] > 400 and r[2] > 200]  # noqa: E731
+        self.assertEqual(icon_rects(ops[0]), icon_rects(ops[1]))
 
     def test_header_and_footer_texts(self):
         app = self.make_app()
@@ -225,6 +256,30 @@ class LayoutTests(UITestCase):
 def previews_screen(kind):
     from ui import screens
     return {"status": screens.StatusScreen, "perms": screens.PermsScreen}[kind]()
+
+
+class UsbWarning(UITestCase):
+    def test_usb_cable_warning_fits_everywhere_and_never_repeats_itself(self):
+        for lang in ("en", "es"):
+            for unsupported in (False, True):
+                self.scenario({})
+                if unsupported:
+                    self.scenario({"caps": {"reply": {"root": True, "sudo": False, "usb_gadget": False,
+                                                      "usb_host_net": False, "notes": []}}})
+                app = self.make_app(lang=lang)
+                app.push(TransportScreen("usb"))
+                self.assertTrue(app.worker.wait_idle(10.0))
+                app.tick()
+                texts = [r.text for r in app.screen.rows(app) if r.kind == "text"]
+                warn = app.tr("tr.usb_cable_short" if unsupported else "tr.usb_cable")
+                self.assertIn(warn, texts)
+                self.assertEqual(sum("Wi-Fi Direct" in t for t in texts), 1)
+                for w, h in RESOLUTIONS:
+                    L = layout_for(app.i18n, w, h)
+                    c = RecordCanvas(w, h)
+                    app.screen.scroll, app.screen.follow = 0, False   # scrolled to the top (the D-pad scrolls)
+                    view.draw(app, c, L)
+                    check_canvas(self, c, L, "usb %s %s %dx%d" % (lang, unsupported, w, h))
 
 
 if __name__ == "__main__":

@@ -149,15 +149,16 @@ class PartitionTests(FwBase):
         self.assertEqual(set(r["partition"]["parts"]), {"install_dir", "retroarch", "cores_dir"})
 
     def test_overlay_cores_dir_uses_upperdir(self):
-        # ROCKNIX-like: /tmp/cores overlay over a RO lower, upper on the port filesystem (unverified layout)
+        # overlay cores dir over a RO lower, upper on the port filesystem
         ov = os.path.join(self.root, "opt/muos/share/core")
         up = os.path.join(self.root, "store/cores")
         os.makedirs(up)
         entries = self.table([(9, ov, "overlay", "rw", "overlay", "rw,lowerdir=/ro,upperdir=%s,workdir=/w" % up)])
         rc, r = self.run_with(entries, "install")
         self.assertEqual(rc, 0, r)
-        self.assertEqual(len(os.listdir(up)), 2)
-        self.assertEqual(os.listdir(ov), [])                      # we wrote the upper layer, not the merged dir
+        # writes go through the merged mount (the supported way); the upperdir only decides the partition check
+        self.assertEqual(len(os.listdir(ov)), 2)
+        self.assertEqual(os.listdir(up), [])
 
 
 class AuthorizationTests(FwBase):

@@ -70,6 +70,46 @@ ES_SYS_CORE = """  <system>
 """
 
 
+# ES-next style system definitions (ROCKNIX/AmberELEC format: <core>name</core> inside <emulator><cores>)
+ES_SYS_RA = """  <system>
+    <name>%(n)s</name>
+    <fullname>%(n)s</fullname>
+    <path>/storage/roms/%(n)s</path>
+    <extension>%(e)s</extension>
+    <command>/usr/bin/runemu.sh %%ROM%% -P%%SYSTEM%% --core=%%CORE%% --emulator=%%EMULATOR%%</command>
+    <emulators>
+      <emulator name="%(emu)s">
+        <cores>
+%(c)s        </cores>
+      </emulator>
+    </emulators>
+  </system>
+"""
+ES_CORES = {"gba": ("mgba", "gpsp", "vbam"), "gb": ("gambatte", "mgba"), "gbc": ("gambatte", "mgba")}
+# muOS core manifest (schema read from MustardOS/frontend coredb.c; the stock definitions are not in the repo)
+MUOS_SYSTEMS = (("Nintendo", "Nintendo Game Boy Advance", "mGBA", ("mgba", "gpsp")),
+                ("Nintendo", "Nintendo Game Boy", "Gambatte", ("gambatte",)),
+                ("Nintendo", "Nintendo Game Boy Color", "Gambatte", ("gambatte",)))
+
+
+def es_systems_ra(extra="", emulator="retroarch"):
+    exts = {"gba": ".gba .zip", "gb": ".gb .zip", "gbc": ".gbc .zip"}
+    body = "".join(ES_SYS_RA % {"n": n, "e": exts[n], "emu": emulator,
+                                "c": "".join("          <core%s>%s</core>\n" % (' default="true"' if i == 0 else "", c)
+                                             for i, c in enumerate(cs))} for n, cs in ES_CORES.items())
+    return '<?xml version="1.0" encoding="UTF-8"?>\n<systemList>\n' + body + extra + "</systemList>\n"
+
+
+def muos_manifest(root):
+    names = {"mgba": "mGBA", "gpsp": "gpSP", "gambatte": "Gambatte"}
+    for ns, key, dflt, stock in MUOS_SYSTEMS:
+        ents = {names[c]: {"name": names[c], "core": "%s_libretro.so" % c, "launcher": "general.sh",
+                           "config": names[c]} for c in stock}
+        _w(root, "/opt/muos/share/info/manifest/core/%s/%s.json" % (ns, key),
+           json.dumps({"catalogue": key, "runtime": "retroarch", "default": dflt, "libretro": ents}, indent=4) + "\n")
+    os.makedirs(os.path.join(root, "run/muos/storage/info/manifest/core"), exist_ok=True)
+
+
 def _w(root, path, text="", mode=None):
     full = os.path.join(root, path.lstrip("/"))
     os.makedirs(os.path.dirname(full), exist_ok=True)
@@ -131,6 +171,7 @@ def make(kind, root, retroarch_cfg=None, ra_arch="aarch64", libc="2.28"):
         with open(os.path.join(HERE, "muos_lr-general.sh")) as f:
             _w(root, "/opt/muos/script/launch/lr-general.sh", f.read(), 0o755)
         _w(root, "/opt/muos/config/system/version", "2508.0_TEST\n")
+        muos_manifest(root)
         cfg = "/opt/muos/share/info/config/retroarch.cfg"
     elif kind in ("arkos", "darkos"):
         os.makedirs(os.path.join(root, "home/ark/.config/retroarch/cores"))
@@ -154,12 +195,25 @@ def make(kind, root, retroarch_cfg=None, ra_arch="aarch64", libc="2.28"):
     else:
         if kind != "unknown":
             os.makedirs(os.path.join(root, "usr/lib/libretro"))
+        if kind in ("rocknix", "unofficialos", "amberelec"):
+            # tmp-cores.mount: /tmp/cores = overlay(lower /usr/lib/libretro, upper /storage/cores)
+            os.makedirs(os.path.join(root, "tmp/cores"))
+            os.makedirs(os.path.join(root, "storage/cores"))
+            _w(root, "/usr/config/emulationstation/es_systems.cfg", es_systems_ra())
         if kind == "amberelec":
-            os.makedirs(os.path.join(root, "usr/config/emulationstation"))
+            os.makedirs(os.path.join(root, "storage/.emulationstation"))
+            _w(root, "/storage/.config/distribution/configs/distribution.conf",
+               "global.language=en\nnds.core=melonds\ngba.core=mgba\n")
+        elif kind in ("rocknix", "unofficialos"):
+            os.makedirs(os.path.join(root, "storage/.config/emulationstation"))
         if kind == "knulli":
+            os.makedirs(os.path.join(root, "usr/share/libretro/info"))
+            os.makedirs(os.path.join(root, "userdata/system/configs/emulationstation"))
+            _w(root, "/usr/share/emulationstation/es_systems.cfg", es_systems_ra(emulator="libretro"))
             _w(root, "/userdata/system/batocera.conf", "# user settings\nglobal.language=en\ngba.core=mgba\n")
-        elif kind != "unknown":
-            _w(root, "/storage/.config/system/configs/system.cfg", "global.language=en\nnds.core=melonds\n")
+        elif kind in ("rocknix", "unofficialos"):
+            _w(root, "/storage/.config/system/configs/system.cfg",
+               "global.language=en\nnds.core=melonds\ngba.core=mgba\n")
         cfg = {"knulli": "/userdata/system/configs/retroarch/retroarchcustom.cfg",
                "unknown": None}.get(kind, "/storage/.config/retroarch/retroarch.cfg")
     if kind != "unknown" and ra_arch:

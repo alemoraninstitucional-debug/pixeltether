@@ -170,25 +170,32 @@ class Film(object):
 
 
 def film_menu(f):
-    from ui.screens import MainMenu
+    """Grid main menu: the D-pad walks the tiles (the selected one bobs), a submenu opens, then a
+    connection appears as a badge."""
+    from ui import input as inp
     f.shoot(1.2)
-    for i, _ in MainMenu.ITEMS[1:]:
-        f.app.screen.sel_id = i
-        f.shoot(0.4)
-    f.shoot(0.8)
-    f.app.screen.sel_id = "wifi-direct"
+    for action in (inp.RIGHT, inp.RIGHT, inp.DOWN, inp.LEFT, inp.LEFT):
+        f.app.handle(action)
+        f.shoot(0.8)
+    f.app.handle(inp.ACCEPT)                            # Cores submenu
+    f.shoot(1.2)
+    f.app.handle(inp.BACK)
+    f.app.screen.sel_id = "cable"
+    f.status(dict(rp.CONNECTED, device_name="blue123"))
+    f.shoot(1.2)
     return f.shoot(1.0)
 
 
 def film_usb(f):
     from ui import screens as S
-    f.app.screen.sel_id = "usb"
+    f.app.screen.sel_id = "cable"
     f.shoot(1.0)
     f.app.push(S.TransportScreen("usb"))
     f.settle()
-    f.app.screen.sel_id = "usb"
-    f.shoot(1.2)
+    f.shoot(1.2)                                        # step 1: which cable?
     sc = f.app.screen
+    sc.usb_step, sc.sel_id = "cc", None
+    f.shoot(1.2)                                        # step 2: role
     sc.mode, sc.action_key = "progress", "tr.starting"
     f.status(rp.WAITING_USB)
     sc.sel_id = "cancel"

@@ -3,7 +3,8 @@
 
 Run:  python3 pixeltether.py [--windowed 720x480]
 Env:  PIXELTETHER_PTCTL (backend CLI override), PIXELTETHER_CONF_DIR, PIXELTETHER_STATUS,
-      PIXELTETHER_WINDOWED=WxH, PIXELTETHER_SWAP_AB=1.
+      PIXELTETHER_WINDOWED=WxH, PIXELTETHER_SWAP_AB=1,
+      PIXELTETHER_LOG_DIR (log dir), PIXELTETHER_DEBUG=1 (debug log). Log: pixeltether.log + stderr.
 """
 import os
 import sys

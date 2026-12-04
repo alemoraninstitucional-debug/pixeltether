@@ -32,7 +32,12 @@ class Base(unittest.TestCase):
         self.env.start()
         self.addCleanup(self.env.stop)
 
+    auto_default = False
+
     def run_cmd(self, *argv):
+        argv = list(argv)
+        if argv and argv[0] in ("install", "update") and not self.auto_default and "--no-default" not in argv:
+            argv.append("--no-default")
         out = io.StringIO()
         rc = cores.main(list(argv), root=self.root, app_dir=self.app, arch="aarch64", out=out)
         return rc, json.loads(out.getvalue())
@@ -257,25 +262,51 @@ class ArkDefaultTests(MuosDefaultTests):
 
 
 class UnsupportedTests(unittest.TestCase):
-    def test_immutable_and_unknown_unsupported(self):
-        for kind in ("rocknix", "knulli", "amberelec", "unofficialos", "unknown"):
+    def run_main(self, root, app, argv):
+        out = io.StringIO()
+        rc = cores.main(argv, root=root, app_dir=app, arch="aarch64", out=out)
+        return rc, json.loads(out.getvalue())
+
+    def test_unknown_unsupported(self):
+        for kind in ("unknown",):
             with self.subTest(kind), tempfile.TemporaryDirectory() as t:
                 root, app = os.path.join(t, "r"), os.path.join(t, "a")
                 os.makedirs(root)
                 os.makedirs(app)
                 build.make(kind, root)
                 build.make_package(app)
-                # real immutable images are read-only mounts; fake dirs are writable, so simulate it
-                ro = mock.patch.object(firmware, "_is_writable_dir", return_value=False)
-                want = {"install": "msg.core_dir_not_found" if kind != "unknown" else "msg.firmware_unsupported",
+                want = {"install": "msg.firmware_unsupported",
                         # nothing installed, so the default step stops before touching any config
                         "set-default": "msg.auto_default_unsupported" if kind == "unknown" else "msg.core_not_installed"}
-                with ro, mock.patch.dict(os.environ, {"PIXELTETHER_CONF_DIR": os.path.join(app, "conf")}):
+                before = {}
+                for b, _, fs in os.walk(root):
+                    for fn in fs:
+                        with open(os.path.join(b, fn), "rb") as f:
+                            before[os.path.join(b, fn)] = f.read()
+                with mock.patch.dict(os.environ, {"PIXELTETHER_CONF_DIR": os.path.join(app, "conf")}):
                     for argv in (["install", "gpsp"], ["set-default", "gba", "gpsp"]):
-                        out = io.StringIO()
-                        rc = cores.main(argv, root=root, app_dir=app, arch="aarch64", out=out)
+                        rc, r = self.run_main(root, app, argv)
                         self.assertEqual(rc, 1)
-                        self.assertEqual(json.loads(out.getvalue())["error"], want[argv[0]])
+                        self.assertEqual(r["error"], want[argv[0]])
+                after = {}
+                for b, _, fs in os.walk(root):
+                    for fn in fs:
+                        with open(os.path.join(b, fn), "rb") as f:
+                            after[os.path.join(b, fn)] = f.read()
+                self.assertEqual(before, after)                 # not one byte written into the firmware tree
+
+    def test_overlay_without_any_writable_dir_unsupported(self):
+        for kind in ("rocknix", "unofficialos", "amberelec"):
+            with self.subTest(kind), tempfile.TemporaryDirectory() as t:
+                root, app = os.path.join(t, "r"), os.path.join(t, "a")
+                os.makedirs(root)
+                os.makedirs(app)
+                build.make(kind, root)
+                build.make_package(app)
+                os.rmdir(os.path.join(root, "storage/cores"))   # no overlay mount and no persistent dir
+                with mock.patch.dict(os.environ, {"PIXELTETHER_CONF_DIR": os.path.join(app, "conf")}):
+                    rc, r = self.run_main(root, app, ["install", "gpsp"])
+                self.assertEqual((rc, r["error"]), (1, "msg.cores_readonly_needs_overlay"))
 
 
 if __name__ == "__main__":

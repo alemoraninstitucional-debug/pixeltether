@@ -16,6 +16,7 @@ Safety model
   * Everything is journalled (conf/cores/txn.json) and rolled back on any error or crash.
   * Saves, ROMs and BIOS are never touched; user edits made after us are never overwritten.
 """
+import copy
 import errno
 import hashlib
 import json
@@ -33,12 +34,14 @@ except ImportError:  # run as a script
     import firmware
     import retroarch
 
-PACKAGE_VERSION = "0.7"
+PACKAGE_VERSION = "0.8"
 CORES = {
     "gpsp": {"file": "gpsp_pixeltether_libretro.so", "info": "gpsp_pixeltether_libretro.info",
-             "systems": ["gba"], "short": "gpsp_pixeltether"},
+             "systems": ["gba"], "short": "gpsp_pixeltether", "stock": "gpsp_libretro.so",
+             "label": "PixelTether Link (gpSP)"},
     "gambatte": {"file": "gambatte_pixeltether_libretro.so", "info": "gambatte_pixeltether_libretro.info",
-                 "systems": ["gb", "gbc"], "short": "gambatte_pixeltether"},
+                 "systems": ["gb", "gbc"], "short": "gambatte_pixeltether", "stock": "gambatte_libretro.so",
+                 "label": "PixelTether Link (Gambatte)"},
 }
 SYSTEM_CORE = {"gb": "gambatte", "gbc": "gambatte", "gba": "gpsp"}
 # libretro database playlist names (nominative use, needed for RetroArch compatibility)
@@ -257,6 +260,7 @@ class Ctx:
         self.log_path = os.path.join(self.conf, "cores.log")
         self.backups = os.path.join(self.conf, "backups")
         self.authorized = set()
+        self.auth_fs = set()           # (st_dev, mount source) of filesystems the user authorized in this run
         self.force = False
         self.rom = None
         self._mounts_cache = None
@@ -304,11 +308,12 @@ class Ctx:
     def manifest(self):
         m = _load(self.manifest_path, None)
         if not m:
-            m = {"schema": 2, "entries": [], "defaults": {}, "configs": [], "history": []}
+            m = {"schema": 2, "entries": [], "defaults": {}, "configs": [], "history": [], "registrations": {}}
         m.setdefault("entries", [])
         m.setdefault("defaults", {})
         m.setdefault("configs", [])
         m.setdefault("history", [])
+        m.setdefault("registrations", {})
         return m
 
     def full(self, path):
@@ -320,6 +325,17 @@ class Ctx:
 
     def info_dir_lexical(self):
         return self.ra.get("libretro_info_path") or self.fw.get("core_info_dir")
+
+    def core_install(self):
+        return self.fw.get("core_install") or {}
+
+    def core_dir_lex(self, spec=None):
+        """Directory (lexical) where OUR core file really is: the manifest entry first (the install may have gone to
+        a persistent dir instead of the runtime dir), else the RetroArch cores dir."""
+        for e in self.manifest()["entries"]:
+            if e["kind"] == "core" and (spec is None or os.path.basename(e["path"]) == spec["file"]):
+                return os.path.dirname(e["path"])
+        return self.cores_dir_lexical()
 
     def src_dir(self, key=None):
         env = os.environ.get("PIXELTETHER_CORES_SRC")
@@ -423,12 +439,33 @@ def overlay_upper(real, mounts):
     return None
 
 
+def _readonly_needs_overlay(ctx, why):
+    ctx.log("cores not installable: " + why)
+    raise CoreError("msg.cores_readonly_needs_overlay", why)
+
+
 def _resolve_targets(ctx, keys=None, need_info=True):
-    """Run every safety check. Returns dict(cores_lex, cores_real, info_lex, info_real, parts)."""
+    """Run every safety check. Returns dict(cores_lex, cores_real, info_lex, info_real, parts, strategy, ...).
+
+    Strategies (firmware["core_install"]["strategy"]):
+      dir             writable directory: dir + RetroArch exe + app on one filesystem (unchanged rule).
+      overlay         ROCKNIX-like /tmp/cores overlay: write through the merged mount (never the upperdir, never a
+                      remount); the upperdir is what persists. The RetroArch exe lives on the read-only image so it
+                      is not part of the same-filesystem rule; a cores filesystem different from the port's needs the
+                      user's authorization (NeedsAuth) instead of being refused. Without an overlay mount the core
+                      goes to the persistent upper dir and is active after the next reboot.
+      boot_overlay    Knulli/Batocera: cores + .info in OVL_SRC (user data), loaded through a custom.sh boot overlay.
+      readonly_image  refused with msg.cores_readonly_needs_overlay (nothing writable is loaded).
+    """
     fw = ctx.fw
     keys = keys or sorted(CORES)
     if fw["id"] == "unknown":
         raise CoreError("msg.firmware_unsupported")
+    ci = ctx.core_install()
+    strat = ci.get("strategy") or "dir"
+    if strat == "readonly_image":
+        _readonly_needs_overlay(ctx, "%s: %s" % (ci.get("blocker") or "cores are inside the read-only image",
+                                                 ctx.cores_dir_lexical()))
     ras = {}
     for k in keys:
         ra = ctx.ra_for(k)
@@ -447,12 +484,88 @@ def _resolve_targets(ctx, keys=None, need_info=True):
     real_root = os.path.realpath(ctx.root)
     if not _within(real, real_root):
         raise CoreError("msg.core_dir_escape", lex)
+    mounts = ctx.mounts()
+    out = {"strategy": strat, "persistent": True, "active_after_reboot": False, "write_via": "direct"}
+    if strat == "boot_overlay":
+        real = os.path.realpath(ctx.full(OVL_SRC))
+        if not _within(real, real_root):
+            raise CoreError("msg.core_dir_escape", OVL_SRC)
+        anc = real
+        while not os.path.exists(anc) and anc != os.path.dirname(anc):
+            anc = os.path.dirname(anc)
+        pc = partition_check([("install_dir", ctx.app_dir), ("cores_dir", anc)], mounts)
+        if not pc["ok"]:
+            reason = pc["reason"] or ""
+            if "is not on the same filesystem" in reason and pc["parts"].get("cores_dir"):
+                if anc not in ctx.authorized and real not in ctx.authorized:
+                    raise NeedsAuth(real)
+                pd0 = pc["parts"]["cores_dir"]
+                ctx.auth_fs.add((pd0["st_dev"], pd0["source"]))
+            else:
+                _fail_dir(ctx, reason)
+        if not os.access(anc, os.W_OK):
+            _fail_dir(ctx, "cores dir not writable: %s" % OVL_SRC)
+        out.update({"write_via": "boot_overlay"})
+        res = {"cores_lex": OVL_SRC, "cores_real": real, "info_lex": OVL_SRC, "info_real": real,
+               "parts": pc["parts"], "warnings": [], "persist_real": real}
+        res.update(out)
+        return res
+    upper = overlay_upper(real, mounts) if os.path.isdir(real) else None
+    if strat == "overlay":
+        if upper:
+            out["write_via"] = "overlay"
+            persist_real = upper
+            if not os.path.isdir(persist_real):
+                _readonly_needs_overlay(ctx, "overlay upperdir missing: %s" % persist_real)
+        else:                       # runtime dir not an overlay mount (yet): use the persistent upper dir
+            pd = ci.get("persist_dir")
+            pdr = os.path.realpath(ctx.full(pd)) if pd else None
+            if not pdr or not os.path.isdir(pdr) or not _within(pdr, real_root):
+                _readonly_needs_overlay(ctx, "%s is not an overlay mount and no persistent dir (%s)" % (lex, pd))
+            ctx.log("cores dir %s is not an overlay mount; using persistent dir %s (active after reboot)" % (real, pdr))
+            real, lex, persist_real = pdr, pd, pdr
+            out.update({"active_after_reboot": True, "write_via": "persistent_dir"})
+        if upper and describe(real, mounts)["ro"]:
+            _readonly_needs_overlay(ctx, "the overlay mount of %s is read-only" % lex)
+        named = [("install_dir", ctx.app_dir), ("cores_dir", persist_real)]
+        pc = partition_check(named, mounts)
+        if not pc["ok"]:
+            reason = pc["reason"] or ""
+            if reason.startswith("read-only"):
+                _readonly_needs_overlay(ctx, reason)
+            if "is not on the same filesystem" in reason and pc["parts"].get("cores_dir"):
+                if persist_real not in ctx.authorized and real not in ctx.authorized:
+                    raise NeedsAuth(persist_real)
+                ctx.log("cores filesystem differs from the port's; authorized by the user: %s" % persist_real)
+                pd0 = pc["parts"]["cores_dir"]
+                ctx.auth_fs.add((pd0["st_dev"], pd0["source"]))
+            else:
+                _fail_dir(ctx, reason)
+        if not os.access(real, os.W_OK):
+            _readonly_needs_overlay(ctx, "cores dir not writable: %s" % lex)
+        pfs = describe(persist_real, mounts)
+        out["persistent"] = pfs["fstype"] not in ("tmpfs", "ramfs")
+        if not out["persistent"]:
+            out["active_after_reboot"] = False
+        res = {"cores_lex": lex, "cores_real": real, "info_lex": None, "info_real": None, "parts": pc["parts"],
+               "warnings": [], "persist_real": persist_real}
+        res.update(out)
+        ilex = ctx.info_dir_lexical()
+        if need_info and ilex:
+            ireal = os.path.realpath(ctx.full(ilex))
+            if ilex == lex or ireal == real or out["active_after_reboot"] and ilex == ci.get("runtime_dir"):
+                res["info_lex"], res["info_real"] = lex, real           # RetroArch reads .info from the cores dir
+            elif os.path.isdir(ireal) and _within(ireal, real_root) and os.access(ireal, os.W_OK):
+                res["info_lex"], res["info_real"] = ilex, ireal
+            else:
+                res["warnings"].append("info dir missing, outside root or not writable: %s" % ilex)
+        return res
+    # ---- strategy "dir" (muOS, ArkOS, dArkOS, unknown layouts): unchanged same-filesystem rule
     if not os.path.isdir(real):
         _fail_dir(ctx, "cores dir missing: %s" % lex)
-    upper = overlay_upper(real, ctx.mounts())
     if upper:
-        ctx.log("cores dir %s is an overlay; using upperdir %s" % (real, upper))
-        real = upper
+        ctx.log("cores dir %s is an overlay; writing through the merged mount, persisted in %s" % (real, upper))
+        out["write_via"] = "overlay"
     elif lex == fw.get("cores_dir") and not fw.get("cores_writable"):
         _fail_dir(ctx, "cores dir not writable (immutable image): %s" % lex)
     named = [("install_dir", ctx.app_dir)]
@@ -460,19 +573,22 @@ def _resolve_targets(ctx, keys=None, need_info=True):
         if ras[k]["exe_real"] not in [p for _, p in named]:
             named.append(("retroarch:" + k if len(set(r["exe_real"] for r in ras.values())) > 1 else "retroarch",
                           ras[k]["exe_real"]))
-    named.append(("cores_dir", real))
-    pc = partition_check(named, ctx.mounts())
+    named.append(("cores_dir", upper or real))
+    if upper and describe(real, mounts)["ro"]:
+        _fail_dir(ctx, "read-only mount for cores_dir (overlay %s)" % real)
+    pc = partition_check(named, mounts)
     if not pc["ok"]:
         _fail_dir(ctx, pc["reason"])
     if not os.access(real, os.W_OK):
         _fail_dir(ctx, "cores dir not writable: %s" % lex)
     res = {"cores_lex": lex, "cores_real": real, "info_lex": None, "info_real": None,
-           "parts": pc["parts"], "warnings": []}
+           "parts": pc["parts"], "warnings": [], "persist_real": upper or real}
+    res.update(out)
     ilex = ctx.info_dir_lexical()
     if need_info and ilex:
         ireal = os.path.realpath(ctx.full(ilex))
         if os.path.isdir(ireal) and _within(ireal, real_root):
-            ic = partition_check([("install_dir", ctx.app_dir), ("info_dir", ireal)], ctx.mounts())
+            ic = partition_check([("install_dir", ctx.app_dir), ("info_dir", ireal)], mounts)
             if ic["ok"] and os.access(ireal, os.W_OK):
                 res["info_lex"], res["info_real"] = ilex, ireal
             else:
@@ -487,10 +603,20 @@ def run_probe(ctx, so, key=None):
     pp = ctx.probe_path(key)
     if not os.path.isfile(pp):
         raise CoreError("msg.core_load_failed", "probe missing: %s" % pp)
+    tmpd = None
     try:
+        if ctx.core_install().get("strategy") == "boot_overlay":   # /userdata may be noexec: probe a copy in /tmp
+            import tempfile
+            tmpd = tempfile.mkdtemp(prefix="ptprobe")
+            cp = os.path.join(tmpd, os.path.basename(so))
+            shutil.copyfile(so, cp)
+            so = cp
         r = _run_probe(pp, so)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise CoreError("msg.core_load_failed", "probe did not run: %s" % e)
+    finally:
+        if tmpd:
+            shutil.rmtree(tmpd, ignore_errors=True)
     obj = None
     for line in reversed((r.stdout or "").strip().splitlines()):
         try:
@@ -516,6 +642,17 @@ def cmd_install(ctx, name=None, update=False):
         if not keys:
             raise CoreError("msg.core_not_installed", name or "any")
     t = _resolve_targets(ctx, keys)
+    reg_plans, reg_warn = _plan_registrations(ctx, keys, man)
+    hook = None
+    if t["strategy"] == "boot_overlay":
+        hook = plan_hook(ctx, man)
+        if hook is not None:
+            try:
+                _target_ok(ctx, hook["target"])
+            except CoreError as e:
+                if e.key == "msg.auto_default_unsupported":
+                    raise CoreError("msg.core_dir_readonly", e.detail)
+                raise
     plan, unchanged = [], []
     for key in keys:
         spec = CORES[key]
@@ -549,6 +686,8 @@ def cmd_install(ctx, name=None, update=False):
             plan += kplan
     changed = sorted({p[0] for p in plan})
     total = sum(os.path.getsize(os.path.join(p[6], p[2])) for p in plan)
+    if t["strategy"] == "boot_overlay":
+        os.makedirs(t["cores_real"], mode=0o755, exist_ok=True)
     if plan and _free_bytes(t["cores_real"]) < total * 2:
         raise CoreError("msg.no_space", t["cores_lex"])
     txn = Txn(ctx)
@@ -561,6 +700,8 @@ def cmd_install(ctx, name=None, update=False):
             tmp = os.path.join(rdir, ".%s.pt-tmp%d" % (fn, pid))
             txn.undo({"op": "unlink", "path": tmp})
             _copy_file(srcf, tmp)
+            if t["strategy"] == "boot_overlay":
+                os.chmod(tmp, 0o644)
             _fsync_file(tmp)
             if _sha256(tmp) != want:
                 raise CoreError("msg.core_hash_mismatch", fn)
@@ -576,6 +717,11 @@ def cmd_install(ctx, name=None, update=False):
         probes = {}
         for key in keys:                    # changed and unchanged: success is never claimed without a load
             probes[key] = run_probe(ctx, os.path.join(t["cores_real"], CORES[key]["file"]), key)
+        registered = _apply_registrations(ctx, txn, man, reg_plans)
+        if hook is not None:
+            rec = _apply_change(ctx, txn, hook, "boot_overlay", 0)
+            man["registrations"]["boot_overlay"] = {"adapter": "boot_overlay", "cores": sorted(CORES),
+                                                    "changes": [rec], "created": int(time.time())}
         prev = {e["core"]: e.get("version") for e in man["entries"] if e["kind"] == "core"}
         entries = [e for e in man["entries"] if e["core"] not in changed]
         for key, kind, fn, dest, rel, tmp, want in staged:
@@ -614,13 +760,74 @@ def cmd_install(ctx, name=None, update=False):
             raise CoreError(k2, str(exc))
         raise
     sup = default_support(ctx)
+    ci = ctx.core_install()
+    warnings = list(t["warnings"]) + reg_warn
+    overlay_active = None
+    if t["strategy"] == "boot_overlay":
+        overlay_active, why = ovl_refresh(ctx)        # mount now so no reboot is needed; the hook covers the next boot
+        if not overlay_active:
+            t["active_after_reboot"] = True
+    if t["active_after_reboot"]:
+        warnings.append("msg.cores_active_after_reboot")
+    if registered and ci.get("frontend_restart"):
+        warnings.append("msg.cores_restart_frontend")
     res = {"installed" if not update else "updated": changed, "unchanged": unchanged, "cores": keys,
            "files": [p[5] for p in plan], "rolled_back": False, "arch": ctx.arch, "variant": ctx.variant,
            "per_core": {k: {"arch": ctx.arch_for(k), "variant": ctx.variant_for(k)} for k in keys},
-           "probe": probes, "warnings": t["warnings"], "ask_default": True,
+           "probe": probes, "warnings": warnings, "ask_default": True,
+           "strategy": t["strategy"], "persistent": t["persistent"], "active_after_reboot": t["active_after_reboot"],
+           "registered": registered, "register_mechanism": ci.get("register"), "overlay_active": overlay_active,
+           "boot_hook": OVL_CUSTOM if t["strategy"] == "boot_overlay" else None,
+           "needs_frontend_restart": bool(registered and ci.get("frontend_restart")),
+           "install_plan": install_plan(ctx, t),
            "default_supported": sup["supported"], "default_support": sup,
            "default_mapping": {s: SYSTEM_CORE[s] for s in ("gb", "gbc", "gba") if SYSTEM_CORE[s] in keys}}
+    res.update(_auto_default(ctx, keys))
+    res["ask_default"] = False          # decided here: the UI no longer asks
     return res
+
+
+def _replaced_in_place(ctx, key):
+    """True when the stock core of ``key`` was replaced under its original file name (frontend already uses ours)."""
+    try:
+        return any(e.get("core") == key and _entry_state(e)[0] == "replaced"
+                   for e in _rload(_rconf(ctx))["entries"] if not e.get("superseded"))
+    except (OSError, KeyError):
+        return False
+
+
+def _auto_default(ctx, keys):
+    """Assign the default core for cores installed under a PixelTether-specific name, unless the stock core was
+    replaced in place (nothing to assign then). Never fails the install."""
+    out = {"default_assigned": False, "default_reason": None, "default_systems": []}
+    if getattr(ctx, "no_default", False):
+        out["default_reason"] = "disabled"
+        return out
+    inplace = [k for k in keys if _replaced_in_place(ctx, k)]
+    todo = [k for k in keys if k not in inplace]
+    if not todo:
+        out["default_reason"] = "replaced_in_place"
+        return out
+    sup = default_support(ctx)
+    if not sup["supported"]:
+        out["default_reason"] = "unsupported: %s" % sup["reason"]
+        return out
+    try:
+        r = cmd_set_default(ctx, only=set(todo))
+    except NeedsAuth as e:
+        out.update({"default_reason": "needs_authorization", "default_needs_authorization": e.path})
+        return out
+    except CoreError as e:
+        out["default_reason"] = "failed: %s %s" % (e.key, e.detail or "")
+        return out
+    man = ctx.manifest()
+    mine = sorted(s for s, d in man["defaults"].items() if d.get("core") in todo)
+    out["default_systems"] = mine
+    out["default_assigned"] = bool(mine)
+    out["default_reason"] = ("assigned" if r["defaults"] else "already_assigned") if mine else "no_system_found"
+    if r.get("unresolved"):
+        out["default_unresolved"] = r["unresolved"]
+    return out
 
 
 def cmd_update(ctx, name=None):
@@ -631,8 +838,23 @@ def cmd_uninstall(ctx, name=None):
     recover(ctx)
     keys = [_spec(name)[0]] if name else sorted(CORES)
     man = ctx.manifest()
+    for s_, d_ in sorted(man["defaults"].items()):            # defaults WE assigned on install are undone here
+        if d_.get("core") in keys and d_.get("auto"):
+            cmd_restore(ctx, s_)
+    man = ctx.manifest()
     if any(d.get("core") in keys for d in man["defaults"].values()):
         raise CoreError("msg.restore_default_first")
+    remaining = {e["core"] for e in man["entries"] if e["core"] not in keys}
+    boot = ctx.core_install().get("strategy") == "boot_overlay"
+    unregistered = _unregister(ctx, man, keys, drop_hook=not remaining)
+    if unregistered:
+        _save_json(ctx.manifest_path, man)
+    overlay_unmounted = None
+    if boot:
+        try:
+            overlay_unmounted = bool(_ovl_request(ctx, "down")["unmounted"])
+        except (CoreError, OSError) as e:
+            ctx.log("overlay unmount failed: %s" % (getattr(e, "detail", None) or e))
     removed, kept, missing, rest = [], [], [], []
     for e in man["entries"]:
         if e["core"] not in keys:
@@ -649,8 +871,15 @@ def cmd_uninstall(ctx, name=None):
     man["entries"] = rest
     man["history"].append({"at": int(time.time()), "action": "uninstall", "cores": keys})
     _save_json(ctx.manifest_path, man)
+    if boot:
+        try:
+            os.rmdir(ctx.full(OVL_SRC))                 # only when empty: never delete anything we do not own
+        except OSError:
+            pass
+        if remaining:
+            ovl_refresh(ctx)
     return {"uninstalled": keys[0] if len(keys) == 1 else keys, "removed": removed, "kept_modified": kept,
-            "already_missing": missing}
+            "already_missing": missing, "unregistered": unregistered, "overlay_unmounted": overlay_unmounted}
 
 
 # ============================================================ default adapters
@@ -664,7 +893,7 @@ def _enc(text):
 
 
 def _core_file_path(ctx, spec):
-    return ctx.cores_dir_lexical().rstrip("/") + "/" + spec["file"]
+    return ctx.core_dir_lex(spec).rstrip("/") + "/" + spec["file"]
 
 
 def _unsupported(why):
@@ -736,7 +965,7 @@ class MuosAdapter(Adapter):
             return {"verified_config": False, "detail": "override script missing"}
         m = re.findall(r'-L "\$MUOS_SHARE_DIR/core/([^"]+)"', txt)
         ok = bool(m) and m[-1] == spec["file"] and os.path.isfile(
-            os.path.join(os.path.realpath(ctx.full(ctx.cores_dir_lexical())), spec["file"]))
+            os.path.join(os.path.realpath(ctx.full(ctx.core_dir_lex(spec))), spec["file"]))
         shadow = []
         if rom:       # per-game cfg (research/FIRMWARE-ABI.md: info/content/<dir>/<stem>.cfg, unverified)
             stem = os.path.splitext(os.path.basename(rom))[0]
@@ -935,7 +1164,7 @@ class EsAdapter(Adapter):
             emu = _kv_active(lines, "%s.emulator" % system, "xml")
             core = _kv_active(lines, "%s.core" % system, "xml")
             listed = spec["short"] in re.findall(r"<core>\s*([^<]*?)\s*</core>", blk)
-            so = os.path.join(os.path.realpath(ctx.full(ctx.cores_dir_lexical())), spec["file"])
+            so = os.path.join(os.path.realpath(ctx.full(ctx.core_dir_lex(spec))), spec["file"])
             ok = bool(emu) and emu[-1][1] == "retroarch" and bool(core) and core[-1][1] == spec["short"] \
                 and listed and os.path.isfile(so) and "%ROM%" in cmd
             res.update({"mode": "es_settings", "effective_core": core[-1][1] if core else None, "listed": listed})
@@ -966,11 +1195,17 @@ class KvAdapter(Adapter):
     def check(self, ctx):
         self._cfg(ctx)
 
+    @staticmethod
+    def _emulator(ctx):
+        """Value of <system>.emulator: ROCKNIX/UnofficialOS/AmberELEC name the RetroArch emulator "retroarch"
+        (runemu.sh/runemu.py `case ${EMULATOR} in retroarch`), Batocera/Knulli "libretro"."""
+        return ctx.fw["default_assign"].get("emulator") or "libretro"
+
     def plan(self, ctx, system, key, spec, rom):
         if system not in SYSTEM_CORE:
             raise CoreError("msg.core_system_mismatch", system)
         cfg = self._cfg(ctx)
-        ntext, keys, added = _kv_edit(_read_text(cfg), {"%s.emulator" % system: "libretro",
+        ntext, keys, added = _kv_edit(_read_text(cfg), {"%s.emulator" % system: self._emulator(ctx),
                                                         "%s.core" % system: spec["short"]})
         if not keys:
             return []
@@ -983,7 +1218,10 @@ class KvAdapter(Adapter):
             return {"verified_config": False, "detail": "config unreadable"}
         emu = _kv_active(lines, "%s.emulator" % system)
         core = _kv_active(lines, "%s.core" % system)
-        ok = bool(emu) and emu[-1][1] == "libretro" and bool(core) and core[-1][1] == spec["short"]
+        ok = bool(emu) and emu[-1][1] == self._emulator(ctx) and bool(core) and core[-1][1] == spec["short"]
+        reg = registrar_for(ctx)
+        if ok and reg is not None:          # the frontend ignores a <system>.core that is not in its core list
+            ok = reg.verify(ctx, system, [key])
         shadow = []
         if rom:
             rx = re.compile(r'^\s*%s\["%s"\]\.(core|emulator)\s*=' % (re.escape(system), re.escape(os.path.basename(rom))))
@@ -1012,6 +1250,533 @@ def default_support(ctx):
         return {"supported": False, "adapter": None, "verified_source": False, "reason": e.detail or e.key}
 
 
+# ===================================================== registration (selectable in the frontend)
+# Installing the .so makes a core LOADABLE (RetroArch "Load core", -L path). To make it SELECTABLE in the
+# firmware's own game menu, the frontend needs a core entry. Only user-writable files are written, each with
+# a backup and an undo record in manifest["registrations"]; uninstall removes them again. Never system files.
+#   es_overlay     ROCKNIX / UnofficialOS / AmberELEC (and Knulli, not reachable): es_systems_pixeltether_<system>.cfg
+#                  in the user ES dir. ES-next SystemData::loadAdditionnalConfig REPLACES each tag of a same-named
+#                  system with the one in the file, so the file carries the system's full <emulators> block (copied
+#                  from the effective es_systems.cfg) plus our <core>. (Unverified on a device.)
+#   muos_manifest  muOS: user system definition <store>/info/manifest/core/<namespace>/<system>.json replaces the
+#                  image's definition of that system (script/var/manifest.sh); it is a copy of it with one extra
+#                  libretro entry cloned from the stock gpSP/Gambatte entry. (Schema read from frontend coredb.c.)
+REG_UNSUPPORTED = "msg.core_register_unsupported"
+
+
+def _reg_unsupported(why):
+    return CoreError(REG_UNSUPPORTED, why)
+
+
+class Registrar:
+    name = ""
+
+    def plan(self, ctx, keys, man):
+        """[{name, cores, changes}] for the systems that list one of ``keys``; raises CoreError(REG_UNSUPPORTED)."""
+        raise NotImplementedError
+
+    def verify(self, ctx, name, cores):
+        raise NotImplementedError
+
+    def support(self, ctx):
+        """(supported, reason) without planning writes."""
+        try:
+            self.plan(ctx, sorted(CORES), {"registrations": {}})
+            return True, None
+        except CoreError as e:
+            return False, e.detail or e.key
+
+
+class EsOverlayRegistrar(Registrar):
+    name = "es_overlay"
+    TEMPLATE = ('<?xml version="1.0" encoding="UTF-8"?>\n'
+                '<!-- Generated by PixelTether: adds the PixelTether core to this system\'s emulator list.\n'
+                '     Remove it from the PixelTether menu (Uninstall cores), or delete this file. -->\n'
+                '<systemList>\n  <system>\n    <name>%s</name>\n    %s\n  </system>\n</systemList>\n')
+
+    def _user_dir(self, ctx):
+        return ctx.full(ctx.core_install().get("es_user_dir") or "/nonexistent")
+
+    def _target(self, ctx, system):
+        return os.path.join(self._user_dir(ctx), "es_systems_pixeltether_%s.cfg" % system)
+
+    def _texts(self, ctx):
+        ci = ctx.core_install()
+        base = next((ctx.full(p) for p in ci.get("es_base", []) if os.path.isfile(ctx.full(p))), None)
+        if not base:
+            raise _reg_unsupported("es_systems.cfg not found")
+        texts = [_read_text(base)]
+        ud = self._user_dir(ctx)
+        if os.path.isdir(ud):             # other user es_systems_*.cfg files are merged later: they win
+            for fn in sorted(os.listdir(ud)):
+                p = os.path.join(ud, fn)
+                if (fn.startswith("es_systems_") and fn.endswith(".cfg") and not fn.startswith("es_systems_pixeltether_")
+                        and os.path.isfile(p) and os.path.realpath(p) != os.path.realpath(base)):
+                    texts.append(_read_text(p))
+        return texts
+
+    @staticmethod
+    def _add_core(emus, emulator, short):
+        if re.search(r"<core(\s[^>]*)?>\s*%s\s*</core>" % re.escape(short), emus):
+            return emus
+        m = re.search(r'<emulator\s+name="%s"[^>]*>' % re.escape(emulator), emus)
+        if not m:
+            raise _reg_unsupported('emulator "%s" not in the system definition' % emulator)
+        end = emus.find("</emulator>", m.end())
+        if end < 0:
+            raise _reg_unsupported("malformed <emulator>")
+        cm = re.search(r"<cores>", emus[m.end():end])
+        pos = m.end() + cm.end() if cm else m.end()
+        return emus[:pos] + "\n          <core>%s</core>" % short + emus[pos:]
+
+    def plan(self, ctx, keys, man):
+        ci = ctx.core_install()
+        emulator = ci.get("emulator") or "retroarch"
+        texts = self._texts(ctx)
+        systems = {}
+        for k in keys:
+            for s in CORES[k]["systems"]:
+                systems.setdefault(s, []).append(k)
+        out, skipped = [], []
+        for system, ks in sorted(systems.items()):
+            emus = None
+            for t in texts:                                  # later definitions replace earlier ones
+                m = _es_find(t, system)
+                e = re.search(r"<emulators>.*?</emulators>", m.group(0), re.S) if m else None
+                if e:
+                    emus = e.group(0)
+            if emus is None:
+                skipped.append(system)
+                continue
+            for k in ks:
+                emus = self._add_core(emus, emulator, CORES[k]["short"])
+            content = self.TEMPLATE % (system, emus)
+            out.append({"name": system, "cores": ks, "changes": [
+                {"type": "file", "target": self._target(ctx, system), "new": _enc(content), "mode": 0o644}]})
+        if not out:
+            raise _reg_unsupported("no gba/gb/gbc system with <emulators> in es_systems.cfg (%s)" % ", ".join(skipped))
+        return out
+
+    def verify(self, ctx, name, cores):
+        try:
+            txt = _read_text(self._target(ctx, name))
+        except OSError:
+            return False
+        return all(re.search(r"<core(\s[^>]*)?>\s*%s\s*</core>" % re.escape(CORES[k]["short"]), txt) for k in cores)
+
+
+class MuosManifestRegistrar(Registrar):
+    name = "muos_manifest"
+
+    @staticmethod
+    def _index(base, user):
+        """system key -> (path, namespace, is_user); user definitions win (manifest.sh CORE_MANIFEST_FILE)."""
+        idx = {}
+        for top, is_user in ((base, False), (user, True)):
+            if not os.path.isdir(top):
+                continue
+            for ns in sorted(os.listdir(top)):
+                d = os.path.join(top, ns)
+                if not os.path.isdir(d):
+                    continue
+                for fn in sorted(os.listdir(d)):
+                    if fn.endswith(".json") and not fn.startswith("."):
+                        key = fn[:-5]
+                        if is_user or key not in idx:
+                            idx[key] = (os.path.join(d, fn), ns, is_user)
+        return idx
+
+    def _dirs(self, ctx):
+        ci = ctx.core_install()
+        return ctx.full(ci["manifest_base"]), ctx.full(ci["manifest_user"])
+
+    def plan(self, ctx, keys, man):
+        base, user = self._dirs(ctx)
+        if not os.path.isdir(base):
+            raise _reg_unsupported("core manifest dir missing: %s" % base)
+        out, already = [], False
+        for sysname, (path, ns, is_user) in sorted(self._index(base, user).items()):
+            try:
+                data = json.loads(_read_text(path))
+            except ValueError:
+                continue
+            lr = data.get("libretro") if isinstance(data, dict) else None
+            if not isinstance(lr, dict):
+                continue
+            hit = []
+            for k in keys:
+                spec = CORES[k]
+                src = next((v for v in lr.values() if isinstance(v, dict) and v.get("core") == spec["stock"]), None)
+                if src is not None and (spec["label"] in lr or any(isinstance(v, dict) and v.get("core") == spec["file"]
+                                                                   for v in lr.values())):
+                    already = True
+                if src is None or spec["label"] in lr or any(isinstance(v, dict) and v.get("core") == spec["file"]
+                                                             for v in lr.values()):
+                    continue
+                ent = copy.deepcopy(src)
+                ent["name"], ent["core"] = spec["label"], spec["file"]
+                ent.pop("extra", None)
+                lr[spec["label"]] = ent
+                hit.append(k)
+            if hit:
+                target = os.path.join(user, ns, sysname + ".json")
+                out.append({"name": sysname, "cores": hit, "changes": [
+                    {"type": "file", "target": target, "mode": 0o644,
+                     "new": _enc(json.dumps(data, indent=4, ensure_ascii=False) + "\n")}]})
+        if not out and not already:
+            raise _reg_unsupported("no system definition lists the stock gpSP/Gambatte core in %s" % base)
+        return out
+
+    def verify(self, ctx, name, cores):
+        base, user = self._dirs(ctx)
+        ent = self._index(base, user).get(name)
+        if not ent or not ent[2]:
+            return False
+        try:
+            lr = json.loads(_read_text(ent[0])).get("libretro", {})
+        except (OSError, ValueError, AttributeError):
+            return False
+        return all(isinstance(lr.get(CORES[k]["label"]), dict) and lr[CORES[k]["label"]].get("core") == CORES[k]["file"]
+                   for k in cores)
+
+
+REGISTRARS = {"es_overlay": EsOverlayRegistrar(), "muos_manifest": MuosManifestRegistrar()}
+
+
+def registrar_for(ctx):
+    return REGISTRARS.get(ctx.core_install().get("register"))
+
+
+def _plan_registrations(ctx, keys, man):
+    """Plan + pre-check every registration write (read-only/authorization) before anything is touched.
+    Returns (plans, warnings). NeedsAuth propagates (nothing written yet)."""
+    reg = registrar_for(ctx)
+    if reg is None:
+        return [], []
+    try:
+        plans = [p for p in reg.plan(ctx, keys, man)
+                 if not (man["registrations"].get(p["name"]) and
+                         set(p["cores"]) <= set(man["registrations"][p["name"]].get("cores", [])))]
+        for p in plans:
+            for ch in p["changes"]:
+                _target_ok(ctx, ch["target"])
+    except CoreError as e:
+        if e.key not in (REG_UNSUPPORTED, "msg.auto_default_unsupported", "msg.core_dir_escape"):
+            raise
+        ctx.log("registration skipped: %s %s" % (e.key, e.detail))
+        return [], [REG_UNSUPPORTED]
+    return plans, []
+
+
+def _apply_registrations(ctx, txn, man, plans):
+    reg = registrar_for(ctx)
+    names = []
+    for p in plans:
+        recs = [_apply_change(ctx, txn, ch, "reg-" + p["name"], i) for i, ch in enumerate(p["changes"])]
+        man["registrations"][p["name"]] = {"adapter": reg.name, "cores": p["cores"], "changes": recs,
+                                           "created": int(time.time())}
+        if not reg.verify(ctx, p["name"], p["cores"]):
+            raise CoreError("msg.core_install_failed", "registration verification failed: %s" % p["name"])
+        names.append(p["name"])
+    return names
+
+
+def _unregister(ctx, man, keys, drop_hook=True):
+    """Undo (and forget) every registration that mentions one of ``keys``. Refuses if the user edited the file.
+    The boot hook serves every core, so it goes only with the last one (``drop_hook``)."""
+    names = [n for n, r in sorted(man["registrations"].items()) if set(r.get("cores", [])) & set(keys)
+             and (n != "boot_overlay" or drop_hook)]
+    if not names:
+        return []
+    txn = Txn(ctx)
+    try:
+        for n in names:
+            for rec in reversed(man["registrations"][n]["changes"]):
+                target = os.path.join(ctx.root, rec["target"])
+                snap = _snap(ctx, target, "reg-" + n) if os.path.exists(target) else None
+                if snap:
+                    txn.cleanup(snap)
+                txn.undo({"op": "restore", "target": target, "backup": snap, "mode": rec.get("mode")})
+                _restore_change(ctx, rec, ctx.force)
+            del man["registrations"][n]
+        txn.commit()
+    except BaseException:
+        txn.rollback()
+        raise
+    return names
+
+
+def install_plan(ctx, t=None, err=None):
+    """Per-firmware install report for caps/UI: which strategy applies, whether it persists, how cores get selected."""
+    ci = ctx.core_install()
+    reg = registrar_for(ctx)
+    plan = {"strategy": ci.get("strategy"), "can_install": t is not None, "blocker": None, "blocker_detail": None,
+            "needs_authorization": None, "target_dir": None, "persist_dir": None, "persistent": None,
+            "active_after_reboot": False, "write_via": None, "register": ci.get("register"),
+            "register_supported": None, "register_reason": None, "needs_frontend_restart": False,
+            "select_via": ci.get("select_via"), "set_default_supported": default_support(ctx)["supported"]}
+    if t is not None:
+        root_real = os.path.realpath(ctx.root)
+        pd = t["persist_real"]
+        plan.update({"target_dir": t["cores_lex"],
+                     "persist_dir": "/" + os.path.relpath(pd, root_real) if _within(pd, root_real) else pd,
+                     "persistent": t["persistent"], "active_after_reboot": t["active_after_reboot"],
+                     "write_via": t["write_via"]})
+    if ci.get("strategy") == "boot_overlay":
+        st = _ovl_state(ctx.root, ctx.mounts())
+        try:
+            txt = _read_text(ctx.full(OVL_CUSTOM))
+        except OSError:
+            txt = ""
+        plan.update({"boot_hook": OVL_CUSTOM, "boot_hook_present": _block_span(txt) is not None,
+                     "overlay_active": len(st["ours"]) == len(OVL_TARGETS)})
+    if isinstance(err, CoreError):
+        plan["blocker"], plan["blocker_detail"] = err.key, err.detail
+    elif isinstance(err, NeedsAuth):
+        plan["needs_authorization"] = err.path
+    if reg is not None:
+        ok, why = reg.support(ctx) if ctx.fw["id"] != "unknown" else (False, None)
+        plan["register_supported"], plan["register_reason"] = ok, why
+        plan["needs_frontend_restart"] = bool(ok and ci.get("frontend_restart"))
+    return plan
+
+
+# ================================================= boot_overlay (Knulli / Batocera)
+# configgen runs `retroarch -L /usr/lib/libretro/<core>_libretro.so` and needs
+# /usr/share/libretro/info/<core>_libretro.info; both directories are on the read-only squashfs. So our cores live in
+# OVL_SRC (user data, persistent) and a marked block in /userdata/system/custom.sh (S99userservices runs
+# `bash /userdata/system/custom.sh start|stop`) mounts a NEW overlay over both directories at boot. The overlay's upper
+# and work dirs are on a small tmpfs (/userdata may be exFAT/vfat, which cannot hold an overlay upper). Never a
+# remount, never a write into the squashfs. Privileged work is the closed op `cores.py _priv ovl up|down`: it takes no
+# paths, only these constants, and the real mount executor refuses any argv that is not exactly one of the three
+# shapes built from them. Unverified on a device.
+OVL_BEGIN = "# >>> PixelTether cores overlay >>>"
+OVL_END = "# <<< PixelTether cores overlay <<<"
+OVL_SRC = "/userdata/system/pixeltether/cores"
+OVL_RUN = "/run/pixeltether-ovl"
+OVL_CUSTOM = "/userdata/system/custom.sh"
+OVL_TARGETS = (("lib", "/usr/lib/libretro", ".so"), ("info", "/usr/share/libretro/info", ".info"))
+OVL_TMPFS_OPTS = "size=64m,mode=0755"
+
+
+def _ovl_opts(name, target):
+    return "lowerdir=%s,upperdir=%s/upper/%s,workdir=%s/work/%s" % (target, OVL_RUN, name, OVL_RUN, name)
+
+
+def _is_root():
+    return hasattr(os, "geteuid") and os.geteuid() == 0
+
+
+def _ovl_exec(argv):
+    """The ONLY place that runs mount/umount. Accepts exactly: tmpfs on OVL_RUN, overlay on a fixed target with the
+    fixed options, umount of a fixed target or OVL_RUN. Anything else (including fake-root paths) is refused."""
+    a = list(argv)
+    ok = False
+    if a == ["mount", "-t", "tmpfs", "-o", OVL_TMPFS_OPTS, "tmpfs", OVL_RUN]:
+        ok = True
+    for n, t, _ in OVL_TARGETS:
+        if a == ["mount", "-t", "overlay", "overlay", "-o", _ovl_opts(n, t), t] or a == ["umount", t]:
+            ok = True
+    if a == ["umount", OVL_RUN]:
+        ok = True
+    if not ok:
+        raise CoreError("msg.cores_active_after_reboot", "refused mount operation: %s" % " ".join(a))
+    r = subprocess.run(a, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30, universal_newlines=True)
+    if r.returncode != 0:
+        raise CoreError("msg.cores_active_after_reboot", "%s: %s" % (" ".join(a), (r.stderr or "").strip()[:200]))
+
+
+def _ovl_state(root, mounts=None):
+    """{'tmpfs': bool, 'ours': [names], 'foreign': [names]} for the fixed targets, from the mount table."""
+    mounts = _mounts() if mounts is None else mounts
+    run = os.path.realpath(os.path.join(root, OVL_RUN.lstrip("/")))
+    st = {"tmpfs": any(m["fstype"] == "tmpfs" and m["mountpoint"] == run for m in mounts), "ours": [], "foreign": []}
+    for n, t, _ in OVL_TARGETS:
+        tgt = os.path.realpath(os.path.join(root, t.lstrip("/")))
+        up = os.path.join(run, "upper", n)
+        top = [m for m in mounts if m["mountpoint"] == tgt]
+        if top and top[-1]["fstype"] == "overlay":
+            ours = ("upperdir=%s" % up) in top[-1]["super_opts"]
+            st["ours" if ours else "foreign"].append(n)
+    return st
+
+
+def ovl_apply(op, root="/"):
+    """up: tmpfs + upper/work + copy cores + overlay mounts (skips what is already ours). down: unmount only ours."""
+    if op not in ("up", "down"):
+        raise CoreError("msg.bad_args", "ovl")
+    root = os.path.realpath(root)
+    p = lambda x: os.path.join(root, x.lstrip("/"))   # noqa: E731
+    st = _ovl_state(root)
+    res = {"op": op, "mounted": [], "unmounted": [], "skipped": []}
+    if op == "down":
+        for n, t, _ in reversed(OVL_TARGETS):
+            if n in st["ours"]:
+                _ovl_exec(["umount", t] if root == "/" else ["umount", p(t)])
+                res["unmounted"].append(n)
+        st = _ovl_state(root)
+        if st["tmpfs"] and not st["ours"]:
+            _ovl_exec(["umount", OVL_RUN] if root == "/" else ["umount", p(OVL_RUN)])
+        return res
+    src = p(OVL_SRC)
+    if not os.path.isdir(src):
+        raise CoreError("msg.core_not_installed", "no cores in %s" % OVL_SRC)
+    run = p(OVL_RUN)
+    if not st["tmpfs"]:
+        os.makedirs(run, exist_ok=True)
+        _ovl_exec(["mount", "-t", "tmpfs", "-o", OVL_TMPFS_OPTS, "tmpfs", OVL_RUN] if root == "/" else
+                  ["mount", "-t", "tmpfs", "-o", OVL_TMPFS_OPTS, "tmpfs", run])
+    for n, t, ext in OVL_TARGETS:
+        if n in st["ours"]:
+            res["skipped"].append(n)
+            continue
+        if n in st["foreign"]:
+            raise CoreError("msg.cores_active_after_reboot", "another overlay is mounted on %s" % t)
+        up, wk = os.path.join(run, "upper", n), os.path.join(run, "work", n)
+        os.makedirs(up, exist_ok=True)
+        os.makedirs(wk, exist_ok=True)
+        for fn in os.listdir(up):                       # stale copies of cores uninstalled meanwhile
+            if fn.startswith(OUR_PREFIXES):
+                os.unlink(os.path.join(up, fn))
+        for fn in sorted(os.listdir(src)):
+            if fn.endswith("_libretro" + ext) and fn.startswith(OUR_PREFIXES):
+                shutil.copyfile(os.path.join(src, fn), os.path.join(up, fn))
+                os.chmod(os.path.join(up, fn), 0o644)
+        opts = _ovl_opts(n, t)
+        if root != "/":
+            opts = "lowerdir=%s,upperdir=%s,workdir=%s" % (p(t), up, wk)
+        _ovl_exec(["mount", "-t", "overlay", "overlay", "-o", opts, t if root == "/" else p(t)])
+        res["mounted"].append(n)
+    return res
+
+
+def _ovl_request(ctx, op):
+    """Run ovl up/down: directly when we are root (ports run as root on Knulli) or on a fake tree, else through the
+    broker's closed elevation path (`cores.py _priv ovl <op>`)."""
+    if ctx.root != "/" or _is_root():
+        return ovl_apply(op, ctx.root)
+    argv = _priv_argv(["_priv", "ovl", op])
+    if argv is None:
+        raise CoreError("msg.no_root", "ovl")
+    try:
+        r = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=90, universal_newlines=True)
+        obj = json.loads((r.stdout or "").strip().splitlines()[-1])
+    except (OSError, subprocess.TimeoutExpired, ValueError, IndexError) as e:
+        raise CoreError("msg.cores_active_after_reboot", "privileged step did not run: %s" % e)
+    if r.returncode != 0 or not obj.get("ok"):
+        raise CoreError(obj.get("error") or "msg.cores_active_after_reboot", obj.get("detail"))
+    return obj["result"]
+
+
+def _priv_root():
+    return "/"
+
+
+def _priv_ovl(argv):
+    if argv not in (["up"], ["down"]):
+        raise CoreError("msg.bad_args", "_priv ovl up|down")
+    return ovl_apply(argv[0], _priv_root())
+
+
+def ovl_block():
+    """The text inserted into custom.sh (a subshell: nothing leaks into the user's script)."""
+    calls = "\n".join("  pt_mount %s %s %s" % (n, t, e.lstrip(".")) for n, t, e in OVL_TARGETS)
+    downs = "\n".join("  pt_umount %s %s" % (n, t) for n, t, _ in reversed(OVL_TARGETS))
+    return """%(b)s
+# Managed by PixelTether: mounts a new overlay over the read-only core folders so PixelTether cores can load.
+# Remove it from the PixelTether menu (Uninstall cores). Editing inside these markers blocks that removal.
+(
+  pt_src="%(src)s"
+  pt_run="%(run)s"
+  pt_is() { grep -q " $1 overlay .*upperdir=$pt_run/upper/$2[, ]" /proc/mounts 2>/dev/null; }
+  pt_mount() {
+    pt_is "$2" "$1" && return 0
+    mkdir -p "$pt_run/upper/$1" "$pt_run/work/$1" || return 0
+    cp -f "$pt_src"/*_libretro."$3" "$pt_run/upper/$1/" 2>/dev/null
+    mount -t overlay overlay -o "lowerdir=$2,upperdir=$pt_run/upper/$1,workdir=$pt_run/work/$1" "$2"
+  }
+  pt_umount() { pt_is "$2" "$1" && umount "$2"; }
+  case "$1" in
+    stop)
+%(downs)s
+      grep -q " $pt_run tmpfs " /proc/mounts && ! grep -q "upperdir=$pt_run/" /proc/mounts && umount "$pt_run"
+      ;;
+    *)
+      [ -d "$pt_src" ] || exit 0
+      grep -q " $pt_run tmpfs " /proc/mounts || { mkdir -p "$pt_run" && mount -t tmpfs -o %(tmpfs)s tmpfs "$pt_run"; } || exit 0
+%(calls)s
+      ;;
+  esac
+)
+%(e)s
+""" % {"b": OVL_BEGIN, "e": OVL_END, "src": OVL_SRC, "run": OVL_RUN, "calls": calls, "downs": downs,
+       "tmpfs": OVL_TMPFS_OPTS}
+
+
+def _block_span(text):
+    a = text.find(OVL_BEGIN)
+    b = text.find(OVL_END, a + 1) if a >= 0 else -1
+    if a < 0 or b < 0:
+        return None
+    end = b + len(OVL_END)
+    if text[end:end + 1] == "\n":
+        end += 1
+    return a, end
+
+
+def plan_hook(ctx, man):
+    """Change that puts the marked block into custom.sh (creating it with a shebang), idempotent. None = up to date."""
+    target = ctx.full(OVL_CUSTOM)
+    block = ovl_block()
+    created = not os.path.lexists(target)
+    text = "" if created else _read_text(target)
+    span = _block_span(text)
+    if span:
+        if text[span[0]:span[1]] == block:
+            return None
+        new = text[:span[0]] + block + text[span[1]:]
+    elif created:
+        new = "#!/bin/bash\n" + block
+    elif text.startswith("#!"):
+        nl = text.find("\n") + 1 or len(text)
+        new = text[:nl] + ("\n" if not text[:nl].endswith("\n") else "") + block + text[nl:]
+    else:
+        new = block + text
+    ch = {"type": "block", "target": target, "new": _enc(new), "block_sha": _sha_bytes(_enc(block)),
+          "created": created}
+    if created:
+        ch["mode"] = 0o755
+    return ch
+
+
+def _restore_block(ctx, rec, target, force):
+    if not os.path.exists(target):
+        return
+    text = _read_text(target)
+    span = _block_span(text)
+    if span is None:
+        return                                           # user already removed it
+    if _sha_bytes(_enc(text[span[0]:span[1]])) != rec["block_sha"] and not force:
+        raise CoreError("msg.default_modified", rec["target"])
+    rest = text[:span[0]] + text[span[1]:]
+    if rec.get("created") and rest.strip() in ("", "#!/bin/bash"):
+        os.unlink(target)
+    else:
+        _atomic_write(target, _enc(rest), rec.get("mode"))
+
+
+def ovl_refresh(ctx):
+    """Activate now (down then up so updated cores are copied). Returns (active, detail)."""
+    try:
+        _ovl_request(ctx, "down")
+        _ovl_request(ctx, "up")
+    except (CoreError, OSError) as e:
+        ctx.log("overlay activation failed: %s" % (getattr(e, "detail", None) or e))
+        return False, getattr(e, "detail", None) or str(e)
+    return True, None
+
+
+
 # --------------------------------------------------------- applying changes
 def _target_ok(ctx, target):
     """Containment, read-only and partition checks for one config file. May raise NeedsAuth."""
@@ -1023,7 +1788,8 @@ def _target_ok(ctx, target):
         raise _unsupported("config is on a read-only mount or not writable: %s" % target)
     ref = describe(ctx.app_dir, ctx.mounts())
     same = d["st_dev"] == ref["st_dev"] and d["source"] == ref["source"]
-    if not same and os.path.realpath(target) not in ctx.authorized and target not in ctx.authorized:
+    covered = (d["st_dev"], d["source"]) in ctx.auth_fs      # same filesystem as an already authorized cores dir
+    if not same and not covered and os.path.realpath(target) not in ctx.authorized and target not in ctx.authorized:
         raise NeedsAuth(os.path.realpath(target))
 
 
@@ -1052,7 +1818,7 @@ def _apply_change(ctx, txn, ch, system, idx):
     rec = {"type": ch["type"], "target": os.path.relpath(target, ctx.root), "existed": meta["existed"],
            "backup": os.path.basename(meta["backup"]) if meta["backup"] else None,
            "orig_sha256": meta.get("orig_sha256"), "mode": meta["mode"], "sha_after": _sha_bytes(ch["new"])}
-    for k in ("keys", "added_nl", "system", "orig_command", "set_command", "style", "inserted", "created"):
+    for k in ("keys", "added_nl", "system", "orig_command", "set_command", "style", "inserted", "created", "block_sha"):
         if k in ch:
             rec[k] = ch[k]
     return rec
@@ -1073,6 +1839,8 @@ def _restore_change(ctx, rec, force=False):
                 _atomic_write(target, f.read(), rec.get("mode"))
         elif os.path.exists(target):
             os.unlink(target)
+    elif t == "block":
+        _restore_block(ctx, rec, target, force)
     elif t == "es":
         if not os.path.exists(target):
             return
@@ -1132,13 +1900,17 @@ def _synthetic_rom(ctx, system):
     return "%s/pixeltether_test%s" % (base, ES_EXT.get(system, ".gba"))
 
 
-def cmd_set_default(ctx, system=None, name=None):
+def cmd_set_default(ctx, system=None, name=None, only=None):
+    """``only`` (set by install/update): restrict to those core keys, skip systems already assigned, mark the
+    records ``auto`` so uninstall may undo them by itself."""
     recover(ctx)
     ad = adapter_for(ctx)
     ad.check(ctx)
     man = ctx.manifest()
     if system is None:
         jobs = [(s, SYSTEM_CORE[s]) for s in ("gb", "gbc", "gba")]
+        if only is not None:
+            jobs = [j for j in jobs if j[1] in only]
     else:
         if name is None:
             raise CoreError("msg.bad_args", "set-default [<system> <core>]")
@@ -1155,6 +1927,8 @@ def cmd_set_default(ctx, system=None, name=None):
             unresolved.append({"system": sysid, "reason": "no ROM folder found"})
         for tname in targets:
             if tname in man["defaults"]:
+                if only is not None:
+                    continue
                 raise CoreError("msg.default_already_set", tname)
             canon = sysid if sysid in SYSTEM_CORE else tname
             rom = ctx.rom if system is not None else None
@@ -1164,8 +1938,8 @@ def cmd_set_default(ctx, system=None, name=None):
         for ch in p[5]:
             _target_ok(ctx, ch["target"])
     probed = {}                          # the load probe must pass before any default is set
-    cores_real = os.path.realpath(ctx.full(ctx.cores_dir_lexical()))
     for key in sorted({p[2] for p in plans}):
+        cores_real = os.path.realpath(ctx.full(ctx.core_dir_lex(CORES[key])))
         probed[key] = run_probe(ctx, os.path.join(cores_real, CORES[key]["file"]), key)
     txn = Txn(ctx)
     results = []
@@ -1177,7 +1951,8 @@ def cmd_set_default(ctx, system=None, name=None):
             if not ver.get("verified_config", False) and not ver.get("shadowed_by") or not ver.get("_cfg_ok", True):
                 raise _unsupported("verification failed after write: %s" % json.dumps(ver, default=str))
             man["defaults"][tname] = {"core": key, "adapter": ad.name, "canonical": canon, "changes": recs,
-                                      "created": int(time.time()), "order": time.time_ns()}
+                                      "created": int(time.time()), "order": time.time_ns(),
+                                      "auto": only is not None}
             results.append({"system": tname, "canonical": canon, "default": key, "adapter": ad.name,
                             "backup": next((r["backup"] for r in recs if r["backup"]), None),
                             "changes": [r["target"] for r in recs], "verified_config": bool(ver.get("verified_config")),
@@ -1253,12 +2028,17 @@ def cmd_info(ctx):
     man = ctx.manifest()
     ra = ctx.ra
     warnings = list(ra.get("warnings", []))
+    t, perr = None, None
     try:
         t = _resolve_targets(ctx)
         part = {"ok": True, "reason": None, "parts": _public_parts(t["parts"])}
         warnings += t["warnings"]
     except CoreError as e:
+        perr = e
         part = {"ok": False, "reason": e.detail or e.key, "error": e.key}
+    except NeedsAuth as e:                # info never asks: report that the install would need the user's yes
+        perr = e
+        part = {"ok": False, "reason": "needs authorization: %s" % e.path, "error": "needs_authorization"}
     src = ctx.src_dir()
     defaults = man["defaults"]
     out = []
@@ -1270,6 +2050,7 @@ def cmd_info(ctx):
                     "available": os.path.isfile(os.path.join(src, spec["file"])), "installed": bool(entries),
                     "version": next((e.get("version") for e in entries if e["kind"] == "core"), None),
                     "modified": mod,
+                    "registered": [n for n, r in sorted(man["registrations"].items()) if name in r.get("cores", [])],
                     "defaults": [s for s, d in sorted(defaults.items()) if d.get("core") == name]})
     pause = firmware.retroarch_menu_pause(ctx.root)
     if pause["value"] is False:
@@ -1284,7 +2065,7 @@ def cmd_info(ctx):
                           "libretro_info_path": ra.get("libretro_info_path"),
                           "candidates": ra.get("candidates")},
             "cores_dir": ctx.cores_dir_lexical(), "core_info_dir": ctx.info_dir_lexical(),
-            "partition": part,
+            "partition": part, "install_plan": install_plan(ctx, t, perr),
             "package": {"src_dir": src, "probe": os.path.isfile(ctx.probe_path()), "version": PACKAGE_VERSION},
             "cores": out, "defaults": {s: {"core": d["core"], "adapter": d["adapter"]} for s, d in defaults.items()},
             "default_support": default_support(ctx), "default_supported": default_support(ctx)["supported"],
@@ -1719,6 +2500,9 @@ def _priv_main(argv, out):
     """`cores.py _priv replace|restore <eid> [--force]`: the ONLY privileged entry. Acts on a manifest entry
     only: no paths, commands or content come from the command line."""
     try:
+        if argv and argv[0] == "ovl":
+            out.write(json.dumps({"ok": True, "result": _priv_ovl(argv[1:])}) + "\n")
+            return 0
         if len(argv) < 2 or argv[0] not in ("replace", "restore") or not re.fullmatch(r"[0-9a-f]{12}", argv[1]):
             raise CoreError("msg.bad_args", "_priv")
         rc = os.path.dirname(_conf_dir(_app_dir()))
@@ -1985,6 +2769,8 @@ def main(argv, root=None, app_dir=None, arch=None, out=None):
         ctx = Ctx(root, app_dir or _app_dir(), arch)
         ctx.authorized = set(auth) | {os.path.realpath(a) for a in auth}
         ctx.rom, ctx.force = rom, force
+        ctx.no_default = "--no-default" in argv
+        argv = [a for a in argv if a != "--no-default"]
         sub, args = argv[0], argv[1:]
         if sub in ("scan", "replace", "restore-originals", "replaced"):
             if args:

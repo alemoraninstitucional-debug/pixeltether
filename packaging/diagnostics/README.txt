@@ -1,4 +1,4 @@
-PixelTether v0.7 - Diagnostics kit
+PixelTether v0.8 - Diagnostics kit
 
   pt_collect.sh         run on the console as the normal user:  sh pt_collect.sh /path/to/PixelTether
                         Writes pixeltether-diag-<date>.txt (mode 600) in the current folder with:

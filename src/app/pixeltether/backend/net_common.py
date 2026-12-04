@@ -23,6 +23,7 @@ import uuid
 
 import broker
 import contract
+import ptlog
 
 MAC_RE = re.compile(r"^[0-9a-f]{2}(?::[0-9a-f]{2}){5}$", re.I)
 IFACE_RE = re.compile(r"^[a-zA-Z0-9_.-]{1,15}$")
@@ -35,6 +36,8 @@ class PTError(Exception):
         Exception.__init__(self, key + (": " + detail if detail else ""))
         self.key = key
         self.detail = detail
+        if key != "msg.cancelled":
+            ptlog.log("PTError %s %s" % (key, detail))
 
 
 class Cancelled(PTError):
@@ -72,6 +75,8 @@ _fw_cache = {}
 
 
 def firmware_id():
+    if os.environ.get("PT_ALLOW_TEST") == "1" and os.environ.get("PT_FIRMWARE") in FIRMWARE:
+        return os.environ["PT_FIRMWARE"]          # test hook: pretend to run on this firmware
     if "id" in _fw_cache:
         return _fw_cache["id"]
     fid = "unknown"
@@ -80,8 +85,10 @@ def firmware_id():
         d = firmware.detect()
         if isinstance(d, dict) and d.get("id") in FIRMWARE:
             fid = d["id"]
+        ptlog.log("firmware detect: %s" % ({k: d.get(k) for k in ("id", "version", "cores_dir", "cores_writable")}
+                                          if isinstance(d, dict) else d))
     except Exception:
-        pass
+        ptlog.log_exc("firmware.detect")
     _fw_cache["id"] = fid
     return fid
 
@@ -198,6 +205,29 @@ def pid_alive(pid, name=None):
 
 def sysfs_net():
     return os.environ.get("PT_SYSFS_NET") or "/sys/class/net"
+
+
+def mac_of(iface):
+    """"aa:bb:cc:dd:ee:ff" of the interface (lowercase) or None."""
+    if iface and IFACE_RE.fullmatch(iface):
+        try:
+            with open(os.path.join(sysfs_net(), iface, "address")) as f:
+                v = f.read().strip().lower()
+            return v if contract.mac_bytes(v) else None
+        except OSError:
+            pass
+    return None
+
+
+def mac_tail(iface, n=4):
+    """Last n hex digits of the interface MAC ("" when unreadable)."""
+    if iface and IFACE_RE.fullmatch(iface):
+        try:
+            with open(os.path.join(sysfs_net(), iface, "address")) as f:
+                return re.sub(r"[^0-9a-f]", "", f.read().strip().lower())[-n:]
+        except OSError:
+            pass
+    return ""
 
 
 def iface_exists(iface):
@@ -337,6 +367,7 @@ class Journal:
         d = {"op": op, "tries": 0}
         d.update(kw)
         self.ops.append(d)
+        ptlog.log("journal add %s %s" % (op, kw))
         self._save()
 
     def undo_kinds(self, kinds):
@@ -345,6 +376,19 @@ class Journal:
         for op in reversed(list(self.ops)):
             if op["op"] not in kinds:
                 continue
+            try:
+                _undo_one(op)
+            except Exception as e:
+                errors.append("%s: %s" % (op["op"], e))
+            self.ops.remove(op)
+        self._save()
+        return errors
+
+    def undo_since(self, mark):
+        """Undo (LIFO) the ops added after the first `mark` ones; used when a backend attempt fails
+        and the next one is tried. Errors are swallowed (the op is dropped): best effort."""
+        errors = []
+        for op in reversed(list(self.ops[mark:])):
             try:
                 _undo_one(op)
             except Exception as e:
@@ -377,6 +421,20 @@ def _ip_addr_present(iface, cidr):
 
 
 def _undo_one(op):
+    """Undo one journaled change, logging the outcome (never the secrets: ptlog redacts)."""
+    try:
+        _undo_one_raw(op)
+    except Exception as e:
+        ptlog.log("journal undo FAILED %s %s: %s" % (op.get("op"), _brief(op), e))
+        raise
+    ptlog.log("journal undo ok %s %s" % (op.get("op"), _brief(op)))
+
+
+def _brief(op):
+    return {k: v for k, v in op.items() if k not in ("op", "tries")}
+
+
+def _undo_one_raw(op):
     k = op["op"]
     if k == "ip_addr":
         if iface_exists(op["iface"]):
@@ -443,6 +501,60 @@ def _undo_one(op):
         if os.path.exists(op["ctrl"]):
             with Ctrl(op["ctrl"]) as c:
                 c.cmd('SET_NETWORK %d bgscan "%s"' % (int(op["id"]), op["prev"]))
+    elif k == "wpa_sta":                 # station networks disabled so hostapd could use the interface
+        if os.path.exists(op["ctrl"]):
+            with Ctrl(op["ctrl"]) as c:
+                for i in op.get("reenable", []):
+                    c.cmd("ENABLE_NETWORK %s" % i)
+                c.cmd("RECONNECT")
+    elif k == "iface_managed":           # hostapd used the station interface itself
+        if iface_exists(op["iface"]):
+            broker.iface_set_managed(op["iface"])
+            broker.link_set(op["iface"], True)
+    elif k == "nm_ap":                   # NetworkManager AP/station connection of ours + previous Wi-Fi
+        broker.nm_conn("down", op["ssid"])
+        rc, out = broker.nm_conn("delete", op["ssid"])
+        if rc and not re.search(r"not found|unknown|no such|does not exist", out, re.I):
+            raise PTError("msg.restore_failed", "nmcli delete: " + out[:80])
+        if op.get("prev"):
+            broker.nm_conn("up", op["prev"])             # best effort: the user's own Wi-Fi comes back
+    elif k == "cm_tether":
+        broker.cm_tether(False)            # fails harmlessly when tethering never came up
+        if op.get("prev"):
+            broker.cm_connect(op["prev"])
+    elif k == "cm_join":
+        if op.get("service"):
+            broker.cm_disconnect(op["service"])
+        broker.cm_unprovision(op["ssid"])
+        if op.get("prev"):
+            broker.cm_connect(op["prev"])
+    elif k == "usb_role":                # role switch (receive/transmit): put the original role back
+        if op.get("prev"):
+            rc, out = broker.usb_role_write(op["path"], op["prev"])
+            if rc:
+                raise PTError("msg.restore_failed", "usb role: " + out[:80])
+    elif k == "mulink_ffs":              # our FunctionFS gadget of the muOS-protocol link
+        import net_mulink
+        net_mulink.release_device(op["gadget"], op["mnt"])
+    elif k == "proc_cont":               # muOS usb_gadgetd was paused (SIGSTOP): resume it
+        if op["pid"] in broker.find_procs(op["name"]):
+            broker.proc_signal(op["pid"], op["name"], "CONT")
+    elif k == "udc_foreign":             # another gadget (muOS) lost the controller: give it back
+        broker.usb_udc_write(op["ours"], "")
+        rc, out = broker.usb_udc_write(op["gadget"], op["udc"])
+        if rc:
+            raise PTError("msg.restore_failed", "udc rebind: " + out[:80])
+    elif k == "iwd_ap":
+        rc, out = broker.iwd_ap_stop(op["iface"])
+        if rc:
+            raise PTError("msg.restore_failed", "iwctl Mode station: " + out[:80])
+        if op.get("prev"):
+            broker.iwd_reconnect(op["iface"], op["prev"])
+    elif k == "iwd_join":
+        broker.iwd_disconnect(op["iface"])
+        broker.iwd_forget(op["ssid"])
+        if op.get("prev"):
+            broker.iwd_reconnect(op["iface"], op["prev"])
     else:
         raise PTError("msg.internal", "unknown journal op " + k)
 
@@ -500,7 +612,8 @@ def assign_ip(journal, iface, local, bring_up=True, network=None, exclusive=Fals
 
 def validate_route(iface, local, peer):
     try:
-        lines = broker.route_get(peer).splitlines()
+        lines = (broker.route_get(peer, iface) if peer.startswith("169.254.")
+                 else broker.route_get(peer)).splitlines()
     except broker.BrokerError as e:
         raise PTError("msg.route_conflict", e.detail)
     f = lines[0].split() if lines else []
@@ -556,19 +669,49 @@ def detect_caps():
             notes.append("msg.no_root")
     else:
         sudo = sudo_ok() if not os.environ.get("PT_NO_SUDO") else False
-    p2p = find_p2p_ctrl() is not None
+    import net_wfd  # local: avoid import cycle
+    wfd_mode = net_wfd.wifi_direct_mode()      # "p2p" or an access-point fallback keeps Wi-Fi Direct on offer
+    p2p = wfd_mode != "none"
     if not p2p:
         notes.append("msg.p2p_unsupported")
     softap = bool(which("iw") and (which("hostapd") or which("wpa_supplicant")))
     from net_usb import gadget_capable, host_net_capable  # local: avoid import cycle
     gadget, hostnet = gadget_capable(), host_net_capable()
-    if not gadget and not hostnet:
+    import net_muos
+    try:
+        muos_link = net_muos.caps()
+    except Exception:
+        ptlog.log_exc("usb_muos_link")
+        muos_link = {"available": False, "enabled": False, "cable": None, "iface": None}
+    if not gadget and not hostnet and not muos_link["available"]:
         notes.append("msg.usb_unsupported")
     lan = default_route_iface() is not None
     if not lan:
         notes.append("msg.no_lan")
-    return {"root": root, "sudo": sudo, "wifi_p2p": p2p, "softap": softap, "usb_gadget": gadget,
-            "usb_host_net": hostnet, "lan": lan, "firmware": firmware_id(), "notes": notes}
+    import net_name
+    caps = {"device_name": net_name.device_name(), "root": root, "sudo": sudo, "wifi_p2p": p2p, "wifi_direct_mode": wfd_mode,
+            "softap": softap, "usb_gadget": gadget,
+            "usb_host_net": hostnet, "usb_muos_link": muos_link, "lan": lan, "firmware": firmware_id(), "notes": notes}
+    try:
+        import net_usb
+        caps["usb_roles"] = net_usb.usb_roles()
+    except Exception:
+        ptlog.log_exc("usb_roles")
+        caps["usb_roles"] = {"receive": False, "transmit": False, "how": None}
+    try:
+        import net_mulink
+        caps["usb_mulink"] = net_mulink.caps()
+    except Exception:
+        ptlog.log_exc("usb_mulink")
+        caps["usb_mulink"] = {"device": False, "host": False, "missing": ["error"]}
+    try:
+        caps["usb_power"] = net_usb.usb_power()
+    except Exception:
+        ptlog.log_exc("usb_power")
+        caps["usb_power"] = {"vbus_out": None, "power_in": None, "out_source": None, "in_source": None,
+                             "in_otg_specific": False, "role": None}
+    ptlog.log("caps: %s" % caps)
+    return caps
 
 
 # ---------------------------------------------------------------- status file
@@ -576,12 +719,13 @@ STATES = ("idle", "searching", "connecting", "pairing", "waiting_usb", "connecte
 
 
 def blank_status():
-    return {"version": 1, "state": "idle", "transport": None, "role": None, "iface": None,
+    import net_name
+    return {"version": 1, "device_name": net_name.device_name(), "state": "idle", "transport": None, "role": None, "iface": None,
             "local_ip": None, "peer_ip": None, "peer_name": None, "since": None, "rtt_ms": None,
             "jitter_ms": None, "loss_pct": None, "rom_share": False, "message": None,
             "daemon_pid": None, "updated": time.time(),
             # v0.7 (contract sections 2 and 3)
-            "paired": False, "pair_code": None, "profile": "normal", "qos": False,
+            "usb_via": None, "usb_power": None, "usb_warning": None, "paired": False, "pair_code": None, "profile": "normal", "qos": False,
             "protection": {"applied": False, "suspended": [], "refused": []},
             "pair": {"state": "none", "code": None, "local_confirmed": False, "authenticated": False,
                      "seconds_left": None, "error": None, "peer_confirmed": False}}

@@ -1,46 +1,53 @@
 #!/bin/bash
-# Build all v0.7 deliverables into dist/v0.7/: the app packages (packaging/build_package.py),
-# Source zip (git-tracked-style snapshot, no build outputs / ROMs / BIOS / secrets), Diagnostics zip,
-# Complete zip, SHA256SUMS; then re-extract and verify every archive.
+# Build all deliverables into dist/v$VER/ and the 5 release assets into dist/v$VER/release/:
+#   PixelTether-v$VER-gpSP-core.zip      gpSP link core, aarch64 + armhf, .info, licenses
+#   PixelTether-v$VER-Gambatte-core.zip  Gambatte link core, aarch64 + armhf, .info, licenses
+#   pixeltether.zip                      PortMaster app (cores included)
+#   PixelTether-v$VER.muxapp             muOS app (cores included)
+#   PixelTether-v$VER-Source.zip         source snapshot (no build outputs / ROMs / BIOS / secrets)
+# Then re-extract and verify every archive. Version comes from packaging/build_package.py VERSION.
 set -eu
 V=$(cd "$(dirname "$0")/.." && pwd)
-VER=0.7
-D=$V/dist/v$VER; S=$V/tmp/pkgstage
-rm -rf "$D" "$S"; mkdir -p "$D" "$S"
+VER=$(python3 -c "import re,sys;print(re.search(r'^VERSION = \"([^\"]+)\"', open(sys.argv[1]).read(), re.M).group(1))" "$V/packaging/build_package.py")
+D=$V/dist/v$VER; S=$V/tmp/pkgstage; R=$D/release
+rm -rf "$D" "$S"; mkdir -p "$D" "$S" "$R"
 python3 "$V/packaging/build_package.py" --root "$V" --dist "$D" --no-legacy-name
-# cores alone, per architecture (same binaries the packages carry)
-for a in aarch64 armhf; do
-  c=$S/cores-$a/PixelTether-v$VER-cores-$a; mkdir -p "$c"
-  case $a in aarch64) gs=gpsp-arm64; gb=gambatte-arm64-buster ;; armhf) gs=gpsp-armhf; gb=gambatte-armhf-buster ;; esac
-  cp "$V/build/$gs/gpsp_libretro.so" "$c/gpsp_pixeltether_libretro.so"
-  cp "$V/build/$gb/gambatte_pixeltether_libretro.so" "$c/gambatte_pixeltether_libretro.so"
-  cp "$V/packaging/cores-info/"*_pixeltether_libretro.info "$c/"
+# one zip per core, both architectures inside (same binaries the app packages carry)
+core_zip() {   # $1 = gpsp|gambatte  $2 = asset label
+  local name=$1 label=$2 c=$S/core-$1/PixelTether-v$VER-$2-core
+  mkdir -p "$c/aarch64" "$c/armhf"
+  case $name in
+    gpsp)     cp "$V/build/gpsp-arm64/gpsp_libretro.so" "$c/aarch64/gpsp_pixeltether_libretro.so"
+              cp "$V/build/gpsp-armhf/gpsp_libretro.so" "$c/armhf/gpsp_pixeltether_libretro.so" ;;
+    gambatte) cp "$V/build/gambatte-arm64-buster/gambatte_pixeltether_libretro.so" "$c/aarch64/"
+              cp "$V/build/gambatte-armhf-buster/gambatte_pixeltether_libretro.so" "$c/armhf/" ;;
+  esac
+  cp "$V/packaging/cores-info/${name}_pixeltether_libretro.info" "$c/"
   cp "$V/licenses/NOTICE.txt" "$V/licenses/GPL-2.0.txt" "$c/"
-  printf 'PixelTether v%s link cores for %s (glibc >= 2.28).
-Copy both .so and .info files into RetroArch cores/info folders, or use the PixelTether app.
-Source: PixelTether-v%s-Source.zip / the GitHub repository.
-' "$VER" "$a" "$VER" > "$c/README.txt"
-  (cd "$S/cores-$a" && zip -qrX "$D/PixelTether-v$VER-cores-$a.zip" .)
-done
+  printf 'PixelTether v%s %s link core (glibc >= 2.28).\naarch64/ = 64-bit firmwares, armhf/ = 32-bit RetroArch.\nCopy the .so of your architecture and the .info file into RetroArch cores/info folders,\nor simply use the PixelTether app (PortMaster / muOS), which already includes and installs it.\nSource: PixelTether-v%s-Source.zip / the GitHub repository.\n' \
+    "$VER" "$label" "$VER" > "$c/README.txt"
+  (cd "$S/core-$name" && zip -qrX "$R/PixelTether-v$VER-$label-core.zip" .)
+}
+core_zip gpsp gpSP
+core_zip gambatte Gambatte
+# the two apps
+cp "$D/pixeltether.zip" "$R/pixeltether.zip"
+cp "$D"/PixelTether-v"$VER"*.muxapp "$R/PixelTether-v$VER.muxapp"
 # source snapshot
 python3 "$V/packaging/source_snapshot.py" "$V" "$S/src"
-(cd "$S/src" && zip -qrX "$D/PixelTether-v$VER-Source.zip" .)
-# diagnostics kit: collector + docs, no binaries
-mkdir -p "$S/diag/PixelTether-Diagnostics"
-cp "$V/packaging/diagnostics/pt_collect.sh" "$V/docs/KNOWN-ISSUES.md" "$V/docs/BENCHMARK-MEMORY.md" "$S/diag/PixelTether-Diagnostics/"
-cp "$V/packaging/diagnostics/README.txt" "$S/diag/PixelTether-Diagnostics/"
-(cd "$S/diag" && zip -qrX "$D/PixelTether-v$VER-Diagnostics.zip" .)
-# complete = everything above + docs + licenses
-mkdir -p "$S/all"
-cp "$D"/*.zip "$D"/*.muxapp "$S/all/"
-cp -r "$V/docs" "$V/licenses" "$S/all/"
-cp "$V/README.md" "$V/CHANGELOG.md" "$S/all/"
-(cd "$S/all" && zip -qrX "$D/PixelTether-v$VER-Complete.zip" .)
-(cd "$D" && rm -f SHA256SUMS && sha256sum -- * > SHA256SUMS && sha256sum -c --quiet SHA256SUMS && echo "SHA256SUMS OK")
-# re-extraction check
-for z in "$D"/*.zip "$D"/*.muxapp; do
+(cd "$S/src" && zip -qrX "$R/PixelTether-v$VER-Source.zip" .)
+# checksums (published in the release notes, not as an asset)
+(cd "$R" && rm -f "$D/SHA256SUMS" && sha256sum -- * > "$D/SHA256SUMS" && sha256sum -c --quiet "$D/SHA256SUMS" && echo "SHA256SUMS OK")
+# re-extraction + forbidden-content check
+for z in "$R"/*.zip "$R"/*.muxapp; do
   t=$S/x/$(basename "$z"); mkdir -p "$t"; unzip -q "$z" -d "$t" && echo "extract OK $(basename "$z") ($(find "$t" -type f | wc -l) files)"
   if find "$t" -type f \( -iname '*.gba' -o -iname '*.gbc' -o -iname '*.gb' -o -iname 'gba_bios.bin' -o -iname 'session.json' \) | grep -q .; then
     echo "FORBIDDEN content in $(basename "$z")"; exit 1; fi
 done
-ls -la "$D"
+# both apps must carry both cores
+for z in "$R/pixeltether.zip" "$R/PixelTether-v$VER.muxapp"; do
+  n=$(unzip -l "$z" | grep -cE '(gpsp|gambatte)_pixeltether_libretro\.so$' || true)
+  [ "$n" -ge 2 ] || { echo "MISSING cores in $(basename "$z") ($n)"; exit 1; }
+  echo "cores in $(basename "$z"): $n"
+done
+ls -la "$R"

@@ -19,7 +19,7 @@ from fakes import EchoPeer, FakeEnv, free_port, wait_for  # noqa: E402
 PEER = "02:00:00:00:00:02"
 FIELDS = {"version", "state", "transport", "role", "iface", "local_ip", "peer_ip", "peer_name", "since",
           "rtt_ms", "jitter_ms", "loss_pct", "rom_share", "message", "daemon_pid", "updated", "capabilities",
-          "session_key", "paired", "pair_code", "profile", "qos", "protection", "pair"}
+          "session_key", "paired", "pair_code", "profile", "qos", "protection", "pair", "usb_via", "device_name", "usb_power", "usb_warning"}
 
 
 def call(*argv):
@@ -65,7 +65,7 @@ class BasicTests(CliBase):
     def test_caps_json(self):
         d, code = call("caps")
         self.assertEqual(code, 0)
-        self.assertEqual(set(d), {"root", "sudo", "wifi_p2p", "softap", "usb_gadget", "usb_host_net", "lan",
+        self.assertEqual(set(d), {"device_name", "root", "sudo", "wifi_p2p", "wifi_direct_mode", "usb_roles", "usb_muos_link", "usb_mulink", "usb_power", "softap", "usb_gadget", "usb_host_net", "lan",
                                   "firmware", "notes"})
         self.assertTrue(all(isinstance(d[k], bool) for k in ("root", "sudo", "wifi_p2p", "softap", "usb_gadget", "usb_host_net", "lan")))
 
@@ -98,7 +98,8 @@ class BasicTests(CliBase):
         self.assertEqual((d["error"], code), ("msg.no_root", 1))
 
     def test_unsupported_reports(self):
-        d, code = call("wifi-direct", "scan")
+        with mock.patch.dict(os.environ, {"PT_WFD_BACKENDS": ""}):       # no P2P and no AP backend
+            d, code = call("wifi-direct", "scan")
         self.assertEqual((d["error"], code), ("msg.p2p_unsupported", 1))
         with mock.patch("net_usb.host_net_capable", return_value=False):
             d, _ = call("usb", "start")
@@ -161,7 +162,9 @@ class SessionTests(CliBase):
         self.wpa()
         d, code = call("wifi-direct", "scan")
         self.assertEqual(code, 0)
-        self.assertEqual(d["peers"], [{"addr": PEER, "name": "PixelTether-000002"}])
+        # real P2P peers first-class, merged with the PixelTether access point the supplicant also sees
+        self.assertEqual(d["peers"], [{"addr": PEER, "name": "PixelTether-000002"},
+                                      {"addr": "ap:PixelTether-ab12", "name": "ab12"}])
 
     def test_connect_diag_rom_share_disconnect_cycle(self):
         w = self.wpa()
@@ -194,6 +197,7 @@ class SessionTests(CliBase):
         self.assertEqual(call("disconnect")[1], 0)       # idempotent
 
     def test_daemon_survives_ui_exit(self):
+        self.fe.apply(PT_WFD_BACKENDS="")          # real P2P listen (no AP backend): waits in "searching"
         self.wpa()
         self.echo()
         # a throw-away "UI" process starts the session and exits immediately

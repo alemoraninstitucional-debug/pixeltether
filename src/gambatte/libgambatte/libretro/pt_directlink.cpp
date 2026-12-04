@@ -1,5 +1,6 @@
 /* PixelTether "Direct Link Auto" for Gambatte. See pt_directlink.h. GPLv2. */
 #include "pt_directlink.h"
+#include "pt_muos_link.h"
 
 #if defined(PT_DIRECTLINK)
 
@@ -100,7 +101,7 @@ static bool pt_valid_ipv4(const std::string &s)
 	return !s.empty() && inet_pton(AF_INET, s.c_str(), &a) == 1;
 }
 
-bool pt_read_status(PtStatus &out)
+static bool pt_read_session(PtStatus &out)
 {
 	out.wipe();
 	out = PtStatus();
@@ -181,6 +182,27 @@ bool pt_read_status(PtStatus &out)
 		out.wipe();
 		return false;
 	}
+	out.connected = true;
+	return true;
+}
+
+/* Order: PixelTether session (status.json + session.json) first, then the muOS
+ * Device Link file (lower address = host), else not connected. */
+bool pt_read_status(PtStatus &out)
+{
+	if (pt_read_session(out))
+		return true;
+	pt_muos_link ml;
+	if (!pt_muos_get(&ml))
+		return false;
+	out.wipe();
+	out = PtStatus();
+	out.host = ml.host != 0;
+	out.local_ip = ml.local_ip;
+	out.peer_ip = ml.peer_ip;
+	out.transport = "muos";
+	memcpy(out.session_key, ml.key, sizeof(out.session_key));
+	memcpy(out.session_id, ml.id, sizeof(out.session_id));
 	out.connected = true;
 	return true;
 }

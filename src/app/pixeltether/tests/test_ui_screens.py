@@ -15,7 +15,7 @@ CORES = ["gpsp_pixeltether_libretro.so", "gambatte_pixeltether_libretro.so"]
 
 class ScreenCase(UITestCase):
     def open(self, app, name):
-        self.press(app, *([DOWN] * IDX[name] + [A]))
+        self.goto(app, name)
 
     def texts(self, app):
         return [r.text for r in app.screen.rows(app)]
@@ -32,7 +32,8 @@ class MainMenuV07(ScreenCase):
     def test_exit_keeping_connection_never_disconnects(self):
         self.connected()
         app = self.make_app()
-        self.press(app, UP, A, A)                 # last item "Exit keeping connection", confirm
+        app.screen.sel_id = "exit"
+        self.press(app, A, A)                     # Exit tile, confirm
         self.assertEqual(app.exit_text, "Connection will remain active.")
         self.clock.advance(2.0)
         app.tick()
@@ -54,8 +55,9 @@ class UsbWaiting(ScreenCase):
             self.set_status(state="idle")
             app = self.make_app(lang=lang)
             self.open(app, "usb")
-            self.press(app, A)                                    # start USB
-            self.assertEqual(self.calls()[-1], "usb start")
+            app.screen.sel_id = "cable-otg"
+            self.press(app, A, DOWN, A)                           # OTG adapter, this console has the other side
+            self.assertEqual(self.calls()[-1], "usb start --role receive")
             self.set_status(state="waiting_usb", transport="usb")
             app.refresh_status()
             self.assertIn(msg, self.texts(app))
@@ -307,25 +309,43 @@ class Diagnostics(ScreenCase):
 
 
 class CoresActions(ScreenCase):
-    def test_install_works_without_peer_and_asks_for_default(self):
+    def test_install_works_without_peer_and_never_asks_for_default(self):
         app = self.make_app()                                    # idle: no peer
         self.open(app, "install")
         self.assertEqual(self.calls(), [])
         self.press(app, A)
-        self.assertEqual(self.calls(), ["cores install"])
-        self.assertEqual(app.dialog.text, "Would you like to set these cores as default?")
-        self.assertTrue(app.dialog.yes_no)
-        self.press(app, A)
-        self.assertEqual(self.calls(), ["cores install", "cores set-default"])
-        self.assertIn("Default cores set.", self.texts(app))
+        self.assertEqual(self.calls(), ["cores install"])        # the backend assigns defaults itself
+        self.assertIsNone(app.dialog)
+        self.assertIn("Cores installed.", self.texts(app))
 
-    def test_answering_no_does_not_set_default(self):
-        app = self.make_app(lang="es")
-        self.open(app, "install")
-        self.press(app, A)
-        self.assertEqual(app.dialog.text, "¿Deseas establecer estos cores como predeterminados?")
-        self.press(app, B)
-        self.assertEqual(self.calls(), ["cores install"])
+    def test_default_assigned_lines_only_when_reported(self):
+        cases = [
+            ({"installed": CORES, "default_assigned": True, "default_systems": ["gba", "gb"]},
+             ["Set as default for: GBA, GB"], []),
+            ({"installed": CORES, "default_assigned": True, "default_systems": ["gba"]},
+             ["Asignado como predeterminado para: GBA"], []),
+            ({"installed": CORES, "default_assigned": False, "default_reason": "replaced_in_place"}, [], ["default"]),
+            ({"installed": CORES, "default_assigned": False, "default_reason": "already_assigned"}, [], ["default"]),
+            ({"installed": CORES, "default_assigned": False, "default_reason": "needs_authorization"},
+             ["Default cores were not set: authorization is needed."], []),
+            ({"installed": CORES, "default_assigned": False, "default_reason": "failed:readonly"},
+             ["Default cores could not be set."], []),
+            ({"installed": CORES, "overlay_active": True, "boot_hook": True},
+             ["Cores overlay is active.", "Startup hook installed."], ["default"]),
+            ({"installed": CORES}, [], ["default", "overlay"]),
+        ]
+        for i, (reply, want, absent) in enumerate(cases):
+            lang = "es" if i == 1 else "en"
+            self.scenario({"cores install": {"reply": reply}})
+            app = self.make_app(lang=lang)
+            self.open(app, "install")
+            self.press(app, A)
+            self.assertIsNone(app.dialog)
+            texts = self.texts(app)
+            for w in want:
+                self.assertIn(w, texts, (i, texts))
+            for frag in absent:
+                self.assertFalse([t for t in texts if frag in t.lower()], (i, texts))
 
     def test_core_dir_not_found_verbatim(self):
         self.scenario({"cores install": {"exit": 1, "reply": {"error": "msg.core_dir_not_found"}}})
@@ -342,15 +362,6 @@ class CoresActions(ScreenCase):
         self.open(app, "default")
         self.press(app, A)
         self.assertIn("Configuración automática no compatible con este sistema operativo.", self.texts(app))
-
-    def test_install_reporting_default_unsupported_skips_question(self):
-        self.scenario({"cores install": {"reply": {"installed": CORES, "default_supported": False}}})
-        app = self.make_app()
-        self.open(app, "install")
-        self.press(app, A)
-        self.assertIsNone(app.dialog)
-        self.assertIn("Automatic configuration is not supported on this firmware.", self.texts(app))
-        self.assertEqual(self.calls(), ["cores install"])
 
     def test_needs_authorization_asks_with_path_then_retries(self):
         self.scenario({
@@ -381,12 +392,12 @@ class CoresActions(ScreenCase):
         self.assertEqual(self.calls()[-1], "cores update")
         self.assertIn("Cores updated.", self.texts(app))
         self.press(app, B)
-        app.screen.sel_id = "default-cores"
-        self.press(app, A, A)
+        self.open(app, "default")
+        self.press(app, A)
         self.assertEqual(self.calls()[-1], "cores set-default")
         self.press(app, B)
-        app.screen.sel_id = "restore-cores"
-        self.press(app, A, A)
+        self.open(app, "restore")
+        self.press(app, A)
         self.assertEqual(app.dialog.kind, "confirm")
         self.assertEqual(self.calls()[-1], "cores set-default")  # nothing yet: asks first
         self.press(app, A)

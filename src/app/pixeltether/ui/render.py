@@ -4,6 +4,7 @@ import os
 import sys
 
 from . import font, sdl
+from .pad import mapping_has
 
 
 class Canvas(object):
@@ -48,6 +49,9 @@ class SDLCanvas(Canvas):
         self.window = None
         self.surface = None
         self.joysticks = []
+        self.sdl_version = None
+        self.mapping_source = None      # where the gamecontrollerdb came from (for the log)
+        self.devices = {}       # SDL instance id -> {"guid", "name", "controller", "type"} (ui/pad.py)
         lib = self.lib
         lib.SDL_SetHint(b"SDL_RENDER_SCALE_QUALITY", b"0")
         if lib.SDL_Init(sdl.INIT_VIDEO) != 0:
@@ -78,6 +82,7 @@ class SDLCanvas(Canvas):
             lib.SDL_ShowCursor(0)
         if not self.renderer:
             raise sdl.SDLError("renderer: " + sdl.err(lib))
+        self.sdl_version = self._version()
         self._make_atlas()
         self._rect = sdl.Rect()
         self._src = sdl.Rect(0, 0, font.CELL_W, font.CELL_H)
@@ -85,6 +90,14 @@ class SDLCanvas(Canvas):
         self.refresh_size()
 
     # -- setup ------------------------------------------------------------------------
+    def _version(self):
+        try:
+            v = (ctypes.c_uint8 * 3)()
+            self.lib.SDL_GetVersion(v)
+            return "%d.%d.%d" % tuple(v)
+        except (AttributeError, ctypes.ArgumentError):
+            return None
+
     def _make_atlas(self):
         lib = self.lib
         aw, ah, pix = font.atlas()
@@ -98,16 +111,66 @@ class SDLCanvas(Canvas):
     def open_controllers(self):
         """Open every joystick: as a GameController when SDL has a mapping, else raw joystick."""
         lib = self.lib
+        # SDL itself reads SDL_GAMECONTROLLERCONFIG_FILE and SDL_GAMECONTROLLERCONFIG when the
+        # GameController subsystem starts (the PortMaster launcher exports both). Only when neither
+        # is set do we add the first mapping database we can find (muOS / PortMaster locations).
+        # (a file that is missing or empty, like PortMaster's /tmp/gamecontrollerdb.txt when no line
+        # matched this device, counts as not set)
+        f = os.environ.get("SDL_GAMECONTROLLERCONFIG_FILE")
+        try:
+            f_ok = bool(f) and os.path.getsize(f) > 0
+        except OSError:
+            f_ok = False
+        explicit = f_ok or os.environ.get("SDL_GAMECONTROLLERCONFIG")
+        if f_ok:
+            self.mapping_source = "env SDL_GAMECONTROLLERCONFIG_FILE=%s" % f
+        elif os.environ.get("SDL_GAMECONTROLLERCONFIG"):
+            self.mapping_source = "env SDL_GAMECONTROLLERCONFIG"
+        elif f:
+            self.mapping_source = "SDL_GAMECONTROLLERCONFIG_FILE=%s is missing/empty" % f
         lib.SDL_InitSubSystem(sdl.INIT_JOYSTICK | sdl.INIT_GAMECONTROLLER)
-        db = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "gamecontrollerdb.txt")
-        if os.path.exists(db):
-            rw = lib.SDL_RWFromFile(db.encode(), b"rb")
-            if rw:
-                lib.SDL_GameControllerAddMappingsFromRW(rw, 1)
+        if not explicit:
+            from .pad_db import find_db
+            db = find_db()
+            if db:
+                rw = lib.SDL_RWFromFile(db.encode(), b"rb")
+                if rw:
+                    n = lib.SDL_GameControllerAddMappingsFromRW(rw, 1)
+                    self.mapping_source = "file %s (%s mappings added)" % (db, n)
+        if not self.mapping_source or self.mapping_source.startswith("SDL_GAMECONTROLLERCONFIG_FILE="):
+            self.mapping_source = (self.mapping_source + "; " if self.mapping_source else "") +                 "none found: SDL built-in mappings only"
         for i in range(max(0, lib.SDL_NumJoysticks())):
-            h = lib.SDL_GameControllerOpen(i) if lib.SDL_IsGameController(i) else lib.SDL_JoystickOpen(i)
+            is_ctrl = bool(lib.SDL_IsGameController(i))
+            h = lib.SDL_GameControllerOpen(i) if is_ctrl else lib.SDL_JoystickOpen(i)
             if h:
                 self.joysticks.append(h)
+                self._register(i, is_ctrl)
+
+    def _register(self, i, is_ctrl):
+        """Remember instance id, GUID, name and type of device index i (for Pad)."""
+        lib = self.lib
+        try:
+            which = lib.SDL_JoystickGetDeviceInstanceID(i)
+            buf = ctypes.create_string_buffer(64)
+            lib.SDL_JoystickGetGUIDString(lib.SDL_JoystickGetDeviceGUID(i), buf, 64)
+            name = lib.SDL_JoystickNameForIndex(i)
+            typ = lib.SDL_GameControllerTypeForIndex(i) if is_ctrl else 0
+            mapping = None
+            if is_ctrl:
+                p = lib.SDL_GameControllerMappingForDeviceIndex(i)
+                if p:
+                    mapping = ctypes.string_at(p).decode("utf-8", "replace")
+                    lib.SDL_free(p)
+        except (AttributeError, ctypes.ArgumentError):
+            return
+        if which >= 0:
+            self.devices[which] = {"guid": buf.value.decode("ascii", "replace"),
+                                   "name": (name or b"").decode("utf-8", "replace"),
+                                   "controller": is_ctrl, "type": typ,
+                                   "mapping_source": (self.mapping_source or "sdl") if is_ctrl
+                                   else "none (raw joystick)",
+                                   "dpad": mapping_has(mapping, ("dpup", "dpdown", "dpleft", "dpright")),
+                                   "stick": mapping_has(mapping, ("leftx", "lefty"))}
 
     def refresh_size(self):
         w, h = ctypes.c_int(), ctypes.c_int()

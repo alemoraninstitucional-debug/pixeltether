@@ -1,0 +1,453 @@
+"""Wi-Fi Direct for every console: real P2P when the driver has it, otherwise an access-point link.
+
+The UI keeps calling the same `wifi-direct scan | connect <addr> | listen`; results keep their shape
+(peers [{"name","addr"}], transport "wifi-direct", states, local_ip/peer_ip = HOST/GUEST). When P2P is
+unavailable the "peer" is a PixelTether access point:
+
+  listen (host) : AP with SSID  PixelTether-<short name>  and a PSK derived from that SSID, fixed IP HOST.
+  scan  (guest) : SSIDs with the prefix -> peers {"name": <short name>, "addr": "ap:<ssid>"}, merged
+                  with real P2P peers when the wpa_supplicant has P2P.
+  connect ap:.. : join that SSID with the derived PSK, fixed IP GUEST.
+
+The derived PSK only keeps strangers off the air; every session is still authenticated by the pairing
+(DH + HMAC) in net_pair. Anybody running PixelTether can compute it by design (the joiner must).
+
+Backends, in order, each used only when detected (this is what the firmwares' own Wi-Fi tools use):
+  nmcli-ap    NetworkManager   (ROCKNIX wifictl, ArkOS/dArkOS Ubuntu base)
+  connman-ap  ConnMan tether / provisioning file (Knulli, Batocera, AmberELEC, JELOS)
+  iwd-ap      iwd Mode=ap / iwctl station connect
+  hostapd     hostapd or a wpa_supplicant mode=2 network (virtual AP interface, or the station interface
+              itself when the driver has no STA+AP concurrency: home Wi-Fi is lost during the link and
+              restored on disconnect); joining uses the station supplicant control socket.
+Every change is journaled first and undone by `ptctl disconnect` (net_common.Journal), so the user's
+previous Wi-Fi comes back. All privileged commands run through broker.py (closed operation list).
+
+Test hook (PT_ALLOW_TEST=1 only): PT_WFD_BACKENDS=nmcli-ap,hostapd limits the detected backends.
+"""
+import hashlib
+import hmac
+import os
+import re
+import socket
+import time
+
+import broker
+import contract
+import net_common as nc
+import net_hotspot
+import ptlog
+from net_common import PTError
+
+PREFIX = contract.P2P_NAME_PREFIX
+AP_PREFIX = "ap:"
+PSK_KEY = b"PixelTether/wifi-direct-ap/v1"
+SSID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,32}$")
+ORDER = ("nmcli-ap", "connman-ap", "iwd-ap", "hostapd")
+
+
+def _f(name, default):
+    try:
+        return float(os.environ.get(name, default))
+    except ValueError:
+        return float(default)
+
+
+# ================================================================== naming / key derivation
+def sanitize(name):
+    return re.sub(r"[^A-Za-z0-9_.-]", "", name or "")
+
+
+def short_name(iface=None):
+    """Console's short name: the random device name (net_name, <= 10 chars, lowercase ASCII) + last 4
+    hex digits of the Wi-Fi MAC, so two consoles that drew the same name still get different SSIDs."""
+    import net_name
+    host = sanitize(net_name.device_name())[:10]
+    mac = nc.mac_tail(iface)
+    return "-".join(p for p in (host, mac) if p) or "console"
+
+
+def make_ssid(name):
+    """PREFIX + sanitized name, at most 32 bytes (ASCII only, so bytes == characters)."""
+    room = 32 - len(PREFIX.encode())
+    return PREFIX + (sanitize(name)[:room] or "console")
+
+
+def psk_for(ssid):
+    """Deterministic WPA2 passphrase (16 hex chars) both consoles compute from the SSID."""
+    psk = hmac.new(PSK_KEY, ssid.encode("utf-8"), hashlib.sha256).hexdigest()[:16]
+    ptlog.add_secret(psk)                     # masked in every log line
+    return psk
+
+
+def peer_addr(ssid):
+    return AP_PREFIX + ssid
+
+
+def ssid_of_addr(addr):
+    """SSID for an "ap:<ssid>" peer address, or None when it is not (or not a valid) AP address."""
+    if not isinstance(addr, str) or not addr.startswith(AP_PREFIX):
+        return None
+    ssid = addr[len(AP_PREFIX):]
+    if not SSID_RE.fullmatch(ssid) or not ssid.startswith(PREFIX) or len(ssid) <= len(PREFIX):
+        return None
+    return ssid
+
+
+def display_name(ssid):
+    """Name shown in peer lists: the device name without the MAC tail the SSID carries."""
+    import net_name
+    return net_name.strip_mac_tail(ssid[len(PREFIX):])[0]
+
+
+def mac_tail_of(ssid):
+    import net_name
+    return net_name.strip_mac_tail(ssid[len(PREFIX):])[1]
+
+
+# ================================================================== detection
+def _allowed(mode):
+    if os.environ.get("PT_ALLOW_TEST") == "1" and os.environ.get("PT_WFD_BACKENDS") is not None:
+        return mode in os.environ["PT_WFD_BACKENDS"].split(",")
+    return True
+
+
+def _wifi_iface():
+    try:
+        w = broker.list_interfaces()["wifi"]
+    except broker.BrokerError:
+        return None
+    for x in w:
+        if x["type"] == "managed":
+            return x["name"]
+    return w[0]["name"] if w else None
+
+
+def detect_nmcli():
+    return broker.nm_wifi_device()
+
+
+def detect_connman():
+    return (_wifi_iface() or "wlan0") if broker.cm_wifi_present() else None
+
+
+def detect_iwd():
+    devs = broker.iwd_devices()
+    return devs[0] if devs else None
+
+
+def detect_hostapd():
+    if not net_hotspot.softap_possible():
+        return None
+    return net_hotspot._station_iface()
+
+
+DETECTORS = {"nmcli-ap": detect_nmcli, "connman-ap": detect_connman, "iwd-ap": detect_iwd,
+             "hostapd": detect_hostapd}
+
+
+def detect_backends():
+    """[(mode, wifi interface)] of the AP backends that are present, in preference order."""
+    found = []
+    for mode in ORDER:
+        if not _allowed(mode):
+            continue
+        try:
+            iface = DETECTORS[mode]()
+        except (broker.BrokerError, PTError, OSError):
+            iface = None
+        if iface and nc.IFACE_RE.fullmatch(iface):
+            found.append((mode, iface))
+    return found
+
+
+def p2p_available():
+    return nc.find_p2p_ctrl() is not None
+
+
+def wifi_direct_mode():
+    """"p2p" | "nmcli-ap" | "connman-ap" | "iwd-ap" | "hostapd" | "none" (what Wi-Fi Direct will use)."""
+    if p2p_available():
+        return "p2p"
+    found = detect_backends()
+    return found[0][0] if found else "none"
+
+
+# ================================================================== journal helpers
+def _set_op_field(journal, **kw):
+    journal.ops[-1].update(kw)
+    journal._save()
+
+
+def _ensure_ip(ctx, iface, local, peer, bring_up):
+    """The backend normally configured the fixed address itself; add it only when it is missing."""
+    if local not in broker.iface_ipv4s(iface):
+        nc.assign_ip(ctx.journal, iface, local, bring_up=bring_up)
+    nc.validate_route(iface, local, peer)
+
+
+def _wait_ip(ctx, iface, local, seconds):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if local in broker.iface_ipv4s(iface):
+            return True
+        ctx.sleep(0.5)
+    return local in broker.iface_ipv4s(iface)
+
+
+def _fail(what, out):
+    return PTError("msg.softap_unsupported", "%s: %s" % (what, (out or "")[:100]))
+
+
+# ================================================================== host side
+def _host_nmcli(ctx, iface, ssid, psk):
+    prev = broker.nm_active_wifi(iface)
+    ctx.journal.add("nm_ap", iface=iface, ssid=ssid, prev=prev)
+    rc, out = broker.nm_ap_up(iface, ssid, psk)
+    if rc:
+        raise _fail("nmcli", out)
+    _ensure_ip(ctx, iface, contract.HOST, contract.GUEST, False)
+    return iface
+
+
+def _cm_current(skip_prefix=True):
+    for s in broker.cm_services():
+        if ("O" in s["flags"] or "R" in s["flags"]) and not (skip_prefix and s["name"].startswith(PREFIX)):
+            return s["id"]
+    return None
+
+
+def _host_connman(ctx, iface, ssid, psk):
+    broker.cm_enable_wifi()
+    ctx.journal.add("cm_tether", prev=_cm_current())
+    rc, out = broker.cm_tether(True, ssid, psk)
+    if rc:
+        raise _fail("connmanctl tether", out)
+    # ConnMan puts the access point on its own bridge ("tether") when it has created one.
+    end = time.monotonic() + 6
+    while not nc.iface_exists("tether") and time.monotonic() < end:
+        ctx.sleep(0.3)
+    link_if = "tether" if nc.iface_exists("tether") else iface
+    _ensure_ip(ctx, link_if, contract.HOST, contract.GUEST, True)
+    return link_if
+
+
+def _host_iwd(ctx, iface, ssid, psk):
+    ctx.journal.add("iwd_ap", iface=iface, prev=broker.iwd_connected(iface))
+    rc, out = broker.iwd_ap_start(iface, ssid, psk)
+    if rc:
+        raise _fail("iwctl", out)
+    _ensure_ip(ctx, iface, contract.HOST, contract.GUEST, True)
+    return iface
+
+
+def _host_hostapd(ctx, iface, ssid, psk):
+    link = net_hotspot.setup_host(ctx, ssid, psk, allow_main=True)
+    return link["iface"]
+
+
+def _host_hostapd_virtual(ctx, iface, ssid, psk):
+    """hostapd/wpa_supplicant AP on a second virtual interface: the home Wi-Fi stays connected."""
+    return net_hotspot.setup_host(ctx, ssid, psk, allow_main=False)["iface"]
+
+
+HOSTERS = {"nmcli-ap": _host_nmcli, "connman-ap": _host_connman, "iwd-ap": _host_iwd, "hostapd": _host_hostapd,
+           "hostapd-virtual": _host_hostapd_virtual}
+
+
+def host_attempts(backends):
+    """Order of host attempts: the virtual-interface AP first (keeps home Wi-Fi), then the network
+    managers, and the station interface itself (loses home Wi-Fi) last."""
+    hp = [i for m, i in backends if m == "hostapd"]
+    att = [("hostapd-virtual", hp[0])] if hp else []
+    att += [(m, i) for m, i in backends if m != "hostapd"]
+    return att + ([("hostapd", hp[0])] if hp else [])
+
+
+def listen(ctx):
+    """Host entry point (linkd): an access point whenever ANY AP backend works, because an AP is
+    visible to P2P and non-P2P guests alike; real P2P listen only when no AP backend works."""
+    import net_p2p
+    if detect_backends():
+        try:
+            return setup_listen(ctx)
+        except nc.Cancelled:
+            raise
+        except PTError as e:
+            if not p2p_available():
+                raise
+            ctx.log("no access point could be raised (%s): falling back to real P2P" % e)
+    elif p2p_available():
+        return net_p2p.setup_listen(ctx)
+    else:
+        return setup_listen(ctx)                      # raises msg.p2p_unsupported
+    return net_p2p.setup_listen(ctx)
+
+
+def setup_listen(ctx):
+    """Host: raise an access point named after this console and wait (linkd) for the other console."""
+    backends = detect_backends()
+    if not backends:
+        raise PTError("msg.p2p_unsupported", "no P2P and no access-point backend")
+    ctx.status(state="searching", message="msg.searching")
+    ssid = make_ssid(short_name(backends[0][1]))
+    psk = psk_for(ssid)
+    errors = []
+    for mode, iface in host_attempts(backends):
+        ctx.check()
+        mark = len(ctx.journal.ops)
+        try:
+            link_if = HOSTERS[mode](ctx, iface, ssid, psk)
+        except (PTError, broker.BrokerError) as e:
+            if isinstance(e, nc.Cancelled):
+                raise
+            ctx.log("wifi-direct ap backend %s failed: %s" % (mode, e))
+            errors.append("%s: %s" % (mode, e))
+            ctx.journal.undo_since(mark)
+            continue
+        ctx.status(state="connecting", message="msg.connecting")
+        return {"transport": "wifi-direct", "role": "host", "iface": link_if, "local_ip": contract.HOST,
+                "peer_ip": contract.GUEST, "peer_name": None, "peer_wait": _f("PT_LISTEN_TIMEOUT", 180),
+                "extra": {"ssid": ssid, "mode": "hostapd" if mode.startswith("hostapd") else mode}}
+    raise PTError("msg.p2p_unsupported", "; ".join(errors)[:200])
+
+
+# ================================================================== guest side
+def _join_nmcli(ctx, iface, ssid, psk):
+    prev = broker.nm_active_wifi(iface)
+    ctx.journal.add("nm_ap", iface=iface, ssid=ssid, prev=prev)
+    rc, out = broker.nm_wifi_join(iface, ssid, psk)
+    if rc:
+        raise PTError("msg.peer_not_found", "nmcli: " + out[:100])
+    _ensure_ip(ctx, iface, contract.GUEST, contract.HOST, False)
+    return iface
+
+
+def _join_connman(ctx, iface, ssid, psk):
+    broker.cm_enable_wifi()
+    ctx.journal.add("cm_join", ssid=ssid, service=None, prev=_cm_current())
+    broker.cm_provision(ssid, psk)
+    end = time.monotonic() + _f("PT_JOIN_TIMEOUT", 30)
+    service = None
+    while service is None:
+        ctx.check()
+        broker.cm_scan()
+        for s in broker.cm_services():
+            if s["name"] == ssid:
+                service = s["id"]
+                break
+        if service is None:
+            if time.monotonic() > end:
+                raise PTError("msg.peer_not_found", "ConnMan did not see " + ssid)
+            ctx.sleep(1.5)
+    _set_op_field(ctx.journal, service=service)
+    rc, out = broker.cm_connect(service)
+    if rc and "already" not in out.lower():
+        raise PTError("msg.peer_not_found", "connmanctl: " + out[:100])
+    _wait_ip(ctx, iface, contract.GUEST, min(8.0, _f("PT_JOIN_TIMEOUT", 30)))
+    _ensure_ip(ctx, iface, contract.GUEST, contract.HOST, False)
+    return iface
+
+
+def _join_iwd(ctx, iface, ssid, psk):
+    ctx.journal.add("iwd_join", iface=iface, ssid=ssid, prev=broker.iwd_connected(iface))
+    rc, out = broker.iwd_join(iface, ssid, psk)
+    if rc:
+        raise PTError("msg.peer_not_found", "iwctl: " + out[:100])
+    _ensure_ip(ctx, iface, contract.GUEST, contract.HOST, False)
+    return iface
+
+
+def _join_wpa(ctx, iface, ssid, psk):
+    """Temporary network in the station supplicant (net_hotspot.setup_guest)."""
+    return net_hotspot.setup_guest(ctx, ssid, psk)["iface"]
+
+
+JOINERS = {"nmcli-ap": _join_nmcli, "connman-ap": _join_connman, "iwd-ap": _join_iwd, "hostapd": _join_wpa}
+
+
+def setup_connect(ctx, addr):
+    ssid = ssid_of_addr(addr)
+    if not ssid:
+        raise PTError("msg.bad_args", "peer address")
+    psk = psk_for(ssid)
+    ctx.status(state="searching", message="msg.searching")
+    backends = list(detect_backends())
+    if not any(m == "hostapd" for m, _ in backends) and nc.find_sta_ctrl():
+        backends.append(("hostapd", nc.ctrl_iface(nc.find_sta_ctrl())))      # supplicant socket join
+    if not backends:
+        raise PTError("msg.p2p_unsupported", "no access-point backend")
+    errors = []
+    for mode, iface in backends:
+        ctx.check()
+        mark = len(ctx.journal.ops)
+        try:
+            ctx.status(state="connecting", message="msg.connecting")
+            link_if = JOINERS[mode](ctx, iface, ssid, psk)
+        except (PTError, broker.BrokerError) as e:
+            if isinstance(e, nc.Cancelled):
+                raise
+            ctx.log("wifi-direct join via %s failed: %s" % (mode, e))
+            errors.append("%s: %s" % (mode, e))
+            ctx.journal.undo_since(mark)
+            continue
+        return {"transport": "wifi-direct", "role": "guest", "iface": link_if, "local_ip": contract.GUEST,
+                "peer_ip": contract.HOST, "peer_name": display_name(ssid),
+                "extra": {"ssid": ssid, "mode": mode}}
+    raise PTError("msg.peer_not_found", "; ".join(errors)[:200])
+
+
+# ================================================================== scan
+def _scan_ssids():
+    """PixelTether SSIDs in range, asking each detected backend in turn (first one that finds some wins)."""
+    wait = _f("PT_WFD_SCAN_WAIT", 3)
+    tried_wpa = False
+    for mode, iface in detect_backends():
+        found = []
+        try:
+            if mode == "nmcli-ap":
+                found = broker.nm_list_ssids(iface)
+            elif mode == "connman-ap":
+                broker.cm_enable_wifi()
+                broker.cm_scan()
+                found = [s["name"] for s in broker.cm_services()
+                         if s["name"].startswith(PREFIX) and SSID_RE.fullmatch(s["name"])]
+            elif mode == "iwd-ap":
+                found = broker.iwd_scan(iface)
+            elif mode == "hostapd":
+                tried_wpa = True
+                found = net_hotspot.scan_ssids(wait=wait) if nc.find_sta_ctrl() else []
+                if not found:
+                    found = broker.iw_scan_ssids(iface)
+        except (PTError, broker.BrokerError, OSError):
+            found = []
+        if found:
+            return found
+        if mode == "iwd-ap" and wait:
+            time.sleep(wait)
+    if not tried_wpa and nc.find_sta_ctrl():
+        try:
+            return net_hotspot.scan_ssids(wait=wait)
+        except (PTError, OSError):
+            pass
+    return []
+
+
+def scan(duration=None, ctx=None):
+    """Peers for the UI: real P2P peers (when available) merged with PixelTether access points."""
+    import net_p2p
+    peers = []
+    if p2p_available():
+        try:
+            peers = list(net_p2p.scan(duration))
+        except PTError:
+            peers = []
+    seen = {p["addr"] for p in peers}
+    for ssid in _scan_ssids():
+        a = peer_addr(ssid)
+        if a not in seen and ssid_of_addr(a):
+            seen.add(a)
+            peer = {"addr": a, "name": display_name(ssid)}
+            if mac_tail_of(ssid):
+                peer["mac_tail"] = mac_tail_of(ssid)      # lets the UI tell two equal names apart
+            peers.append(peer)
+    return sorted(peers, key=lambda p: (p["name"], p["addr"]))

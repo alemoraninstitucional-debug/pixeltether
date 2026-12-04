@@ -1,6 +1,7 @@
 """Drawing of the app state onto a Canvas. Everything is word-wrapped to the layout columns."""
 from . import art, scenes
 from .layout import wrap
+from .screens import short_name
 
 BG = (30, 26, 63)
 HEADER = (22, 19, 48)
@@ -20,14 +21,33 @@ STATE_COLORS = {"idle": MUTED, "searching": AMBER, "connecting": AMBER, "pairing
                 "waiting_usb": AMBER, "connected": OK, "error": BAD}
 
 
+def hint_items(app, hints, cols):
+    """[(role, badge, label)] that fit on one line: least important hints are dropped first.
+    role is the abstract key ('A' accept, 'B' back, ...); badge is what is printed (the button
+    the user calibrated, see Pad.label)."""
+    items = [(b, app.pad.label(b, app.tr), app.tr(k)) for b, k in hints]
+    while items:
+        if len("  ".join("%s %s" % (b, lab) for _, b, lab in items)) <= cols:
+            return items
+        items.pop()
+    return []
+
+
+LANG_HINT = {"en": "hint.lang_en", "es": "hint.lang_es"}
+
+
+def screen_hints(app, scr):
+    """The screen's hints plus "Y <other language>" (before the D-pad hint, which is dropped first)."""
+    hints = list(scr.hints(app))
+    if scr.allow_lang(app) and not app.pad.capturing:
+        at = next((i for i, h in enumerate(hints) if h[0] == "D-pad"), len(hints))
+        hints.insert(at, ("Y", LANG_HINT[app.other_language()]))
+    return hints
+
+
 def hint_parts(app, hints, cols):
     """[(button, label)] that fit on one line: least important hints are dropped first."""
-    parts = [(b, app.tr(k)) for b, k in hints]
-    while parts:
-        if len("  ".join("%s %s" % p for p in parts)) <= cols:
-            return parts
-        parts.pop()
-    return []
+    return [(b, lab) for _, b, lab in hint_items(app, hints, cols)]
 
 
 def hint_text(app, hints, cols):
@@ -84,15 +104,15 @@ def draw_footer(app, c, L, hints):
     c.rect(0, L.footer_y, L.w, L.s, LINE)
     cols = (L.w - 2 * L.margin) // L.cw
     ty = L.footer_y + (L.footer_h - L.ch) // 2 + L.s // 2
-    parts = hint_parts(app, hints, cols)
+    items = hint_items(app, hints, cols)
     x = L.margin
-    for i, (btn, label) in enumerate(parts):      # coloured button badges behind the key letters
+    for i, (role, btn, label) in enumerate(items):      # coloured button badges behind the key letters
         if i:
             x += 2 * L.cw
         kw = L.text_w(btn)
-        c.rect(x - L.s * 2, ty - L.s, kw + L.s * 4, L.ch + L.s, KEY_COLORS.get(btn, PANEL_HI))
+        c.rect(x - L.s * 2, ty - L.s, kw + L.s * 4, L.ch + L.s, KEY_COLORS.get(role, PANEL_HI))
         x += kw + L.cw + L.text_w(label)
-    s = "  ".join("%s %s" % p for p in parts)
+    s = "  ".join("%s %s" % (b, lab) for _, b, lab in items)
     if s:
         c.text(L.margin, ty, s, TEXT, L.s)
 
@@ -122,11 +142,76 @@ def build_lines(L, rows, sel_id):
     return lines, first, last
 
 
+def grid_geometry(L, rows, cols, badge):
+    """(tile_w, tile_h, gap, inner_cols, nlines, nrows) of the main-menu grid."""
+    nr = (len(rows) + cols - 1) // cols
+    gap = 2 * L.pad
+    badge_h = L.lh if badge else 0
+    tile_h = (L.body_h - badge_h - gap * (nr + 1)) // nr
+    tile_w = (L.content_w - gap * (cols + 1)) // cols
+    inner = max(4, (tile_w - 2 * L.pad) // L.cw)
+    nlines = max(len(wrap(r.text, inner)) for r in rows)
+    return tile_w, tile_h, gap, inner, nlines, nr
+
+
+def connected_badge(app):
+    """Text for the small connection badge of the grid, or None when nothing is connected."""
+    st = app.status
+    if (st.get("state") or "idle") != "connected":
+        return None
+    name = st.get("peer_name")
+    return app.tr("grid.connected", name=short_name(name, 0) if name else app.tr("state.connected"))
+
+
+def draw_grid(app, c, L):
+    """Main menu: big tiles with an icon and a label. Only the selected tile moves (bob + 4-frame
+    wiggle of its icon), driven by the clock: nothing is drawn differently between frames otherwise."""
+    scr = app.screen
+    rows = scr.rows(app)
+    cols = scr.COLS
+    badge = connected_badge(app)
+    tw, th, gap, inner, nlines, nr = grid_geometry(L, rows, cols, badge)
+    sel_ids = [r.id for r in rows]
+    if scr.sel_id not in sel_ids:
+        scr.sel_id = sel_ids[0]
+    frame = int(app.now() * 5) % 4
+    for idx, r in enumerate(rows):
+        row, col = divmod(idx, cols)
+        x = L.content_x + gap + col * (tw + gap)
+        y = L.body_y + gap + row * (th + gap)
+        sel = r.id == scr.sel_id
+        if sel:
+            c.rect(x - L.s, y - L.s, tw + 2 * L.s, th + 2 * L.s, AMBER if frame % 2 == 0 else ACCENT)
+        c.rect(x, y, tw, th, SELECT if sel else PANEL_HI)
+        lines = wrap(r.text, inner)
+        text_h = nlines * L.lh
+        ah = th - text_h - 2 * L.pad                      # height left for the icon
+        u = min(ah // 8, (tw - 2 * L.pad) // 8)
+        if u >= 1:
+            step = u // 3                                  # wiggle amplitude (0 for tiny icons)
+            dx = (0, 1, 0, -1)[frame] * step if sel else 0
+            dy = (0, -1, 0, 0)[frame] * step if sel else 0
+            ix = x + (tw - 7 * u) // 2 + dx
+            iy = y + L.pad + (ah - 7 * u) // 2 + dy
+            art.icon(c, r.icon, ix, iy, u, AMBER if sel else ACCENT)
+        ty0 = y + th - L.pad - text_h
+        for i, ln in enumerate(lines):
+            c.text(x + (tw - L.text_w(ln)) // 2, ty0 + i * L.lh + (L.lh - L.ch) // 2, ln,
+                   TEXT if sel else MUTED, L.s)
+    if badge:
+        s = badge[:L.cols]
+        c.text(L.content_x + (L.content_w - L.text_w(s)) // 2, L.body_y + L.body_h - L.lh + (L.lh - L.ch) // 2,
+               s, OK, L.s)
+
+
 def draw_body(app, c, L):
     scr = app.screen
     t = app.tr
     c.rect(L.content_x - L.s, L.body_y - L.s, L.content_w + 2 * L.s, L.body_h + 2 * L.s, PANEL_HI)
     c.rect(L.content_x, L.body_y, L.content_w, L.body_h, PANEL)
+    if getattr(scr, "grid", False):
+        draw_grid(app, c, L)
+        return
     title = scr.title(app) if scr.show_title else None
     top = 0
     if title:
@@ -181,6 +266,8 @@ def draw_body(app, c, L):
         if ln.get("icon"):
             iu = max(1, L.ch // 9)
             col = AMBER if ln["sel"] else (ACCENT if r.enabled else MUTED)
+            if r.kind == "text" and r.tone:
+                col = TONES.get(r.tone, TEXT)            # status icons take the colour of their line
             art.icon(c, ln["icon"], L.text_x + (2 * L.cw - 7 * iu) // 2, ty + (L.ch - 7 * iu) // 2, iu, col)
         tx0 = L.text_x + ln.get("indent", 0) * L.cw
         if r.kind == "head":
@@ -249,5 +336,5 @@ def draw(app, c, L):
     else:
         draw_body(app, c, L)
         scr = app.screen
-        hints = [("B", "hint.cancel")] if scr.busy else scr.hints(app)
+        hints = [("B", "hint.cancel")] if scr.busy else screen_hints(app, scr)
         draw_footer(app, c, L, hints)

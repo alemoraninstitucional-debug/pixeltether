@@ -9,7 +9,9 @@ from unittest import mock
 
 BACKEND = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, BACKEND)
+import contract  # noqa: E402
 import net_common as nc  # noqa: E402
+import net_usb  # noqa: E402
 import ptctl  # noqa: E402
 from fakes import wait_for  # noqa: E402
 from test_ptctl_cli import CliBase, call  # noqa: E402
@@ -38,7 +40,7 @@ class PermsTests(CliBase):
         self.assertEqual(d["euid"], os.geteuid())
 
     def test_perms_without_privilege(self):
-        with mock.patch("broker.os.geteuid", return_value=1000), mock.patch.dict(os.environ, {"PT_ESUDO": ""}):
+        with mock.patch("broker.os.geteuid", return_value=1000), mock.patch.dict(os.environ, {"PT_ESUDO": ""}),                 mock.patch("broker._sudo_n_prefix", return_value=None):
             import broker
             broker.reset_cache()
             os.environ.pop("PT_NO_SUDO", None)
@@ -154,8 +156,9 @@ class UsbWaitingTests(CliBase):
         self.fe.fake_udc(state="configured")                      # cable plugged, host enumerated us
         self.assertTrue(wait_for(lambda: call("status")[0]["state"] == "connected", 15))
         st, _ = call("status")
-        self.assertEqual((st["local_ip"], st["peer_ip"]), ("192.168.78.2", "192.168.78.1"))
-        self.assertEqual(self.fe.ip_entries(), ["usb0 192.168.78.2/24"])
+        exp = contract.usb_link_addresses(contract.peer_mac(net_usb.gadget_host_mac()), net_usb.gadget_host_mac())
+        self.assertEqual((st["local_ip"], st["peer_ip"]), exp)
+        self.assertEqual(self.fe.ip_entries(), ["usb0 %s/24" % exp[0]])
         call("disconnect")
         self.assertEqual(self.fe.ip_entries(), [])
 

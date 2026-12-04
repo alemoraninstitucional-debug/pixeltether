@@ -90,7 +90,7 @@ class WorkerTests(UITestCase):
     def test_cancelled_screen_ignores_late_result(self):
         self.scenario({"caps": {"sleep": 0.6, "reply": {"root": True}}})
         app = self.make_app()
-        app.handle("down"); app.handle("accept")           # Wi-Fi? (index 1 -> USB)
+        app.screen.sel_id = "cable"; app.handle("accept")  # Cable tile -> USB screen loads caps
         self.assertTrue(app.screen.busy)
         stack_len = len(app.stack)
         app.handle("back")                                  # cancel while busy

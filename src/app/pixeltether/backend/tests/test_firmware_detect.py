@@ -55,8 +55,58 @@ class DetectTests(unittest.TestCase):
     def test_immutable_not_writable_when_missing(self):
         with tempfile.TemporaryDirectory() as d:
             build.make("rocknix", d)
-            os.rmdir(os.path.join(d, "usr/lib/libretro"))
+            os.rmdir(os.path.join(d, "tmp/cores"))
             self.assertFalse(firmware.detect(d)["cores_writable"])
+
+
+class CoreInstallStrategyTests(unittest.TestCase):
+    """core_install descriptor per firmware (sources: see firmware.py docstring)."""
+
+    def fw(self, kind):
+        with tempfile.TemporaryDirectory() as d:
+            build.make(kind, d)
+            return firmware.detect(d)
+
+    def test_strategy_matrix(self):
+        want = {"muos": ("dir", "muos_manifest"), "arkos": ("dir", None), "darkos": ("dir", None),
+                "rocknix": ("overlay", "es_overlay"), "unofficialos": ("overlay", "es_overlay"),
+                "amberelec": ("overlay", "es_overlay"), "knulli": ("boot_overlay", "es_overlay")}
+        for kind, (strat, reg) in want.items():
+            with self.subTest(kind):
+                ci = self.fw(kind)["core_install"]
+                self.assertEqual((ci["strategy"], ci["register"]), (strat, reg))
+                self.assertTrue(ci["select_via"])
+
+    def test_overlay_firmwares_load_from_tmp_cores_and_persist_in_storage_cores(self):
+        for kind in ("rocknix", "unofficialos", "amberelec"):
+            r = self.fw(kind)
+            self.assertEqual((r["cores_dir"], r["core_info_dir"]), ("/tmp/cores", "/tmp/cores"), kind)
+            self.assertEqual(r["core_install"]["persist_dir"], "/storage/cores")
+            self.assertEqual(r["core_install"]["lower_dir"], "/usr/lib/libretro")
+            self.assertEqual(r["core_install"]["emulator"], "retroarch")      # runemu.sh / runemu.py
+            self.assertTrue(r["cores_writable"])
+
+    def test_knulli_boot_overlay_with_batocera_names(self):
+        r = self.fw("knulli")
+        self.assertEqual((r["cores_dir"], r["core_info_dir"]), ("/usr/lib/libretro", "/usr/share/libretro/info"))
+        self.assertEqual(r["default_assign"]["emulator"], "libretro")
+        self.assertEqual(r["core_install"]["src_dir"], "/userdata/system/pixeltether/cores")
+        self.assertEqual(r["core_install"]["custom_sh"], "/userdata/system/custom.sh")
+
+    def test_amberelec_uses_distribution_conf(self):
+        r = self.fw("amberelec")
+        self.assertEqual(r["default_assign"]["path"], "/storage/.config/distribution/configs/distribution.conf")
+
+    def test_muos_info_dir_prefers_the_verified_retroarch_info_path(self):
+        with tempfile.TemporaryDirectory() as d:
+            build.make("muos", d)
+            self.assertTrue(firmware.detect(d)["core_info_dir"].endswith("share/info/core_info"))   # only one present
+            os.makedirs(os.path.join(d, "opt/muos/share/emulator/retroarch/info"))
+            self.assertEqual(firmware.detect(d)["core_info_dir"], "/opt/muos/share/emulator/retroarch/info")
+
+    def test_unknown_has_no_strategy(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIsNone(firmware.detect(d)["core_install"]["strategy"])
 
 
 class MenuPauseTests(unittest.TestCase):

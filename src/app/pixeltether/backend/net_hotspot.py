@@ -19,6 +19,7 @@ import time
 import broker
 import contract
 import net_common as nc
+import ptlog
 from net_common import Ctrl, PTError
 
 AP_IFACE = "ptap0"
@@ -32,6 +33,7 @@ def new_credentials():
 
 
 def _check(ssid, pw):
+    ptlog.add_secret(pw)
     if not SAFE.fullmatch(ssid or "") or not (8 <= len(pw or "") <= 63) or not re.fullmatch(r"[A-Za-z0-9_.-]+", pw):
         raise PTError("msg.bad_args", "ssid/passphrase characters")
 
@@ -90,7 +92,32 @@ def _start_ap(ctx, iface, ssid, pw, band):
     return pid
 
 
-def setup_host(ctx, ssid, pw):
+def _take_station_iface(ctx, base):
+    """No STA+AP concurrency: use the station interface itself for hostapd (opt-in, Wi-Fi Direct
+    fallback). The user's Wi-Fi is lost meanwhile; every step is journaled so disconnect restores it:
+    station networks re-enabled + RECONNECT, interface type back to managed, NetworkManager managing
+    it again. Needs hostapd (a second wpa_supplicant on the same interface would clash)."""
+    if not nc.which("hostapd"):
+        raise PTError("msg.softap_unsupported", "AP on the station interface needs hostapd")
+    ctrl = nc.find_sta_ctrl()
+    if ctrl:
+        with Ctrl(ctrl) as c:
+            enabled = []
+            for line in c.cmd("LIST_NETWORKS").splitlines()[1:]:
+                cols = line.split("\t")
+                if cols and cols[0].isdigit() and "[DISABLED]" not in line:
+                    enabled.append(int(cols[0]))
+            ctx.journal.add("wpa_sta", ctrl=ctrl, reenable=enabled)
+            for i in enabled:
+                c.cmd("DISABLE_NETWORK %d" % i)
+            c.cmd("DISCONNECT")
+    nc.netmgr_pause(ctx.journal, base)
+    ctx.journal.add("iface_managed", iface=base)
+    broker.link_set(base, False)
+    return base
+
+
+def setup_host(ctx, ssid, pw, allow_main=False):
     _check(ssid, pw)
     if not softap_possible():
         raise PTError("msg.softap_unsupported", "need iw + hostapd or wpa_supplicant")
@@ -101,17 +128,21 @@ def setup_host(ctx, ssid, pw):
     creds = nc.spath("hotspot.json")
     ctx.journal.add("rm", path=creds)
     _write_private(creds, '{"ssid": "%s", "passphrase": "%s"}' % (ssid, pw))
+    ap_if = AP_IFACE
     ctx.journal.add("iw_del", iface=AP_IFACE)
     rc, out = broker.iface_add_ap(base, AP_IFACE)
     if rc:
-        raise PTError("msg.softap_unsupported", "no concurrent AP interface: " + out[:80])
-    nc.netmgr_pause(ctx.journal, AP_IFACE)
-    pid = _start_ap(ctx, AP_IFACE, ssid, pw, 5) or _start_ap(ctx, AP_IFACE, ssid, pw, 2)
+        if not allow_main:
+            raise PTError("msg.softap_unsupported", "no concurrent AP interface: " + out[:80])
+        ap_if = _take_station_iface(ctx, base)
+    else:
+        nc.netmgr_pause(ctx.journal, AP_IFACE)
+    pid = _start_ap(ctx, ap_if, ssid, pw, 5) or _start_ap(ctx, ap_if, ssid, pw, 2)
     if not pid:
         raise PTError("msg.softap_unsupported", "AP process did not start")
-    ctx.journal.add("link_down", iface=AP_IFACE)
-    nc.assign_ip(ctx.journal, AP_IFACE, contract.HOST)
-    return {"transport": "hotspot", "role": "host", "iface": AP_IFACE, "local_ip": contract.HOST,
+    ctx.journal.add("link_down", iface=ap_if)
+    nc.assign_ip(ctx.journal, ap_if, contract.HOST)
+    return {"transport": "hotspot", "role": "host", "iface": ap_if, "local_ip": contract.HOST,
             "peer_ip": contract.GUEST, "peer_name": None, "extra": {"ssid": ssid}}
 
 

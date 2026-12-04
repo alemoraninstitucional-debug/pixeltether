@@ -44,6 +44,7 @@ import broker  # noqa: E402
 import contract  # noqa: E402
 import diag  # noqa: E402
 import net_pair  # noqa: E402
+import ptlog  # noqa: E402
 import net_profile  # noqa: E402
 import net_common as nc  # noqa: E402
 from net_common import Cancelled, PTError  # noqa: E402
@@ -236,6 +237,7 @@ class Daemon:
 
     # ------------------------------------------------------------ plumbing
     def log(self, msg):
+        ptlog.log("linkd: %s" % msg)
         try:
             p = nc.spath(LOGFILE)
             if os.path.exists(p) and os.path.getsize(p) > 65536:
@@ -269,10 +271,17 @@ class Daemon:
         t, a = r.get("transport"), r.get("action")
         if t == "wifi-direct":
             import net_p2p
-            return net_p2p.setup_listen(ctx) if a == "listen" else net_p2p.setup_connect(ctx, r.get("peer"))
+            import net_wfd
+            # Real P2P is preferred; without it (or for an "ap:<ssid>" peer found by the scan) the
+            # same commands fall back to an access-point link with identical result shapes.
+            if a == "listen":
+                return net_wfd.listen(ctx)       # AP when any AP backend works (visible to all guests)
+            if net_wfd.ssid_of_addr(r.get("peer")):
+                return net_wfd.setup_connect(ctx, r.get("peer"))
+            return net_p2p.setup_connect(ctx, r.get("peer"))
         if t == "usb":
             import net_usb
-            return net_usb.setup(ctx, r.get("role"))
+            return net_usb.setup(ctx, r.get("role"), hotplug=True)
         if t == "hotspot":
             import net_hotspot
             if a == "join":
@@ -311,11 +320,14 @@ class Daemon:
             pass
         self.status.set(state="searching", daemon_pid=os.getpid(), message="msg.searching")
         self.status.flush(force=True)
-        ctx = nc.Ctx(self.journal, self.status, lambda: self.stop, self.log, self.echo)
+        ctx = nc.Ctx(self.journal, self.status, self._cancel_or_role_change, self.log, self.echo)
         final = ("idle", "msg.disconnected")
         try:
-            link = self.setup(ctx)
-            self.serve(link)
+            if self.req.get("transport") == "usb":
+                self.run_usb(ctx)
+            else:
+                link = self.setup(ctx)
+                self.serve(link)
             if self.fail_key:
                 final = ("error", self.fail_key)
             elif self.giveup:
@@ -327,6 +339,7 @@ class Daemon:
             final = ("error", e.key)
         except Exception as e:  # never leave a half-configured system
             self.log("unexpected: %r" % (e,))
+            ptlog.log_exc("linkd")
             final = ("error", "msg.internal")
         finally:
             self.shutdown_session()
@@ -340,7 +353,7 @@ class Daemon:
             nc.set_rom_share(False)
             self.status.set(state=final[0], message=final[1], transport=None, role=None, iface=None,
                             local_ip=None, peer_ip=None, peer_name=None, since=None, rtt_ms=None,
-                            jitter_ms=None, loss_pct=None, daemon_pid=None, rom_share=False,
+                            jitter_ms=None, loss_pct=None, daemon_pid=None, rom_share=False, usb_warning=None, usb_power=None, usb_via=None,
                             paired=False, pair_code=None, profile="normal", qos=False,
                             protection={"applied": False, "suspended": [], "refused": []},
                             pair=nc.blank_status()["pair"])
@@ -352,8 +365,77 @@ class Daemon:
         return 0
 
     giveup = False
+    unplugged = False
+    pending_role = None
+
+    def _cancel_or_role_change(self):
+        """Ctx.cancelled: stop, or a `usb start --role ...` arrived for the running USB session (the
+        wait loops of net_usb call ctx.check() about once a second, so rpc is polled here too)."""
+        if self.stop:
+            return True
+        if self.req.get("transport") == "usb":
+            self.poll_rpc()
+        return self.pending_role is not None
+
+    def run_usb(self, ctx):
+        """USB hot-plug: once the user picked an option keep waiting for the cable (waiting_usb), link
+        the moment it is plugged, go back to waiting_usb on unplug and link again on replug. Every
+        round starts from the journal state before it, so roles/addresses are restored on unplug and
+        the TRANSMIT power check runs again before the host role is set."""
+        while not self.stop:
+            mark = len(self.journal.ops)
+            self.pending_role = None
+            link = None
+            try:
+                link = self.setup(ctx)
+            except Cancelled:
+                if self.pending_role is None:
+                    raise
+            if link is not None:
+                self.unplugged = False
+                self.serve(link)
+                if self.stop or self.fail_key or self.giveup:
+                    return
+                if self.pending_role is None and not self.unplugged:
+                    return
+            if self.pending_role is not None:        # `usb start --role X` on the running session
+                role, self.pending_role = self.pending_role, None
+                self.log("usb: switching this session to %s" % role)
+                self.reset_after_unplug(mark)
+                if role == "transmit":               # stop the gadget cleanly before becoming host
+                    import net_usb
+                    net_usb.release_gadget()
+                self.req["role"] = role
+                continue
+            self.log("usb cable unplugged: waiting for it again")
+            self.reset_after_unplug(mark)
+
+    def reset_after_unplug(self, mark):
+        self.shutdown_session()
+        protection_restore(self.log)
+        nc.remove_session()
+        nc.set_rom_share(False)
+        self.session_written = False
+        self.connected_once = False
+        self.pairing, self.paired, self.session_id, self.key_hex = None, False, None, None
+        self.diag = None
+        self.link = None
+        for e in self.journal.undo_since(mark):
+            self.log("restore error: " + e)
+        self.status.set(state="waiting_usb", message="msg.waiting_usb", role=None, iface=None, local_ip=None,
+                        peer_ip=None, peer_name=None, since=None, rtt_ms=None, jitter_ms=None, loss_pct=None,
+                        rom_share=False, paired=False, pair_code=None, profile="normal", qos=False,
+                        usb_via=None, usb_warning=None, protection={"applied": False, "suspended": [], "refused": []},
+                        pair=nc.blank_status()["pair"])
+        self.status.flush(force=True)
 
     def shutdown_session(self):
+        close = (self.link or {}).get("close")          # usb: stop the muOS-protocol bridge threads
+        if close:
+            try:
+                close()
+            except Exception:
+                ptlog.log_exc("link close")
         self.key_hex = None
         if self.diag:
             self.diag.stop()
@@ -426,6 +508,11 @@ class Daemon:
             return {"error": "msg.bad_args"}
         cmd, args = req.get("cmd"), req.get("args", {})
         st = self.status
+        if cmd == "usb.role":
+            if self.req.get("transport") != "usb" or args.get("role") not in ("transmit", "receive"):
+                return {"error": "msg.bad_args", "detail": "usb.role"}
+            self.pending_role = args["role"]
+            return {"ok": True, "role": args["role"]}
         if cmd == "pair.confirm":
             if not self.pairing or self.pairing.state != "pending":
                 return {"error": "msg.not_connected", "detail": "no pairing waiting"}
@@ -498,6 +585,7 @@ class Daemon:
         prof0 = "normal"
         st.set(state="connecting", transport=link["transport"], role=link["role"], iface=link.get("iface"),
                local_ip=local, peer_ip=peer, peer_name=link.get("peer_name"), message="msg.connecting",
+               usb_via=link.get("usb_via"),
                profile=prof0, qos=False)
         st.flush(force=True)
         bind, target = local, peer
@@ -518,6 +606,8 @@ class Daemon:
         ptimeout = _f("PT_PROBE_TIMEOUT", min(1.0, max(0.25, interval * 0.9)))
         peer_timeout = _f("PT_PEER_TIMEOUT", 10.0)
         confirm_timeout = _f("PT_CONFIRM_TIMEOUT", 60.0)
+        if link.get("peer_wait") and not (allow_test() and os.environ.get("PT_CONFIRM_TIMEOUT")):
+            confirm_timeout = max(confirm_timeout, float(link["peer_wait"]))   # AP host waits for the guest to join
         giveup_after = _f("PT_PEER_GIVEUP", 600.0)
         pair_timeout = _f("PT_PAIR_TIMEOUT", 120.0)
         version_wait = _f("PT_PAIR_VERSION_WAIT", 15.0)
@@ -530,10 +620,34 @@ class Daemon:
         pending_since = None
         err_since = None
         iface = link.get("iface")
+        alive = link.get("alive")
+        guard = link.get("guard")
+        next_guard = 0.0
+        grace = _f("PT_USB_UNPLUG_GRACE", 1.0)
+        down_since = None
         while not self.stop:
             now = time.monotonic()
+            if alive is not None:            # usb: the cable going away ends this round (hot-plug loop)
+                if alive():
+                    down_since = None
+                elif down_since is None:
+                    down_since = now
+                elif now - down_since >= grace:
+                    self.unplugged = True
+                    break
+            if guard is not None and now >= next_guard:      # usb: never keep both ports giving power
+                next_guard = now + 1.0
+                try:
+                    import net_usb
+                    if guard(self.journal):
+                        if st.d.get("usb_warning") != "msg.usb_both_powered":
+                            self.log("usb: both consoles were giving power; switched this one to the device role")
+                        st.set(usb_warning="msg.usb_both_powered")
+                    st.set(usb_power=net_usb.usb_power())
+                except Exception:
+                    ptlog.log_exc("usb guard")
             self.poll_rpc()
-            if self.stop:
+            if self.stop or self.pending_role is not None:
                 break
             if now >= next_probe:
                 self.echo.send_probe(target)

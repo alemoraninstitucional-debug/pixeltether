@@ -26,6 +26,7 @@
 #include <time.h>
 #include <poll.h>
 #include <dlfcn.h>
+#include <sched.h>
 #include <signal.h>
 #include <sys/wait.h>
 #include <sys/stat.h>
@@ -243,6 +244,8 @@ typedef struct {
 	int qos;
 	unsigned lang;
 	int port;
+	const char *muos;   /* PT_MUOS_LINK_FILE for this console (scenarios muos*) */
+	const char *netns;  /* network namespace to enter before loading the core */
 } Cfg;
 
 static void write_status(const Cfg *c)
@@ -282,6 +285,13 @@ static void write_status(const Cfg *c)
 static void child_load(const Cfg *c)
 {
 	setenv("PIXELTETHER_STATUS", c->statuspath, 1);
+	if (c->muos) { setenv("PT_MUOS_LINK_FILE", c->muos, 1); setenv("PT_MUOS_ALLOW_LOOPBACK", "1", 1); }
+	if (c->netns) {
+		char np[200]; snprintf(np, sizeof(np), "/var/run/netns/%s", c->netns);
+		int nfd = open(np, O_RDONLY);
+		if (nfd < 0 || setns(nfd, CLONE_NEWNET)) { emit("E setns %s", c->netns); exit(2); }
+		close(nfd);
+	}
 	if (c->window) setenv("PIXELTETHER_LINK_WINDOW_MS", c->window, 1);
 	g_lang = c->lang;
 	write_status(c);
@@ -906,6 +916,22 @@ int main(int argc, char **argv)
 	          la, g_keyhex, g_sidhex, is_auth ? 1 : 0, RETRO_LANGUAGE_ENGLISH, port };
 	Cfg b = { core, srom, stB, "connected", "guest", la, mode_b, "B", is_badkey ? "5000" : NULL,
 	          lb, is_badkey ? g_key2hex : g_keyhex, g_sidhex, 0, RETRO_LANGUAGE_SPANISH, port };
+	int is_muos = !strncmp(sc, "muos", 4);
+	if (is_muos) {
+		/* no session.json at all, status.json says "idle" (stale): only the muOS link info is available */
+		static char fa[300], fb[300];
+		a.state = b.state = "idle"; a.keyhex = a.sidhex = b.keyhex = b.sidhex = NULL;
+		if (!strcmp(sc, "muosif")) {
+			a.muos = b.muos = "/nonexistent/muos/link";   /* no link file: interface probe on usblink0 */
+			a.netns = "ptA"; b.netns = "ptB";
+		} else {
+			snprintf(fa, sizeof(fa), "%s.link", stA); snprintf(fb, sizeof(fb), "%s.link", stB);
+			FILE *f = fopen(fa, "w"); fputs("status=paired\ncable=usb\ninterface=usblink0\nmac=02:00:00:00:00:01\npeer_mac=02:00:00:00:00:02\naddress=127.0.0.2\npeer_address=127.0.0.3\n", f); fclose(f);
+			f = fopen(fb, "w"); fputs("status=paired\ncable=usb\ninterface=usblink0\nmac=02:00:00:00:00:02\npeer_mac=02:00:00:00:00:01\naddress=127.0.0.3\npeer_address=127.0.0.2\n", f); fclose(f);
+			a.muos = fa; b.muos = fb;
+		}
+		if (!strcmp(sc, "muos_late")) a.window = "1500";
+	}
 	if (!strcmp(sc, "stall") || !strcmp(sc, "protect") || is_badkey) b.lang = RETRO_LANGUAGE_SPANISH; else b.lang = RETRO_LANGUAGE_ENGLISH;
 	Child *A = spawn(&a, logp), *B = spawn(&b, logp);
 
@@ -936,6 +962,9 @@ int main(int argc, char **argv)
 		send_cmd(A, "GO"); check(wait_R(A, 20000), "A (host) loaded 0.8 s later");
 	} else {
 		send_cmd(A, "GO"); check(wait_R(A, 20000), "A (%s) loaded", mode_a);
+		if (!strcmp(sc, "muos_late")) {
+			send_cmd(A, "RUN_MS 6000"); check(wait_R(A, 30000), "A ran 6 s alone (window 1.5 s expired, quiet retries)");
+		}
 		if (is_auth) {
 			/* the listener is bound to local_ip only; unexpected peers are refused */
 			int fd = tcp_connect("127.0.0.1", "127.0.0.1", 56400);
@@ -958,6 +987,10 @@ int main(int argc, char **argv)
 	check(kv(A, "bad") == 0 && kv(B, "bad") == 0, "no corrupted/out-of-sequence byte (bad A=%ld B=%ld)", kv(A, "bad"), kv(B, "bad"));
 	check(kv(A, "ringbad") == 0 && kv(B, "ringbad") == 0, "last-256 ring logs match the expected sequence (A=%ld B=%ld)", kv(A, "ringbad"), kv(B, "ringbad"));
 	check(kv(A, "sumok") == 1 && kv(B, "sumok") == 1, "running byte sums match (both directions)");
+	if (is_muos) {
+		check(count_log(A, "listening") >= 1 && count_log(B, "connecting") >= 1, "A (lower address) listens, B (higher) connects, from muOS link info");
+		check(count_msg(A, "Connection not found.") == (!strcmp(sc, "muos_late") ? 1 : 0), "A: 'Connection not found.' x%d (once per attempt series, no spam) (%d)", !strcmp(sc, "muos_late"), count_msg(A, "Connection not found."));
+	}
 	const char *bconn = b.lang == RETRO_LANGUAGE_SPANISH ? "Cable Link conectado." : "Cable Link connected.";
 	const char *bprot = b.lang == RETRO_LANGUAGE_SPANISH ? "Protecci\xc3\xb3n Cable Link activada." : "Cable Link protection enabled.";
 	const char *bunav = b.lang == RETRO_LANGUAGE_SPANISH ? "Esta funci\xc3\xb3n no est\xc3\xa1 disponible durante Cable Link." : "This function is unavailable during Cable Link.";

@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """ptctl: PixelTether backend CLI. One JSON object on stdout; exit 0 on success.
 
-  status | caps | perms | disconnect | rom-share on|off
+  status | caps | perms | disconnect | rom-share on|off | name show|new
   diag [--count N | --seconds S] [--pattern input60|cablelink|rom|savestate|bidir] [--size B]
        [--rate PPS] [--background] | diag status | diag cancel
   pair status | confirm | reject
   profile get | set normal|low_latency|turbo|auto
   protection check | apply | restore   (forwarded to protection.py)
   wifi-direct scan | connect <addr> | listen
-  usb start [--role auto|host|device] | usb release
+  usb start [--role auto|host|device|receive|transmit|muos-link] | usb release | usb roles
   hotspot start | scan | join [--ssid S] --pass P|-   (`-` reads the passphrase from stdin)
   lan start [--peer IP] | lan peers
   cores <sub> ...   (forwarded to cores.main(argv), imported lazily)
@@ -36,10 +36,11 @@ import contract  # noqa: E402
 import diag  # noqa: E402
 import linkd  # noqa: E402
 import net_common as nc  # noqa: E402
+import ptlog  # noqa: E402
 from net_common import PTError  # noqa: E402
 
 NEED_ROOT = {"wifi-direct", "usb", "hotspot", "lan", "disconnect"}
-READONLY_SUBS = {("lan", "peers")}   # everything else touches the supplicant / netlink
+READONLY_SUBS = {("lan", "peers"), ("usb", "roles"), ("usb", "power")}   # everything else touches the supplicant / netlink
 
 
 class Usage(Exception):
@@ -145,11 +146,37 @@ def cmd_status(args):
         if h:
             st["hotspot"] = h
     st["capabilities"] = caps_cached()
+    import net_name
+    st["device_name"] = net_name.device_name()
+    try:
+        import net_usb
+        st["usb_power"] = net_usb.usb_power()
+    except Exception:
+        ptlog.log_exc("status usb_power")
     return st, 0
 
 
 def cmd_caps(args):
     return caps_cached(force=True), 0
+
+
+def cmd_name(args):
+    """name show | name new: the random device name (stored in the app's own config dir)."""
+    import net_name
+    sub = args[0] if args else "show"
+    if sub == "show" and len(args) <= 1:
+        return {"device_name": net_name.device_name()}, 0
+    if sub == "new" and len(args) == 1:
+        if linkd.daemon_alive()[0]:
+            return err("msg.already_active", "a link is up: disconnect first")
+        old = net_name.device_name()
+        n = net_name.new_name()
+        try:
+            os.unlink(nc.spath("caps.json"))        # the cached caps carry the old name
+        except OSError:
+            pass
+        return {"device_name": n, "previous": old}, 0
+    raise Usage("name show|new")
 
 
 def cmd_rom_share(args):
@@ -299,19 +326,23 @@ def cmd_protection(args):
 # ------------------------------------------------------------------ transports
 def cmd_wifi_direct(args):
     sub = args.pop(0) if args else ""
-    import net_p2p
-    if sub == "connect" and (len(args) != 1 or not nc.MAC_RE.fullmatch(args[0])):
+    import net_wfd
+
+    def valid_peer(a):
+        return nc.MAC_RE.fullmatch(a) or net_wfd.ssid_of_addr(a)
+
+    if sub == "connect" and (len(args) != 1 or not valid_peer(args[0])):
         return err("msg.bad_args", "peer address")
     if sub in ("scan", "connect", "listen") and linkd.daemon_alive()[0]:
         return err("msg.already_active")
-    if sub in ("scan", "connect", "listen") and not nc.find_p2p_ctrl():
+    # Wi-Fi Direct = real P2P when the supplicant has it, otherwise an access-point link (net_wfd).
+    if sub in ("scan", "connect", "listen") and net_wfd.wifi_direct_mode() == "none":
         return err("msg.p2p_unsupported")
     if sub == "scan":
-        return {"peers": net_p2p.scan()}, 0
+        return {"peers": net_wfd.scan()}, 0
     if sub == "connect":
-        if len(args) != 1 or not nc.MAC_RE.fullmatch(args[0]):
-            return err("msg.bad_args", "peer address")
-        return start_daemon({"transport": "wifi-direct", "action": "connect", "peer": args[0].lower()})
+        peer = args[0] if net_wfd.ssid_of_addr(args[0]) else args[0].lower()
+        return start_daemon({"transport": "wifi-direct", "action": "connect", "peer": peer})
     if sub == "listen":
         return start_daemon({"transport": "wifi-direct", "action": "listen"})
     raise Usage("wifi-direct scan|connect <addr>|listen")
@@ -324,14 +355,41 @@ def cmd_usb(args):
         if linkd.daemon_alive()[0]:
             return err("msg.already_active")
         return {"released": net_usb.release_gadget()}, 0
+    if sub == "power":                 # read-only, sysfs only: the UI polls it
+        return net_usb.usb_power(), 0
+    if sub == "power-off":             # device role, no link: the port stops giving power
+        if linkd.daemon_alive()[0]:
+            return err("msg.already_active")
+        return net_usb.power_off(nc.Journal()), 0
+    if sub == "roles":                 # read-only: what this console can do and the power state
+        return {"usb_roles": net_usb.usb_roles(), "power": net_usb.power_state()}, 0
     if sub != "start":
-        raise Usage("usb start|release")
+        raise Usage("usb start|release|roles|power|power-off")
     role = take(args, "--role", "auto")
-    if role not in ("auto", "host", "device"):
+    if role not in ("auto", "host", "device", "receive", "transmit", "muos-link"):
         return err("msg.bad_args", "role")
-    if not (net_usb.gadget_capable() or net_usb.host_net_capable()):
+    import net_muos
+    if role == "muos-link":
+        # muOS Device Link owns the cable: never our gadget / role switch, never a muOS setting write
+        try:
+            net_muos.preflight()
+        except nc.PTError as e:
+            return err(e.key, e.detail)
+    elif net_muos.owns_usb():
+        return err("msg.muos_link_active", "muOS Device Link owns the USB port: use --role muos-link")
+    elif not (net_usb.gadget_capable() or net_usb.host_net_capable()):
         d = net_usb.usb_detect()
         return err("msg.usb_unsupported", "gadget mode unsupported (%s); no usb ethernet host driver" % d["gadget_reason"])
+    if role == "transmit":             # refuse BEFORE starting anything when power is present / unknown
+        if not net_usb.host_net_capable():
+            return err("msg.usb_unsupported", "no usb ethernet host drivers")
+        net_usb.check_transmit()
+    if role == "receive" and not net_usb.gadget_capable():
+        return err("msg.usb_unsupported", "gadget mode unavailable")
+    if linkd.daemon_alive()[0] and role in ("transmit", "receive") and nc.read_status().get("transport") == "usb":
+        # in-place switch of the running USB session (power was re-checked above for transmit: a
+        # refusal leaves the receive session running)
+        return linkd.rpc_call("usb.role", {"role": role}), 0
     r, code = start_daemon({"transport": "usb", "action": "start", "role": role})
     if code == 0:                      # report "waiting_usb" as soon as the daemon got that far
         end = time.monotonic() + 1.5
@@ -339,6 +397,8 @@ def cmd_usb(args):
         while time.monotonic() < end and st["state"] in ("idle", "searching"):
             time.sleep(0.1)
             st = nc.read_status()
+        if st["state"] == "error" and st.get("message") and not linkd.daemon_alive()[0]:
+            return err(st["message"], "usb setup failed")
         r["state"] = st["state"]
         if st["state"] == "waiting_usb":
             r["message"] = "msg.waiting_usb"
@@ -430,7 +490,7 @@ def cmd_cores(args):
 
 COMMANDS = {"status": cmd_status, "caps": cmd_caps, "diag": cmd_diag, "pair": cmd_pair, "profile": cmd_profile,
             "perms": cmd_perms, "protection": cmd_protection, "disconnect": cmd_disconnect,
-            "rom-share": cmd_rom_share, "wifi-direct": cmd_wifi_direct, "usb": cmd_usb,
+            "rom-share": cmd_rom_share, "name": cmd_name, "wifi-direct": cmd_wifi_direct, "usb": cmd_usb,
             "hotspot": cmd_hotspot, "lan": cmd_lan, "cores": cmd_cores, "_test-loopback": cmd_test_loopback}
 
 
@@ -468,6 +528,7 @@ def main(argv=None):
     plain = [a for a in argv if a != "--json"]
     cmd = plain[0] if plain else ""
     sub = plain[1] if len(plain) > 1 else ""
+    ptlog.log("ptctl %s (euid=%d)" % (ptlog.redact_argv(["ptctl"] + plain), os.geteuid()))
     if cmd in NEED_ROOT and (cmd, sub) not in READONLY_SUBS and not nc.is_root():
         if nc.sudo_ok():
             out, code = reexec_elevated(argv)
@@ -479,7 +540,17 @@ def main(argv=None):
         except Usage as e:
             out, code = err("msg.bad_args", "usage: " + str(e), 2)
         except Exception as e:
+            ptlog.log_exc("ptctl " + cmd)
             out, code = err("msg.internal", "%s: %s" % (type(e).__name__, e))
+    if code != 0 and isinstance(out, dict) and out.get("error"):
+        line = "ptctl %s: %s %s" % (cmd or "?", out["error"], out.get("detail", ""))
+        line = ptlog.redact_text(line).replace("\n", " ").replace("\r", " ").strip()[:400]
+        ptlog.log("ptctl result code=%s %s" % (code, line))
+        try:
+            sys.stderr.write(line + "\n")
+            sys.stderr.flush()
+        except (OSError, ValueError):
+            pass
     sys.stdout.write(json.dumps(out) + "\n")
     sys.stdout.flush()
     return code

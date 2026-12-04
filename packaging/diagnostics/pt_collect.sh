@@ -1,5 +1,5 @@
 #!/bin/sh
-# PixelTether v0.7 diagnostics collector (POSIX sh, runs as the normal user, needs no root).
+# PixelTether v0.8 diagnostics collector (POSIX sh, runs as the normal user, needs no root).
 # Usage: sh pt_collect.sh [app_dir]     Output: ./pixeltether-diag-<date>.txt
 # Collects: OS/firmware, kernel, CPU, memory, glibc, mounts (ro/rw), RetroArch version,
 # installed libretro core names + sha256 + pt_probe result, PixelTether status and recent log lines.
@@ -10,7 +10,7 @@ OUT="./pixeltether-diag-$(date +%Y%m%d-%H%M%S).txt"
 redact() { sed -E 's/("?(psk|password|passphrase|session_key|key|token|secret)"?[[:space:]]*[:=][[:space:]]*)"?[^",[:space:]]+"?/\1"<redacted>"/Ig'; }
 sec() { printf '\n===== %s =====\n' "$1"; }
 {
-  echo "PixelTether diagnostics v0.7  $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  echo "PixelTether diagnostics v0.8  $(date -u +%Y-%m-%dT%H:%M:%SZ)"
   sec "os"; cat /etc/os-release 2>/dev/null; cat /etc/version /usr/share/version 2>/dev/null | head -3
   sec "kernel"; uname -a
   sec "cpu"; grep -m4 -E 'model name|Hardware|CPU part|Features' /proc/cpuinfo 2>/dev/null; nproc 2>/dev/null

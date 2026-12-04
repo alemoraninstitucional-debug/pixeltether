@@ -55,7 +55,12 @@ class FwBase(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
 
+    auto_default = False
+
     def run_cmd(self, *argv):
+        argv = list(argv)
+        if argv and argv[0] in ("install", "update") and not self.auto_default and "--no-default" not in argv:
+            argv.append("--no-default")
         out = io.StringIO()
         rc = cores.main(list(argv), root=self.root, app_dir=self.app, out=out)
         return rc, json.loads(out.getvalue())
