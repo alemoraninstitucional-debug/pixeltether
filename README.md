@@ -191,6 +191,68 @@ and discards it when the link ends.
 Optional: *Core Options → Cable Link Input Buffer* (0–3 frames or *Automatic*). Higher = smoother on a weak
 connection, lower = less input delay. Default: 2 (Balanced).
 
+### How to use the link cores
+
+> Honest note: this flow follows the current code of the cores and has **not been tested on real hardware**. The
+> menus below are our own illustrations, drawn in PixelTether's pixel style (not real screenshots).
+
+**First connect the consoles** with PixelTether (**Wi-Fi**, **Cable** or **AP & LAN**), or use muOS Device Link.
+Then start the game in RetroArch with the PixelTether core on **both** consoles.
+
+**GBA (gpSP)**
+
+<p align="center">
+  <img src="docs/screenshots/cores/en/gpsp_options.png" width="420" alt="Core Options list of gpSP with Start Link Connection highlighted">
+  <img src="docs/screenshots/cores/en/gpsp_connect.gif" width="420" alt="Two consoles linking: waiting, receiving the game, linked">
+</p>
+
+1. Open **Quick Menu > Core Options**. The first four items are, in order: **Start Link Connection**, **Link Cable Mode**,
+   **Cable Link Input Buffer** and **Share my ROM for the link**.
+2. Set **Link Cable Mode** to **Two local GBAs** (this is the PixelTether mode; *Automatic* is normal RetroArch netplay and
+   *Disabled* turns the link off). If you set it before opening the game, the game searches for the other console by
+   itself for about 10 s without freezing.
+3. On the first console, change **Start Link Connection** (value *Press Left/Right to connect* becomes *Connect now*).
+   This console **freezes** and shows *Waiting for the other console...*.
+4. On the second console, change **Start Link Connection** too.
+5. If the second console does not have the game, the first one sends it (**Share my ROM for the link**, enabled by
+   default). It goes into the other console's RAM only and is never stored; you will see *Receiving game from the other
+   console... NN%*.
+6. When both are ready the game is checked, both GBA states (including save memory) are swapped, and **both consoles
+   resume on the same frame**, linked.
+7. To cancel while waiting, change **Start Link Connection** again (*Link cancelled*).
+
+Optional: **Cable Link Input Buffer** (0-3 or *Automatic*, default 2). Lower is more responsive but needs a better network.
+
+<p align="center">
+  <img src="docs/screenshots/cores/en/gpsp_cancel.png" width="420" alt="Link cancelled">
+</p>
+
+**GB / GBC (Gambatte)**
+
+<p align="center">
+  <img src="docs/screenshots/cores/en/gambatte_options.gif" width="420" alt="Show Game Link Settings, then Game Link Mode set to Direct Link Auto">
+</p>
+
+1. Open **Quick Menu > Core Options** and set **Show Game Link Settings** to *enabled*, then **reopen the Quick Menu**.
+2. Set **Game Link Mode** to **Direct Link Auto**. It connects when you choose it, or when the game loads if it is
+   already set.
+3. Each console needs **its own copy of the game**.
+4. If the other console does not answer within about 20 s with a PixelTether connection, switch the mode away and back to
+   retry. On muOS Device Link it retries by itself every 2 s.
+
+**Messages you may see (gpSP)**
+
+| Message | What it means |
+|---|---|
+| Waiting for the other console... | This console is frozen until the other one chooses *Start Link Connection* too. Change the option again to cancel. |
+| Receiving game from the other console... NN% | The other console did not have the game; it is being sent to RAM only. |
+| Link cancelled | You changed the option again while waiting. |
+| Set Link Cable Mode to Two local GBAs first | *Link Cable Mode* is not *Two local GBAs*. |
+| Already linked | The link is already running. |
+
+**Session rules.** While linked, **fast-forward, pause and save states end the session** (like opening the RetroArch
+menu). Both consoles must use the same PixelTether version and core.
+
 ### Rules of use
 - Both consoles must run the **same PixelTether version** and the same core.
 - The link is private: consoles pair with a code you confirm on both screens; every packet is
@@ -437,6 +499,68 @@ solo en memoria y lo descarta al terminar el enlace.
 
 Opcional: *Opciones del core → Cable Link Input Buffer* (0–3 frames o *Automatic*). Más alto = más fluido con
 mala conexión; más bajo = menos retardo. Por defecto: 2 (Equilibrado).
+
+### Cómo usar los cores de enlace
+
+> Nota honesta: este flujo sigue el código actual de los cores y **no se ha probado en consolas reales**. Los menús de
+> abajo son ilustraciones propias, dibujadas con el estilo pixelado de PixelTether (no son capturas reales).
+
+**Primero conecta las consolas** con PixelTether (**Wi-Fi**, **Cable** o **AP y LAN**), o usa muOS Device Link.
+Después inicia el juego en RetroArch con el core de PixelTether en **ambas** consolas.
+
+**GBA (gpSP)**
+
+<p align="center">
+  <img src="docs/screenshots/cores/es/gpsp_options.png" width="420" alt="Opciones del core de gpSP con Start Link Connection resaltado">
+  <img src="docs/screenshots/cores/es/gpsp_connect.gif" width="420" alt="Dos consolas enlazándose: espera, recepción del juego, enlazadas">
+</p>
+
+1. Abre **Menú rápido > Opciones del core**. Los cuatro primeros elementos son, en orden: **Start Link Connection**,
+   **Link Cable Mode**, **Cable Link Input Buffer** y **Share my ROM for the link** (en el core aparecen con estos
+   nombres en inglés).
+2. Pon **Link Cable Mode** en **Two local GBAs** (es el modo de PixelTether; *Automatic* es el netplay normal de RetroArch y
+   *Disabled* apaga el enlace). Si lo pones antes de abrir el juego, el juego busca la otra consola por sí solo unos
+   10 s sin congelarse.
+3. En la primera consola, cambia **Start Link Connection** (el valor *Press Left/Right to connect* pasa a *Connect now*).
+   Esta consola **se congela** y muestra *Waiting for the other console...*.
+4. En la segunda consola, cambia también **Start Link Connection**.
+5. Si la segunda consola no tiene el juego, la primera se lo envía (**Share my ROM for the link**, activado por
+   defecto). Va solo a la RAM de la otra consola y nunca se guarda; verás *Receiving game from the other console... NN%*.
+6. Cuando ambas están listas se comprueba el juego, se intercambian los estados de las dos GBA (incluida la memoria de
+   guardado) y **ambas consolas continúan en el mismo fotograma**, enlazadas.
+7. Para cancelar mientras esperas, cambia **Start Link Connection** otra vez (*Link cancelled*).
+
+Opcional: **Cable Link Input Buffer** (0-3 o *Automatic*, por defecto 2). Menos es más reactivo pero necesita una mejor red.
+
+<p align="center">
+  <img src="docs/screenshots/cores/es/gpsp_cancel.png" width="420" alt="Enlace cancelado">
+</p>
+
+**GB / GBC (Gambatte)**
+
+<p align="center">
+  <img src="docs/screenshots/cores/es/gambatte_options.gif" width="420" alt="Show Game Link Settings y después Game Link Mode en Direct Link Auto">
+</p>
+
+1. Abre **Menú rápido > Opciones del core** y pon **Show Game Link Settings** en *enabled*; después **vuelve a abrir el
+   Menú rápido**.
+2. Pon **Game Link Mode** en **Direct Link Auto**. Conecta al elegirlo, o al cargar el juego si ya estaba puesto.
+3. Cada consola necesita **su propia copia del juego**.
+4. Si la otra consola no responde en unos 20 s con una conexión de PixelTether, cambia el modo a otro valor y vuelve a
+   ponerlo para reintentar. Con muOS Device Link reintenta solo cada 2 s.
+
+**Mensajes que puedes ver (gpSP)**
+
+| Mensaje (en inglés si RetroArch está en inglés) | Qué significa |
+|---|---|
+| Esperando a la otra consola... *(Waiting for the other console...)* | Esta consola está congelada hasta que la otra elija también *Start Link Connection*. Cambia la opción otra vez para cancelar. |
+| Recibiendo juego de la otra consola... NN% *(Receiving game...)* | La otra consola no tenía el juego; se le envía solo a la RAM. |
+| Enlace cancelado *(Link cancelled)* | Cambiaste la opción otra vez mientras esperabas. |
+| Primero pon Link Cable Mode en Two local GBAs *(Set Link Cable Mode to Two local GBAs first)* | *Link Cable Mode* no está en *Two local GBAs*. |
+| Ya conectado *(Already linked)* | El enlace ya está en marcha. |
+
+**Reglas de la sesión.** Mientras estás enlazado, **avance rápido, pausa y guardados de estado terminan la sesión** (como
+abrir el menú de RetroArch). Ambas consolas deben usar la misma versión de PixelTether y el mismo core.
 
 ### Reglas de uso
 - Las dos consolas deben tener **la misma versión de PixelTether** y el mismo core.

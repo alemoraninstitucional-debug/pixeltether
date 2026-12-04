@@ -292,8 +292,8 @@ static const char *text(unsigned id)
     "Preparando Cable Link...", "La otra consola no es compatible.",
     "El juego de la otra consola no está disponible en esta.",
     "Memoria insuficiente para iniciar Cable Link replicado.", "No se pudo iniciar Cable Link.",
-    "Primero elige Dos GBA locales en Modo de cable Link", "Ya conectado", "Enlace cancelado",
-    "Esperando a la otra consola... Elige Iniciar conexion de enlace tambien en la otra consola. Cambia esta opcion otra vez para cancelar." };
+    "Primero pon Link Cable Mode en Two local GBAs", "Ya conectado", "Enlace cancelado",
+    "Esperando a la otra consola... Elige Start Link Connection también en la otra consola. Cambia esta opción otra vez para cancelar." };
   return rp.spanish ? es[id] : en[id];
 }
 
