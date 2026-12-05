@@ -10,6 +10,6 @@ PixelTether v0.8: safe Cable flow, firmware-style permissions, muOS Device Link
 - Cores installed per firmware (overlay, muOS manifest, Knulli custom.sh); no more "Set default cores"
 - New grid menu, Y toggles language, random console names, PortMaster SDL controls, real log
 - Release assets: 2 core zips, pixeltether.zip, .muxapp, Source zip
-- Pre-release, AI-generated, NOT tested on real hardware
+- Pre-release, AI-generated, being tested on real consoles
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>

@@ -181,7 +181,7 @@ class LeaveTearsDown(UITestCase):
         self.assertEqual(type(app.screen).__name__, "MainMenu")
         self.assertEqual(self.calls()[-1], "disconnect")
 
-    def test_b_with_an_established_link_disconnects_without_a_question(self):
+    def test_b_with_an_established_link_keeps_it(self):
         for kind in ("usb", "wifi-direct"):
             app = self.make_app()
             self.goto(app, kind)
@@ -192,7 +192,26 @@ class LeaveTearsDown(UITestCase):
             self.assertIsNone(app.dialog, "no question")
             self.pump(app)
             self.assertEqual(type(app.screen).__name__, "MainMenu")
-            self.assertIn("disconnect", self.calls()[n:])
+            self.assertNotIn("disconnect", self.calls()[n:])
+            self.assertNotIn("wifi-direct restore", self.calls()[n:])
+            self.assertEqual(app.status["state"], "connected")
+
+    def test_disconnect_row_ends_the_cable_link_without_a_question(self):
+        app = self.make_app()
+        self.goto(app, "usb")
+        app.screen.sel_id = "cable-usb"
+        self.press(app, A, A)
+        self.set_status(state="connected", transport="usb", peer_name="Other")
+        app.refresh_status()
+        ids = [r.id for r in app.screen.rows(app) if getattr(r, "id", None)]
+        self.assertIn("link-disconnect", ids)
+        n = len(self.calls())
+        app.screen.sel_id = "link-disconnect"
+        app.handle(A)
+        self.assertIsNone(app.dialog)
+        self.pump(app)
+        self.assertEqual(type(app.screen).__name__, "MainMenu")
+        self.assertIn("disconnect", self.calls()[n:])
 
     def test_start_select_closes_an_attempt_then_quits(self):
         app = self.make_app()

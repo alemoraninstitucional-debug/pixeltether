@@ -1,6 +1,6 @@
 #!/bin/bash
 # PixelTether launcher (PortMaster conventions). Runtime-free: needs only the
-# firmware's Python 3 and libSDL2-2.0.so.0 (loaded via ctypes). Not tested on a device.
+# firmware's Python 3 and libSDL2-2.0.so.0 (loaded via ctypes).
 XDG_DATA_HOME=${XDG_DATA_HOME:-$HOME/.local/share}
 
 if [ -d "/PortMaster/" ]; then

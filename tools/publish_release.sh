@@ -37,7 +37,7 @@ if gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
   done
   gh release upload "$TAG" -R "$REPO" --clobber $ASSETS
 else
-  gh release create "$TAG" -R "$REPO" --prerelease --title "PixelTether v$VER (pre-release, untested on hardware)" \
+  gh release create "$TAG" -R "$REPO" --prerelease --title "PixelTether v$VER (pre-release, in testing)" \
     --notes-file "$NOTES" $ASSETS
 fi
 gh release view "$TAG" -R "$REPO" --json url,isPrerelease,assets --jq '.url, (.assets[] | "\(.name) \(.size)")'

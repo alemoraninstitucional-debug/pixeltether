@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.8 "Cable, Permissions & muOS Device Link" — 2026-12-04 (pre-release, AI-generated, NOT tested on real hardware)
+## v0.8 "Cable, Permissions & muOS Device Link" — 2026-12-04 (pre-release, AI-generated, being tested on real consoles)
 
 > **v0.7 withdrawn / retirada:** its USB mode did not protect against two ports giving power. Use v0.8 or later. / su modo USB no protegía contra dos puertos con energía. Usa v0.8 o posterior.
 
@@ -75,7 +75,7 @@ No real console has run it yet, so please treat it as a pre-release and tell us 
 
 ### muOS Device Link compatibility
 - On muOS the app uses muOS's native Device Link.
-- On other firmwares, an independent clean-room implementation of the Device Link USB protocol (untested on hardware).
+- On other firmwares, an independent clean-room implementation of the Device Link USB protocol (in testing).
   It needs TUN plus FunctionFS (to receive) or usbfs (to give power).
 - The gpSP and Gambatte cores read the muOS link status (or the `usblink` interface) and link with no PixelTether session,
   so two muOS consoles only need the cable plus the cores.
@@ -97,8 +97,8 @@ No real console has run it yet, so please treat it as a pre-release and tell us 
 - Real logging to `pixeltether.log`.
 
 ### Known limits / needs testers
-- Not tested on any real console. Cable power control (OTG regulators, role switches) is the riskiest part.
-- muOS Device Link on non-muOS firmwares is untested on hardware: TUN/FunctionFS/usbfs behaviour is unverified on real kernels,
+- Being tested on real consoles (RG353V, Miyoo Flip, RG35XX-H). Cable power control (OTG regulators, role switches) is the riskiest part.
+- muOS Device Link on non-muOS firmwares is still in testing: TUN/FunctionFS/usbfs behaviour varies between kernels,
   and which side muOS picks as host is up to muOS.
 - Some consoles cannot read incoming USB power or switch roles; the app refuses to give power there.
 - Testers wanted: R36S OTG power (see the release notes), RG353V/dArkOS permissions, Knulli boot overlay, muOS ↔ muOS cable-only link.

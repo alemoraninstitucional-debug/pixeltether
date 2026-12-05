@@ -1,6 +1,6 @@
 > **v0.7 withdrawn / retirada:** its USB mode did not protect against two ports giving power. Use v0.8 or later. / su modo USB no protegía contra dos puertos con energía. Usa v0.8 o posterior.
 
-**PixelTether v0.8: pre-release, AI-generated, NOT tested on real hardware. / Pre-release, generado con IA, SIN probar en consolas reales.**
+**PixelTether v0.8: pre-release, AI-generated, being tested on real consoles. / Pre-release, generado con IA, en pruebas en consolas reales.**
 
 ## English
 
@@ -25,7 +25,7 @@ You only need ONE app per console. The core zips are for manual installs.
 - Cores find the link through linkd's socket (fixes "No link yet" on dArkOS) and say why when there is none; always-on core logs in Diagnostics.
 - Wi-Fi: "fake Wi-Fi Direct" (access point + join) when P2P is missing; fixed IPs 192.168.77.1 / .2.
 - Permissions: root, PortMaster `$ESUDO` or `sudo -n`; exFAT/vfat fix for RG353V / dArkOS.
-- muOS Device Link: native on muOS, independent clean-room implementation elsewhere (untested on hardware); two muOS consoles only need the cable plus the cores.
+- muOS Device Link: native on muOS, independent clean-room implementation elsewhere (in testing); two muOS consoles only need the cable plus the cores.
 - Cores installed per firmware; new grid menu; Y toggles the language; fun console names; real log (`pixeltether.log`).
 
 - Wi-Fi: open it on both consoles, pick "Found: <name>", the other console answers "wants to link. Accept?". B or Start+Select ends an attempt at once; leaving restores the Wi-Fi exactly as it was at launch; Wi-Fi and tethering switches in Status & diagnostics.
@@ -72,7 +72,7 @@ Solo necesitas UNA app por consola. Los zips de cores son para instalar a mano.
 - Los cores encuentran el enlace por el socket de linkd (arregla "Aún no hay enlace" en dArkOS) y dicen por qué cuando no lo hay; registros de los cores siempre activos en el diagnóstico.
 - Wi-Fi: "falso Wi-Fi Direct" (punto de acceso + unirse) cuando falta P2P; IPs fijas 192.168.77.1 / .2.
 - Permisos: root, `$ESUDO` de PortMaster o `sudo -n`; arreglo exFAT/vfat para RG353V / dArkOS.
-- muOS Device Link: nativo en muOS, implementación independiente (clean-room) en el resto (sin probar en hardware); dos muOS solo necesitan el cable y los cores.
+- muOS Device Link: nativo en muOS, implementación independiente (clean-room) en el resto (en pruebas); dos muOS solo necesitan el cable y los cores.
 - Cores instalados según el firmware; menú nuevo en cuadrícula; Y cambia el idioma; nombres de consola divertidos; registro real (`pixeltether.log`).
 
 - Wi-Fi: ábrelo en las dos consolas, elige "Encontrada: <nombre>" y la otra consola responde "quiere enlazar. ¿Aceptar?". B o Start+Select terminan un intento en el acto; al salir el Wi-Fi vuelve exactamente a como estaba al abrir la app; interruptores de Wi-Fi y anclaje en Diagnóstico y estado.

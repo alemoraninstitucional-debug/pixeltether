@@ -269,6 +269,7 @@ def main():
     copy_tree(tree, app_mx)
     shutil.copyfile(os.path.join(HERE, "muxapp/mux_launch.sh"), os.path.join(app_mx, "mux_launch.sh"))
     shutil.copyfile(shot, os.path.join(app_mx, "screenshot.png"))
+    copy_tree(os.path.join(HERE, "muxapp/glyph"), os.path.join(app_mx, "glyph"))   # ICON: pixeltether
     copy_tree(os.path.join(pmsrc, "licenses"), os.path.join(app_mx, "licenses"))
     add_licenses(root, os.path.join(app_mx, "licenses"), notes)
     with open(os.path.join(app_mx, ".pixeltether-install"), "w") as f:

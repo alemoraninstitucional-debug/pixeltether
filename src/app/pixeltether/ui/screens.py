@@ -784,7 +784,7 @@ class TransportScreen(Screen):
         rows.append(item("advanced", t("wifi.advanced")))
         return rows
 
-    # -- leaving: B tears the attempt down at once; an established link asks first ----------------
+    # -- leaving: B tears an attempt down at once; an established link stays ---------------------
     TEARDOWN_KINDS = ("usb", "wifi-direct")
 
     def attempt_running(self, app):
@@ -794,8 +794,12 @@ class TransportScreen(Screen):
 
     def leave(self, app):
         st = app.status.get("state") or "idle"
-        if st == "connected":                      # B tears the link down at once (no question)
-            self._teardown_and_pop(app, ["disconnect"])
+        if st == "connected":                      # B keeps an established link (go and play); "Disconnect" ends it
+            ptlog_info("leaving %s: link kept" % self.kind)
+            self._auto_token += 1
+            self.phase = None
+            self.cancel_busy()
+            self._pop_keep(app)
             return
         if self.kind == "wifi-direct":
             args = ["wifi-direct", "restore"]      # attempt stopped + Wi-Fi exactly as at app start
@@ -1120,11 +1124,13 @@ class TransportScreen(Screen):
             rows.append(text(t("link.muos_stock"), "ok"))
             rows.append(text(t("cores.muos_peer_note")))
             rows.append(item("open-status", t("menu.status")))
+            rows.append(item("link-disconnect", t("menu.disconnect")))
         elif state == "connected":
             rows.append(text(t("msg.connected"), "ok"))
             if st.get("peer_name"):
                 rows.append(kv(t("status.peer_name"), st["peer_name"]))
             rows.append(item("open-status", t("menu.status")))
+            rows.append(item("link-disconnect", t("menu.disconnect")))
         elif state == "error":
             rows.append(text(app.msg(st.get("message") or "msg.unknown_error"), "bad"))
             rows.append(item("again", t("common.retry")))
@@ -1230,6 +1236,8 @@ class TransportScreen(Screen):
             self._start(app, ["lan", "start"], "tr.starting")
         elif i == "open-status":
             app.push(StatusScreen())
+        elif i == "link-disconnect":              # explicit: end the link now, no question
+            self._teardown_and_pop(app, ["wifi-direct", "restore"] if self.kind == "wifi-direct" else ["disconnect"])
         elif i == "open-pair":
             app.push(PairScreen())
         elif i == "again":

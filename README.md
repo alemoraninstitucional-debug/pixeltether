@@ -8,7 +8,7 @@
 
 <p align="center"><b><a href="#english">English</a></b> · <b><a href="#español">Español</a></b></p>
 
-> **Status / Estado: v0.8 pre-release, AI-generated, NOT tested on real hardware. / pre-release v0.8, generado con IA, SIN probar en consolas reales.**
+> **Status / Estado: v0.8 pre-release, AI-generated, now being tested on real consoles. / pre-release v0.8, generado con IA, en pruebas en consolas reales.**
 > Everything was verified on PC builds, ARM builds under QEMU emulation, loopback networking and simulated firmware.
 > Todo se verificó con compilaciones de PC, compilaciones ARM bajo emulación QEMU, red local simulada y firmwares simulados.
 
@@ -203,7 +203,7 @@ muOS has its own USB link, **Device Link**. PixelTether works with it in two way
 
 In this cable-only mode the cores use a key derived from the two link addresses: it protects integrity only, it is not a secret.
 
-**B. Any other console (ArkOS / dArkOS / ROCKNIX / Knulli / ...) ↔ muOS (untested on hardware)**
+**B. Any other console (ArkOS / dArkOS / ROCKNIX / Knulli / ...) ↔ muOS (in testing)**
 
 PixelTether includes an independent, clean-room implementation of the Device Link USB protocol for non-muOS firmwares.
 
@@ -589,7 +589,7 @@ muOS tiene su propio enlace USB, **Device Link**. PixelTether funciona con él d
 
 En este modo solo-cable los cores usan una clave derivada de las dos direcciones del enlace: protege la integridad, no es un secreto.
 
-**B. Cualquier otra consola (ArkOS / dArkOS / ROCKNIX / Knulli / ...) ↔ muOS (sin probar en hardware)**
+**B. Cualquier otra consola (ArkOS / dArkOS / ROCKNIX / Knulli / ...) ↔ muOS (en pruebas)**
 
 PixelTether incluye una implementación independiente (clean-room) del protocolo USB de Device Link para firmwares que no son muOS.
 

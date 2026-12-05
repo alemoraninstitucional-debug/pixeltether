@@ -1,7 +1,7 @@
 #!/bin/bash
 # HELP: PixelTether - Plug & Play & Transfer. Link two handhelds for local multiplayer.
-# ICON: network
-# muOS application launcher (runs only on muOS; untested on a device).
+# ICON: pixeltether
+# muOS application launcher (runs only on muOS).
 APP_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$APP_DIR" || exit 1
 if [ -r /opt/muos/script/var/stage.sh ] && [ -r /opt/muos/script/var/retro.sh ]; then
@@ -24,7 +24,7 @@ export PYTHONDONTWRITEBYTECODE=1
 # the device is unknown) and fills $sdl_controllerconfig. SDL reads the _FILE variable itself at init; the
 # text variable is exported only when small (the whole database is ~470 KB, too big for one environment
 # string). Without PortMaster the app uses the first gamecontrollerdb.txt it finds, else SDL's built-ins,
-# plus its own first-run "Controls" screen. (muOS paths are best-effort, untested on a device.)
+# plus its own first-run "Controls" screen.
 PM_DIR=""
 for d in /PortMaster /mnt/mmc/MUOS/PortMaster /mnt/sdcard/MUOS/PortMaster /mnt/union/ports/PortMaster \
          /opt/system/Tools/PortMaster /opt/tools/PortMaster /roms/ports/PortMaster; do
