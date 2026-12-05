@@ -885,8 +885,25 @@ PAUSABLE_PROCS = ("usb_gadgetd",)
 UDC_NAME_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
 
 
+_ROLE_MEMO = {}
+
+
 def role_paths():
-    """[(kind, path, receive_value, transmit_value)] of the role switches that exist on this console."""
+    """[(kind, path, receive_value, transmit_value)] of the role switches that exist on this console.
+    Remembered for 5 s per process (about 10 sysfs/debugfs globs; caps and `usb power` used to run them
+    several times per call). Tests see a fresh scan unless PT_ROLE_MEMO=1."""
+    root = sys_root()
+    if not _test_mode() or os.environ.get("PT_ROLE_MEMO") == "1":
+        m = _ROLE_MEMO.get(root)
+        if m and time.monotonic() - m[0] < 5.0 and all(os.path.isfile(x[1]) for x in m[1]):
+            return list(m[1])
+        out = _role_paths_scan()
+        _ROLE_MEMO[root] = (time.monotonic(), list(out))
+        return out
+    return _role_paths_scan()
+
+
+def _role_paths_scan():
     import glob as _glob
     out, seen = [], set()
     for kind, suffixes, rx, tx in ROLE_KINDS:
@@ -1241,6 +1258,29 @@ def nm_ap_up(iface, ssid, psk):
 def nm_wifi_join(iface, ssid, psk):
     """Create and activate a station connection with the fixed guest address (no DHCP wait)."""
     return _nm_add(iface, ssid, psk, _guest_cidr(), False)
+
+
+def nm_our_profiles():
+    """Read-only: names of NetworkManager Wi-Fi connections that PixelTether creates (name = a valid
+    PixelTether SSID, autoconnect off). [] when nmcli is missing; None when NetworkManager is not running."""
+    if not which("nmcli"):
+        return []
+    rc, out = _exec(["nmcli", "-t", "-f", "NAME,TYPE,AUTOCONNECT", "connection", "show"], root=False)
+    if rc:
+        return None if NM_NOT_RUNNING_RE.search(out or "") else []
+    names = []
+    for line in out.splitlines():
+        p = line.rsplit(":", 2)
+        if len(p) != 3 or p[1] != "802-11-wireless" or p[2].strip().lower() not in ("no", "false"):
+            continue
+        try:
+            names.append(v_ssid(p[0].replace("\\:", ":")))
+        except BrokerError:
+            continue
+    return names
+
+
+NM_NOT_RUNNING_RE = re.compile(r"NetworkManager is not running|could not create NMClient|NetworkManager.{0,40}not running", re.I)
 
 
 def nm_conn(action, ref):
@@ -1687,7 +1727,7 @@ OPS = {
     "netmgr_set_managed": netmgr_set_managed, "get_power_save": get_power_save,
     # Wi-Fi Direct without P2P (access-point link)
     "nm_wifi_device": nm_wifi_device, "nm_active_wifi": nm_active_wifi, "nm_ap_up": nm_ap_up,
-    "nm_wifi_join": nm_wifi_join, "nm_conn": nm_conn, "nm_list_ssids": nm_list_ssids,
+    "nm_wifi_join": nm_wifi_join, "nm_conn": nm_conn, "nm_list_ssids": nm_list_ssids, "nm_our_profiles": nm_our_profiles,
     "cm_wifi_present": cm_wifi_present, "cm_enable_wifi": cm_enable_wifi, "cm_services": cm_services,
     "cm_scan": cm_scan, "cm_tether": cm_tether, "cm_connect": cm_connect, "cm_disconnect": cm_disconnect,
     "cm_provision": cm_provision, "cm_unprovision": cm_unprovision,

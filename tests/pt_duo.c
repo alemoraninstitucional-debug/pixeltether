@@ -8,6 +8,12 @@
  *             both consoles must drop the pair and B must keep playing
  *   reconnect as menu, then A resumes and both re-select the mode
  *   nopeer    only console A runs: search must time out (~10 s)
+ *   trigger   Start Link Connection on A alone: mode check, wait, cancel
+ *   wait / wait_nopeer   A waits for B (B triggers later / never)
+ *   wait_nolink  no link source at all: A waits with the hint, cancel and
+ *             reset resume it; then session files appear and A+B link
+ *   wait_fatal   both trigger, ROM sharing off: the real incompatibility
+ *             ends the wait on both consoles and both games resume
  * Options: DRC=enabled|disabled, ROM_A, ROM_B, SHARE=true|false. */
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -46,6 +52,7 @@ struct dev {
   unsigned seed;
   char last_msg[256];
   volatile int msgs_connected, msgs_disconnected, msgs_notfound;
+  volatile int msgs_nolink, msgs_retry, msgs_failed, msgs_norom;
   /* snapshot written by the owning thread after every frame (shared in PROC mode) */
   char st[512];
   uint32_t ram4[4];
@@ -119,6 +126,10 @@ static bool env_common(struct dev *d, unsigned cmd, void *data)
     if (strstr(m->msg, "Already linked")) d->msgs_already++;
     if (strstr(m->msg, "Waiting for the other")) d->msgs_waiting++;
     if (strstr(m->msg, "Link cancelled")) d->msgs_cancel++;
+    if (strstr(m->msg, "No link yet")) d->msgs_nolink++;
+    if (strstr(m->msg, "Trying again")) d->msgs_retry++;
+    else if (strstr(m->msg, "could not start")) d->msgs_failed++;
+    if (strstr(m->msg, "not available on this console")) d->msgs_norom++;
     printf("[%c f%u] message: %s\n", d->tag, d->frame, m->msg);
     fflush(stdout);
     return true;
@@ -352,7 +363,25 @@ int main(int argc, char **argv)
   /* both consoles share the paired key unless a test overrides it */
   setenv("PIXELTETHER_SESSION_KEY", "5d1f0c7e2a9b4c3d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d", 0);
   setenv("PIXELTETHER_SESSION_ID", "a1b2c3d4e5f60718", 0);
-  if (!strcmp(scenario, "wrongkey") || !strcmp(scenario, "wait") || !strcmp(scenario, "wait_nopeer")) proc_mode = 1;   /* B needs its own environment */
+  const bool nolink = !strcmp(scenario, "wait_nolink"), fatal = !strcmp(scenario, "wait_fatal");
+  char stdir[2][64] = { "", "" };
+  if (nolink) {                          /* no key anywhere: each console gets its own (empty) state dir */
+    for (int i = 0; i < 2; i++) {
+      snprintf(stdir[i], sizeof(stdir[i]), "/tmp/pt_nolink_%c_XXXXXX", 'A' + i);
+      if (!mkdtemp(stdir[i])) return 2;
+    }
+    if (!access("/tmp/pixeltether/session.json", F_OK) || !access("/run/pixeltether/session.json", F_OK)) {
+      printf("RESULT wait_nolink=SKIP (a real session.json exists on this machine)\n");
+      return 0;
+    }
+    char p[128];
+    snprintf(p, sizeof(p), "%s/status.json", stdir[0]); setenv("PIXELTETHER_STATUS", p, 1);
+    snprintf(p, sizeof(p), "%s/status.json", stdir[1]); setenv("STATUS_B", p, 1);
+    unsetenv("PIXELTETHER_SESSION_KEY"); unsetenv("PIXELTETHER_SESSION_ID");
+    unsetenv("PT_MUOS_FAKE_IFADDR");
+    setenv("PT_MUOS_LINK_FILE", "/nonexistent/pt_muos_link", 1);
+  }
+  if (!strcmp(scenario, "wrongkey") || !strcmp(scenario, "wait") || !strcmp(scenario, "wait_nopeer") || nolink || fatal) proc_mode = 1;   /* B needs its own environment */
   D = mmap(NULL, 2 * sizeof(struct dev), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
   if (D == MAP_FAILED) return 2;
   D[0] = (struct dev){ .tag = 'A', .port_base = "47872", .peer_port_base = "47972", .serial = "mul_twin", .seed = 0x1234 };
@@ -362,7 +391,8 @@ int main(int argc, char **argv)
 
   const bool trigger = !strcmp(scenario, "trigger");
   if (trigger) D[0].serial = "disabled";
-  if (!strcmp(scenario, "wait") || !strcmp(scenario, "wait_nopeer")) D[0].serial = D[1].serial = "disabled";   /* no load-time search */
+  if (!strcmp(scenario, "wait") || !strcmp(scenario, "wait_nopeer") || nolink || fatal)
+    D[0].serial = D[1].serial = "disabled";   /* no load-time search */
   const bool solo = !strcmp(scenario, "nopeer") || trigger;
   pid_t child = -1;
   if (proc_mode && !solo) {
@@ -370,6 +400,7 @@ int main(int argc, char **argv)
     if (child == 0) {                      /* console B process */
       prctl(PR_SET_PDEATHSIG, SIGKILL);    /* never outlive console A */
       if (getenv("PT_MUOS_LINK_FILE_B")) setenv("PT_MUOS_LINK_FILE", getenv("PT_MUOS_LINK_FILE_B"), 1);
+      if (getenv("STATUS_B")) setenv("PIXELTETHER_STATUS", getenv("STATUS_B"), 1);
       if (getenv("PT_NETNS_B")) {
         char np[200]; snprintf(np, sizeof(np), "/var/run/netns/%s", getenv("PT_NETNS_B"));
         int nfd = open(np, O_RDONLY);
@@ -430,6 +461,77 @@ int main(int argc, char **argv)
     printf("RESULT trigger=%s", bad ? "FAIL" : "PASS"); putchar(10);
     D[0].stop = 1;
     pthread_join(t[0], NULL);
+    return bad != 0;
+  }
+  if (nolink) {
+    int bad = 0;
+    uint32_t p1;
+    sleep(1);
+    D[0].serial = "mul_twin"; D[0].connect = "go"; D[0].updated = 1; sleep(3);   /* trigger, no link source */
+    EXPECT(D[0].msgs_nolink >= 1, "no link source: waiting notice with the PixelTether hint (x%d)", D[0].msgs_nolink);
+    EXPECT(D[0].msgs_notfound == 0 && D[0].msgs_failed == 0, "no immediate error (notfound=%d failed=%d)", D[0].msgs_notfound, D[0].msgs_failed);
+    { uint32_t f0 = PROG(0); sleep(3); EXPECT(PROG(0) == f0, "frozen while waiting without link info (%u -> %u)", f0, PROG(0)); }
+    D[0].connect = "go"; D[0].updated = 1; sleep(2);                  /* cancel */
+    EXPECT(D[0].msgs_cancel == 1, "cancel: 'Link cancelled' (%d)", D[0].msgs_cancel);
+    { uint32_t f0 = PROG(0); sleep(2); EXPECT(PROG(0) > f0, "resumed after cancel, frames advance (%u -> %u)", f0, PROG(0)); }
+    D[0].connect = "go"; D[0].updated = 1; sleep(2);                  /* wait again, then reset */
+    { uint32_t f0 = PROG(0); sleep(2); EXPECT(PROG(0) == f0, "frozen again"); }
+    D[0].fe_done = 0; D[0].fe_action = 4;
+    for (int i = 0; i < 500 && !D[0].fe_done; i++) usleep(10000);
+    EXPECT(D[0].fe_done && D[0].fe_ok && D[0].msgs_cancel == 2, "reset while waiting: cancels the wait and runs (cancel=%d)", D[0].msgs_cancel);
+    sleep(1); p1 = PROG(0); sleep(2);
+    EXPECT(PROG(0) > p1, "resumed after reset (%u -> %u)", p1, PROG(0));
+    const int nl0 = D[0].msgs_nolink;
+    D[0].connect = "go"; D[0].updated = 1; sleep(3);                  /* wait again: still no link */
+    EXPECT(D[0].msgs_nolink > nl0, "hint shown again (x%d)", D[0].msgs_nolink);
+    const int w0 = D[0].msgs_waiting;
+    for (int i = 0; i < 2; i++) {                                     /* PixelTether connects both consoles */
+      char p[128];
+      snprintf(p, sizeof(p), "%s/session.json", stdir[i]);
+      int fd = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+      FILE *f = fd >= 0 ? fdopen(fd, "w") : NULL;
+      if (f) { fprintf(f, "{\"session_key\": \"5d1f0c7e2a9b4c3d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d\", \"session_id\": \"a1b2c3d4e5f60718\"}\n"); fclose(f); }
+    }
+    sleep(3);
+    EXPECT(D[0].msgs_waiting > w0, "link source found within ~1 s: plain waiting notice (x%d)", D[0].msgs_waiting - w0);
+    { uint32_t f0 = PROG(0); sleep(2); EXPECT(PROG(0) == f0, "still frozen: B has not triggered"); }
+    EXPECT(D[0].msgs_connected == 0 && D[0].msgs_notfound == 0, "no link and no error before B triggers");
+    D[1].serial = "mul_twin"; D[1].connect = "go"; D[1].updated = 1;   /* B triggers */
+    for (int i = 0; i < 30 && !(D[0].msgs_connected && D[1].msgs_connected); i++) sleep(1);
+    EXPECT(D[0].msgs_connected && D[1].msgs_connected, "both linked (A=%d B=%d)", D[0].msgs_connected, D[1].msgs_connected);
+    { uint32_t a0 = PROG(0), b0 = PROG(1); sleep(3);
+      EXPECT(PROG(0) > a0 && PROG(1) > b0, "both running (A %u -> %u, B %u -> %u)", a0, PROG(0), b0, PROG(1)); }
+    report("nolink-linked");
+    EXPECT(linked_ok, "session is up on both");
+    printf("RESULT wait_nolink=%s", bad ? "FAIL" : "PASS"); putchar(10);
+    D[0].stop = D[1].stop = 1;
+    pthread_join(t[0], NULL);
+    join_b(t[1], child);
+    for (int i = 0; i < 2; i++) {
+      char p[128];
+      snprintf(p, sizeof(p), "%s/session.json", stdir[i]); unlink(p);
+      rmdir(stdir[i]);
+    }
+    return bad != 0;
+  }
+  if (fatal) {
+    int bad = 0;
+    sleep(1);
+    D[0].serial = "mul_twin"; D[0].connect = "go"; D[0].updated = 1; sleep(2);
+    D[1].serial = "mul_twin"; D[1].connect = "go"; D[1].updated = 1;
+    for (int i = 0; i < 30 && !(D[0].msgs_norom || D[1].msgs_norom); i++) sleep(1);
+    sleep(3);
+    EXPECT(D[0].msgs_norom || D[1].msgs_norom, "real incompatibility reported (A=%d B=%d)", D[0].msgs_norom, D[1].msgs_norom);
+    EXPECT(D[0].msgs_retry == 0 && D[1].msgs_retry == 0, "not retried (A=%d B=%d)", D[0].msgs_retry, D[1].msgs_retry);
+    EXPECT(D[0].msgs_connected == 0 && D[1].msgs_connected == 0, "no link");
+    { uint32_t a0 = PROG(0), b0 = PROG(1); sleep(3);
+      EXPECT(PROG(0) > a0 && PROG(1) > b0, "both games resumed (A %u -> %u, B %u -> %u)", a0, PROG(0), b0, PROG(1)); }
+    { const int wa = D[0].msgs_waiting, wb = D[1].msgs_waiting; sleep(3);
+      EXPECT(D[0].msgs_waiting == wa && D[1].msgs_waiting == wb, "waiting notices stopped"); }
+    printf("RESULT wait_fatal=%s", bad ? "FAIL" : "PASS"); putchar(10);
+    D[0].stop = D[1].stop = 1;
+    pthread_join(t[0], NULL);
+    join_b(t[1], child);
     return bad != 0;
   }
   if (!strcmp(scenario, "wait") || !strcmp(scenario, "wait_nopeer")) {

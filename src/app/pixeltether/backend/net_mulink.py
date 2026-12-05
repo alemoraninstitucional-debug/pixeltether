@@ -520,7 +520,8 @@ def caps():
         return {"device": False, "host": False, "missing": ["muos-native"]}
     tun = os.path.exists(_p("/dev/net/tun"))
     ffs = _functionfs()
-    udc = bool(net_usb.gadget_capable())          # also true while configfs is not mounted yet (mounted at start)
+    udc = bool(net_usb.gadget_possible())         # also true while configfs is not mounted yet (mounted at start)
+                                                  # and while the host role hides the UDC (the device role brings it)
     usbfs = os.path.isdir(_p("/dev/bus/usb")) and os.path.isdir(_p("/sys/bus/usb/devices"))
     missing = [m for m, ok in (("tun", tun), ("functionfs", ffs), ("udc", udc), ("usbfs", usbfs)) if not ok]
     return {"device": tun and ffs and udc, "host": tun and usbfs, "missing": missing}
@@ -582,6 +583,11 @@ def _mark(journal):
 
 # ---- device side
 FFS_BIND, FFS_UNBIND, FFS_ENABLE, FFS_DISABLE, FFS_SETUP, FFS_SUSPEND, FFS_RESUME = range(7)
+FFS_EVENT_NAMES = ("BIND", "UNBIND", "ENABLE", "DISABLE", "SETUP", "SUSPEND", "RESUME")
+
+
+def ffs_event_name(kind):
+    return FFS_EVENT_NAMES[kind] if 0 <= kind < len(FFS_EVENT_NAMES) else "type%d" % kind
 
 
 class DeviceSession(Session):
@@ -632,6 +638,13 @@ class DeviceSession(Session):
     def handle_event(self, ev):
         """One 12-byte usb_functionfs_event: 8 bytes (a SETUP request) + type byte + 3 pad."""
         kind = ev[8]
+        w = getattr(self, "watch", None)
+        if kind != FFS_SETUP or not getattr(self, "_setup_logged", False):
+            if w is not None:
+                w.event(ffs_event_name(kind))
+            else:
+                ptlog.log("usb device (mulink): FunctionFS event %s" % ffs_event_name(kind))
+            self._setup_logged = getattr(self, "_setup_logged", False) or kind == FFS_SETUP
         if kind in (FFS_ENABLE, FFS_RESUME):
             self._enable()
         elif kind in (FFS_DISABLE, FFS_UNBIND, FFS_SUSPEND):
@@ -651,9 +664,12 @@ class DeviceSession(Session):
                 if not select.select([self.ep0], [], [], 0.2)[0]:
                     continue
                 data = os.read(self.ep0, 12 * 8)
-            except (OSError, ValueError):
+            except (OSError, ValueError) as e:
+                if not self.stop_ev.is_set():
+                    ptlog.log("usb device (mulink): ep0 event reader stopped: %s" % e)
                 return
             if not data:
+                ptlog.log("usb device (mulink): ep0 closed")
                 return
             for k in range(0, len(data) - 11, 12):
                 try:
@@ -720,13 +736,18 @@ def release_device(g, mnt):
 def write_ffs_descriptors(mnt):
     """Open ep0, write descriptors then strings (this order; the kernel then creates ep1 / ep2) and
     return the fd, which stays open for the events."""
+    t0 = time.monotonic()
     fd = os.open(os.path.join(mnt, "ep0"), os.O_RDWR)
     try:
-        os.write(fd, descriptors_v2())
-        os.write(fd, strings_blob())
-    except OSError:
+        d, s = descriptors_v2(), strings_blob()
+        os.write(fd, d)
+        os.write(fd, s)
+    except OSError as e:
+        ptlog.log("usb device: writing FunctionFS descriptors to %s/ep0 failed: %s" % (mnt, e))
         os.close(fd)
         raise
+    ptlog.log("usb device: FunctionFS descriptors (%d bytes) and strings (%d bytes) written to %s/ep0 in %d ms"
+              % (len(d), len(s), mnt, (time.monotonic() - t0) * 1000))
     return fd
 
 
@@ -753,19 +774,21 @@ def start_device(ctx):
     os.makedirs(mnt, mode=0o700, exist_ok=True)
     ctx.journal.add("mulink_ffs", gadget=g, mnt=mnt)
     tap = ep0 = None
+    ptlog.log("usb device (mulink, TAP Device Link): gadget %s, mounting FunctionFS at %s" % (g, mnt))
     try:
         broker.mulink_mount_ffs(mnt)
         ep0 = write_ffs_descriptors(mnt)
         tap = open_tap(IFACE)
-        net_usb._bind(g)
+        net_usb._bind(g)                     # right away: never waits for VBUS / power_in
     except (broker.BrokerError, OSError, PTError) as e:
         if tap:
             tap.close()
         if ep0 is not None:
             os.close(ep0)
         raise PTError("msg.usb_unsupported", "FunctionFS/TAP/bind: %s" % (e.detail if isinstance(e, PTError) else e))
-    return DeviceSession(tap, [lambda: release_device(g, mnt), lambda: os.close(ep0)], ep0,
-                         _open_ffs_eps(mnt)).start()
+    sess = DeviceSession(tap, [lambda: release_device(g, mnt), lambda: os.close(ep0)], ep0, _open_ffs_eps(mnt))
+    sess.watch = net_usb.DeviceWatch(g, "mulink")
+    return sess.start()
 
 
 # ---- host side
@@ -824,6 +847,8 @@ def setup(ctx, side, hotplug=False, tick=None):
             ctx.check()
             if tick:
                 tick()
+            if getattr(sess, "watch", None) is not None:
+                sess.watch.tick()
             if side == "host":
                 if sess is not None and not sess.link_up():
                     sess.close()                                # unplugged before pairing: look again

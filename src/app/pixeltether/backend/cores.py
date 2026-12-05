@@ -568,17 +568,29 @@ def _resolve_targets(ctx, keys=None, need_info=True):
         out["write_via"] = "overlay"
     elif lex == fw.get("cores_dir") and not fw.get("cores_writable"):
         _fail_dir(ctx, "cores dir not writable (immutable image): %s" % lex)
-    named = [("install_dir", ctx.app_dir)]
-    for k in keys:
-        if ras[k]["exe_real"] not in [p for _, p in named]:
-            named.append(("retroarch:" + k if len(set(r["exe_real"] for r in ras.values())) > 1 else "retroarch",
-                          ras[k]["exe_real"]))
-    named.append(("cores_dir", upper or real))
+    # The cores dir only has to be a known, writable mount. It does NOT have to share a filesystem with
+    # the RetroArch binary or with PixelTether (dArkOS: /opt/retroarch on one partition, the real cores dir
+    # /home/ark/.config/retroarch/cores on another, the port on the ROMs partition).
+    # A cores dir on another filesystem than PixelTether needs the user's consent once (same rule as the
+    # overlay strategies); the RetroArch binary may live anywhere.
+    named = [("install_dir", ctx.app_dir), ("cores_dir", upper or real)]
     if upper and describe(real, mounts)["ro"]:
         _fail_dir(ctx, "read-only mount for cores_dir (overlay %s)" % real)
     pc = partition_check(named, mounts)
     if not pc["ok"]:
-        _fail_dir(ctx, pc["reason"])
+        reason = pc["reason"] or ""
+        if "is not on the same filesystem" in reason and pc["parts"].get("cores_dir"):
+            target = upper or real
+            if target not in ctx.authorized and real not in ctx.authorized:
+                raise NeedsAuth(target)
+            ctx.log("cores dir on another filesystem than the port; authorized by the user: %s" % target)
+            pd0 = pc["parts"]["cores_dir"]
+            ctx.auth_fs.add((pd0["st_dev"], pd0["source"]))
+        else:
+            _fail_dir(ctx, reason)
+    ctx.log("cores dir %s on %s (%s); retroarch %s" % (
+        real, pc["parts"]["cores_dir"]["mountpoint"], pc["parts"]["cores_dir"]["source"],
+        ", ".join(sorted({r["exe_real"] for r in ras.values()}))))
     if not os.access(real, os.W_OK):
         _fail_dir(ctx, "cores dir not writable: %s" % lex)
     res = {"cores_lex": lex, "cores_real": real, "info_lex": None, "info_real": None,
@@ -588,7 +600,7 @@ def _resolve_targets(ctx, keys=None, need_info=True):
     if need_info and ilex:
         ireal = os.path.realpath(ctx.full(ilex))
         if os.path.isdir(ireal) and _within(ireal, real_root):
-            ic = partition_check([("install_dir", ctx.app_dir), ("info_dir", ireal)], mounts)
+            ic = partition_check([("info_dir", ireal)], mounts)
             if ic["ok"] and os.access(ireal, os.W_OK):
                 res["info_lex"], res["info_real"] = ilex, ireal
             else:
@@ -2421,8 +2433,181 @@ def cmd_scan(ctx, budget=None):
     found.sort(key=lambda f: f["path"])
     el = round(_clock() - t0, 2)
     _write_progress(ctx, phase="done", dirs=ndirs, found=len(found), elapsed_s=el)
-    return {"found": found, "elapsed_s": el, "truncated": truncated, "dirs_scanned": ndirs,
-            "app_partition": mountpoint_of(app_real, mounts)}
+    res = {"found": found, "elapsed_s": el, "truncated": truncated, "dirs_scanned": ndirs,
+           "app_partition": mountpoint_of(app_real, mounts), "cores_folder": None}
+    try:
+        folder, why = cores_folder(ctx, mounts, budget=max(0.0, budget - el))
+        if folder:
+            res["cores_folder"] = {"path": folder, "why": why, "cores": folder_cores(ctx, folder),
+                                   "writable": _can_write(folder)}
+            ctx.log("cores folder: %s (%s)" % (folder, why))
+    except Exception as ex:
+        ctx.log("cores folder lookup failed: %s" % ex)
+    return res
+
+
+def _so_count(d):
+    try:
+        return len([f for f in os.listdir(d) if f.endswith("_libretro.so")])
+    except OSError:
+        return 0
+
+
+def cores_folder(ctx, mounts=None, budget=None):
+    """(path, why): the folder where RetroArch's *_libretro.so files actually live. Order: libretro_directory of
+    every retroarch.cfg, the firmware's cores dir, known paths (the first that holds *_libretro.so files), then a
+    bounded walk of every mounted partition (the directory with the most of them), then the first configured
+    or known directory that exists. (None, why) when there is none."""
+    mounts = ctx.mounts() if mounts is None else mounts
+    budget = float(os.environ.get("PIXELTETHER_SCAN_BUDGET") or SCAN_BUDGET_S) if budget is None else budget
+    dirs = _scan_dirs(ctx, mounts)
+    cfg = {os.path.realpath(ctx.full(x)) for x in [ctx.ra.get("libretro_directory")] +
+           [ctx.ra_for(k).get("libretro_directory") for k in sorted(CORES)] if x}
+    fwd = os.path.realpath(ctx.full(ctx.fw["cores_dir"])) if ctx.fw.get("cores_dir") else None
+    for d in dirs:
+        n = _so_count(d)
+        if n:
+            src = "retroarch.cfg libretro_directory" if d in cfg else "firmware cores dir" if d == fwd else "known path"
+            return d, "%s: %d *_libretro.so" % (src, n)
+    t0 = _clock()
+    app_real = os.path.realpath(ctx.app_dir)
+    real_root = os.path.realpath(ctx.root)
+    starts = [real_root] + [os.path.realpath(m["mountpoint"]) for m in mounts
+                            if m["fstype"] not in PSEUDO_FS and _within(os.path.realpath(m["mountpoint"]), real_root)]
+    best, seen = (0, None), set()
+    for start in starts:
+        if start in seen or not os.path.isdir(start) or _clock() - t0 > budget:
+            continue
+        seen.add(start)
+        sdev = _st_dev(start)
+        for base, sub, files in os.walk(start, topdown=True, followlinks=False):
+            if _clock() - t0 > budget:
+                break
+            n = len([f for f in files if f.endswith("_libretro.so")])
+            if n > best[0] and not _within(os.path.realpath(base), app_real):
+                best = (n, base)
+            keep = []
+            for dn in sub:
+                p = os.path.join(base, dn)
+                if dn.lower() in SKIP_DIRS or os.path.islink(p) or _within(os.path.realpath(p), app_real):
+                    continue
+                try:
+                    if _st_dev(p) != sdev:
+                        continue
+                except OSError:
+                    continue
+                keep.append(dn)
+            sub[:] = keep
+    if best[1]:
+        return os.path.realpath(best[1]), "partition search: %d *_libretro.so" % best[0]
+    if dirs:
+        return dirs[0], "no *_libretro.so anywhere: first configured/known cores dir"
+    return None, "no cores folder found (retroarch.cfg, firmware, known paths, partitions)"
+
+
+def folder_cores(ctx, folder, rc=None):
+    """{core: "missing" | "ours" | "ours_old" | "present"} for gpsp_libretro.so / gambatte_libretro.so in
+    `folder`. "present" = a stock (or unknown) core: the Replace flow handles it, with a backup."""
+    current = _shipped(ctx.app_dir)
+    older = {e.get("our_sha256") for e in _rload(rc or _rconf(ctx))["entries"]}
+    out = {}
+    for k in sorted(CORES):
+        p = os.path.join(folder, CORES[k]["stock"])
+        if not os.path.lexists(p):
+            out[k] = "missing"
+            continue
+        sha = _cur_sha(p)
+        out[k] = "ours" if sha in current else "ours_old" if sha in older else "present"
+    return out
+
+
+def _folder_arch(ctx, key, folder):
+    elf = (ctx.ra_for(key).get("elf") or {})
+    if elf.get("arch"):
+        return elf["arch"]
+    try:
+        for f in sorted(os.listdir(folder)):
+            if f.endswith("_libretro.so"):
+                e = retroarch.read_elf(os.path.join(folder, f))
+                if e and e.get("arch"):
+                    return e["arch"]
+    except OSError:
+        pass
+    return None
+
+
+def cmd_install_missing(ctx):
+    """Install our gpSP / Gambatte under the stock names in the real cores folder where they are MISSING.
+    Present cores are left alone (Replace handles them, with a backup). Each file is recorded in the replace
+    manifest as "installed" (no original): Restore originals removes it again."""
+    rc = _rconf(ctx)
+    _recover_replace(ctx, rc)
+    folder, why = cores_folder(ctx)
+    if not folder:
+        raise CoreError("msg.core_dir_not_found", why)
+    ctx.log("install-missing: cores folder %s (%s)" % (folder, why))
+    st = folder_cores(ctx, folder, rc)
+    missing = [k for k in sorted(CORES) if st[k] == "missing"]
+    res = {"folder": folder, "why": why, "cores": st, "installed": [], "present": [
+        {"core": k, "path": os.path.join(folder, CORES[k]["stock"]), "state": st[k]} for k in sorted(CORES)
+        if st[k] != "missing"]}
+    if not missing:
+        return res
+    if not (_can_write(folder)):
+        raise CoreError("msg.no_root", "cores folder not writable: %s" % folder)
+    d = describe(folder, ctx.mounts()) if ctx.mounts() else None
+    if d and (d["ro"] or d["fstype"] in RO_FSTYPES):
+        raise CoreError("msg.core_dir_not_found", "read-only cores folder: %s" % folder)
+    plan = []
+    for k in missing:
+        arch = _folder_arch(ctx, k, folder)
+        src = _pkg_core(ctx, k, arch) if arch else None
+        if not src:
+            raise CoreError("msg.abi_incompatible", "no packaged %s core for arch %s" % (k, arch))
+        obj, err = _probe_json(_probe_path_arch(ctx, arch), src)
+        if obj is None:
+            raise CoreError("msg.core_load_failed", "package %s: %s" % (src, err))
+        plan.append((k, arch, src, _sha256(src)))
+    fst = os.stat(folder)
+    m = _rload(rc)
+    done = []
+    try:
+        for k, arch, src, osha in plan:
+            dst = os.path.join(folder, CORES[k]["stock"])
+            e = {"eid": _eid(dst, osha), "path": dst, "realpath": dst, "basename": CORES[k]["stock"],
+                 "st_dev": fst.st_dev, "sha256": osha, "size": os.path.getsize(src), "mode": 0o644,
+                 "uid": fst.st_uid, "gid": fst.st_gid, "mtime": None, "firmware": ctx.fw["id"], "arch": arch,
+                 "core": k, "our_sha256": osha, "ours_src": src, "time": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                 "state": "pending", "installed": True}
+            m["entries"] = [x for x in m["entries"] if x["eid"] != e["eid"]] + [e]
+            _rsave(rc, m)
+            done.append(e)
+            if os.path.lexists(dst):
+                raise CoreError("msg.replace_failed", "appeared during the run: %s" % dst)
+            _install_file(src, dst, 0o644, fst.st_uid, fst.st_gid)
+            if _cur_sha(dst) != osha:
+                raise CoreError("msg.core_hash_mismatch", dst)
+            e["state"] = "replaced"
+            _rsave(rc, m)
+            ctx.log("installed %s (%s, %s) where no core existed" % (dst, k, arch))
+            res["installed"].append({"core": k, "path": dst, "arch": arch})
+    except Exception as ex:
+        for e in done:
+            if _cur_sha(e["realpath"]) == e["our_sha256"]:
+                try:
+                    os.unlink(e["realpath"])
+                except OSError:
+                    pass
+            m["entries"] = [x for x in m["entries"] if x["eid"] != e["eid"]]
+        try:
+            _rsave(rc, m)
+        except OSError:
+            pass
+        ctx.log("install-missing failed (%s); rolled back" % ex)
+        if isinstance(ex, CoreError):
+            raise
+        raise CoreError("msg.core_install_failed", str(ex))
+    return res
 
 
 def mountpoint_of(path, mounts):
@@ -2540,6 +2725,13 @@ def _settle_upgrade(e):
 def _do_restore(rc, e, force=False):
     _check_entry(rc, e)
     cur = _cur_sha(e["realpath"])
+    if e.get("installed"):                     # nothing was there before us: undo = remove our file
+        if cur is None:
+            return "unchanged"
+        if cur != e["our_sha256"] and not force:
+            return "replaced_by_other"
+        os.unlink(e["realpath"])
+        return "removed"
     if cur == e["sha256"]:
         return "unchanged"
     if cur != e["our_sha256"] and not force:
@@ -2842,6 +3034,8 @@ def _is_ours_installed(rc, f):
 
 def _entry_state(e):
     cur = _cur_sha(e["realpath"])
+    if e.get("installed"):
+        return ("installed" if cur == e["our_sha256"] else "missing" if cur is None else "replaced_by_other"), cur
     if cur == e["our_sha256"]:
         return "replaced", cur
     if cur == e["sha256"]:
@@ -2893,7 +3087,9 @@ def cmd_restore_originals(ctx, path=None, force=False, discard=False):
         if r == "replaced_by_other":
             res["replaced_by_other"].append({"path": e["realpath"], "current_sha256": _cur_sha(e["realpath"])})
             continue
-        res["restored" if r == "restored" else "unchanged"].append(e["realpath"])
+        if r == "removed":
+            res.setdefault("removed", []).append(e["realpath"])
+        res["restored" if r in ("restored", "removed") else "unchanged"].append(e["realpath"])
         m["entries"].remove(e)
         _drop_backup_if_unused(rc, m, e["sha256"])
         ctx.log("restored original %s (%s)" % (e["realpath"], r))
@@ -2937,11 +3133,13 @@ def main(argv, root=None, app_dir=None, arch=None, out=None):
         ctx.no_default = "--no-default" in argv
         argv = [a for a in argv if a != "--no-default"]
         sub, args = argv[0], argv[1:]
-        if sub in ("scan", "replace", "restore-originals", "replaced"):
+        if sub in ("scan", "replace", "restore-originals", "replaced", "install-missing"):
             if args:
                 raise CoreError("msg.bad_args", sub)
             if sub == "scan":
                 res = cmd_scan(ctx)
+            elif sub == "install-missing":
+                res = cmd_install_missing(ctx)
             elif sub == "replace":
                 res = cmd_replace(ctx, core)
             elif sub == "replaced":

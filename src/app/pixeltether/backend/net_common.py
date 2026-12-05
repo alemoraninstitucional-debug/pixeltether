@@ -517,6 +517,12 @@ def _undo_one_raw(op):
     elif k == "nm_ap":                   # NetworkManager AP/station connection of ours + previous Wi-Fi
         broker.nm_conn("down", op["ssid"])
         rc, out = broker.nm_conn("delete", op["ssid"])
+        if rc and broker.NM_NOT_RUNNING_RE.search(out or ""):
+            # shutdown: NetworkManager went away before us. Not an error: the profile (autoconnect off) is
+            # deleted by cleanup_stale_nm_profiles() at the next start.
+            defer_nm_cleanup(op["ssid"])
+            ptlog.log("nm_ap: NetworkManager is not running; deleting %s deferred to the next start" % op["ssid"])
+            return
         if rc and not re.search(r"not found|unknown|no such|does not exist", out, re.I):
             raise PTError("msg.restore_failed", "nmcli delete: " + out[:80])
         if op.get("prev"):
@@ -685,6 +691,54 @@ def lan_local_ip():
         s.close()
 
 
+# ---------------------------------------------------------------- stale NetworkManager profiles
+def _nm_deferred_path():
+    return spath("nm_deferred.json")
+
+
+def defer_nm_cleanup(ssid):
+    try:
+        d = read_json(_nm_deferred_path())
+        lst = d.get("ssids", []) if isinstance(d, dict) else []
+        if ssid not in lst:
+            lst.append(ssid)
+        ensure_state_dir()
+        write_json_atomic(_nm_deferred_path(), {"ssids": lst}, 0o600)
+    except (OSError, ValueError, TypeError):
+        pass
+
+
+def cleanup_stale_nm_profiles(log=None):
+    """At start (no session of ours running): delete NetworkManager Wi-Fi profiles PixelTether created
+    (PixelTether-* names, autoconnect off) that an interrupted undo left behind, e.g. when NetworkManager
+    stopped before us at shutdown. Returns the deleted names. Never touches any other profile."""
+    log = log or ptlog.log
+    try:
+        names = broker.nm_our_profiles()
+    except Exception:
+        ptlog.log_exc("nm stale profiles")
+        return []
+    if names is None:                     # NetworkManager not running: try again next time
+        return []
+    done = []
+    for n in names:
+        try:
+            rc, out = broker.nm_conn("delete", n)
+        except broker.BrokerError as e:
+            log("stale NetworkManager profile %s: not deleted (%s)" % (n, e))
+            continue
+        if rc:
+            log("stale NetworkManager profile %s: delete failed: %s" % (n, (out or "")[:80]))
+        else:
+            done.append(n)
+            log("deleted stale NetworkManager profile %s (left by an interrupted session)" % n)
+    try:
+        os.unlink(_nm_deferred_path())
+    except OSError:
+        pass
+    return done
+
+
 # ---------------------------------------------------------------- capabilities
 def detect_caps():
     notes = []
@@ -704,8 +758,8 @@ def detect_caps():
     if wfd_mode == "join-only":                # every AP backend failed here: it can join, not create
         softap = False
         notes.append("msg.wifi_ap_unsupported")
-    from net_usb import gadget_capable, host_net_capable  # local: avoid import cycle
-    gadget, hostnet = gadget_capable(), host_net_capable()
+    from net_usb import gadget_possible, host_net_capable  # local: avoid import cycle
+    gadget, hostnet = gadget_possible(), host_net_capable()   # a UDC hidden by the host role still counts
     import net_muos
     try:
         muos_link = net_muos.caps()

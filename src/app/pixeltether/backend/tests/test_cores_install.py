@@ -122,7 +122,7 @@ class InstallTests(Base):
             return 2 if os.path.realpath(p).startswith(cd) else 1
         with mock.patch.object(cores, "_st_dev", dev):
             rc, r = self.run_cmd("install", "gpsp")
-        self.assertEqual(r["error"], "msg.core_dir_not_found")
+        self.assertEqual(list(r), ["needs_authorization"])          # another filesystem: only with the user's yes
         self.assertEqual(self.listing(self.cdir()), [])
 
     def test_symlink_dir_escape_refused(self):

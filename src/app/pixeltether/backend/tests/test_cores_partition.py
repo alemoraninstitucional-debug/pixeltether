@@ -37,6 +37,18 @@ class PartitionTests(FwBase):
                 mock.patch.object(cores, "_st_dev", devfn(entries)):
             return self.run_cmd(*argv)
 
+    def assert_needs_auth(self, rc, r, entries):
+        """A cores dir on another filesystem than the port: nothing written until the user says yes; then it
+        installs (v0.8: the RetroArch binary may live anywhere, e.g. dArkOS /opt/retroarch)."""
+        self.assertEqual(rc, 1, r)
+        self.assertEqual(list(r), ["needs_authorization"], r)
+        for d in ("opt/muos/share/core", "opt/muos/share/info/core_info"):
+            self.assertEqual(os.listdir(os.path.join(self.root, d)), [])
+        self.assertFalse(os.path.exists(self.conf("manifest.json")))
+        rc, r2 = self.run_with(entries, "install", "--authorize", r["needs_authorization"])
+        self.assertEqual(rc, 0, r2)
+        self.assertEqual(len(os.listdir(os.path.join(self.root, "opt/muos/share/core"))), 2)
+
     def assert_refused(self, rc, r, needle):
         self.assertEqual(rc, 1, r)
         self.assertEqual(r["error"], NF)                      # exactly the user-facing key
@@ -61,30 +73,33 @@ class PartitionTests(FwBase):
 
     def test_two_sd_cards_refused(self):
         # port on SD1, RetroArch + cores on SD2
-        rc, r = self.run_with(self.table([(7, self.app, "/dev/mmcblk0p1"), (8, self.root, "/dev/mmcblk1p1")]),
-                              "install")
-        self.assert_refused(rc, r, "not on the same filesystem")
+        e = self.table([(7, self.app, "/dev/mmcblk0p1"), (8, self.root, "/dev/mmcblk1p1")])
+        rc, r = self.run_with(e, "install")
+        self.assert_needs_auth(rc, r, e)
 
     def test_cores_dir_alone_on_other_sd_refused(self):
         cd = os.path.join(self.root, "opt/muos/share/core")
-        rc, r = self.run_with(self.table([(7, self.t, "/dev/mmcblk0p1"), (8, cd, "/dev/mmcblk1p1")]), "install")
-        self.assert_refused(rc, r, "cores_dir")
+        e = self.table([(7, self.t, "/dev/mmcblk0p1"), (8, cd, "/dev/mmcblk1p1")])
+        rc, r = self.run_with(e, "install")
+        self.assert_needs_auth(rc, r, e)
 
     def test_internal_storage_when_port_on_sd_refused(self):
-        rc, r = self.run_with(self.table([(7, self.app, "/dev/mmcblk0p1")]), "install")
-        self.assert_refused(rc, r, "install_dir")
+        e = self.table([(7, self.app, "/dev/mmcblk0p1")])
+        rc, r = self.run_with(e, "install")
+        self.assert_needs_auth(rc, r, e)
 
-    def test_retroarch_on_other_fs_refused(self):
+    def test_retroarch_on_other_fs_is_fine(self):
+        # dArkOS: /opt/retroarch/bin/retroarch on one partition, the cores dir on another
         exe = os.path.join(self.root, "usr")
         rc, r = self.run_with(self.table([(7, self.t, "/dev/mmcblk0p1"), (8, exe, "/dev/rootfs")]), "install")
-        self.assert_refused(rc, r, "retroarch")
+        self.assertEqual(rc, 0, r)
 
     def test_same_dev_different_source_refused(self):
         entries = self.table([(7, self.app, "/dev/sdX1")])
         with mock.patch.object(cores, "_read_mountinfo", return_value=mountinfo(entries)), \
                 mock.patch.object(cores, "_st_dev", lambda p: 5):
             rc, r = self.run_cmd("install")
-        self.assert_refused(rc, r, "source")
+        self.assertEqual(list(r), ["needs_authorization"], r)
 
     def test_symlink_crossing_to_other_partition_refused(self):
         sd2 = os.path.join(self.root, "mnt/sd2")
@@ -93,8 +108,8 @@ class PartitionTests(FwBase):
         os.rmdir(cd)
         os.symlink("../../../mnt/sd2/cores", cd)                  # inside the tree, but another mount
         rc, r = self.run_with(self.table([(9, sd2, "/dev/mmcblk1p1")]), "install")
-        self.assertEqual((rc, r["error"]), (1, NF), r)
-        self.assertIn("cores_dir", r["detail"])
+        self.assertEqual((rc, list(r)), (1, ["needs_authorization"]), r)
+        self.assertEqual(r["needs_authorization"], os.path.realpath(os.path.join(sd2, "cores")))
         self.assertEqual(os.listdir(os.path.join(sd2, "cores")), [])
         self.assertFalse(os.path.exists(self.conf("manifest.json")))
 
@@ -137,16 +152,16 @@ class PartitionTests(FwBase):
         self.assertEqual(self.run_cmd("install")[0], 0)
         entries = self.table([(8, self.root, "/dev/mmcblk1p1"), (7, self.app, "/dev/mmcblk0p1")])
         rc, r = self.run_with(entries, "update")
-        self.assertEqual((rc, r["error"]), (1, NF))
+        self.assertEqual((rc, list(r)), (1, ["needs_authorization"]), r)
 
     def test_info_reports_partition_without_failing(self):
         rc, r = self.run_with(self.table([(7, self.app, "/dev/mmcblk0p1")]), "info")
         self.assertEqual(rc, 0)
         self.assertFalse(r["partition"]["ok"])
-        self.assertIn("install_dir", r["partition"]["reason"])
+        self.assertIn("needs authorization", r["partition"]["reason"])
         rc, r = self.run_with(self.table(), "info")
         self.assertTrue(r["partition"]["ok"])
-        self.assertEqual(set(r["partition"]["parts"]), {"install_dir", "retroarch", "cores_dir"})
+        self.assertEqual(set(r["partition"]["parts"]), {"install_dir", "cores_dir"})
 
     def test_overlay_cores_dir_uses_upperdir(self):
         # overlay cores dir over a RO lower, upper on the port filesystem

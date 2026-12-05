@@ -119,6 +119,7 @@ def stop_stale_session():
         undone, errors, hard = stop_daemon_and_restore()
         if hard:
             return err("msg.restore_failed", "; ".join(hard))
+    nc.cleanup_stale_nm_profiles()          # no session of ours runs now: leftovers of a shutdown are removed
     invalidate_caps()
     return None
 

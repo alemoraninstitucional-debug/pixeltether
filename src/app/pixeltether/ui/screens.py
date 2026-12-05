@@ -506,7 +506,7 @@ class TransportScreen(Screen):
         return not (isinstance(roles, dict) and roles.get("transmit") is False)
 
     # -- USB port power indicator (polled while the screen is on top; leaving it stops the polling) ----
-    POWER_POLL_SECONDS = 1.0
+    POWER_POLL_SECONDS = 2.0          # each poll spawns ptctl (sudo + python): about 0.3-0.5 s on RK3566
     POWER_KEY = {"on": "usb.power_on", "off": "usb.power_off", "unknown": "usb.power_unknown"}
 
     def power_state(self):
@@ -1795,6 +1795,7 @@ class ReplaceCoresScreen(Screen):
                 rows.append(text(t("cores.scan_result", total=len(found), ready=len(ready))))
             if self.data.get("truncated"):
                 rows.append(text(t("cores.scan_truncated"), "warn"))
+            rows += self._folder_rows(app)
             if ready:
                 rows.append(head(t("cores.list_ready")))
                 rows += [text("%s (%s)" % (f.get("path"), f.get("arch") or "?")) for f in ready]
@@ -1814,6 +1815,51 @@ class ReplaceCoresScreen(Screen):
             elif old:
                 rows.append(item("run", t("cores.update_run", n=len(old))))
         return rows + self._log_rows(app)
+
+    def folder(self):
+        cf = (self.data or {}).get("cores_folder")
+        return cf if isinstance(cf, dict) and cf.get("path") else None
+
+    def missing(self):
+        cf = self.folder()
+        cs = cf.get("cores") if cf else None
+        return sorted(k for k, v in cs.items() if v == "missing") if isinstance(cs, dict) else []
+
+    def _folder_rows(self, app):
+        """The RetroArch cores folder and, per core, what is there: missing (install offered) / stock (Replace) /
+        ours / an older build of ours."""
+        t = app.tr
+        cf = self.folder()
+        if not cf:
+            return []
+        rows = [head(t("cores.folder_head")), text(str(cf.get("path"))), text(str(cf.get("why") or ""), "muted")]
+        cs = cf.get("cores") if isinstance(cf.get("cores"), dict) else {}
+        for k in sorted(cs):
+            st = str(cs[k])
+            fk = "cores.folder_state." + st
+            rows.append(kv(k + "_libretro.so", t(fk) if app.i18n.has(fk) else st))
+        if self.missing():
+            rows.append(item("install_missing", t("cores.install_missing_run", n=len(self.missing()))))
+        return rows
+
+    def _install_missing(self, app):
+        self.log = []
+
+        def cb(res):
+            if not res.ok:
+                self.log.append(("err", res.error or "msg.unknown_error", res.detail))
+                return
+            d = res.data if isinstance(res.data, dict) else {}
+            inst = [x for x in as_list(d.get("installed")) if isinstance(x, dict)]
+            self.log.append(("ok", "cores.install_missing_ok" if inst else "cores.install_missing_none"))
+            for x in inst:
+                self.log.append(("kv", "cores.list_installed", str(x.get("path"))))
+            for x in as_list(d.get("present")):
+                if isinstance(x, dict):
+                    fk = "cores.folder_state." + str(x.get("state"))
+                    self.log.append(("kv", fk if app.i18n.has(fk) else "cores.list_ours", str(x.get("path"))))
+            self.data = None
+        self.job(app, ["cores", "install-missing"], "cores.installing", cb, 300.0)
 
     def _restore_rows(self, app):
         t = app.tr
@@ -1844,6 +1890,11 @@ class ReplaceCoresScreen(Screen):
         if i == "scan":
             self.log = []
             self.job(app, ["cores", "scan"], "cores.scanning", lambda res: self._scanned(app, res), 60.0)
+        elif i == "install_missing":
+            cf = self.folder() or {}
+            names = ", ".join(k + "_libretro.so" for k in self.missing())
+            app.ask(app.tr("cores.install_missing_confirm", folder=str(cf.get("path")), names=names),
+                    lambda: self._install_missing(app))
         elif i == "run" and self.kind == "replace":
             ready = self.groups()[0]
             paths = " | ".join(str(f.get("path")) for f in ready)

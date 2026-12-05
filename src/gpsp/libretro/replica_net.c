@@ -213,7 +213,10 @@ static struct {
   /* main <-> net handshakes (guarded by lock) */
   bool want_snapshot, have_snapshot, frozen;
   volatile bool waiting;   /* user armed "Start Link Connection": frozen, searching without limit */
+  volatile bool no_link;   /* waiting, but no link source yet (no PixelTether session, no muOS link) */
   unsigned wait_tick;
+  bool wait_shown_nolink;
+  volatile bool fatal;     /* this session failed for a real incompatibility (either side) */
   uint8_t *own_state;
   bool want_install, install_done, install_ok;
   bool overrides_applied;
@@ -274,7 +277,8 @@ static int64_t now_us(void)
 /* ---- user messages (shown by the main thread) ------------------------- */
 
 enum { T_SEARCH, T_NOTFOUND, T_CONNECTED, T_DISCONNECTED, T_PREPARING,
-       T_INCOMPATIBLE, T_NO_ROM, T_LOW_MEMORY, T_FAILED, T_NEED_MODE, T_ALREADY, T_CANCELLED, T_WAITING };
+       T_INCOMPATIBLE, T_NO_ROM, T_LOW_MEMORY, T_FAILED, T_NEED_MODE, T_ALREADY, T_CANCELLED, T_WAITING,
+       T_WAIT_NOLINK, T_RETRY };
 
 static const char *text(unsigned id)
 {
@@ -285,7 +289,9 @@ static const char *text(unsigned id)
     "The other game is not available on this console.",
     "Insufficient memory for replicated Cable Link.", "Cable Link could not start.",
     "Set Link Cable Mode to Two local GBAs first", "Already linked", "Link cancelled",
-    "Waiting for the other console... Choose Start Link Connection on the other console too. Change this option again to cancel." };
+    "Waiting for the other console... Choose Start Link Connection on the other console too. Change this option again to cancel.",
+    "No link yet: connect both consoles in PixelTether first. Waiting for the other console... Change Start Link Connection again to cancel.",
+    "Cable Link could not start. Trying again... Change Start Link Connection again to cancel." };
   static const char *es[] = {
     "Buscando conexión...", "Conexión no encontrada.",
     "Cable Link conectado.", "Cable Link desconectado. Funciones normales restauradas.",
@@ -293,7 +299,9 @@ static const char *text(unsigned id)
     "El juego de la otra consola no está disponible en esta.",
     "Memoria insuficiente para iniciar Cable Link replicado.", "No se pudo iniciar Cable Link.",
     "Primero pon Link Cable Mode en Two local GBAs", "Ya conectado", "Enlace cancelado",
-    "Esperando a la otra consola... Elige Start Link Connection también en la otra consola. Cambia esta opción otra vez para cancelar." };
+    "Esperando a la otra consola... Elige Start Link Connection también en la otra consola. Cambia esta opción otra vez para cancelar.",
+    "Aún no hay enlace: conecta primero ambas consolas en PixelTether. Esperando a la otra consola... Cambia Start Link Connection otra vez para cancelar.",
+    "No se pudo iniciar Cable Link. Reintentando... Cambia Start Link Connection otra vez para cancelar." };
   return rp.spanish ? es[id] : en[id];
 }
 
@@ -1003,20 +1011,61 @@ static bool load_security(void)
   return sec.have;
 }
 
-static bool discover(void)
+#define WAIT_POLL_MS 1000
+
+/* Sleep up to ms, waking early on stop or when the wait is cancelled. */
+static void nap_ms(int ms, bool while_waiting)
+{
+  for (int i = 0; i < ms / 50 && !rp.stop_req && (!while_waiting || rp.waiting); i++)
+    usleep(50000);
+}
+
+/* While waiting, the link source is re-read every WAIT_POLL_MS: a session
+ * that ends, appears or changes key restarts the search with the new one. */
+static bool link_source_changed(void)
+{
+  const unsigned bad = sec.bad;
+  uint8_t key[32], id[8];
+  char lip[sizeof(sec.local_ip)];
+  memcpy(key, sec.key, 32);
+  memcpy(id, sec.id, 8);
+  memcpy(lip, sec.local_ip, sizeof(lip));
+  const bool ok = load_security();
+  const bool changed = !ok || memcmp(key, sec.key, 32) || memcmp(id, sec.id, 8) ||
+                       strcmp(lip, sec.local_ip);
+  memset(key, 0, sizeof(key));
+  sec.bad = bad;
+  return changed;
+}
+
+/* 1 linked socket up, 0 gave up (automatic search), -1 retry (user is waiting). */
+static int discover_once(void)
 {
   char peer_ip[64] = "";
   /* No session: if a muOS link file exists, wait for the cable/pairing,
-   * re-reading it every PT_MUOS_RECHECK_MS (hot-plug), within the search window. */
+   * re-reading it every PT_MUOS_RECHECK_MS (hot-plug), within the search window.
+   * A user-armed wait never gives up for lack of link info: it polls every
+   * WAIT_POLL_MS and the waiting notice tells the user to connect in PixelTether. */
   int64_t wait_until = now_ms() + SEARCH_MS;
   while (!load_security()) {
-    if (!pt_muos_candidate() || rp.stop_req || (!rp.waiting && now_ms() >= wait_until)) {
-      logf_("no paired session key: link not started");
-      return false;
+    if (rp.stop_req)
+      return 0;
+    if (rp.waiting) {
+      if (!rp.no_link)
+        logf_("waiting: no link source yet (PixelTether session or muOS Device Link)");
+      rp.no_link = true;
+      nap_ms(WAIT_POLL_MS, true);
+      continue;
     }
-    for (int i = 0; i < PT_MUOS_RECHECK_MS / 50 && !rp.stop_req; i++)
-      usleep(50000);
+    if (!pt_muos_candidate() || now_ms() >= wait_until) {
+      logf_("no paired session key: link not started");
+      return 0;
+    }
+    nap_ms(PT_MUOS_RECHECK_MS, false);
   }
+  if (rp.no_link)
+    logf_("waiting: link source found");
+  rp.no_link = false;
   bool have_hint = rp.peer_override[0] || sec.muos || status_value("peer_ip", peer_ip, sizeof(peer_ip));
   if (sec.muos && !rp.peer_override[0])
     snprintf(peer_ip, sizeof(peer_ip), "%s", sec.muos_peer);
@@ -1029,16 +1078,26 @@ static bool discover(void)
     logf_("cannot bind discovery ports");
     close_fd(&rp.beacon);
     close_fd(&rp.listener);
-    return false;
+    return -1;                        /* retried only while waiting */
   }
   const int64_t deadline = now_ms() + SEARCH_MS;
   int64_t next_beacon = 0;
   struct sockaddr_in cand = { 0 };
   bool have_cand = false;
   uint64_t cand_nonce = 0;
+  int64_t next_recheck = now_ms() + WAIT_POLL_MS;
 
   /* A user-armed wait has no time limit; the automatic search keeps its window. */
   while (!rp.stop_req && (rp.waiting || now_ms() < deadline) && rp.tcp < 0) {
+    if (rp.waiting && now_ms() >= next_recheck) {
+      next_recheck = now_ms() + WAIT_POLL_MS;
+      if (link_source_changed()) {
+        logf_("waiting: link source changed, searching again");
+        close_fd(&rp.beacon);
+        close_fd(&rp.listener);
+        return -1;
+      }
+    }
     if (now_ms() >= next_beacon) {
       uint32_t b[5 + RP_TAG / 4] = { htonl(RP_MAGIC_BEACON), htonl(RP_PROTO),
                         htonl((uint32_t)(rp.nonce >> 32)), htonl((uint32_t)rp.nonce),
@@ -1115,9 +1174,21 @@ static bool discover(void)
   close_fd(&rp.beacon);
   close_fd(&rp.listener);
   if (rp.tcp < 0)
-    return false;
+    return 0;
   tune_tcp(rp.tcp);
-  return true;
+  return 1;
+}
+
+static bool discover(void)
+{
+  for (;;) {
+    const int r = discover_once();
+    if (r > 0)
+      return true;
+    if (rp.stop_req || !rp.waiting)
+      return false;
+    nap_ms(WAIT_POLL_MS, true);       /* waiting: never ends on its own */
+  }
 }
 
 /* ---- negotiation & preparation ---------------------------------------- */
@@ -1200,6 +1271,8 @@ static void dispatch(unsigned t, const uint8_t *d, uint32_t l)
   case M_ABORT:
     if (l >= 1 && d[0] == 'E')
       rp.force_interp = true;      /* the peer's hidden GBA has no recompiler */
+    if (l >= 1 && d[0] == 'F')
+      rp.fatal = true;             /* the peer hit a real incompatibility */
     pk.failed = true;
     break;
   case M_END_REQ:
@@ -1307,9 +1380,15 @@ static void set_shadow_opt(const char *k, const char *v)
 
 static bool fail_with(unsigned msg_id)
 {
+  /* Real incompatibilities end a user wait on both consoles; anything else
+   * (timeouts, transfer or install errors) is retried while waiting. */
+  const bool fatal = msg_id == T_INCOMPATIBLE || msg_id == T_NO_ROM || msg_id == T_LOW_MEMORY;
+  const char f = 'F';
   if (msg_id != (unsigned)-1)
     post(msg_id);
-  send_msg(M_ABORT, NULL, 0);
+  if (fatal)
+    rp.fatal = true;
+  send_msg(M_ABORT, fatal ? &f : NULL, fatal ? 1 : 0);
   return false;
 }
 
@@ -1323,6 +1402,7 @@ static bool step_fail(int line)
 static bool run_session(void)
 {
   memset(&pk, 0, sizeof(pk));
+  rp.fatal = false;
   rp.phase = RP_NEGOTIATE;
   build_hello(&rp.me);
   char txt[4096];
@@ -1647,7 +1727,18 @@ static void *net_main(void *unused)
         rp.start_req = 1;
         continue;
       }
-      if (rp.phase >= RP_PREPARE)
+      if (rp.waiting && !rp.fatal && !rp.stop_req) {
+        /* The user is waiting: only a real incompatibility ends it. */
+        logf_("waiting: start failed (not an incompatibility), searching again");
+        if (rp.phase >= RP_PREPARE)
+          post(T_RETRY);
+        teardown(false, "start failed, retry");
+        rp.phase = RP_SEARCH;
+        nap_ms(WAIT_POLL_MS, true);
+        rp.start_req = 1;
+        continue;
+      }
+      if (rp.phase >= RP_PREPARE || (rp.waiting && rp.fatal))
         post(T_FAILED);
       teardown(false, "start failed");
       rp.waiting = false;
@@ -1742,7 +1833,13 @@ int replica_user_connect(bool mode_is_twin)
   if (rp.phase != RP_IDLE)
     return 1;
   rp.waiting = true;
+  rp.no_link = false;
   replica_request_start();
+  if (!rp.thread_up) {                /* no search thread (bench mode or out of threads) */
+    rp.waiting = false;
+    post(T_FAILED);
+    return 1;
+  }
   return 0;
 }
 
@@ -1803,13 +1900,23 @@ void replica_frame_tick(void)
     return;
   }
 
+  if (rp.waiting && !rp.thread_up) {   /* never frozen without a search behind it */
+    rp.waiting = false;
+    post(T_FAILED);
+  }
   if (rp.waiting && rp.env) {          /* persistent notice while frozen */
+    const bool nolink = rp.no_link;
+    if (nolink != rp.wait_shown_nolink)
+      rp.wait_tick = 0;                /* the hint changed: show it now */
     if (rp.wait_tick++ % 120 == 0) {
-      struct retro_message w = { text(T_WAITING), 150 };
+      struct retro_message w = { text(nolink ? T_WAIT_NOLINK : T_WAITING), 150 };
       rp.env(RETRO_ENVIRONMENT_SET_MESSAGE, &w);
+      rp.wait_shown_nolink = nolink;
     }
-  } else
+  } else {
     rp.wait_tick = 0;
+    rp.wait_shown_nolink = false;
+  }
 
   pthread_mutex_lock(&rp.lock);
   /* Show queued messages (environment calls belong to this thread). */

@@ -75,7 +75,7 @@ class ValidatorTests(unittest.TestCase):
             "usb_prepare_configfs", "iface_add_ap", "iface_del", "start_hostapd", "start_ap_supplicant",
             "netmgr_set_managed", "get_power_save",
             # Wi-Fi Direct access-point fallback
-            "nm_wifi_device", "nm_active_wifi", "nm_ap_up", "nm_wifi_join", "nm_conn", "nm_list_ssids",
+            "nm_wifi_device", "nm_active_wifi", "nm_ap_up", "nm_wifi_join", "nm_conn", "nm_list_ssids", "nm_our_profiles",
             "cm_wifi_present", "cm_enable_wifi", "cm_services", "cm_scan", "cm_tether", "cm_connect",
             "cm_disconnect", "cm_provision", "cm_unprovision", "iwd_devices", "iwd_ap_start", "iwd_ap_stop",
             "iwd_join", "iwd_connected", "iwd_disconnect", "iwd_forget", "iwd_reconnect", "iwd_scan",

@@ -807,6 +807,11 @@ class HostSession:
 
 
 FFS_BIND, FFS_UNBIND, FFS_ENABLE, FFS_DISABLE, FFS_SETUP, FFS_SUSPEND, FFS_RESUME = range(7)
+FFS_EVENT_NAMES = ("BIND", "UNBIND", "ENABLE", "DISABLE", "SETUP", "SUSPEND", "RESUME")
+
+
+def ffs_event_name(kind):
+    return FFS_EVENT_NAMES[kind] if 0 <= kind < len(FFS_EVENT_NAMES) else "type%d" % kind
 
 
 class DeviceSession:
@@ -877,6 +882,13 @@ class DeviceSession:
 
     def handle_event(self, ev):
         kind = ev[8]
+        w = getattr(self, "watch", None)
+        if kind != FFS_SETUP or not getattr(self, "_setup_logged", False):
+            if w is not None:
+                w.event(ffs_event_name(kind))
+            else:
+                ptlog.log("usb device (relay): FunctionFS event %s" % ffs_event_name(kind))
+            self._setup_logged = getattr(self, "_setup_logged", False) or kind == FFS_SETUP
         if kind in (FFS_ENABLE, FFS_RESUME):
             self._enable()
         elif kind in (FFS_DISABLE, FFS_UNBIND, FFS_SUSPEND):
@@ -896,9 +908,12 @@ class DeviceSession:
                 if not select.select([self.ep0], [], [], 0.2)[0]:
                     continue
                 data = os.read(self.ep0, 12 * 8)
-            except (OSError, ValueError):
+            except (OSError, ValueError) as e:
+                if not self.stop_ev.is_set():
+                    ptlog.log("usb device (relay): ep0 event reader stopped: %s" % e)
                 return
             if not data:
+                ptlog.log("usb device (relay): ep0 closed")
                 return
             for k in range(0, len(data) - 11, 12):
                 try:
@@ -967,7 +982,7 @@ def caps(probe=False):
         return {"device": False, "host": False, "missing": ["muos-native"]}
     import usbfs
     ffs = functionfs_capable(probe)
-    udc = bool(net_usb.gadget_capable())
+    udc = bool(net_usb.gadget_possible())          # a UDC hidden by the host / otg role still counts
     host = usbfs.present()
     lo = loopback_ok()
     missing = [m for m, ok in (("functionfs", ffs), ("udc", udc), ("usbfs", host), ("loopback", lo)) if not ok]
@@ -1037,17 +1052,20 @@ def start_device(ctx):
     os.makedirs(mnt, mode=0o700, exist_ok=True)
     ctx.journal.add("mulink_ffs", gadget=g, mnt=mnt)
     ep0 = None
+    ptlog.log("usb device (relay, no TAP): gadget %s, mounting FunctionFS at %s" % (g, mnt))
     try:
         broker.mulink_mount_ffs(mnt)
         ep0 = net_mulink.write_ffs_descriptors(mnt)
-        net_usb._bind(g)
+        net_usb._bind(g)                     # right away: never waits for VBUS / power_in
     except (broker.BrokerError, OSError, PTError) as e:
         if ep0 is not None:
             os.close(ep0)
         raise PTError("msg.usb_unsupported", "relay FunctionFS/bind: %s" % (e.detail if isinstance(e, PTError) else e))
     mac = random_mac()
-    return DeviceSession(ep0, _open_ffs_eps(mnt), _make_relay(False, mac),
-                         [lambda: net_mulink.release_device(g, mnt), lambda: os.close(ep0)]).start()
+    sess = DeviceSession(ep0, _open_ffs_eps(mnt), _make_relay(False, mac),
+                         [lambda: net_mulink.release_device(g, mnt), lambda: os.close(ep0)])
+    sess.watch = net_usb.DeviceWatch(g, "relay")
+    return sess.start()
 
 
 def start_host(ctx, found=None):
@@ -1120,6 +1138,8 @@ def setup(ctx, side, hotplug=False, tick=None):
             ctx.check()
             if tick:
                 tick()
+            if getattr(sess, "watch", None) is not None:
+                sess.watch.tick()
             if side == "host":
                 if sess is not None and not sess.link_up():
                     sess.close()                                # unplugged / re-enumerated: look again
@@ -1129,6 +1149,8 @@ def setup(ctx, side, hotplug=False, tick=None):
             if sess is not None and sess.paired():
                 break
             if sess is not None and sess.peer_kind() == "mulink":
+                ptlog.log("usb %s (relay): the peer is a stock muOS Device Link (TAP only); this console has no "
+                          "TUN, so it cannot speak it" % side)
                 raise PTError("msg.usb_peer_tap_only", MULINK_PEER_DETAIL)     # stock muOS / no relay there
             if end is not None and time.monotonic() >= end:
                 raise PTError("msg.peer_not_found", "no PixelTether relay peer on USB")

@@ -243,14 +243,18 @@ Then start the game in RetroArch with the PixelTether core on **both** consoles.
    *Disabled* turns the link off). If you set it before opening the game, the game searches for the other console by
    itself for about 10 s without freezing.
 3. On the first console, change **Start Link Connection** (value *Press Left/Right to connect* becomes *Connect now*).
-   This console **freezes** and shows *Waiting for the other console...*.
+   This console **freezes** and shows *Waiting for the other console...*. It waits with no time limit until the other
+   console also chooses Start Link Connection or you cancel. If PixelTether has not connected the two consoles yet, the
+   message starts with *No link yet: connect both consoles in PixelTether first*; the core checks again every second,
+   so you can connect in PixelTether while it waits.
 4. On the second console, change **Start Link Connection** too.
 5. If the second console does not have the game, the first one sends it (**Share my ROM for the link**, enabled by
    default). It goes into the other console's RAM only and is never stored; you will see *Receiving game from the other
    console... NN%*.
 6. When both are ready the game is checked, both GBA states (including save memory) are swapped, and **both consoles
    resume on the same frame**, linked.
-7. To cancel while waiting, change **Start Link Connection** again (*Link cancelled*).
+7. To cancel while waiting, change **Start Link Connection** again (*Link cancelled*). Switching **Link Cable Mode** away
+   from *Two local GBAs*, resetting or loading a state also cancels the wait, and the game resumes at once.
 
 Optional: **Cable Link Input Buffer** (0-3 or *Automatic*, default 2). Lower is more responsive but needs a better network.
 
@@ -276,6 +280,9 @@ Optional: **Cable Link Input Buffer** (0-3 or *Automatic*, default 2). Lower is 
 | Message | What it means |
 |---|---|
 | Waiting for the other console... | This console is frozen until the other one chooses *Start Link Connection* too. Change the option again to cancel. |
+| No link yet: connect both consoles in PixelTether first. Waiting... | Still waiting, but there is no PixelTether connection (or muOS Device Link) yet. Connect both consoles in the PixelTether app; the wait continues by itself. |
+| Cable Link could not start. Trying again... | A start attempt failed (for example a timeout); the console keeps waiting and tries again. |
+| The other game is not available on this console. | The other console's game is not here and ROM sharing is off. The wait ends and the game resumes. |
 | Receiving game from the other console... NN% | The other console did not have the game; it is being sent to RAM only. |
 | Link cancelled | You changed the option again while waiting. |
 | Set Link Cable Mode to Two local GBAs first | *Link Cable Mode* is not *Two local GBAs*. |
@@ -584,13 +591,19 @@ Después inicia el juego en RetroArch con el core de PixelTether en **ambas** co
    *Disabled* apaga el enlace). Si lo pones antes de abrir el juego, el juego busca la otra consola por sí solo unos
    10 s sin congelarse.
 3. En la primera consola, cambia **Start Link Connection** (el valor *Press Left/Right to connect* pasa a *Connect now*).
-   Esta consola **se congela** y muestra *Waiting for the other console...*.
+   Esta consola **se congela** y muestra *Waiting for the other console...*. Espera sin límite de tiempo hasta que la
+   otra consola elija también Start Link Connection o canceles. Si PixelTether aún no ha conectado las dos consolas, el
+   mensaje empieza por *Aún no hay enlace: conecta primero ambas consolas en PixelTether* (*No link yet: connect both
+   consoles in PixelTether first*); el core vuelve a comprobarlo cada segundo, así que puedes conectar en PixelTether
+   mientras espera.
 4. En la segunda consola, cambia también **Start Link Connection**.
 5. Si la segunda consola no tiene el juego, la primera se lo envía (**Share my ROM for the link**, activado por
    defecto). Va solo a la RAM de la otra consola y nunca se guarda; verás *Receiving game from the other console... NN%*.
 6. Cuando ambas están listas se comprueba el juego, se intercambian los estados de las dos GBA (incluida la memoria de
    guardado) y **ambas consolas continúan en el mismo fotograma**, enlazadas.
-7. Para cancelar mientras esperas, cambia **Start Link Connection** otra vez (*Link cancelled*).
+7. Para cancelar mientras esperas, cambia **Start Link Connection** otra vez (*Link cancelled*). Cambiar **Link Cable
+   Mode** a otro valor distinto de *Two local GBAs*, reiniciar o cargar un estado también cancela la espera, y el juego
+   continúa al instante.
 
 Opcional: **Cable Link Input Buffer** (0-3 o *Automatic*, por defecto 2). Menos es más reactivo pero necesita una mejor red.
 
@@ -616,6 +629,9 @@ Opcional: **Cable Link Input Buffer** (0-3 o *Automatic*, por defecto 2). Menos 
 | Mensaje (en inglés si RetroArch está en inglés) | Qué significa |
 |---|---|
 | Esperando a la otra consola... *(Waiting for the other console...)* | Esta consola está congelada hasta que la otra elija también *Start Link Connection*. Cambia la opción otra vez para cancelar. |
+| Aún no hay enlace: conecta primero ambas consolas en PixelTether. Esperando... *(No link yet: connect both consoles in PixelTether first.)* | Sigue esperando, pero aún no hay conexión de PixelTether (ni muOS Device Link). Conecta ambas consolas en la app PixelTether; la espera continúa sola. |
+| No se pudo iniciar Cable Link. Reintentando... *(Cable Link could not start. Trying again...)* | Falló un intento de inicio (por ejemplo, un tiempo de espera); la consola sigue esperando y lo vuelve a intentar. |
+| El juego de la otra consola no está disponible en esta. *(The other game is not available on this console.)* | El juego de la otra consola no está aquí y compartir la ROM está desactivado. La espera termina y el juego continúa. |
 | Recibiendo juego de la otra consola... NN% *(Receiving game...)* | La otra consola no tenía el juego; se le envía solo a la RAM. |
 | Enlace cancelado *(Link cancelled)* | Cambiaste la opción otra vez mientras esperabas. |
 | Primero pon Link Cable Mode en Two local GBAs *(Set Link Cable Mode to Two local GBAs first)* | *Link Cable Mode* no está en *Two local GBAs*. |

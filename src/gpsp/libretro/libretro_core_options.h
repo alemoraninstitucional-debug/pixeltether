@@ -56,7 +56,7 @@ struct retro_core_option_definition option_defs_us[] = {
    {
       "gpsp_link_connect",
       "Start Link Connection",
-      "Searches about 10 s for the other console (Wi-Fi, cable or muOS Device Link set up by PixelTether) and starts the link. Requires Link Cable Mode = Two local GBAs. Change the value to connect again.",
+      "Freezes the game and waits, with no time limit, until the other console also chooses Start Link Connection (Wi-Fi, cable or muOS Device Link set up by PixelTether), then starts the link. Change the value again to cancel. Requires Link Cable Mode = Two local GBAs.",
       {
          { "ready", "Press Left/Right to connect" },
          { "go",    "Connect now" },

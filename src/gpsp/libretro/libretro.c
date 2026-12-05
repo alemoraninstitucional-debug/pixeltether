@@ -956,6 +956,13 @@ static bool pt_replica_linked(void)
 bool pt_unlink_for(const char *what)
 {
 #ifdef GPSP_TWIN
+   if (replica_waiting() && !pt_replica_linked())
+   {                               /* waiting for the other console: cancel the wait */
+      char why[64];
+      snprintf(why, sizeof(why), "frontend: %s", what);
+      replica_stop(why);           /* "Link cancelled", the game resumes */
+      return true;
+   }
    if (pt_replica_linked())
    {
       char why[64];
@@ -1019,6 +1026,10 @@ static void pt_protect_tick(void)
       return;
    ts.mode = RETRO_THROTTLE_NONE;
    ts.rate = 0.0f;
+#ifdef GPSP_TWIN
+   if (replica_waiting() && !pt_replica_linked())
+      return;                       /* frozen while waiting: fast forward changes nothing */
+#endif
    if (!environ_cb(RETRO_ENVIRONMENT_GET_THROTTLE_STATE, &ts))
       return;
    if (ts.mode == RETRO_THROTTLE_FAST_FORWARD || ts.mode == RETRO_THROTTLE_SLOW_MOTION ||
@@ -1051,6 +1062,10 @@ bool retro_serialize(void* data, size_t size)
       return false;
    /* Frontend save state / rewind / run-ahead while linked: refused.
     * PixelTether's own snapshots use retro_gpsp_twin_save, not this. */
+#ifdef GPSP_TWIN
+   if (replica_waiting() && !twin_is_shadow)
+      return false;                 /* waiting: nothing to save, and rewind must not cancel it */
+#endif
    if (pt_protected() && !pt_unlink_for("state"))
       return false;
 

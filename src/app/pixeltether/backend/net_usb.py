@@ -98,6 +98,78 @@ def libcomposite_possible():
     return cfg is not None and (usbprobe.kernel_has(cfg, "USB_LIBCOMPOSITE") or usbprobe.kernel_has(cfg, "USB_CONFIGFS"))
 
 
+def _udc_memory():
+    return os.path.join(nc.state_dir(), "udc_seen.json")
+
+
+def remember_udcs():
+    """Note the UDC names seen now: a dwc3 / Rockchip OTG controller lists its UDC only while it is in the
+    device role, so caps taken in the host role must still know the port can receive."""
+    u = udcs()
+    if not u:
+        return
+    try:
+        d = nc.read_json(_udc_memory())
+        if isinstance(d, dict) and d.get("udcs") == u:
+            return
+        nc.ensure_state_dir()
+        nc.write_json_atomic(_udc_memory(), {"udcs": u, "t": time.time()}, 0o644)
+    except (OSError, ValueError, TypeError):
+        pass
+
+
+def remembered_udcs():
+    d = nc.read_json(_udc_memory())
+    return [x for x in d.get("udcs", []) if isinstance(x, str)] if isinstance(d, dict) else []
+
+
+def udc_possible():
+    """(ok, why): a UDC is listed now, or the device role can bring one back (seen earlier in this boot, or
+    the port has a role control: an OTG controller in the host role hides its UDC)."""
+    u = udcs()
+    if u:
+        remember_udcs()
+        return True, "listed: %s" % ",".join(u)
+    seen = remembered_udcs()
+    if seen:
+        return True, "not listed now (host role?); seen earlier: %s" % ",".join(seen)
+    if broker.role_paths():
+        return True, "not listed now; the role control can switch the port to the device role"
+    drv = udc_drivers()
+    if drv:
+        return True, "not listed now; device-capable controller driver bound: %s" % ",".join(drv)
+    return False, "no UDC and no role control"
+
+
+UDC_DRIVERS = ("dwc3", "dwc2", "musb-hdrc", "sunxi_usb_udc", "fusb300_udc")
+
+
+def udc_drivers():
+    """Device-capable USB controller drivers with a device bound (/sys/bus/platform/drivers/<drv>/<dev>):
+    a dual-role controller whose UDC appears only in the device role."""
+    out = []
+    for d in UDC_DRIVERS:
+        base = os.path.join(broker.sys_root(), "bus", "platform", "drivers", d)
+        try:
+            if any(os.path.islink(os.path.join(base, n)) for n in os.listdir(base)):
+                out.append(d)
+        except OSError:
+            pass
+    return out
+
+
+def gadget_possible():
+    """gadget_capable() for the DEVICE role: true too while the port is in the host role and its UDC is
+    hidden, when switching the role can bring it back. Used by the caps, never to bind."""
+    if gadget_capable():
+        return True
+    if udcs() or not udc_possible()[0]:
+        return False
+    if os.path.isdir(gadget_root()):
+        return os.access(gadget_root(), os.W_OK)
+    return broker.fs_type_present("configfs") and libcomposite_possible()
+
+
 def gadget_capable():
     if not udcs():
         return False
@@ -414,17 +486,184 @@ def _function_ifname(g):
     return None
 
 
-def _bind(g):
-    if _rd(os.path.join(g, "UDC")):
-        return
+def udc_state(u):
+    return _rd(os.path.join(udc_dir(), u, "state")) if u else ""
+
+
+def udc_wait_seconds():
+    return float(os.environ.get("PT_USB_UDC_WAIT", 5.0)) if os.environ.get("PT_ALLOW_TEST") == "1" else 5.0
+
+
+def wait_udc(timeout=None, why="bind"):
+    """The UDC list, waiting up to `timeout` s (default 5) for it to appear: after a role switch the
+    controller registers its UDC a few hundred ms later. A UDC that only just appeared must still be
+    there 0.3 s later (the role switch work may re-register it once). Logged either way."""
+    timeout = udc_wait_seconds() if timeout is None else timeout
+    u = udcs()
+    if u:
+        return u
+    t0 = time.monotonic()
+    end = t0 + timeout
+    while not u and time.monotonic() < end:
+        time.sleep(0.1)
+        u = udcs()
+    if u:
+        time.sleep(min(0.3, max(0.0, timeout / 4)))
+        u = udcs()
+    if u:
+        ptlog.log("usb: UDC %s appeared %d ms after the %s request (state %s)"
+                  % (",".join(u), (time.monotonic() - t0) * 1000, why, udc_state(u[0]) or "?"))
+        remember_udcs()
+    else:
+        ptlog.log("usb: no UDC in %s after %.1f s (%s)" % (udc_dir(), timeout, why))
+    return u
+
+
+def _bind(g, timeout=None):
+    """Bind gadget `g` to the UDC now. Nothing is waited for except the UDC itself to be listed (never
+    VBUS / power_in: a self-powered peer can enumerate us without it). Returns the UDC name."""
+    cur = _rd(os.path.join(g, "UDC"))
+    if cur:
+        return cur
     last = None
-    for u in udcs():
+    lst = wait_udc(timeout)
+    for u in lst:
         try:
             _w(os.path.join(g, "UDC"), u)
-            return
+            ptlog.log("usb: gadget %s bound to UDC %s (state %s)" % (os.path.basename(g), u, udc_state(u) or "?"))
+            return u
         except OSError as e:
             last = e
-    raise PTError("msg.usb_busy", "cannot bind UDC: %s" % last)
+            ptlog.log("usb: binding gadget %s to UDC %s failed: %s" % (os.path.basename(g), u, e))
+    raise PTError("msg.usb_busy", "cannot bind UDC: %s" % (last or "no UDC listed in %s" % udc_dir()))
+
+
+class DeviceWatch:
+    """Device-side diagnostics while waiting for the other console: logs every UDC state change, every
+    FunctionFS event, rebinds the gadget when the controller re-registered its UDC (configfs then leaves
+    the gadget unbound and nothing would bind it again) and writes a summary line every 10 s."""
+
+    SUMMARY_S = 10.0
+
+    def __init__(self, g, label):
+        self.g, self.label = g, label
+        self.t0 = time.monotonic()
+        self.next_summary = self.t0 + float(os.environ.get("PT_USB_SUMMARY_S", self.SUMMARY_S))
+        self.last = None
+        self.events = []
+        self.rebinds = 0
+        self.next_rebind = 0.0
+
+    def event(self, name):
+        self.events.append(name)
+        del self.events[:-8]
+        ptlog.log("usb device (%s): FunctionFS event %s" % (self.label, name))
+
+    def tick(self):
+        try:
+            self._tick()
+        except Exception:
+            ptlog.log_exc("usb device watch")
+
+    def _tick(self):
+        now = time.monotonic()
+        bound = _rd(os.path.join(self.g, "UDC")) if os.path.isdir(self.g) else ""
+        lst = udcs()
+        u = bound or (lst[0] if lst else "")
+        cur = (bound, u, udc_state(u))
+        if cur != self.last:
+            ptlog.log("usb device (%s): UDC %s state %s, gadget %s" % (
+                self.label, u or "(none listed)", cur[2] or "?", "bound to " + bound if bound else "NOT bound"))
+            self.last = cur
+        if not bound and lst and os.path.isdir(self.g) and self.rebinds < 30 and now >= self.next_rebind:
+            self.rebinds += 1
+            self.next_rebind = now + 2.0
+            ptlog.log("usb device (%s): gadget lost its UDC (controller re-registered?): binding again (%d)"
+                      % (self.label, self.rebinds))
+            try:
+                _bind(self.g, timeout=0)
+            except PTError as e:
+                ptlog.log("usb device (%s): rebind failed: %s" % (self.label, e.detail))
+        if now >= self.next_summary:
+            self.next_summary = now + float(os.environ.get("PT_USB_SUMMARY_S", self.SUMMARY_S))
+            ptlog.log("usb device (%s): waiting %d s for the host: udc=%s state=%s bound=%s rebinds=%d ffs_events=%s"
+                      % (self.label, now - self.t0, u or "-", cur[2] or "?", bound or "no", self.rebinds,
+                         ",".join(self.events) or "none"))
+
+
+def usb_bus_summary():
+    """What a host port sees now (sysfs only): {"devices": [(name, "vid:pid")], "ffs": [...],
+    "cdc_net": [...], "dev_nodes": int|None}."""
+    base = os.path.join(broker.sys_root(), "bus", "usb", "devices")
+    out = {"devices": [], "ffs": [], "cdc_net": [], "dev_nodes": None}
+    try:
+        names = sorted(os.listdir(base))
+    except OSError:
+        names = []
+    for n in names:
+        p = os.path.join(base, n)
+        if ":" in n:
+            cls, sub = _rd(os.path.join(p, "bInterfaceClass")), _rd(os.path.join(p, "bInterfaceSubClass"))
+            if cls == "02" and sub in ("06", "0d"):
+                out["cdc_net"].append("%s(%s)" % (n, "ecm" if sub == "06" else "ncm"))
+            continue
+        if n.startswith("usb"):
+            continue                                   # root hubs
+        vp = "%s:%s" % (_rd(os.path.join(p, "idVendor")), _rd(os.path.join(p, "idProduct")))
+        out["devices"].append((n, vp))
+        if vp == "1d6b:0110":
+            out["ffs"].append(n)
+    try:
+        import usbfs
+        root = usbfs.dev_root() if hasattr(usbfs, "dev_root") else "/dev/bus/usb"
+        out["dev_nodes"] = sum(len(f) for _d, _s, f in os.walk(root))
+    except Exception:
+        pass
+    return out
+
+
+class HostScanLog:
+    """Host-side diagnostics while waiting: what is on the bus every few seconds (logged when it changes)
+    and a summary line every 10 s."""
+
+    def __init__(self, label="host"):
+        self.label = label
+        self.t0 = time.monotonic()
+        self.next_scan = 0.0
+        self.next_summary = self.t0 + float(os.environ.get("PT_USB_SUMMARY_S", DeviceWatch.SUMMARY_S))
+        self.last = None
+        self.net0 = set(nc.list_ifaces()) if hasattr(nc, "list_ifaces") else self._ifaces()
+
+    @staticmethod
+    def _ifaces():
+        try:
+            return set(os.listdir(os.path.join(broker.sys_root(), "class", "net")))
+        except OSError:
+            return set()
+
+    def tick(self):
+        now = time.monotonic()
+        if now < self.next_scan:
+            return
+        self.next_scan = now + 3.0
+        try:
+            s = usb_bus_summary()
+            new = sorted(self._ifaces() - self.net0)
+            cur = (tuple(s["devices"]), tuple(s["cdc_net"]), tuple(new))
+            summary = now >= self.next_summary
+            if cur != self.last or summary:
+                if summary:
+                    self.next_summary = now + float(os.environ.get("PT_USB_SUMMARY_S", DeviceWatch.SUMMARY_S))
+                role, _sw = _role_name(cached=True)
+                ptlog.log("usb %s: %s%d device(s) on the bus %s, /dev/bus/usb nodes=%s, FunctionFS 1d6b:0110=%s, "
+                          "CDC ECM/NCM interfaces=%s, new netdevs=%s, role=%s, vbus_out=%s"
+                          % (self.label, "waiting %d s: " % (now - self.t0) if summary else "scan: ",
+                             len(s["devices"]), ",".join("%s=%s" % d for d in s["devices"]) or "-",
+                             s["dev_nodes"], ",".join(s["ffs"]) or "none", ",".join(s["cdc_net"]) or "none",
+                             ",".join(new) or "none", role, vbus_out()))
+                self.last = cur
+        except Exception:
+            ptlog.log_exc("usb host scan")
 
 
 def ensure_gadget():
@@ -579,8 +818,13 @@ def role_candidates():
     return cands
 
 
+_SW_OVERRIDE = []          # usb_power(): the cached role switch, so one poll does no sysfs/debugfs globbing
+
+
 def role_switch():
     """(kind, path, receive_value, transmit_value) of the usb role control of the OTG controller, or None."""
+    if _SW_OVERRIDE:
+        return _SW_OVERRIDE[-1]
     c = role_candidates()
     return c[0][0] if c else None
 
@@ -805,6 +1049,14 @@ def usb_power():
     vbus_out: regulator state, else role == host as a hint, else None. power_in is only true/false
     when the signal belongs to the OTG port; otherwise None."""
     role, sw = _role_name(cached=True)
+    _SW_OVERRIDE.append(sw)
+    try:
+        return _usb_power(role, sw)
+    finally:
+        _SW_OVERRIDE.pop()
+
+
+def _usb_power(role, sw):
     reg = vbus_regulator()
     out, out_src = None, None
     if reg and reg["enabled"] is not None:
@@ -900,7 +1152,7 @@ def usb_roles():
     ps = power_state()
     nd = net_gadget_detail()
     rc = _relay_caps()
-    gadget = bool(gadget_capable())
+    gadget = bool(gadget_possible())          # the host role hides a dwc3 UDC: the device role brings it back
     gadget_ok = gadget and (not nd or _mulink_device() or bool(rc.get("device")))
     host_ok = bool(host_net_capable())
     link_host = host_ok or ffs_host_possible()
@@ -987,6 +1239,9 @@ def prepare_receive(ctx):
             if reg and reg["enabled"]:
                 ctx.journal.undo_since(mark)             # put the previous role back
                 raise PTError("msg.usb_vbus_stuck", "%s still enabled after the device role" % reg["name"])
+        ptlog.log("usb receive: %s <- %s (now %s), vbus_out=%s"
+                  % (sw[1], sw[2], broker.usb_role_read(sw[1]), vbus_out()))
+        wait_udc(why="device role")                     # logged; the bind waits again if it is still missing
     _pause_foreign(ctx)
 
 
@@ -1004,6 +1259,8 @@ def prepare_transmit(ctx):
     if st["present"]:
         ctx.journal.undo_since(mark)                      # put the original role back right away
         raise PTError("msg.usb_power_incoming", "after switching to host: " + ", ".join(st["sources"]))
+    ptlog.log("usb transmit: %s <- %s (now %s), vbus_out=%s, UDC listed=%s"
+              % (sw[1], sw[3], broker.usb_role_read(sw[1]), vbus_out(), ",".join(udcs()) or "none"))
 
 
 # ------------------------------------------------------------------ setup
@@ -1109,8 +1366,10 @@ def setup(ctx, role=None, hotplug=False):
 #   HOST:   waits for an ECM/NCM interface AND a 1d6b:0110 FunctionFS device at the same time; on the latter
 #           TAP Device Link when TUN exists, else the relay. A TAP bridge that sees relay frames gives up
 #           (net_usbrelay.RELAY_PEER_DETAIL) and the same side starts the relay instead.
-def _ffs_tick(ctx, power_guard):
+def _ffs_tick(ctx, power_guard, scan=None):
     def tick():
+        if scan is not None:
+            scan.tick()
         power_guard()
         if both_powered(ctx.journal):
             ctx.status(usb_warning="msg.usb_both_powered")
@@ -1184,6 +1443,7 @@ def _setup_device_chain(ctx, role, orig, hotplug, power_guard):
     failures = []
     kinds = _ffs_kinds("device")
     tick = _ffs_tick(ctx, power_guard)
+    _log_device_order(kinds)
     if "mulink" in kinds:
         kinds.remove("mulink")
         got = _try_ffs(ctx, "mulink", "device", hotplug, tick, failures)
@@ -1209,23 +1469,43 @@ def _setup_device_chain(ctx, role, orig, hotplug, power_guard):
     raise PTError("msg.usb_unsupported", "; ".join(failures))
 
 
+def _log_device_order(kinds):
+    """One line: which device-side transports will be tried, in order, and why the others are skipped."""
+    try:
+        import net_mulink
+        import net_usbrelay
+        mc, rc = net_mulink.caps(), net_usbrelay.caps()
+        nd = net_gadget_detail()
+        ptlog.log("usb device chain: mulink=%s, ecm=%s, relay=%s (UDC %s)" % (
+            "try" if "mulink" in kinds else "skip (missing %s)" % ",".join(mc.get("missing") or ["?"]),
+            "try" if gadget_capable() and not nd else "skip (%s)" % (nd or gadget_missing_detail()),
+            "try" if "relay" in kinds else "skip (missing %s)" % ",".join(rc.get("missing") or ["?"]),
+            udc_possible()[1]))
+    except Exception:
+        ptlog.log_exc("usb device chain")
+
+
 def _setup_host_any(ctx, role, orig, hotplug, power_guard):
     """HOST (TRANSMITS): an ECM/NCM interface or a FunctionFS device, whichever shows up first."""
     import net_usbrelay
     kinds = _ffs_kinds("host")
     ecm = host_net_capable()
+    scan = HostScanLog("host")
+    ptlog.log("usb host: waiting for FunctionFS transports %s and ECM/NCM host drivers=%s"
+              % (",".join(kinds) or "none", ecm))
     if not kinds:
         return _setup_ecm(ctx, role, orig, hotplug, power_guard)
     limit = wait_limit(hotplug)
     end = None if limit is None else time.monotonic() + limit
     poll = float(os.environ.get("PT_USB_POLL", 1.0)) if os.environ.get("PT_ALLOW_TEST") == "1" else 1.0
-    tick = _ffs_tick(ctx, power_guard)
+    tick = _ffs_tick(ctx, power_guard, scan)
     ctx.status(state="waiting_usb", message="msg.waiting_usb")
     failures = []
     while end is None or time.monotonic() < end:
         ctx.check()
         tick()
         if not failures and _ffs_device_seen(kinds):
+            ptlog.log("usb host: FunctionFS device found: starting %s" % ",".join(kinds))
             got = _run_ffs(ctx, kinds, "host", hotplug, tick, failures)
             if got:
                 return got
@@ -1284,8 +1564,10 @@ def _setup_ecm(ctx, role, orig, hotplug, power_guard):
         raise PTError("msg.usb_unsupported", "no usb ethernet host drivers")
     if role == "auto" and not can_gadget and not host_net_capable():
         raise PTError("msg.usb_unsupported", "neither gadget nor host drivers (%s)" % gadget_missing_detail())
+    watch = scan = None
     if role != "host" and can_gadget:
         own, _created = ensure_gadget()
+        watch = DeviceWatch(os.path.join(gadget_root(), GADGET), "ecm")
         deadline_wait = time.monotonic() + 3
         while not nc.iface_exists(own) and time.monotonic() < deadline_wait:
             ctx.sleep(0.2)
@@ -1293,8 +1575,14 @@ def _setup_ecm(ctx, role, orig, hotplug, power_guard):
     end = None if limit is None else time.monotonic() + limit
     poll = float(os.environ.get("PT_USB_POLL", 1.0)) if os.environ.get("PT_ALLOW_TEST") == "1" else 1.0
     waiting = False
+    if role in ("auto", "host"):
+        scan = HostScanLog("host" if role == "host" else "auto")
     while end is None or time.monotonic() < end:
         ctx.check()
+        if watch is not None:
+            watch.tick()
+        if scan is not None:
+            scan.tick()
         power_guard()
         if both_powered(ctx.journal):
             ctx.status(usb_warning="msg.usb_both_powered")
