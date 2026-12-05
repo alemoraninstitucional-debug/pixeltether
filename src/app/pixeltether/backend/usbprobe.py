@@ -44,6 +44,24 @@ def _rd(path, limit=200):
         return None
 
 
+def typec_lines():
+    """One line per Type-C port: roles as the kernel shows them ("[host] device"), the port type, the
+    power operation mode and whether a partner is attached. Read-only (no role file is written here)."""
+    base = os.path.join(_sys(), "class", "typec")
+    out = []
+    for n in _names(base):
+        if "-" in n:                       # port0-partner / port0-cable: reported with their port
+            continue
+        attrs = []
+        for k in ("data_role", "power_role", "port_type", "power_operation_mode", "vconn_source"):
+            v = _rd(os.path.join(base, n, k))
+            if v:
+                attrs.append("%s=%s" % (k, v))
+        partner = os.path.isdir(os.path.join(base, n + "-partner"))
+        out.append("%s: %s partner=%s" % (n, " ".join(attrs) or "(no attributes)", "yes" if partner else "no"))
+    return out
+
+
 def _names(path):
     try:
         return sorted(os.listdir(path))
@@ -397,7 +415,9 @@ def report_text(d=None, s=None):
     sec("drivevbus regulator consumers (read-only)", _drivevbus_consumers())
     sec("power_supply", ["%s type=%s online=%s" % (p["name"], p["type"], p["online"]) for p in d["power_supply"]])
     sec("extcon", ["%s: %s" % (e["name"], e["state"]) for e in d["extcon"]])
-    sec("typec", _names(_sys() + "/class/typec"))
+    sec("typec (read-only: data_role / power_role / port_type / partner)", typec_lines())
+    sec("usb_role (read-only)", ["%s: %s" % (n, _rd(os.path.join(_sys(), "class", "usb_role", n, "role")) or "?")
+                                 for n in _names(_sys() + "/class/usb_role")])
     sec("net links", _net_links())
     sec("usb devices", _usb_devices())
     sec("dmesg (usb, last 40)", _dmesg_usb())

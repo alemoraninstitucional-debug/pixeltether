@@ -11,7 +11,9 @@
  *
  * usage: gb_duo <core.so> <romdir> <logdir> <tag> <scenario>
  *   scenarios: link link_guestfirst stall nopeer notconn default_off manual
- *              relay relay_manual (need tools/t_relay_gambatte.sh: netns ptrelA/ptrelB + relays)
+ *              relay relay_manual (need tools/t_relay_gambatte.sh: netns ptrelA/ptrelB + relays;
+ *              tools/t_utun.sh overrides per console: GB_NETNS_A/B, GB_LOCAL_A/B, GB_PEER_A/B,
+ *              GB_VIA_A/B (status.json usb_via) and GB_SERVER_DIGITS)
  *              auth badkey rawpeer protect throttle wire
  * exit status 0 only if every check passed.
  */
@@ -22,6 +24,7 @@
 #include <stdarg.h>
 #include <stdint.h>
 #include <unistd.h>
+#include <grp.h>
 #include <fcntl.h>
 #include <errno.h>
 #include <time.h>
@@ -249,6 +252,7 @@ typedef struct {
 	int port;
 	const char *muos;   /* PT_MUOS_LINK_FILE for this console (scenarios muos*) */
 	const char *netns;  /* network namespace to enter before loading the core */
+	const char *via;    /* status.json usb_via of this console (default g_usb_via) */
 } Cfg;
 
 static void write_status(const Cfg *c)
@@ -265,7 +269,8 @@ static void write_status(const Cfg *c)
 	        "  \"rom_share\": false, \"message\": null, \"daemon_pid\": 1, \"updated\": 1.0 }\n",
 	        c->state, c->role ? "\"" : "", c->role ? c->role : "null", c->role ? "\"" : "",
 	        c->qos ? "true" : "false", c->local, c->peer,
-	        g_usb_via ? "\"" : "", g_usb_via ? g_usb_via : "null", g_usb_via ? "\"" : "");
+	        (c->via ? c->via : g_usb_via) ? "\"" : "", c->via ? c->via : g_usb_via ? g_usb_via : "null",
+	        (c->via ? c->via : g_usb_via) ? "\"" : "");
 	fclose(f);
 	rename(tmp, c->statuspath);
 	/* credentials: session.json (mode 0600) in the same directory as status.json, never in status.json */
@@ -282,8 +287,21 @@ static void write_status(const Cfg *c)
 			int n = snprintf(jb, sizeof(jb), "{\"session_id\": \"%s\", \"session_key\": \"%s\"}\n", c->sidhex, c->keyhex);
 			if (write(fd, jb, n) < 0) {}
 			fchmod(fd, g_sess_mode);
+			/* tools/t_coreipc.sh: files owned by the player (dArkOS: app as root through sudo) */
+			if (getenv("GB_SESS_UID")) {
+				uid_t u = (uid_t)atoi(getenv("GB_SESS_UID"));
+				if (fchown(fd, u, u) < 0) {}
+				if (chown(c->statuspath, u, u) < 0) {}
+				if (chown(sp, u, u) < 0) {}
+			}
 			close(fd);
 		}
+	}
+	if (getenv("GB_CHILD_UID")) {            /* the core runs as another uid: it must reach the directory */
+		char sp[330];
+		snprintf(sp, sizeof(sp), "%s", c->statuspath);
+		char *sl = strrchr(sp, '/');
+		if (sl) { *sl = 0; chmod(sp, 0755); }
 	}
 }
 
@@ -300,6 +318,11 @@ static void child_load(const Cfg *c)
 	if (c->window) setenv("PIXELTETHER_LINK_WINDOW_MS", c->window, 1);
 	g_lang = c->lang;
 	write_status(c);
+	if (getenv("GB_CHILD_UID")) {            /* tools/t_coreipc.sh: the core runs as the player, files stay root's */
+		uid_t u = (uid_t)atoi(getenv("GB_CHILD_UID"));
+		if (g_dir[0] && chown(g_dir, u, u) < 0) {}   /* its save directory */
+		if (setgroups(0, NULL) || setgid(u) || setuid(u)) { emit("E drop privileges"); exit(2); }
+	}
 	void *h = dlopen(c->core, RTLD_NOW | RTLD_LOCAL);
 	if (!h) { emit("E dlopen %s", dlerror()); exit(2); }
 #define SYM(v, n) do { *(void **)&v = dlsym(h, n); if (!v) { emit("E sym %s", n); exit(2); } } while (0)
@@ -747,6 +770,7 @@ int main(int argc, char **argv)
 	if (is_relay) {
 		g_usb_via = "relay";
 		g_server_digits = "127077000002";      /* the peer through the relay: 127.77.0.2 */
+		if (getenv("GB_SERVER_DIGITS")) g_server_digits = getenv("GB_SERVER_DIGITS");
 	}
 	const char *mode_a = manual ? "server" : "direct", *mode_b = manual ? "client" : "direct";
 	int port = manual ? 56410 : 0;
@@ -932,6 +956,15 @@ int main(int argc, char **argv)
 		a.local = b.local = "127.77.0.1";
 		a.peer = b.peer = "127.77.0.2";
 		a.netns = "ptrelA"; b.netns = "ptrelB";
+		/* t_utun.sh: one console on a kernel TAP (169.254.N.x, "usb_via": "mulink"), the other on utun */
+		if (getenv("GB_NETNS_A")) a.netns = getenv("GB_NETNS_A");
+		if (getenv("GB_NETNS_B")) b.netns = getenv("GB_NETNS_B");
+		if (getenv("GB_LOCAL_A")) a.local = getenv("GB_LOCAL_A");
+		if (getenv("GB_PEER_A")) a.peer = getenv("GB_PEER_A");
+		if (getenv("GB_VIA_A")) a.via = getenv("GB_VIA_A");
+		if (getenv("GB_LOCAL_B")) b.local = getenv("GB_LOCAL_B");
+		if (getenv("GB_PEER_B")) b.peer = getenv("GB_PEER_B");
+		if (getenv("GB_VIA_B")) b.via = getenv("GB_VIA_B");
 	}
 	int is_muos = !strncmp(sc, "muos", 4);
 	if (is_muos) {

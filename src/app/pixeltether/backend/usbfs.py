@@ -179,6 +179,98 @@ def find_devices(vid, pid, iface_class, eps=(0x81, 0x02)):
     return found
 
 
+def _bulk_pair(eps):
+    """(in, out) addresses of the first bulk IN and bulk OUT endpoint of {addr: (attr, mps)}."""
+    ins = sorted(a for a, (t, _m) in eps.items() if t == 2 and a & 0x80)
+    outs = sorted(a for a, (t, _m) in eps.items() if t == 2 and not a & 0x80)
+    return (ins[0] if ins else None), (outs[0] if outs else None)
+
+
+def link_interfaces(vid, pid):
+    """Every attached vid:pid device with ALL its interfaces and their real bulk endpoint addresses
+    (the gadget's UDC numbers the endpoints, so they are read, never assumed):
+    [{"bus", "dev", "devnode", "sysname", "interfaces": [{"ifno", "class": (c, s, p), "ep_in", "ep_out",
+    "mps"}]}]. sysfs first, the device node's descriptors when sysfs has no interface directories."""
+    base = _p("/sys/bus/usb/devices")
+    try:
+        names = sorted(os.listdir(base))
+    except OSError:
+        return []
+    out = []
+    for n in names:
+        if ":" in n or _rd(base, n, "idVendor") != "%04x" % vid or _rd(base, n, "idProduct") != "%04x" % pid:
+            continue
+        try:
+            bus, dev = int(_rd(base, n, "busnum")), int(_rd(base, n, "devnum"))
+        except ValueError:
+            continue
+        itfs = []
+        try:
+            dirs = sorted(i for i in os.listdir(os.path.join(base, n)) if i.startswith(n + ":"))
+        except OSError:
+            dirs = []
+        for i in dirs:
+            try:
+                cls = tuple(int(_rd(base, n, i, k) or "-1", 16)
+                            for k in ("bInterfaceClass", "bInterfaceSubClass", "bInterfaceProtocol"))
+                ifno = int(_rd(base, n, i, "bInterfaceNumber") or "0", 16)
+            except ValueError:
+                continue
+            eps = {}
+            try:
+                for e in os.listdir(os.path.join(base, n, i)):
+                    if e.startswith("ep_") and len(e) == 5:
+                        attr = _rd(base, n, i, e, "bmAttributes") or "02"
+                        mps = _rd(base, n, i, e, "wMaxPacketSize") or "0"
+                        eps[int(e[3:], 16)] = (int(attr, 16) & 3, int(mps, 16))
+            except (OSError, ValueError):
+                pass
+            ep_in, ep_out = _bulk_pair(eps)
+            itfs.append({"ifno": ifno, "class": cls, "ep_in": ep_in, "ep_out": ep_out,
+                         "mps": eps.get(ep_in, (0, None))[1] if ep_in is not None else None})
+        if not dirs:
+            try:
+                with open(devnode(bus, dev), "rb") as f:
+                    d = parse_descriptors(f.read(4096))
+            except OSError:
+                d = None
+            for itf in (d or {}).get("interfaces", []):
+                if itf.get("alt"):
+                    continue
+                ep_in, ep_out = _bulk_pair(itf["eps"])
+                itfs.append({"ifno": itf["ifno"], "class": itf["class"], "ep_in": ep_in, "ep_out": ep_out,
+                             "mps": itf["eps"].get(ep_in, (0, None))[1] if ep_in is not None else None})
+        out.append({"bus": bus, "dev": dev, "devnode": devnode(bus, dev), "sysname": n,
+                    "interfaces": sorted(itfs, key=lambda x: x["ifno"])})
+    return out
+
+
+def describe(dev, names=None):
+    """One log line for a link_interfaces() device: "4-1 (bus 4 dev 3): if0 ff/4d/4c Device Link
+    eps 81/02, if1 ff/4d/52 relay eps 82/01"."""
+    names = names or {}
+    parts = []
+    for i in dev["interfaces"]:
+        c = i["class"]
+        tag = names.get(tuple(c))
+        parts.append("if%d %02x/%02x/%02x%s eps %s/%s" % (
+            i["ifno"], c[0] & 0xFF, c[1] & 0xFF, c[2] & 0xFF, " " + tag if tag else "",
+            "%02x" % i["ep_in"] if i["ep_in"] is not None else "-",
+            "%02x" % i["ep_out"] if i["ep_out"] is not None else "-"))
+    return "%s (bus %d dev %d): %s" % (dev["sysname"], dev["bus"], dev["dev"], ", ".join(parts) or "no interfaces")
+
+
+def find_link(vid, pid, iface_class):
+    """The first device / interface of class `iface_class` with a bulk IN and OUT endpoint:
+    {"bus", "dev", "devnode", "sysname", "ifno", "ep_in", "ep_out", "mps"} or None."""
+    for d in link_interfaces(vid, pid):
+        for i in d["interfaces"]:
+            if tuple(i["class"]) == tuple(iface_class) and i["ep_in"] is not None and i["ep_out"] is not None:
+                return {"bus": d["bus"], "dev": d["dev"], "devnode": d["devnode"], "sysname": d["sysname"],
+                        "ifno": i["ifno"], "ep_in": i["ep_in"], "ep_out": i["ep_out"], "mps": i["mps"]}
+    return None
+
+
 # ================================================================== the device
 class UsbfsDevice:
     """One claimed interface of one usbfs device node; bulk transfers on two endpoints.

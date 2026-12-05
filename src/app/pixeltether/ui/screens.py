@@ -281,6 +281,10 @@ class ApLanMenu(ListMenu):
         app.push(TransportScreen(row.id))
 
 
+def ptlog_info(m):
+    log.info("%s", m)
+
+
 class ToolsMenu(ListMenu):
     title_key = "tile.tools"
     ITEMS = [("status", "menu.status", "status"), ("newname", "menu.new_name", "name"),
@@ -309,6 +313,38 @@ class ToolsMenu(ListMenu):
             app.push(LanguageScreen())
         elif i == "disconnect":
             app.ask(app.tr("disc.confirm"), lambda: self._disconnect(app))
+        elif i in ("wifi-radio", "wifi-tether"):
+            what = "radio" if i == "wifi-radio" else "tether"
+            on = not bool((self.wifi or {}).get(what))
+
+            def cb(res):
+                if res.ok and isinstance(res.data.get("state"), dict):
+                    self.wifi = dict(self.wifi or {}, **{k: v for k, v in res.data["state"].items()
+                                                         if k in ("radio", "tether")})
+                    self.wifi[what] = on
+                elif not res.ok:
+                    app.info(app.error_text(res))
+            self.job(app, ["wifi", "set", what, "on" if on else "off"], "common.working", cb, 60.0)
+
+    wifi = None
+
+    def on_enter(self, app):
+        def cb(res):
+            if res.ok and isinstance(res.data.get("state"), dict):
+                self.wifi = res.data["state"]
+        self.poll_job(app, ["wifi", "state"], cb, 30.0)
+
+    def rows(self, app):
+        t = app.tr
+        rows = ListMenu.rows(self, app)
+
+        def onoff(v):
+            return t("common.on") if v is True else t("common.off") if v is False else "?"
+        w = self.wifi or {}
+        extra = [item("wifi-radio", t("tools.wifi_radio", state=onoff(w.get("radio"))), icon="wifi-direct"),
+                 item("wifi-tether", t("tools.wifi_tether", state=onoff(w.get("tether"))), icon="hotspot")]
+        at = [r.id for r in rows].index("usbdiag") + 1
+        return rows[:at] + extra + rows[at:]
 
     def _new_name(self, app):
         def cb(res):
@@ -464,6 +500,9 @@ class TransportScreen(Screen):
         self.usb_cable = "cc"       # cable type picked in step 1
         self._anim_state = None     # last state seen by scene(), for the plug-in animation
         self._anim_since = 0.0
+        self._auto_init()
+        if kind == "wifi-direct":
+            self.mode = "auto"      # Wi-Fi: search and announce by themselves (see _auto_tick)
 
     # -- capabilities -----------------------------------------------------------------
     def on_enter(self, app):
@@ -516,8 +555,260 @@ class TransportScreen(Screen):
         v = self.power.get("vbus_out")
         return "on" if v is True else "off" if v is False else "unknown"
 
+    # -- Wi-Fi: automatic search (no "search" / "wait" choice) -------------------------------------
+    # Every console alternates short scans with random announcement windows (its access point, visible
+    # as "found: <name>" on the others). Selecting a console announces "<me> asks <id>" (the id travels
+    # in the SSID); that console, scanning, asks its user "<name> wants to link. Accept?". Yes joins
+    # (both consented: pairing confirms by itself), No joins only to send an authenticated reject
+    # ("<name> declined"). Both asking each other: the lower id joins the higher one. No answer within
+    # CALL_TIMEOUT_S: "<name> did not answer". Nothing of this is real Wi-Fi Direct (P2P).
+    ANNOUNCE_S = (8.0, 14.0)
+    CALL_ANNOUNCE_S = (15.0, 20.0)
+    CALL_TIMEOUT_S = 60.0
+    JOIN_GUARD_S = 75.0
+    FOUND_TTL_S = 45.0
+
+    def _auto_init(self):
+        import random
+        self.found = {}            # id -> {"name", "addr", "calling", "seen"}
+        self.me = None             # this console's id (scan reply)
+        self.phase = None          # None | scan | announce | call | prompt | join | stopping | linked
+        self.phase_end = 0.0
+        self.calling = None        # id of the console asked to link
+        self.call_until = 0.0
+        self.asked = set()
+        self.declining = False
+        self.advanced = False
+        self._auto_jobs = 0
+        self._auto_token = 0
+        self.rng = random.Random()
+
+    def auto_on(self):
+        return self.kind == "wifi-direct" and self.mode == "auto"
+
+    def hold_pair_screen(self, app):
+        """The automatic Wi-Fi flow pairs by itself (consent = selecting / accepting): no code screen."""
+        return self.kind == "wifi-direct" and self.phase is not None
+
+    def _name(self, pid):
+        p = self.found.get(pid) or {}
+        return p.get("name") or pid
+
+    def _auto_submit(self, app, args, cb, timeout):
+        self._auto_jobs += 1
+        tok = self._auto_token
+
+        def done(res):
+            self._auto_jobs -= 1
+            if tok == self._auto_token:
+                cb(res)
+        app.worker.submit(args, done, timeout)
+
+    def _auto_then(self, app, args, phase, timeout=40.0):
+        self.phase = "stopping"
+
+        def cb(res):
+            self.phase = phase
+            app.refresh_status()
+        self._auto_submit(app, args, cb, timeout)
+
+    def _auto_tick(self, app):
+        if self.caps is None or self.busy or self._auto_jobs or app.dialog or self.phase == "prompt":
+            return
+        if self.problems() or self.caps_err is not None:
+            self.mode = "menu"
+            return
+        now = app.now()
+        st = app.status.get("state") or "idle"
+        if self.calling and now >= self.call_until:
+            name = self._name(self.calling)
+            self.calling = None
+            ptlog_info("wifi auto: no answer from %s" % name)
+            app.info(app.tr("wifi.no_answer", name=name))
+            self._auto_then(app, ["wifi-direct", "stop"], "scan")
+            return
+        if self.phase in ("announce", "join"):
+            if st in ("pairing", "connected") and not self.declining:
+                self.phase, self.mode, self.sel_id = "linked", "progress", None
+                self.started, self.action_key, self.calling = now, "tr.connecting", None
+                return
+            if st == "error":
+                msg = app.status.get("message")
+                if self.declining:
+                    self.declining = False
+                elif msg == "msg.pair_rejected" and self.calling:
+                    app.info(app.tr("wifi.declined", name=self._name(self.calling)))
+                    self.calling = None
+                elif self.phase == "join":
+                    app.info(app.msg(msg or "msg.unknown_error"))
+                self._auto_then(app, ["wifi-direct", "stop"], "scan")
+                return
+            if now >= self.phase_end and st not in ("pairing", "connected"):
+                self._auto_then(app, ["wifi-direct", "stop"], "scan")
+            return
+        if self.phase == "call":
+            self._announce(app)
+        elif self.phase in (None, "scan"):
+            self._scan_once(app)
+
+    def _scan_once(self, app):
+        self.phase = "scan"
+
+        def cb(res):
+            now = app.now()
+            callers = []
+            if res.ok and isinstance(res.data, dict):
+                self.me = res.data.get("self_id") or self.me
+                for p in res.data.get("peers") or []:
+                    if not (isinstance(p, dict) and p.get("addr")):
+                        continue
+                    pid = str(p.get("id") or p.get("mac_tail") or p.get("name") or p["addr"])
+                    self.found[pid] = {"name": str(p.get("name") or pid), "addr": p["addr"],
+                                       "calling": p.get("calling"), "seen": now}
+                    if self.me and p.get("calling") == self.me:
+                        callers.append(pid)
+            for k in [k for k, v in self.found.items() if now - v["seen"] > self.FOUND_TTL_S]:
+                del self.found[k]
+            if self.found and (self.sel_id in (None, "advanced")
+                               or (self.sel_id or "").startswith("found:") and self.sel_id[6:] not in self.found):
+                self.sel_id = "found:" + sorted(self.found.items(), key=lambda kv: (kv[1]["name"], kv[0]))[0][0]
+            if self._answer_calls(app, callers):
+                return
+            self._announce(app)
+        self._auto_submit(app, ["wifi-direct", "scan"], cb, 45.0)
+
+    def _answer_calls(self, app, callers):
+        for pid in callers:
+            p = self.found[pid]
+            if self.calling == pid:                       # both asked each other: lower id joins
+                if str(self.me) < pid:
+                    ptlog_info("wifi auto: %s and this console asked each other: joining it" % pid)
+                    self._join(app, pid, "--auto")
+                    return True
+                continue
+            key = pid + "|" + p["addr"]
+            if key in self.asked:
+                continue
+            self.asked.add(key)
+            self.phase = "prompt"
+            ptlog_info("wifi auto: %s wants to link" % p["name"])
+            app.ask(app.tr("wifi.wants_link", name=p["name"]), lambda pid=pid: self._join(app, pid, "--auto"),
+                    yes_no=True, on_no=lambda pid=pid: self._join(app, pid, "--decline"))
+            return True
+        return False
+
+    def _join(self, app, pid, flag):
+        p = self.found.get(pid)
+        if not p:
+            self.phase = "scan"
+            return
+        self.declining = flag == "--decline"
+        if not self.declining:
+            self.calling = None
+        self.phase, self.phase_end, self.sel_id = "join", app.now() + self.JOIN_GUARD_S, None
+        ptlog_info("wifi auto: %s %s" % ("declining" if self.declining else "joining", p["name"]))
+
+        def cb(res):
+            if not res.ok:
+                self.declining = False
+                app.info(app.error_text(res))
+                self.phase = "scan"
+            app.refresh_status()
+        self._auto_submit(app, ["wifi-direct", "connect", p["addr"], flag], cb, 60.0)
+
+    def _announce(self, app):
+        if (self.caps or {}).get("wifi_direct_mode") == "join-only":   # no access point possible here
+            self.phase, self.calling = "scan", None
+            return
+        lo, hi = self.CALL_ANNOUNCE_S if self.calling else self.ANNOUNCE_S
+        args = ["wifi-direct", "listen", "--auto"] + (["--call", self.calling] if self.calling else [])
+        self.phase, self.phase_end = "announce", app.now() + self.rng.uniform(lo, hi)
+
+        def cb(res):
+            if not res.ok:
+                if res.error == "msg.wifi_ap_unsupported":
+                    self.caps = dict(self.caps or {}, wifi_direct_mode="join-only")
+                if self.calling:
+                    self.calling = None
+                    app.info(app.error_text(res))
+                self.phase = "scan"
+            app.refresh_status()
+        self._auto_submit(app, args, cb, 60.0)
+
+    def _auto_select(self, app, pid):
+        p = self.found.get(pid)
+        if not p:
+            return
+        if self.me and p.get("calling") == self.me:       # it is asking us already: accept
+            self._join(app, pid, "--auto")
+            return
+        self.calling, self.call_until = pid, app.now() + self.CALL_TIMEOUT_S
+        ptlog_info("wifi auto: asking %s to link" % p["name"])
+        self._auto_token += 1
+        self._auto_then(app, ["wifi-direct", "stop"], "call")
+
+    def _auto_rows(self, app):
+        t = app.tr
+        rows = device_rows(app)
+        if self.caps is None:
+            rows.append(text(t("tr.checking")))
+            return rows
+        if self.calling:
+            rows.append(text(t("wifi.calling", name=self._name(self.calling)), "warn"))
+            rows.append(item("cancel-call", t("wifi.cancel_call")))
+        else:
+            rows.append(text(t("wifi.auto_searching")))
+        found = sorted(self.found.items(), key=lambda kv: (kv[1]["name"], kv[0]))
+        if found:
+            rows.append(head(t("tr.peers")))
+            for pid, p in found:
+                rows.append(item("found:" + pid, t("wifi.found", name=p["name"])))
+        else:
+            rows.append(text(t("wifi.none_yet")))
+        rows.append(item("advanced", t("wifi.advanced")))
+        return rows
+
+    # -- leaving: B tears the attempt down at once; an established link asks first ----------------
+    TEARDOWN_KINDS = ("usb", "wifi-direct")
+
+    def attempt_running(self, app):
+        st = app.status.get("state") or "idle"
+        return (st in ("searching", "connecting", "pairing", "waiting_usb") or self.cc_active
+                or self.phase not in (None, "linked") or self._auto_jobs > 0)
+
+    def leave(self, app):
+        st = app.status.get("state") or "idle"
+        if st == "connected":
+            app.ask(app.tr("link.disconnect_active"), lambda: self._teardown_and_pop(app, ["disconnect"]),
+                    yes_no=True, on_no=lambda: self._pop_keep(app))
+            return
+        if self.kind == "wifi-direct":
+            args = ["wifi-direct", "restore"]      # attempt stopped + Wi-Fi exactly as at app start
+        else:
+            args = ["disconnect"] if self.attempt_running(app) or self.mode == "progress" else None
+        self._teardown_and_pop(app, args)
+
+    def _pop_keep(self, app):
+        self.cc_active = False
+        self._auto_token += 1
+        app.pop()
+
+    def _teardown_and_pop(self, app, args):
+        self._auto_token += 1
+        self.phase = None
+        self.cancel_busy()
+        self.cc_active = False
+        if args:
+            ptlog_info("leaving %s: %s" % (self.kind, " ".join(args)))
+            app.worker.submit(args, lambda r: app.refresh_status(), 60.0)
+            if (app.status.get("state") or "idle") in ("searching", "connecting", "pairing", "waiting_usb"):
+                app.status = dict(app.status, state="idle")     # no lingering "in progress" indicator
+        app.pop()
+
     def on_tick(self, app):
         self.on_tick_cc(app)
+        if self.auto_on():
+            self._auto_tick(app)
         if (self.kind == "usb" and self.mode == "menu" and self.caps is not None and not self.busy
                 and self._power_ok is not False and not self.muos_link().get("available")
                 and app.now() >= self._power_next):
@@ -650,6 +941,8 @@ class TransportScreen(Screen):
     # -- rows -------------------------------------------------------------------------
     def rows(self, app):
         t = app.tr
+        if self.mode == "auto":
+            return self._auto_rows(app)
         if self.mode == "peers":
             return self._peer_rows(app)
         if self.mode == "progress":
@@ -689,9 +982,12 @@ class TransportScreen(Screen):
                 rows.append(item("usb-muos", t("tr.muos_link_start"), ready and on))
                 rows.append(text(t("tr.usb_cable_data"), "warn"))
             elif self.usb_step == "choice":
+                # OTG adapter cable first (recommended: each console detects its role by itself), the
+                # USB-C to USB-C cable second (power roles chosen by hand; not every console can)
                 rows.append(text(t("tr.usb_connect_with")))
-                rows.append(item("cable-cc", t("tr.usb_cable_cc"), ready))
                 rows.append(item("cable-otg", t("tr.usb_cable_otg"), ready))
+                rows.append(item("cable-cc", t("tr.usb_cable_cc"), ready))
+                rows.append(text(t("tr.usb_otg_recommended"), "ok"))
                 rows.append(cable_warn)
             elif self.usb_step == "otg":
                 can_host, can_rx = self.has_host_net(), self.can_receive()
@@ -706,6 +1002,8 @@ class TransportScreen(Screen):
                 can_tx = self.can_transmit()
                 rows += [text(t("tr.usb_step1")), text(t("tr.usb_step2")), text(t("tr.usb_step3"))]
                 rows.append(item("usb-give", t("tr.usb_give_power"), ready and self.cc_active))
+                if self.no_contact(app):
+                    rows.append(text(t("tr.usb_no_contact"), "warn"))
                 if not can_tx and self.caps is not None:
                     rows.append(text(t("tr.usb_no_transmit"), "warn"))
                 rows.append(cable_warn)
@@ -733,6 +1031,12 @@ class TransportScreen(Screen):
 
     def scene(self, app):
         t = app.tr
+        if self.mode == "auto":
+            if self.calling:
+                label = t("wifi.calling_short", name=self._name(self.calling))
+            else:
+                label = t("tr.scanning") if self.phase == "scan" else t("wifi.visible")
+            return {"kind": "wifi", "state": "waiting", "label": label, "tone": "warn"}
         if self.mode == "peers":
             sel = None
             if self.sel_id and self.sel_id.startswith("peer:"):
@@ -743,11 +1047,14 @@ class TransportScreen(Screen):
             role = usb_role_of(app.status) or self.usb_role
             if app.status.get("usb_via") == "muos-link" or self.usb_role == "muos-link":
                 role = None                     # muOS decides the power direction: plain cable picture
+            if self.usb_role == "otg" and role in (None, "otg"):
+                det = app.status.get("usb_detected")
+                role = {"host": "host", "device": "receive"}.get(det)
             if role in ("transmit", "host"):
                 sc["power"] = "left"            # this console (left in the drawing) gives power
             if role == "host":
                 sc["adapter"] = "left"          # OTG adapter plugged into this console
-            elif role == "receive" and self.usb_cable == "otg" and self.usb_step == "otg":
+            elif role == "receive" and self.usb_cable == "otg" and self.usb_step in ("otg", "choice"):
                 sc["adapter"] = "right"         # the adapter is on the other console
         return sc
 
@@ -778,6 +1085,9 @@ class TransportScreen(Screen):
             return {"kind": kind, "state": "idle", "label": t("state.error"), "tone": "bad"}
         if state in ("connecting", "pairing"):
             return {"kind": kind, "state": "joining", "p": p, "label": t("state." + state), "tone": "warn"}
+        if self.kind == "usb" and state == "waiting_usb" and app.status.get("usb_attach") == "configured":
+            # the picture's caption too: on small screens the rows below may be scrolled away
+            return {"kind": kind, "state": "waiting", "label": t("msg.usb_negotiating"), "tone": "ok"}
         return {"kind": kind, "state": "waiting", "label": t("tr.art_waiting"), "tone": "warn"}
 
     def _peer_rows(self, app):
@@ -812,7 +1122,16 @@ class TransportScreen(Screen):
             rows.append(text(app.msg(st.get("message") or "msg.unknown_error"), "bad"))
             rows.append(item("again", t("common.retry")))
         elif state == "waiting_usb":
-            rows.append(text(t("msg.waiting_usb"), "warn"))
+            if st.get("usb_attach") == "configured":
+                rows.append(text(t("msg.usb_negotiating"), "ok"))
+            else:
+                rows.append(text(t("msg.waiting_usb"), "warn"))
+            det = st.get("usb_detected") if self.usb_role == "otg" else None
+            if det in ("host", "device"):
+                rows.append(text(t("usb.detected_" + det)))
+            if self.no_contact(app):
+                rows.append(text(t("tr.usb_no_contact_otg" if self.usb_role == "otg" else "tr.usb_no_contact"),
+                                 "warn"))
         elif state == "pairing":
             rows.append(text(t("pair.waiting")))
             rows.append(item("open-pair", t("pair.title")))
@@ -821,7 +1140,19 @@ class TransportScreen(Screen):
         rows.append(item("cancel", t("tr.cancel")))
         return rows
 
+    NO_CONTACT_SECONDS = 15.0
+
+    def no_contact(self, app):
+        """15 s waiting for the cable with no USB contact at all (no enumeration, not configured)."""
+        st = app.status
+        waiting = (self.mode == "progress" and (st.get("state") or "idle") == "waiting_usb") or \
+            (self.mode == "menu" and self.cc_active)
+        return (waiting and bool(self.started) and app.now() - self.started >= self.NO_CONTACT_SECONDS
+                and st.get("usb_attach") not in ("attached", "configured"))
+
     def spinning(self, app):
+        if self.mode == "auto":
+            return True
         if self.mode != "progress":
             return False
         return (app.status.get("state") or "idle") in self.ACTIVE_STATES
@@ -834,6 +1165,17 @@ class TransportScreen(Screen):
         i = row.id
         if i == "retry":
             self.load_caps(app)
+        elif i.startswith("found:"):
+            self._auto_select(app, i[len("found:"):])
+        elif i == "cancel-call":
+            self.calling = None
+            self._auto_token += 1
+            self._auto_then(app, ["wifi-direct", "stop"], "scan")
+        elif i == "advanced":
+            self._auto_token += 1
+            self.phase, self.calling, self.advanced = None, None, True
+            self.mode, self.sel_id = "menu", None
+            app.worker.submit(["wifi-direct", "stop"], lambda r: app.refresh_status(), 40.0)
         elif i in ("search", "rescan"):
             self._scan(app)
         elif i == "listen":
@@ -841,6 +1183,13 @@ class TransportScreen(Screen):
         elif i.startswith("peer:"):
             p = self.peers[int(i.split(":")[1])]
             self._start(app, ["wifi-direct", "connect", p.get("addr", "")], "tr.connecting")
+        elif i == "cable-cc" and not app.settings.cc_experimental_ok:
+            # experimental option: one-time confirmation (Yes goes on and is remembered, No stays here)
+            def go():
+                if not app.settings.set_cc_experimental_ok():
+                    app.info(app.tr("msg.settings_not_saved"))
+                self.on_accept(app, row)
+            app.ask(app.tr("tr.usb_cc_experimental"), go, yes_no=True)
         elif i in ("cable-cc", "cable-otg"):
             self.usb_cable = i[len("cable-"):]
             self.usb_step = self.usb_cable
@@ -849,6 +1198,10 @@ class TransportScreen(Screen):
                 app.info(app.tr("msg.settings_not_saved"))
             if self.usb_cable == "cc":
                 self._cc_enter(app)
+            else:                              # OTG cable: no question, the ID pin decides (backend)
+                self.usb_step = "choice"
+                self.usb_role = "otg"
+                self._start(app, ["usb", "start", "--role", "otg"], "tr.starting")
         elif i == "usb-muos":
             self.usb_role = "muos-link"        # muOS decides who gives power: no confirm
             self._start(app, ["usb", "start", "--role", "muos-link"], "tr.starting")
@@ -932,9 +1285,15 @@ class TransportScreen(Screen):
         if self.mode == "peers":
             self.mode, self.sel_id = "menu", None
             return
+        if self.kind == "wifi-direct" and self.mode == "menu" and self.advanced:
+            self.advanced, self.mode, self.phase, self.sel_id = False, "auto", None, None
+            return
         if self.kind == "usb" and self.mode == "menu" and self.usb_step != "choice":
             self._cc_stop(app)
             self.usb_step, self.sel_id = "choice", "cable-" + self.usb_cable
+            return
+        if self.kind in self.TEARDOWN_KINDS:
+            self.leave(app)      # an attempt ends at once; an established link asks first
             return
         app.pop()      # progress: leave the screen, the backend keeps running
 

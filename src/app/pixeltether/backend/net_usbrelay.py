@@ -57,6 +57,15 @@ Loopback tunnel -- what the cores and linkd see:
 
 Roles: USB host = "host" (Gambatte server), USB device = "guest".
 
+utun (net_utun) -- a peer that only speaks the TAP Device Link (stock muOS, or PixelTether's net_mulink
+on a console with TUN) while this console has no TUN: the relay switches IN PLACE to a userspace
+TCP/IP endpoint on the same USB records (Device Link beacons, ARP, IPv4, ICMP, UDP, TCP at
+169.254.N.x). The programs keep the loopback tunnel above; only the far side of the relay changes.
+  device side: utun="auto" -- HELLO first; Device Link beacons and no HELLO for MULINK_ONLY_AFTER s
+               -> utun (the device presents the relay; a PixelTether host answers with HELLO).
+  host side:   probe_device() listens before sending anything: HELLO -> relay, beacons -> the TAP
+               Device Link when TUN exists (net_mulink) else utun="now" (net_usb decides and logs).
+
 UNVERIFIED on real hardware: FunctionFS descriptor acceptance / endpoint I/O on dwc3, usbfs ioctls on
 the real kernels, unplug behaviour, throughput. Unit tests run the whole tunnel (UDP + TCP, both
 directions, two relays, the record framing) over socket pairs standing in for the bulk pipes.
@@ -75,6 +84,7 @@ import ptlog
 
 VID, PID = 0x1D6B, 0x0110
 IFACE_CLASS = (0xFF, 0x4D, 0x4C)
+RELAY_IFACE_CLASS = (0xFF, 0x4D, 0x52)   # "R": the relay interface of the dual-interface device
 EP_IN, EP_OUT = 0x81, 0x02
 
 LOCAL_ADDR, PEER_ADDR = "127.77.0.1", "127.77.0.2"
@@ -98,6 +108,21 @@ HDR = 14 + 6                       # Ethernet header + "PTRL" + version + type
 def static_udp_ports():
     """UDP ports of the peer the relay always serves (linkd diag/pairing, gpSP beacon and inputs)."""
     return sorted({contract.peer_port(n) for n in ("DIAG", "BEACON", "INPUT")})
+
+
+def utun_ports():
+    """(tcp, udp) ports the utun endpoint listens / binds on the peer address for the local programs
+    (there is no PORTS announcement from a TAP peer): linkd, gpSP and Gambatte, ours and the peer's.
+    Tests add ports with PT_UTUN_TCP / PT_UTUN_UDP (comma lists, PT_ALLOW_TEST=1 only)."""
+    names_tcp, names_udp = ("DIAG", "SESSION", "GAMBATTE"), ("DIAG", "BEACON", "INPUT")
+    tcp = {contract.port(n) for n in names_tcp} | {contract.peer_port(n) for n in names_tcp}
+    udp = {contract.port(n) for n in names_udp} | {contract.peer_port(n) for n in names_udp}
+    if os.environ.get("PT_ALLOW_TEST") == "1":
+        for var, dst in (("PT_UTUN_TCP", tcp), ("PT_UTUN_UDP", udp)):
+            for p in (os.environ.get(var) or "").split(","):
+                if p.strip().isdigit():
+                    dst.add(int(p))
+    return tcp, udp
 
 
 def wild_ports():
@@ -272,7 +297,7 @@ class Relay:
     def __init__(self, usb_read, usb_write, host, mac=None, local=LOCAL_ADDR, peer=PEER_ADDR,
                  udp_ports=None, wild=None, proc_net="/proc/net", max_frame=JUMBO_FRAME, window=WINDOW,
                  clock=time.monotonic, search_period=SEARCH_PERIOD, paired_period=PAIRED_PERIOD,
-                 timeout=PEER_TIMEOUT, scan_period=SCAN_PERIOD, name="relay"):
+                 timeout=PEER_TIMEOUT, scan_period=SCAN_PERIOD, name="relay", utun="off", utun_ports=None):
         self.usb_read, self.usb_write, self.host = usb_read, usb_write, host
         self.mac = mac or random_mac()
         self.local, self.peer = local, peer
@@ -314,6 +339,10 @@ class Relay:
         self.threads = []
         self.lock = threading.Lock()
         self.stats = collections.Counter()
+        # utun: "off" | "auto" (switch when the peer only speaks the TAP Device Link) | "now"
+        self.utun = utun
+        self.utun_ports = utun_ports
+        self.stack = None
 
     # ---------------------------------------------------------------- state
     def paired(self):
@@ -327,12 +356,46 @@ class Relay:
         return not self.dead
 
     def peer_kind(self):
-        """"relay" once a HELLO came, "mulink" when only Device Link beacons came for a while, else None."""
+        """"relay" once a HELLO came, "utun" once the userspace stack runs (or is about to), "mulink"
+        when only Device Link beacons came for a while and utun is off, else None."""
+        if self.stack is not None:
+            return "utun"
         if self.peer_nonce is not None:
             return "relay"
-        if self.mulink_seen is not None and self.clock() - self.mulink_seen >= MULINK_ONLY_AFTER:
-            return "mulink"
+        if self._tap_only_peer():
+            return "utun" if self.utun != "off" else "mulink"
         return None
+
+    def _tap_only_peer(self):
+        return self.mulink_seen is not None and self.clock() - self.mulink_seen >= MULINK_ONLY_AFTER
+
+    # ---------------------------------------------------------------- utun
+    def _go_utun(self, reason):
+        """Become a userspace TCP/IP endpoint on the Device Link wire (no relay frames any more)."""
+        import net_utun
+        if self.stack is not None:
+            return
+        ptlog.log("%s: switching to utun (userspace TCP/IP on the Device Link wire): %s" % (self.name, reason))
+        with self.lock:
+            self.peer_seen = None
+            self.peer_mac = None
+        self.stack = net_utun.Stack(self)
+        self.periods = (SEARCH_PERIOD, 5.0)            # Device Link beacon periods
+        tcp, udp = self.utun_ports if self.utun_ports is not None else utun_ports()
+        self._mirror(set(tcp), set(udp) | set(self.static_udp))
+        self.stats["utun"] = 1
+
+    def _tick(self, now):
+        """Timers of the loop: the auto switch and the stack. The next deadline or None."""
+        if self.stack is None and self.utun == "auto" and self.peer_nonce is None and self._tap_only_peer():
+            self._go_utun("the peer sends Device Link beacons but no relay HELLO for %.0f s" % MULINK_ONLY_AFTER)
+        if self.stack is not None:
+            return self.stack.tick(now)
+        return None
+
+    def utun_addresses(self):
+        """(local, peer) link-local addresses of the utun endpoint, else (None, None)."""
+        return self.stack.addresses() if self.stack is not None else (None, None)
 
     def eff_max(self):
         return min(self.own_max, self.peer_max) if self.peer_nonce is not None else BASE_FRAME
@@ -353,11 +416,15 @@ class Relay:
 
     # ---------------------------------------------------------------- USB out
     def send(self, mtype, body=b""):
+        if self.stack is not None:
+            return self.stack.from_relay(mtype, body)
         frame = make_frame(self.mac, mtype, body)
         self.usb_write(encode_record(frame, max(self.eff_max(), len(frame)) if mtype == T_HELLO else self.eff_max()))
         self.stats["tx_%02x" % mtype] += 1
 
     def _hello(self):
+        if self.stack is not None:
+            return self.stack.beacon()
         self.send(T_HELLO, hello_body(self.host, self.own_max, self.nonce))
         self._announce(force=True)
 
@@ -393,6 +460,8 @@ class Relay:
                 raise OSError(errno.EADDRNOTAVAIL, "loopback address %s unavailable" % a)
         for p in self.static_udp:
             self._udp_open(p, "static")
+        if self.utun == "now":
+            self._go_utun("the USB device sends Device Link beacons")
         for fn in (self._reader, self._loop):
             t = threading.Thread(target=fn, daemon=True, name="%s-%s" % (self.name, fn.__name__.strip("_")))
             t.start()
@@ -443,6 +512,7 @@ class Relay:
                 if now >= next_gc:
                     self._gc(now)
                     next_gc = now + 5.0
+                next_tick = self._tick(now)
                 rl, wl = [self.wake_r], []
                 rl += list(self.udp.values()) + list(self.listeners.values())
                 for st in self.streams.values():
@@ -453,7 +523,8 @@ class Relay:
                             rl.append(st.sock)
                         if st.out:
                             wl.append(st.sock)
-                wait = max(0.0, min(next_hello, next_scan) - self.clock())
+                wait = max(0.0, min(next_hello, next_scan, next_tick if next_tick is not None else next_scan)
+                           - self.clock())
                 try:
                     r, w, _ = select.select(rl, wl, [], min(wait, 0.25))
                 except (OSError, ValueError):
@@ -488,6 +559,8 @@ class Relay:
 
     # ---------------------------------------------------------------- inbound frames
     def _on_frame(self, frame):
+        if self.stack is not None:
+            return self.stack.on_frame(frame)
         p = parse_frame(frame)
         if p is None:
             import net_mulink
@@ -673,7 +746,7 @@ class Relay:
             self._connect_local(key, sport, dport, window)
             return
         if st is None:
-            if mtype not in (T_RST,):
+            if mtype not in (T_RST, T_CREDIT):        # a late CREDIT for a closed stream is harmless
                 tmp = Stream(key, None, "gone")
                 try:
                     self._smsg(T_RST, tmp)
@@ -801,6 +874,9 @@ class HostSession:
     def peer_kind(self):
         return self.relay.peer_kind()
 
+    def utun_addresses(self):
+        return self.relay.utun_addresses()
+
     def close(self):
         self.relay.stop()
         self.io.close()
@@ -854,6 +930,10 @@ class DeviceSession:
         if r is not None:
             self._kind = r.peer_kind() or self._kind
         return self._kind
+
+    def utun_addresses(self):
+        r = self.relay
+        return r.utun_addresses() if r is not None else (None, None)
 
     def _enable(self):
         with self.lock:
@@ -995,9 +1075,10 @@ def usable(side, probe=False):
 
 
 # ================================================================== start the sides
-def _make_relay(host, mac):
+def _make_relay(host, mac, utun="auto"):
     def make(usb_read, usb_write):
-        return Relay(usb_read, usb_write, host, mac=mac, name="relay-%s" % ("host" if host else "device"))
+        return Relay(usb_read, usb_write, host, mac=mac, name="relay-%s" % ("host" if host else "device"),
+                     utun=utun)
     return make
 
 
@@ -1028,7 +1109,7 @@ def _open_ffs_eps(mnt):
     return open_eps
 
 
-def start_device(ctx):
+def start_device(ctx, utun="auto"):
     """DEVICE side: our own gadget (the Device Link one: 1d6b:0110, ffs.mulink, same broker ops and
     journal entry) without any TAP. The relay starts on the first ENABLE event."""
     import broker
@@ -1062,28 +1143,32 @@ def start_device(ctx):
             os.close(ep0)
         raise PTError("msg.usb_unsupported", "relay FunctionFS/bind: %s" % (e.detail if isinstance(e, PTError) else e))
     mac = random_mac()
-    sess = DeviceSession(ep0, _open_ffs_eps(mnt), _make_relay(False, mac),
+    sess = DeviceSession(ep0, _open_ffs_eps(mnt), _make_relay(False, mac, utun),
                          [lambda: net_mulink.release_device(g, mnt), lambda: os.close(ep0)])
-    sess.watch = net_usb.DeviceWatch(g, "relay")
+    sess.watch = net_usb.DeviceWatch(g, "relay", status=ctx.status)
     return sess.start()
 
 
-def start_host(ctx, found=None):
-    """HOST side: claim our interface of the device found on usbfs and run the relay on it."""
+def _open_host(found=None, iface_class=None):
+    """(io, found) of the claimed relay / Device Link interface on usbfs, or (None, None). Without
+    `iface_class`: the relay interface (ff/4d/52) when the device has one, else the Device Link one."""
     import broker
     import usbfs
     from net_common import PTError
     if found is None:
-        devs = usbfs.find_devices(VID, PID, IFACE_CLASS, (EP_IN, EP_OUT))
-        found = devs[0] if devs else None
+        for cls in ((iface_class,) if iface_class else (RELAY_IFACE_CLASS, IFACE_CLASS)):
+            found = usbfs.find_link(VID, PID, cls)
+            if found:
+                break
     if not found:
-        return None
+        return None, None
     try:
         path = broker.usb_devnode(found["bus"], found["dev"])
     except broker.BrokerError as e:
         raise PTError("msg.usb_busy", e.detail)
     try:
-        io = usbfs.UsbfsDevice.open(path, found["ifno"], ep_in=EP_IN, ep_out=EP_OUT)
+        io = usbfs.UsbfsDevice.open(path, found["ifno"], ep_in=found.get("ep_in") or EP_IN,
+                                    ep_out=found.get("ep_out") or EP_OUT)
     except OSError as e:
         raise PTError("msg.usb_busy", "cannot open %s: %s" % (path, e))
     try:
@@ -1091,10 +1176,71 @@ def start_host(ctx, found=None):
     except OSError as e:
         io.close()
         raise PTError("msg.usb_busy", "cannot claim the interface: %s" % e)
+    ptlog.log("usb host: opened %s interface %d, endpoints in %02x / out %02x" % (
+        path, found["ifno"], io.ep_in, io.ep_out))
+    return io, found
+
+
+def classify_frames(frames):
+    """"relay" when a relay HELLO is among the frames, "mulink" for a Device Link beacon, else None."""
+    import net_mulink
+    kind = None
+    for f in frames:
+        if is_relay_hello(f):
+            return "relay"
+        if kind is None and net_mulink.parse_beacon(f) is not None:
+            kind = "mulink"
+    return kind
+
+
+def probe_device(seconds=3.0, found=None, read=None, iface_class=IFACE_CLASS):
+    """HOST side, before sending anything: listen to the device and tell what it speaks. A relay
+    device sends HELLO, a TAP Device Link device (stock muOS / net_mulink) sends beacons, both every
+    second while searching. Returns "relay" | "mulink" | None (nothing heard / no device)."""
+    io = None
+    if read is None:
+        io, found = _open_host(found, iface_class)
+        if io is None:
+            return None
+        read = io.read
+    end = time.monotonic() + seconds
+    seen = collections.Counter()
+    try:
+        while time.monotonic() < end:
+            data = read()
+            if data is None:
+                break
+            if not data:
+                continue
+            frame = decode_record(data, JUMBO_FRAME)
+            if frame is None:
+                seen["bad"] += 1
+                continue
+            kind = classify_frames([frame])
+            if kind:
+                ptlog.log("usb host: the device speaks %s (%s)" % (kind, "relay HELLO" if kind == "relay"
+                                                                    else "Device Link beacon"))
+                return kind
+            seen["other"] += 1
+    finally:
+        if io is not None:
+            io.close()
+    ptlog.log("usb host: nothing identifying from the device in %.1f s (%s)" % (
+        seconds, ", ".join("%s=%d" % kv for kv in sorted(seen.items())) or "silent"))
+    return None
+
+
+def start_host(ctx, found=None, utun="auto", iface_class=None):
+    """HOST side: claim our interface of the device found on usbfs and run the relay on it (the relay
+    interface of a dual-interface device when there is one, unless `iface_class` says otherwise)."""
+    from net_common import PTError
+    io, found = _open_host(found, iface_class)
+    if io is None:
+        return None
     if io.detached:
         ptlog.log("relay: detached kernel driver %s from interface %d" % (io.detached, found["ifno"]))
     try:
-        relay = _make_relay(True, random_mac())(io.read, io.write).start()
+        relay = _make_relay(True, random_mac(), utun)(io.read, io.write).start()
     except OSError as e:
         io.close()
         raise PTError("msg.usb_unsupported", "relay: %s" % e)
@@ -1110,18 +1256,23 @@ def ffs_device_present():
     """True when a Device Link / relay device (1d6b:0110, ff/4d/4c, bulk 0x81/0x02) is attached to one of
     our host ports: lets the host side wait for it and for an ECM/NCM interface at the same time."""
     import usbfs
-    return bool(usbfs.find_devices(VID, PID, IFACE_CLASS, (EP_IN, EP_OUT)))
+    return bool(usbfs.find_link(VID, PID, RELAY_IFACE_CLASS) or usbfs.find_link(VID, PID, IFACE_CLASS))
 
 
 def link_dict(side, sess, guard=None):
+    """The programs always see the loopback tunnel ("usb_via": "relay"), also over utun; "usb_stack"
+    tells which far side runs: "relay" (a PixelTether relay) or "utun" (a TAP Device Link peer)."""
+    kind = sess.peer_kind() if hasattr(sess, "peer_kind") else None
     return {"transport": "usb", "role": "host" if side == "host" else "guest", "iface": None,
             "local_ip": LOCAL_ADDR, "peer_ip": PEER_ADDR, "peer_name": None, "usb_via": "relay",
+            "usb_stack": "utun" if kind == "utun" else "relay",
             "alive": sess.link_up, "close": sess.close, "guard": guard}
 
 
-def setup(ctx, side, hotplug=False, tick=None):
-    """Wait for / open the cable, run the relay until the peer's HELLO arrives and return the link.
-    side: "device" (RECEIVES) or "host" (TRANSMITS / OTG adapter)."""
+def setup(ctx, side, hotplug=False, tick=None, utun="auto", iface_class=None):
+    """Wait for / open the cable, run the relay until the peer's HELLO arrives (or, over utun, its
+    Device Link beacon) and return the link. side: "device" (RECEIVES) or "host" (TRANSMITS / OTG
+    adapter). utun: "auto" | "now" (host: the device was heard beaconing) | "off"."""
     import net_usb
     from net_common import PTError
     if not loopback_ok():
@@ -1133,7 +1284,7 @@ def setup(ctx, side, hotplug=False, tick=None):
     ctx.status(state="waiting_usb", message="msg.waiting_usb")
     try:
         if side == "device":
-            sess = start_device(ctx)
+            sess = start_device(ctx, utun) if utun != "auto" else start_device(ctx)
         while True:
             ctx.check()
             if tick:
@@ -1145,9 +1296,15 @@ def setup(ctx, side, hotplug=False, tick=None):
                     sess.close()                                # unplugged / re-enumerated: look again
                     sess = None
                 if sess is None:
-                    sess = start_host(ctx)
+                    kw = {}
+                    if utun != "auto":
+                        kw["utun"] = utun
+                    if iface_class:
+                        kw["iface_class"] = iface_class
+                    sess = start_host(ctx, **kw)
             if sess is not None and sess.paired():
-                break
+                if sess.peer_kind() != "utun" or _utun_ready(sess):
+                    break
             if sess is not None and sess.peer_kind() == "mulink":
                 ptlog.log("usb %s (relay): the peer is a stock muOS Device Link (TAP only); this console has no "
                           "TUN, so it cannot speak it" % side)
@@ -1160,5 +1317,17 @@ def setup(ctx, side, hotplug=False, tick=None):
             sess.close()
         raise
     ctx.status(state="connecting", message="msg.connecting")
-    ctx.log("relay: %s side, peer %s, %s <-> %s" % (side, sess.peer_mac, LOCAL_ADDR, PEER_ADDR))
+    if sess.peer_kind() == "utun":
+        lo, pe = sess.utun_addresses()
+        ctx.log("utun: %s side, TAP Device Link peer %s, wire %s <-> %s, programs %s <-> %s"
+                % (side, sess.peer_mac, lo, pe, LOCAL_ADDR, PEER_ADDR))
+    else:
+        ctx.log("relay: %s side, peer %s, %s <-> %s" % (side, sess.peer_mac, LOCAL_ADDR, PEER_ADDR))
     return link_dict(side, sess, net_usb.both_powered)
+
+
+def _utun_ready(sess):
+    try:
+        return sess.utun_addresses()[0] is not None
+    except Exception:
+        return True

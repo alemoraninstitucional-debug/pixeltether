@@ -1,7 +1,7 @@
 <p align="center"><img src="assets/banner.svg" alt="PixelTether — Plug &amp; Play &amp; Transfer" width="100%"></p>
 
 <p align="center">
-  <img src="assets/link-usbc.svg" alt="USB-C cable link" height="70">
+  <img src="assets/link-otg.svg" alt="OTG cable link" height="70">
   &nbsp;
   <img src="assets/link-wifi.svg" alt="Wi-Fi link" height="70">
 </p>
@@ -129,7 +129,7 @@ gpSP/Gambatte cores on any partition and replaces them, keeping a backup you can
 | Method | Best for | How |
 |---|---|---|
 | **Cable** (USB-C) | lowest latency | **Cable** on both, then the 3 steps below. Charge-only cables do not work. **Never connect two ports that are both giving power.** |
-| **Wi-Fi Direct** | default, no router | Console 1: **Wait for connection**. Console 2: **Search consoles** → the consoles found float on screen with their short name → choose console 1. Check that **the same 4-digit code** shows on both and choose **Confirm: the codes match** on both. |
+| **Wi-Fi Direct** | default, no router | Open **Wi-Fi** on both consoles: they look for each other and show themselves by themselves (no "search" or "wait" to choose). Pick **Found: &lt;name&gt;** on one console; the other one asks *"&lt;name&gt; wants to link. Accept? A=Yes B=No"*. **Yes** links them (accepting is the consent, the session key is still agreed by authenticated pairing); **No** shows *"&lt;name&gt; declined"* on the first one. No answer in 60 s: *"&lt;name&gt; did not answer"*. Manual search / wait stay under **Advanced**. (Not real Wi-Fi P2P: one console briefly runs a PixelTether access point.) |
 | **SoftAP** (local hotspot) | no Wi-Fi Direct | Console 1: **Start SoftAP (host)**. Console 2: **Join the other console's SoftAP**. |
 | **LAN** | same home Wi-Fi | **Start LAN connection** on both. |
 
@@ -140,20 +140,43 @@ gpSP/Gambatte cores on any partition and replaces them, keeping a backup you can
 </p>
 <p align="center"><i>Consoles found · pairing code · USB Direct connected</i></p>
 
-#### Cable usage (USB-C), the 3 steps
+#### Cable usage (recommended: OTG adapter)
 
-1. **Open Cable on both consoles.** Choose *USB-C to USB-C cable* (or *OTG adapter + USB cable* if that console uses an OTG adapter).
-   Entering Cable turns this console's OTG power **off** and waits, so nothing is powered when you plug in.
+<p align="center"><img src="assets/link-otg.svg" alt="OTG cable link" height="60"></p>
+
+**Recommended: OTG adapter on one console plus a USB-A to C data cable to the other.**
+
+1. Plug a USB OTG adapter (USB-C male to USB-A female) into one console's OTG port and connect a USB-A to USB-C
+   **data** cable from it to the other console's OTG port.
+2. On both consoles open **Cable → OTG adapter + USB-A to C data cable (recommended)**.
+   Nobody is asked who has the adapter: each console detects its role by itself (the adapter makes its console the
+   one that powers the cable) and the screen shows *"This console is powering the cable"* or *"This console is
+   receiving"*. *"Cable connected, negotiating..."* appears as soon as the consoles see each other.
+3. Wait for *Connected*. Unplugging and plugging again relinks by itself; you can plug the cable before or after
+   opening Cable, and you can move the adapter to the other console while it waits.
+
+If nothing is detected after 15 s the screen gives a hint (adapter firmly in, data cable, not charge-only).
+**Never use a USB-A to USB-A cable.** Charge-only cables do not work.
+
+#### Experimental: USB-C to USB-C cable
+
+<p align="center"><img src="assets/link-usbc.svg" alt="USB-C to USB-C cable link (experimental)" height="60"><br><sub>Experimental</sub></p>
+
+*USB-C to USB-C cable (experimental)* is still in development and may not work on all consoles: it switches the
+USB port role by hand. The first time you choose it the app asks for confirmation; if something fails, disconnect
+to restore the port.
+
+1. **Open Cable on both consoles** and choose *USB-C to USB-C cable (experimental)*.
+   Entering it turns this console's OTG power **off** and waits, so nothing is powered when you plug in.
    The screen shows a live power indicator; *Turn off port power* is there if you need it again.
 2. **Plug in the USB-C data cable.**
 3. **Press "Give power (this console)" on ONE console only.** That console powers the cable and the other one receives.
    PixelTether refuses to give power if power is already coming in, or if it cannot read the incoming power (R36S family).
+   If there is no USB contact after 15 s the screen suggests the OTG adapter or swapping roles.
 
 > **Safety: never connect two ports that are giving power.** If both are powered the app warns you and switches back
 > to receiving. Charge-only cables do not work. Plugging and unplugging again relinks by itself (hot-plug).
 
-**OTG adapter:** if one console uses an OTG adapter (USB-C male to USB-A female) plus a USB-A to USB-C data cable
-into the other console's OTG port, choose the *OTG adapter + USB cable* option on that console. **Never use a USB-A to USB-A cable.**
 Cable addresses are link-local `169.254.N.1` / `.2`, the same scheme muOS uses.
 
 #### How to connect with a muOS console
@@ -176,8 +199,8 @@ In this cable-only mode the cores use a key derived from the two link addresses:
 PixelTether includes an independent, clean-room implementation of the Device Link USB protocol for non-muOS firmwares.
 
 1. muOS console: enable Direct Link **"USB Cable"** as in A2, and have the PixelTether cores installed.
-2. Other console: open **PixelTether → Cable → "USB-C to USB-C cable"**. It turns its port power off and waits as a USB
-   device (it uses its own FunctionFS gadget, never muOS's). If you use an OTG adapter on the other console, choose the *OTG adapter + USB cable* option.
+2. Other console: open **PixelTether → Cable → "OTG adapter + USB-A to C data cable (recommended)"** (or the experimental
+   *USB-C to USB-C cable*). It waits as a USB device (it uses its own FunctionFS gadget, never muOS's).
 3. Plug in the cable. PixelTether does not control muOS's role logic and we have not verified on hardware which side muOS
    picks, so we cannot promise that muOS becomes host by itself. If nothing happens after about 10 s, press **Give power**
    on the non-muOS console, but only if its power indicator shows "no power" and nothing is coming in: it then becomes
@@ -314,6 +337,7 @@ menu). Both consoles must use the same PixelTether version and core.
 | **Missing inputs for 2.5 s** while the other console is still connected (e.g. it paused) | Link ends on both. |
 | **The two copies of a game diverge** (state check fails) | Link ends on both instead of continuing out of sync. |
 | **Pressing Disconnect** in the app | Link and network connection end; network settings are restored. |
+| **B (back) on the Cable / Wi-Fi screen, or Start+Select to quit** | An attempt that is not linked yet ends at once and the Wi-Fi goes back to exactly how it was when the app started (radio on/off, network, your own tethering). An established link asks *"Disconnect the active link?"* first (No keeps it for play). Wi-Fi / tethering changed in **Status & diagnostics** become the new state to keep. |
 | **Not enough memory** for the second GBA, other console incompatible, game not available | The link does not start (a message explains why); the game keeps running alone. |
 | Search finds no console in 10 s / setup does not finish in 30 s | *"Connection not found."* / *"Cable Link could not start."* |
 
@@ -476,7 +500,7 @@ quieras con **Restaurar cores del sistema**. Si ya son los nuestros responde *"C
 | Método | Mejor para | Cómo |
 |---|---|---|
 | **Cable** (USB-C) | menor latencia | **Cable** en las dos, y luego los 3 pasos de abajo. Los cables solo de carga no sirven. **Nunca conectes dos puertos que estén dando energía.** |
-| **Wi-Fi Direct** | por defecto, sin router | Consola 1: **Esperar conexión**. Consola 2: **Buscar consolas** → las consolas encontradas aparecen flotando con su nombre corto → elige la consola 1. Comprueba que se vea **el mismo código de 4 dígitos** en las dos y elige **Confirmar: los códigos coinciden** en las dos. |
+| **Wi-Fi Direct** | por defecto, sin router | Abre **Wi-Fi** en las dos consolas: se buscan y se muestran solas (no hay que elegir "buscar" o "esperar"). Elige **Encontrada: &lt;nombre&gt;** en una consola; la otra pregunta *"&lt;nombre&gt; quiere enlazar. ¿Aceptar? A=Sí B=No"*. **Sí** las enlaza (aceptar es el consentimiento; la clave de sesión se sigue acordando con el emparejamiento autenticado); **No** muestra *"&lt;nombre&gt; rechazó el enlace"* en la primera. Sin respuesta en 60 s: *"&lt;nombre&gt; no respondió"*. Buscar / esperar a mano siguen en **Avanzado**. (No es Wi-Fi P2P real: una consola levanta un momento un punto de acceso de PixelTether.) |
 | **SoftAP** (punto de acceso local) | sin Wi-Fi Direct | Consola 1: **Iniciar SoftAP (anfitrión)**. Consola 2: **Unirse al SoftAP de la otra consola**. |
 | **LAN** | misma Wi-Fi de casa | **Iniciar conexión LAN** en las dos. |
 
@@ -487,20 +511,43 @@ quieras con **Restaurar cores del sistema**. Si ya son los nuestros responde *"C
 </p>
 <p align="center"><i>Consolas encontradas · código de emparejamiento · USB Direct conectado</i></p>
 
-#### Uso del cable (USB-C), los 3 pasos
+#### Uso del cable (recomendado: adaptador OTG)
 
-1. **Abre Cable en las dos consolas.** Elige *Cable USB-C a USB-C* (o *Adaptador OTG + cable USB* si esa consola usa un adaptador OTG).
-   Al entrar en Cable se **apaga** la energía OTG de esta consola y espera, así nada da corriente al enchufar.
+<p align="center"><img src="assets/link-otg.svg" alt="Enlace por cable OTG" height="60"></p>
+
+**Recomendado: adaptador OTG en una consola y un cable de datos USB-A a C hasta la otra.**
+
+1. Pon un adaptador USB OTG (USB-C macho a USB-A hembra) en el puerto OTG de una consola y conecta desde él un
+   cable USB-A a USB-C **de datos** al puerto OTG de la otra consola.
+2. En las dos consolas abre **Cable → Adaptador OTG + cable de datos USB-A a C (recomendado)**.
+   No se pregunta quién tiene el adaptador: cada consola detecta su papel sola (el adaptador hace que su consola sea
+   la que alimenta el cable) y la pantalla muestra *"Esta consola alimenta el cable"* o *"Esta consola recibe"*.
+   *"Cable conectado, negociando..."* aparece en cuanto las consolas se ven.
+3. Espera a *Conectado*. Desenchufar y volver a enchufar reconecta solo; puedes enchufar el cable antes o después de
+   abrir Cable, y puedes pasar el adaptador a la otra consola mientras espera.
+
+Si no se detecta nada en 15 s la pantalla da una pista (adaptador bien puesto, cable de datos, no solo de carga).
+**Nunca uses un cable USB-A a USB-A.** Los cables solo de carga no sirven.
+
+#### Experimental: cable USB-C a USB-C
+
+<p align="center"><img src="assets/link-usbc.svg" alt="Enlace por cable USB-C a USB-C (experimental)" height="60"><br><sub>Experimental</sub></p>
+
+*Cable USB-C a USB-C (experimental)* todavía está en desarrollo y puede no funcionar en todas las consolas: cambia a
+mano el modo del puerto USB. La primera vez que lo eliges la app pide confirmación; si algo falla, desconecta para
+restaurar el puerto.
+
+1. **Abre Cable en las dos consolas** y elige *Cable USB-C a USB-C (experimental)*.
+   Al entrar se **apaga** la energía OTG de esta consola y espera, así nada da corriente al enchufar.
    La pantalla muestra un indicador de energía en vivo; *Apagar energía del puerto* está ahí por si lo necesitas de nuevo.
 2. **Enchufa el cable USB-C de datos.**
 3. **Pulsa "Dar energía (esta consola)" en UNA sola consola.** Esa consola alimenta el cable y la otra recibe.
    PixelTether se niega a dar energía si ya entra energía, o si no puede leer la energía entrante (familia R36S).
+   Si no hay contacto USB en 15 s la pantalla sugiere el adaptador OTG o intercambiar los papeles.
 
 > **Seguridad: nunca conectes dos puertos que estén dando energía.** Si los dos la dan, la app avisa y vuelve a modo
 > receptor. Los cables solo de carga no sirven. Desenchufar y volver a enchufar reconecta solo (hot-plug).
 
-**Adaptador OTG:** si una consola usa un adaptador OTG (USB-C macho a USB-A hembra) más un cable USB-A a USB-C de datos
-hacia el puerto OTG de la otra, elige la opción *Adaptador OTG + cable USB* en esa consola. **Nunca uses un cable USB-A a USB-A.**
 Las direcciones del cable son link-local `169.254.N.1` / `.2`, el mismo esquema que usa muOS.
 
 #### Cómo conectar con una consola muOS
@@ -523,8 +570,8 @@ En este modo solo-cable los cores usan una clave derivada de las dos direcciones
 PixelTether incluye una implementación independiente (clean-room) del protocolo USB de Device Link para firmwares que no son muOS.
 
 1. Consola muOS: activa Direct Link **"USB Cable"** como en A2 y ten instalados los cores de PixelTether.
-2. Otra consola: abre **PixelTether → Cable → "Cable USB-C a USB-C"**. Apaga la energía de su puerto y espera como
-   dispositivo USB (usa su propio gadget FunctionFS, nunca el de muOS). Si usas un adaptador OTG en la otra consola, elige la opción *Adaptador OTG + cable USB*.
+2. Otra consola: abre **PixelTether → Cable → "Adaptador OTG + cable de datos USB-A a C (recomendado)"** (o el
+   experimental *Cable USB-C a USB-C*). Espera como dispositivo USB (usa su propio gadget FunctionFS, nunca el de muOS).
 3. Enchufa el cable. PixelTether no controla la lógica de roles de muOS y no hemos verificado en hardware qué lado elige
    muOS, así que no podemos prometer que muOS sea anfitrión por sí solo. Si tras unos 10 s no pasa nada, pulsa **Dar energía**
    en la consola que no es muOS, pero solo si su indicador muestra "sin energía" y no entra nada: entonces pasa a ser el
@@ -662,6 +709,7 @@ abrir el menú de RetroArch). Ambas consolas deben usar la misma versión de Pix
 | **Faltan entradas durante 2,5 s** con la otra consola aún conectada (p. ej. se pausó) | Termina el enlace en las dos. |
 | **Las dos copias del juego divergen** (falla la comprobación de estado) | Termina el enlace en las dos en vez de seguir desincronizado. |
 | **Pulsar Desconectar** en la app | Terminan el enlace y la conexión de red; se restauran tus ajustes de red. |
+| **B (atrás) en la pantalla de Cable / Wi-Fi, o Start+Select para salir** | Un intento que aún no enlazó termina en el acto y el Wi-Fi vuelve exactamente a como estaba al abrir la app (radio encendida/apagada, red, tu propio anclaje). Un enlace ya establecido pregunta antes *"¿Desconectar el enlace activo?"* (No lo mantiene para jugar). El Wi-Fi / anclaje cambiados en **Diagnóstico y estado** pasan a ser el estado a conservar. |
 | **Memoria insuficiente** para la segunda GBA, consola incompatible, juego no disponible | El enlace no empieza (un mensaje explica por qué); el juego sigue solo. |
 | La búsqueda no encuentra consola en 10 s / la preparación no termina en 30 s | *"Conexión no encontrada."* / *"No se pudo iniciar Cable Link."* |
 

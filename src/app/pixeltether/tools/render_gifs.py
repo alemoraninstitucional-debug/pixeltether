@@ -187,51 +187,58 @@ def film_menu(f):
 
 
 def film_usb(f):
+    """Cable: the recommended OTG cable first, the experimental USB-C to USB-C cable second; the OTG
+    cable detects the role (no question), "cable connected, negotiating...", then linked."""
     from ui import screens as S
     f.app.screen.sel_id = "cable"
     f.shoot(1.0)
     f.app.push(S.TransportScreen("usb"))
     f.settle()
-    f.shoot(1.2)                                        # step 1: which cable?
     sc = f.app.screen
-    sc.usb_step, sc.sel_id = "cc", None
-    f.shoot(1.2)                                        # step 2: role
+    sc.sel_id = "cable-otg"
+    f.shoot(1.6)                                        # step 1: OTG adapter cable (recommended)
+    sc.sel_id = "cable-cc"
+    f.shoot(1.2)                                        # USB-C to USB-C cable (experimental)
+    sc.sel_id = "cable-otg"
+    f.shoot(0.6)
+    sc.usb_cable, sc.usb_role = "otg", "otg"
     sc.mode, sc.action_key = "progress", "tr.starting"
-    f.status(rp.WAITING_USB)
+    f.status(dict(rp.WAITING_USB, usb_detected="host", usb_attach="none"))
     sc.sel_id = "cancel"
-    f.shoot(3.0)                                        # waiting: plugs bob
+    f.shoot(2.4)                                        # detected: this console powers the cable
+    f.status(dict(rp.WAITING_USB, usb_detected="host", usb_attach="configured"))
+    f.shoot(1.6)                                        # cable connected, negotiating...
     f.status(dict(rp.CONNECTED, transport="usb", iface="usb0", peer_name="RG35XXH"))
     sc.sel_id = "open-status"
-    return f.shoot(3.0)                                 # hot-plug: plugs join, success
+    return f.shoot(3.0)                                 # linked
 
 
 def film_wifi(f):
+    """Wi-Fi: searches and announces by itself, "Found: <name>", the request to the other console,
+    then linked (pairing is automatic: selecting / accepting is the consent)."""
     from ui import screens as S
     f.shoot(0.8)
     f.app.push(S.TransportScreen("wifi-direct"))
     f.settle()
     sc = f.app.screen
-    sc.sel_id = "search"
-    f.shoot(1.2)
-    sc.busy = f.app.tr("tr.scanning")                   # searching: waves
-    f.shoot(2.0)
-    sc.busy = None
-    sc.mode, sc.peers = "peers", PEERS
-    for i in range(len(PEERS)):                         # floating consoles, selection moves
-        sc.sel_id = "peer:%d" % i
-        f.shoot(0.9 if i else 1.4)
-    sc.sel_id = "peer:1"
-    f.shoot(1.0)
-    pair = dict(rp.PAIRING, pair_code="4827", peer_name="Miyoo-Flip")
-    f.status(pair)
-    f.app.push(S.PairScreen())
-    f.settle()
-    f.app.screen.pair = {"code": "4827"}
-    f.shoot(2.5)
-    f.app.pop()
-    sc.mode, sc.action_key = "progress", "tr.connecting"
+    sc._auto_token += 1                                  # scripted: no real backend steps
+    sc._auto_jobs = 1
+    sc.phase = "scan"
+    f.shoot(1.6)                                        # looking for consoles nearby
+    now = f.app.now()
+    for i, p in enumerate(PEERS[:3]):
+        sc.found["%04x" % (0xa1 + i)] = {"name": p["name"], "addr": "ap:x%d" % i, "calling": None, "seen": now}
+        sc.sel_id = "found:00a1"
+        f.shoot(0.6)
+    sc.phase = "announce"
+    sc.sel_id = "found:00a2"
+    f.shoot(1.4)                                        # Found: Miyoo-Flip selected
+    sc.calling, sc.call_until = "00a2", f.app.now() + 60
+    sc.sel_id = "cancel-call"
+    f.shoot(2.0)                                        # asking Miyoo-Flip... (it answers "Accept?")
+    sc.calling, sc.phase, sc.mode = None, "linked", "progress"
+    sc.action_key, sc.sel_id = "tr.connecting", "cancel"
     f.status(dict(rp.CONNECTING, transport="wifi-direct", peer_name="Miyoo-Flip"))
-    sc.sel_id = "cancel"
     f.shoot(1.2)
     f.status(dict(rp.CONNECTED, peer_name="Miyoo-Flip"))
     sc.sel_id = "open-status"

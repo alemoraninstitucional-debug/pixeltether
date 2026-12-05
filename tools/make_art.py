@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Generate the PixelTether artwork (SVG) into assets/.
 
-Generic handheld silhouettes (vertical dual-stick, clamshell, horizontal, vertical compact), a
-USB-C <-> USB-C link cable with a small hub in the middle (a nod to the classic handheld link cable
-with its middle connector) and Wi-Fi waves. No brand logos or marks are drawn. Pixel text uses the
+Generic handheld silhouettes (vertical dual-stick, clamshell, horizontal, vertical compact), the
+recommended OTG cable (an OTG adapter, USB-C male to USB-A female, on the console giving power and a
+USB-A to USB-C cable to the other one; banner and link-otg.svg), the experimental USB-C <-> USB-C link
+cable with a small hub in the middle (a nod to the classic handheld link cable with its middle
+connector; logo and link-usbc.svg) and Wi-Fi waves. No brand logos or marks are drawn. Pixel text uses the
 app's own Terminus 8x16 bitmap font (SIL OFL 1.1).
 Usage: make_art.py [out_dir]
 """
@@ -169,6 +171,42 @@ def link_cable(a, b, s=1.0, sag=70, label=True):
     return g, low
 
 
+def otg_adapter(cx, top, s=1.0):
+    """OTG adapter in a port at (cx, top): USB-C male neck, the adapter body with "OTG" on it and the
+    USB-A plug of the cable in its side socket. Returns (svg, (x, y) where the cable leaves)."""
+    bw, bh = 31 * s, 16 * s
+    bx, by = cx - 14 * s, top + 6 * s
+    g = '<rect x="%g" y="%g" width="%g" height="%g" rx="%g" fill="#d9d9e3"/>' % (cx - 3.5 * s, top - 1 * s, 7 * s, 8 * s, 1.5 * s)
+    g += '<rect x="%g" y="%g" width="%g" height="%g" rx="%g" fill="%s" stroke="#15132a" stroke-width="%g"/>' % (
+        bx, by, bw, bh, 3.5 * s, PLUG, 1.5 * s)
+    g += pixel_text("OTG", bx + bw / 2, by + 0.6 * s, 0.95 * s, "#ffffff", center=True)
+    g += '<rect x="%g" y="%g" width="%g" height="%g" rx="%g" fill="#d9d9e3"/>' % (bx + bw, by + 3.5 * s, 7 * s, 9 * s, 1 * s)
+    g += '<rect x="%g" y="%g" width="%g" height="%g" rx="%g" fill="%s"/>' % (bx + bw + 6 * s, by + 2 * s, 11 * s, 12 * s, 3 * s, PLUG)
+    g += '<rect x="%g" y="%g" width="%g" height="%g" rx="%g" fill="#ffffff" opacity=".25"/>' % (
+        bx + bw + 7.5 * s, by + 4 * s, 2.5 * s, 8 * s, 1.2 * s)
+    return g, (bx + bw + 17 * s, by + bh / 2)
+
+
+def power_arrow(x0, x1, y, s=1.0):
+    """Small power-direction arrow (from the console with the adapter to the other one)."""
+    return ('<path d="M%g %g H%g" stroke="%s" stroke-width="%g" stroke-linecap="round"/>'
+            '<path d="M%g %g L%g %g L%g %g Z" fill="%s" stroke="%s" stroke-width="%g" stroke-linejoin="round"/>'
+            % (x0, y, x1 - 6 * s, ACCENT, 4 * s, x1 - 10 * s, y - 7 * s, x1, y, x1 - 10 * s, y + 7 * s,
+               ACCENT, ACCENT, 2 * s))
+
+
+def otg_cable(a, b, s=1.0, sag=40, width=(9, 5.5)):
+    """The recommended cable: OTG adapter in port a (this console powers the cable), a USB-A to USB-C
+    cable to port b. Returns (svg, lowest y)."""
+    ad, (x0, y0) = otg_adapter(a[0], a[1], s)
+    pb, yb = usbc_plug(b[0], b[1], s)
+    low = max(y0, yb) + sag * s
+    path = "M%g %g C%g %g %g %g %g %g" % (x0, y0, x0 + (b[0] - x0) * 0.35, low, b[0], low + 6 * s, b[0], yb)
+    g = '<path d="%s" fill="none" stroke="#15132a" stroke-width="%g" stroke-linecap="round"/>' % (path, width[0] * s)
+    g += '<path d="%s" fill="none" stroke="%s" stroke-width="%g" stroke-linecap="round"/>' % (path, CABLE, width[1] * s)
+    return g + ad + pb, low
+
+
 def wifi(cx, cy, s=1.0, color=WIFI, rotate=0):
     g = '<g transform="rotate(%g %g %g)">' % (rotate, cx, cy)
     for r in (14, 28, 42):
@@ -206,12 +244,13 @@ def banner():
     b += pixel_text("PIXELTETHER", W / 2, 34, 7, "#15132a", center=True)  # shadow
     b += pixel_text("PIXELTETHER", W / 2 - 4, 30, 7, "#ffffff", center=True)
     b += pixel_text("Plug & Play & Transfer", W / 2, 152, 3, ACCENT, center=True)
-    # USB-C pair (left): vertical dual-stick <-> clamshell
+    # OTG cable pair (left): vertical dual-stick (OTG adapter, gives power) -> clamshell
     g1, p1, _, _ = vertical_dual(130, 236, COL["vertical"])
     g2, p2, _, _ = clamshell(370, 236 - 6, COL["clamshell"])
-    cab, low = link_cable(p1, p2, sag=40)
-    b += cab + g1 + g2
-    b += pixel_text("USB-C Cable Link", (p1[0] + p2[0]) / 2, low + 26, 2, CABLE, center=True)
+    cab, low = otg_cable(p1, p2, 1.3, sag=18, width=(7, 4.25))
+    b += g1 + g2 + cab
+    b += power_arrow((p1[0] + p2[0]) / 2 - 14, (p1[0] + p2[0]) / 2 + 22, low - 30)
+    b += pixel_text("OTG Cable Link", (p1[0] + p2[0]) / 2, low + 40 - 14, 2, CABLE, center=True)
     # Wi-Fi pair (right): horizontal <-> compact
     g3, p3, w3, h3 = horizontal(700, 280, COL["horizontal"])
     g4, p4, w4, h4 = vertical_compact(1040, 248, COL["compact"])
@@ -219,7 +258,7 @@ def banner():
     mid = (700 + w3 + 1040) / 2
     b += wifi(700 + w3 + 14, 332, 0.8, rotate=90) + wifi(1040 - 14, 332, 0.8, rotate=-90)
     b += pixel_text("Wi-Fi Link", (700 + 1040 + w4) / 2, 500, 2, WIFI, center=True)
-    return svg(W, H, b, "PixelTether - link two handhelds by USB-C cable or Wi-Fi")
+    return svg(W, H, b, "PixelTether - link two handhelds by OTG cable or Wi-Fi")
 
 
 def logo():
@@ -247,6 +286,19 @@ def badge_usbc():
     b += '<rect x="178" y="%d" width="4" height="12" rx="2" fill="%s"/>' % (y - 6, ACCENT)
     b += pixel_text("USB-C", W / 2, 96, 2, "#ffffff", center=True)
     return svg(W, H, b, "USB-C to USB-C cable link")
+
+
+def badge_otg():
+    """Same card as link-usbc.svg / link-wifi.svg: the recommended OTG cable."""
+    W, H = 360, 140
+    b = bg(W, H, 28)
+    g1, p1, _, _ = vertical_compact(26, 12, COL["vertical"], 0.55)
+    g2, p2, _, _ = vertical_compact(281, 12, COL["clamshell"], 0.55)
+    cab, _ = otg_cable(p1, p2, 0.85, sag=8, width=(8.2, 4.7))
+    b += g1 + g2 + cab
+    b += pixel_text("OTG", W / 2, 22, 2, "#ffffff", center=True)
+    b += power_arrow(W / 2 - 20, W / 2 + 22, 72)
+    return svg(W, H, b, "OTG cable link")
 
 
 def badge_wifi():
@@ -277,7 +329,7 @@ def main(out):
     os.makedirs(os.path.join(out, "consoles"), exist_ok=True)
     files = {
         "banner.svg": banner(), "logo.svg": logo(),
-        "link-usbc.svg": badge_usbc(), "link-wifi.svg": badge_wifi(),
+        "link-usbc.svg": badge_usbc(), "link-wifi.svg": badge_wifi(), "link-otg.svg": badge_otg(),
         "consoles/vertical-dual-stick.svg": console_card("vertical", "Vertical"),
         "consoles/clamshell.svg": console_card("clamshell", "Clamshell"),
         "consoles/horizontal.svg": console_card("horizontal", "Horizontal"),

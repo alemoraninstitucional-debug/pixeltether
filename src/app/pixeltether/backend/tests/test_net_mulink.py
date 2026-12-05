@@ -352,7 +352,8 @@ class HostSide(unittest.TestCase):
         self.device("1-4", "1d6b", "0110", "1", "8", eps=False)           # no bulk endpoints
         self.assertIsNone(mu.find_host_device())
         self.device("1-3", "1d6b", "0110", "2", "9")
-        self.assertEqual(mu.find_host_device(), {"bus": 2, "dev": 9, "ifno": 0})
+        got = mu.find_host_device()
+        self.assertEqual({k: got[k] for k in ("bus", "dev", "ifno")}, {"bus": 2, "dev": 9, "ifno": 0})
 
     def test_devnode_is_only_built_from_numbers_we_found(self):
         self.put("dev/bus/usb/002/009", "")

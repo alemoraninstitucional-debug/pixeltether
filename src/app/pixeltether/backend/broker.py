@@ -801,13 +801,18 @@ def usb_prepare_configfs(path):
 MULINK_MODULES = ("libcomposite", "usb_f_fs", "tun")
 
 
+FFS_MOUNTS = {"mulink-ffs": "mulink", "relay-ffs": "ptrelay"}     # mount dir -> FunctionFS instance
+
+
 def v_ffs_mount(path):
-    """The one FunctionFS mount point PixelTether uses: <state dir>/mulink-ffs (no other path)."""
+    """The FunctionFS mount points PixelTether uses: <state dir>/mulink-ffs (Device Link function) and
+    <state dir>/relay-ffs (relay function of the dual-interface gadget); no other path. Returns the
+    instance name (the "ffs.<name>" function in our gadget)."""
     import net_common as nc
-    want = os.path.join(nc.state_dir(), "mulink-ffs")
-    if not isinstance(path, str) or path != want or ".." in path.split("/"):
-        raise BrokerError("msg.bad_args", "functionfs mount point")
-    return path
+    for d, inst in FFS_MOUNTS.items():
+        if isinstance(path, str) and path == os.path.join(nc.state_dir(), d) and ".." not in path.split("/"):
+            return inst
+    raise BrokerError("msg.bad_args", "functionfs mount point")
 
 
 def mulink_modprobe(module):
@@ -817,14 +822,14 @@ def mulink_modprobe(module):
 
 
 def mulink_mount_ffs(mnt):
-    v_ffs_mount(mnt)
+    inst = v_ffs_mount(mnt)
     try:
         with open(os.environ.get("PT_MOUNTINFO") if _test_mode() and os.environ.get("PT_MOUNTINFO") else "/proc/self/mountinfo") as f:
             if any(" %s " % mnt in line for line in f):
                 return                                    # already mounted
     except OSError:
         pass
-    _ok(["mount", "-t", "functionfs", "mulink", mnt], "msg.usb_unsupported", timeout=10)
+    _ok(["mount", "-t", "functionfs", inst, mnt], "msg.usb_unsupported", timeout=10)
 
 
 def mulink_umount_ffs(mnt):
@@ -1367,6 +1372,36 @@ def nm_dev_disconnect(iface):
     return _checked(["nmcli", "device", "disconnect", v_iface(iface)], timeout=20)
 
 
+def cm_tether_saved(on):
+    """`connmanctl tether wifi on|off` with ConnMan's own saved tethering settings (the user's hotspot)."""
+    return _checked(["connmanctl", "tether", "wifi", "on" if on else "off"], timeout=25)
+
+
+def nm_active_ap(iface):
+    """UUID of an active access-point (hotspot) connection on iface that is not one of ours, else None. Read-only."""
+    v_iface(iface)
+    rc, out = _exec(["nmcli", "-t", "-f", "UUID,TYPE,DEVICE,NAME", "connection", "show", "--active"], root=False)
+    if rc:
+        return None
+    for line in out.splitlines():
+        p = line.split(":", 3)
+        if len(p) < 4 or p[1] != "802-11-wireless" or p[2] != iface or not UUID_RE.fullmatch(p[0]):
+            continue
+        if p[3].startswith(contract.P2P_NAME_PREFIX):
+            continue
+        rc2, mode = _exec(["nmcli", "-g", "802-11-wireless.mode", "connection", "show", "uuid", p[0]], root=False)
+        if rc2 == 0 and _clean(mode).strip() == "ap":
+            return p[0]
+    return None
+
+
+def nm_conn_uuid(action, uuid):
+    """up|down of the user's own connection by UUID (their hotspot, restored as it was at launch)."""
+    if action not in ("up", "down"):
+        raise BrokerError("msg.bad_args", "nmcli action")
+    return _checked(["nmcli", "-w", "30", "connection", action, "uuid", v_uuid(uuid)], timeout=45)
+
+
 def cm_tethering():
     """True when ConnMan's wifi technology reports Tethering = True. Read-only."""
     rc, out = _exec(["connmanctl", "technologies"], root=False)
@@ -1688,8 +1723,10 @@ def restore(journal=None, log=None):
     return undone, errors
 
 
-def disconnect(wait=15.0):
-    """Stop linkd (SIGTERM, then SIGKILL) and restore the system. (undone, errors, hard_errors)."""
+def disconnect(wait=15.0, keep_wifi_prep=False):
+    """Stop linkd (SIGTERM, then SIGKILL) and restore the system. (undone, errors, hard_errors).
+    keep_wifi_prep: the Wi-Fi preparation of the Wi-Fi screen (radio on, network left) stays (the
+    automatic search stops one announcement and goes on scanning)."""
     import linkd
     import net_common as nc
     errors = []
@@ -1709,7 +1746,8 @@ def disconnect(wait=15.0):
                 pass
             time.sleep(0.3)
             errors.append("daemon had to be killed")
-    undone, e2 = restore()
+    import net_common as nc2
+    undone, e2 = restore(nc2.Journal()) if keep_wifi_prep else restore()
     return undone, errors + e2, e2
 
 

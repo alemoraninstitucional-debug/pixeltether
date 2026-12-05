@@ -13,6 +13,16 @@ No real console has run it yet, so please treat it as a pre-release and tell us 
 - exFAT/vfat integrity fix for the "no permission" report on the RG353V / dArkOS (those filesystems have no Unix permissions, so the checks no longer trip on them).
 
 ### Wi-Fi
+- Simpler pairing: opening Wi-Fi searches and announces by itself (random scan / access-point windows, no
+  "search" vs "wait"); "Found: <name>"; picking one asks the other console "<name> wants to link. Accept?"
+  (the request travels in the access point's SSID); Yes links with automatic pairing, No sends an
+  authenticated reject ("<name> declined"); 60 s without answer, "<name> did not answer"; both asking each
+  other: the lower id joins. Manual search / wait under Advanced. Not real Wi-Fi P2P.
+- Leaving the Cable / Wi-Fi screen with B, or quitting with Start+Select, ends an attempt at once (no lingering
+  "in progress"); an established link asks "Disconnect the active link?" first.
+- Wi-Fi restore = exactly the launch state: `ptctl wifi baseline` at app start (radio, network, the user's
+  tethering); leaving restores it on ConnMan / NetworkManager / iwd / wpa_supplicant. Status & diagnostics has
+  "Wi-Fi: on/off" and "Tethering / hotspot: on/off"; a change there becomes the new baseline (logged).
 - "Fake Wi-Fi Direct": when the console has no P2P support, one console starts an access point and the other joins it,
   using nmcli, connman, iwd or hostapd, whichever the firmware has.
 - Fixed addresses 192.168.77.1 and 192.168.77.2.
@@ -32,8 +42,22 @@ No real console has run it yet, so please treat it as a pre-release and tell us 
   app logs.
 
 ### Cable / USB
-- New safe flow: entering Cable turns this console's OTG power off and waits. Plug in the cable, then press
-  "Give power" on ONE console only.
+- Recommended cable: **OTG adapter on one console plus a USB-A to C data cable to the other**. It is now the first
+  option; nobody is asked who has the adapter: each console detects its role (ID pin: usb_role, extcon, typec, or
+  the other console appearing on the bus) and the screen shows "This console is powering the cable" / "This console
+  is receiving". The port role is never forced while the controller is in OTG/auto mode (RK3566 fallback logged).
+- The device side offers both transports in one USB configuration (Device Link ff/4d/4c + PixelTether relay
+  ff/4d/52); the host logs every 1d6b:0110 device with its interfaces and the transport it chose and why.
+- "Cable connected, negotiating..." as soon as the host configures the gadget; choosing the same option again or
+  re-entering the screen keeps a running session; a hint after 15 s with no USB contact.
+- Cores find the link through linkd's socket (`link.sock`, SO_PEERCRED: root or the player) with the files as
+  fallback; a core running as root accepts the player's session file; precise EN/ES "no link" reasons (service
+  not running / not linked / link lost / session not readable) and always-on `core-gpsp.log` / `core-gambatte.log`
+  (included, redacted, in Diagnostics). Fixes "No link yet" on dArkOS (app as root through sudo, RetroArch as ark).
+- **Experimental:** *USB-C to USB-C cable (experimental)*: still in development and may not work on all consoles;
+  it switches the USB port role, asks for confirmation the first time, and disconnecting restores the port.
+- New safe flow (USB-C to USB-C, experimental): entering Cable turns this console's OTG power off and waits. Plug
+  in the cable, then press "Give power" on ONE console only.
 - Live OTG power indicator and a "Turn off port power" action.
 - Both-powered guard: if both ports give power the app warns and goes back to receiving.
 - Transmit is refused when incoming power cannot be read (R36S family).

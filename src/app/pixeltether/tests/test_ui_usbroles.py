@@ -38,7 +38,9 @@ class UsbRoles(UITestCase):
         app = self.make_app(lang=lang)
         app.push(TransportScreen("usb"))
         self.pump(app)
-        self.press(app, A)                 # step 1: "USB-C to USB-C cable" (default): starts waiting at once
+        app.screen.sel_id = "cable-cc"     # (the OTG cable is the default / first option)
+        app.settings.set_cc_experimental_ok()   # (the one-time experimental notice: test_ui_otg)
+        self.press(app, A)                 # step 1: "USB-C to USB-C cable": starts waiting at once
         self.pump(app)                     # first `usb power` poll
         return app
 

@@ -69,8 +69,13 @@ struct PtStatus
 	void wipe();
 };
 
-/* Reads PIXELTETHER_STATUS (default /tmp/pixeltether/status.json). */
+/* linkd's link.sock first, else PIXELTETHER_STATUS (default /tmp/pixeltether/status.json)
+ * + session.json; then the muOS Device Link file. */
 bool pt_read_status(PtStatus &out);
+
+/* Why the last pt_read_status found no PixelTether link: PT_LINK_* (pt_linkinfo.h PT_LI_*). */
+enum { PT_LINK_LINKED = 0, PT_LINK_NOT_LINKED, PT_LINK_LOST, PT_LINK_NO_SERVICE, PT_LINK_UNTRUSTED };
+int pt_link_reason();
 
 class PtLink : public gambatte::SerialIO
 {
@@ -149,6 +154,7 @@ class PtLink : public gambatte::SerialIO
 		unsigned long long hs_deadline_;
 		unsigned auth_fails_;
 		bool auth_failed_shown_;
+		int last_connect_err_;   /* client: last connect error logged (one line per change) */
 		uint8_t rx_[PT_RX_CAP];
 		size_t rxlen_;
 		uint32_t tx_seq_;

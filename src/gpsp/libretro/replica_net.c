@@ -42,6 +42,7 @@
 #include <unistd.h>
 #include "pt_sha256.h"
 #include "pt_muos_link.h"
+#include "pt_linkinfo.h"
 
 #define RP_PROTO          2   /* v0.7: authenticated framing */
 #define RP_MAGIC_TCP      0x50545253u   /* PTRS */
@@ -214,8 +215,10 @@ static struct {
   bool want_snapshot, have_snapshot, frozen;
   volatile bool waiting;   /* user armed "Start Link Connection": frozen, searching without limit */
   volatile bool no_link;   /* waiting, but no link source yet (no PixelTether session, no muOS link) */
+  volatile int no_link_reason;   /* PT_LI_*: why there is no link source (pt_linkinfo.h) */
   unsigned wait_tick;
   bool wait_shown_nolink;
+  int wait_shown_reason;
   volatile bool fatal;     /* this session failed for a real incompatibility (either side) */
   uint8_t *own_state;
   bool want_install, install_done, install_ok;
@@ -278,7 +281,7 @@ static int64_t now_us(void)
 
 enum { T_SEARCH, T_NOTFOUND, T_CONNECTED, T_DISCONNECTED, T_PREPARING,
        T_INCOMPATIBLE, T_NO_ROM, T_LOW_MEMORY, T_FAILED, T_NEED_MODE, T_ALREADY, T_CANCELLED, T_WAITING,
-       T_WAIT_NOLINK, T_RETRY };
+       T_WAIT_NOLINK, T_RETRY, T_WAIT_NOSERVICE, T_WAIT_LOST, T_WAIT_UNTRUSTED };
 
 static const char *text(unsigned id)
 {
@@ -291,7 +294,10 @@ static const char *text(unsigned id)
     "Set Link Cable Mode to Two local GBAs first", "Already linked", "Link cancelled",
     "Waiting for the other console... Choose Start Link Connection on the other console too. Change this option again to cancel.",
     "No link yet: connect both consoles in PixelTether first. Waiting for the other console... Change Start Link Connection again to cancel.",
-    "Cable Link could not start. Trying again... Change Start Link Connection again to cancel." };
+    "Cable Link could not start. Trying again... Change Start Link Connection again to cancel.",
+    "No link yet: PixelTether is not running. Open PixelTether and connect both consoles. Waiting for the other console... Change Start Link Connection again to cancel.",
+    "No link yet: the link was lost. Reconnect both consoles in PixelTether. Waiting for the other console... Change Start Link Connection again to cancel.",
+    "No link yet: PixelTether is linked but this core cannot read the session (see core-gpsp.log). Waiting... Change Start Link Connection again to cancel." };
   static const char *es[] = {
     "Buscando conexión...", "Conexión no encontrada.",
     "Cable Link conectado.", "Cable Link desconectado. Funciones normales restauradas.",
@@ -301,7 +307,10 @@ static const char *text(unsigned id)
     "Primero pon Link Cable Mode en Two local GBAs", "Ya conectado", "Enlace cancelado",
     "Esperando a la otra consola... Elige Start Link Connection también en la otra consola. Cambia esta opción otra vez para cancelar.",
     "Aún no hay enlace: conecta primero ambas consolas en PixelTether. Esperando a la otra consola... Cambia Start Link Connection otra vez para cancelar.",
-    "No se pudo iniciar Cable Link. Reintentando... Cambia Start Link Connection otra vez para cancelar." };
+    "No se pudo iniciar Cable Link. Reintentando... Cambia Start Link Connection otra vez para cancelar.",
+    "Aún no hay enlace: PixelTether no está en marcha. Abre PixelTether y conecta ambas consolas. Esperando a la otra consola... Cambia Start Link Connection otra vez para cancelar.",
+    "Aún no hay enlace: se perdió el enlace. Vuelve a conectar ambas consolas en PixelTether. Esperando a la otra consola... Cambia Start Link Connection otra vez para cancelar.",
+    "Aún no hay enlace: PixelTether está enlazado pero este núcleo no puede leer la sesión (ver core-gpsp.log). Esperando... Cambia Start Link Connection otra vez para cancelar." };
   return rp.spanish ? es[id] : en[id];
 }
 
@@ -316,16 +325,27 @@ static void post(unsigned id)
   pthread_mutex_unlock(&rp.lock);
 }
 
+/* Always-on: core-gpsp.log in the PixelTether state directory (capped, see
+ * pt_linkinfo.h) and the frontend log; stderr too with PIXELTETHER_DEBUG. */
 static void logf_(const char *fmt, ...)
 {
-  if (!getenv("PIXELTETHER_DEBUG"))
-    return;
+  char line[600];
   va_list ap;
   va_start(ap, fmt);
-  fprintf(stderr, "[pt %u] ", rp.port_base);
-  vfprintf(stderr, fmt, ap);
-  fputc('\n', stderr);
+  vsnprintf(line, sizeof(line), fmt, ap);
   va_end(ap);
+  if (getenv("PIXELTETHER_DEBUG"))
+    fprintf(stderr, "[pt %u] %s\n", rp.port_base, line);
+  pt_li_file_line(line);
+  if (pt_li_hook)
+    pt_li_hook(line);
+}
+
+static retro_log_printf_t rp_log_cb;
+static void rp_log_hook(const char *line)
+{
+  if (rp_log_cb)
+    rp_log_cb(RETRO_LOG_INFO, "[gpSP link] %s\n", line);
 }
 
 /* ---- configuration ---------------------------------------------------- */
@@ -340,73 +360,21 @@ static bool env_var(const char *key, char *out, size_t len)
   return false;
 }
 
-/* Read "key": value from the PixelTether service status file. */
-static bool value_in_files(const char *const *cands, unsigned ncand, const char *key,
-                           char *out, size_t len);
+/* Link info from the PixelTether service: linkd's link.sock first, else
+ * status.json + session.json (trust rule and logging in pt_linkinfo.h).
+ * Session secrets are only in the document when they can be trusted. */
 static bool status_value(const char *key, char *out, size_t len)
 {
-  const char *cands[] = { getenv("PIXELTETHER_STATUS"), "/tmp/pixeltether/status.json",
-                          "/run/pixeltether/status.json" };
-  return value_in_files(cands, 3, key, out, len);
+  char doc[PT_LI_DOC];
+  pt_li_get(doc, sizeof(doc));
+  bool ok = pt_li_value(doc, key, out, len);
+  memset(doc, 0, sizeof(doc));
+  return ok;
 }
 
-/* Session secrets live in session.json (mode 0600, owned by the player)
- * next to status.json, never in the world-readable status file. */
 static bool session_value(const char *key, char *out, size_t len)
 {
-  char own[4096] = "";
-  const char *st = getenv("PIXELTETHER_STATUS");
-  if (st && *st) {
-    const char *sl = strrchr(st, '/');
-    snprintf(own, sizeof(own), "%.*ssession.json", sl ? (int)(sl - st + 1) : 0, st);
-  }
-  const char *cands[] = { own[0] ? own : NULL, "/tmp/pixeltether/session.json",
-                          "/run/pixeltether/session.json" };
-  for (unsigned i = 0; i < 3; i++) {
-    struct stat st_;
-    if (!cands[i] || stat(cands[i], &st_))
-      continue;
-    /* first existing file decides: it must be private to the player */
-    if ((st_.st_mode & 077) || (st_.st_uid != geteuid() && st_.st_uid != 0)) {
-      logf_("session.json ignored: not private (mode %o)", (unsigned)(st_.st_mode & 0777));
-      return false;
-    }
-    return value_in_files(cands + i, 1, key, out, len);
-  }
-  return false;
-}
-
-static bool value_in_files(const char *const *cands, unsigned ncand, const char *key,
-                           char *out, size_t len)
-{
-  for (unsigned i = 0; i < ncand; i++) {
-    if (!cands[i])
-      continue;
-    FILE *f = fopen(cands[i], "r");
-    if (!f)
-      continue;
-    char buf[8192];
-    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
-    fclose(f);
-    buf[n] = 0;
-    char pat[96];
-    snprintf(pat, sizeof(pat), "\"%s\"", key);
-    char *p = strstr(buf, pat);
-    if (!p)
-      continue;
-    p = strchr(p + strlen(pat), ':');
-    if (!p)
-      continue;
-    p++;
-    while (*p == ' ' || *p == '"') p++;
-    size_t k = 0;
-    while (*p && *p != '"' && *p != ',' && *p != '}' && *p != '\n' && k + 1 < len)
-      out[k++] = *p++;
-    out[k] = 0;
-    while (k && out[k - 1] == ' ') out[--k] = 0;
-    return k > 0;
-  }
-  return false;
+  return status_value(key, out, len);
 }
 
 /* ROM sharing is ON by default (the receiver keeps the ROM in RAM only, a memfd).
@@ -1050,15 +1018,16 @@ static int discover_once(void)
   while (!load_security()) {
     if (rp.stop_req)
       return 0;
+    rp.no_link_reason = pt_li_last();
     if (rp.waiting) {
       if (!rp.no_link)
-        logf_("waiting: no link source yet (PixelTether session or muOS Device Link)");
+        logf_("waiting: no link source yet (%s; no muOS Device Link either)", pt_li_reason_name(rp.no_link_reason));
       rp.no_link = true;
       nap_ms(WAIT_POLL_MS, true);
       continue;
     }
     if (!pt_muos_candidate() || now_ms() >= wait_until) {
-      logf_("no paired session key: link not started");
+      logf_("no paired session key (%s): link not started", pt_li_reason_name(rp.no_link_reason));
       return 0;
     }
     nap_ms(PT_MUOS_RECHECK_MS, false);
@@ -1066,6 +1035,8 @@ static int discover_once(void)
   if (rp.no_link)
     logf_("waiting: link source found");
   rp.no_link = false;
+  logf_("link source: %s, local %s, %s", sec.muos ? "muOS Device Link" : "PixelTether session",
+        sec.local_ip[0] ? sec.local_ip : "-", sec.qos ? "qos" : "no qos");
   bool have_hint = rp.peer_override[0] || sec.muos || status_value("peer_ip", peer_ip, sizeof(peer_ip));
   if (sec.muos && !rp.peer_override[0])
     snprintf(peer_ip, sizeof(peer_ip), "%s", sec.muos_peer);
@@ -1759,6 +1730,14 @@ void replica_attach_content(const char *path, retro_environment_t env)
 {
   snprintf(rp.path, sizeof(rp.path), "%s", path ? path : "");
   rp.env = env;
+  snprintf(pt_li_name, sizeof(pt_li_name), "gpsp");
+  {
+    struct retro_log_callback lc;
+    rp_log_cb = (env && env(RETRO_ENVIRONMENT_GET_LOG_INTERFACE, &lc)) ? lc.log : NULL;
+    pt_li_hook = rp_log_hook;
+  }
+  pt_li_filef("gpSP link: content attached, uid %u euid %u, PIXELTETHER_STATUS %s", (unsigned)getuid(),
+              (unsigned)geteuid(), getenv("PIXELTETHER_STATUS") ? "set" : "not set");
   unsigned lang = RETRO_LANGUAGE_ENGLISH;
   rp.spanish = env && env(RETRO_ENVIRONMENT_GET_LANGUAGE, &lang) && lang == RETRO_LANGUAGE_SPANISH;
   char v[64];
@@ -1906,12 +1885,18 @@ void replica_frame_tick(void)
   }
   if (rp.waiting && rp.env) {          /* persistent notice while frozen */
     const bool nolink = rp.no_link;
-    if (nolink != rp.wait_shown_nolink)
+    const int why = rp.no_link_reason;
+    if (nolink != rp.wait_shown_nolink || (nolink && why != rp.wait_shown_reason))
       rp.wait_tick = 0;                /* the hint changed: show it now */
     if (rp.wait_tick++ % 120 == 0) {
-      struct retro_message w = { text(nolink ? T_WAIT_NOLINK : T_WAITING), 150 };
+      unsigned id = T_WAITING;
+      if (nolink)
+        id = why == PT_LI_NO_SERVICE ? T_WAIT_NOSERVICE : why == PT_LI_LOST ? T_WAIT_LOST
+           : why == PT_LI_UNTRUSTED ? T_WAIT_UNTRUSTED : T_WAIT_NOLINK;
+      struct retro_message w = { text(id), 150 };
       rp.env(RETRO_ENVIRONMENT_SET_MESSAGE, &w);
       rp.wait_shown_nolink = nolink;
+      rp.wait_shown_reason = why;
     }
   } else {
     rp.wait_tick = 0;

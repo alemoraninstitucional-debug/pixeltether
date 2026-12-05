@@ -24,6 +24,12 @@ v0.7 additions
     carries ptctl pair / profile / diag requests into this process. Nothing from the network
     reaches it.
 
+v0.8: link.sock (linksock.py) next to status.json (+ "@pixeltether-link" for the default dir) answers
+the cores with the link info (peer, local address, transport, session id/key while connected) and a
+reason when there is no link (not_linked / link_lost). SO_PEERCRED: root, our uid or the player.
+The daemon is independent of the UI: double fork + setsid, SIGHUP ignored, so closing the app (or
+its process group / session) leaves the link up; only `ptctl disconnect` (SIGTERM) ends it.
+
 Test-only: transport "test-loopback" and PT_TEST_* overrides need PT_ALLOW_TEST=1
 (PT_NO_PAIR=1 skips pairing there; PT_PROTECTION_FAKE=<file.py> replaces protection.py).
 """
@@ -233,7 +239,41 @@ class Daemon:
         self.link = None
         self.probe_override = None
         self.connected_once = False
+        self.ever_linked = False         # link.sock: "link_lost" (was linked) vs "not_linked"
         self.session_written = False
+        self.linksock = None
+
+    # ------------------------------------------------------------ link info for the cores
+    def link_info(self):
+        """link.sock reply (called from the link.sock thread: reads only)."""
+        d = dict(self.status.d)
+        state = d.get("state")
+        linked = state == "connected"
+        reason = "linked" if linked else ("link_lost" if self.ever_linked or d.get("message") in (
+            "msg.peer_lost", "msg.link_down") else "not_linked")
+        out = {"service": "linkd", "pid": os.getpid(), "state": state, "reason": reason,
+               "message": d.get("message")}
+        for k in ("role", "transport", "usb_via", "usb_stack", "local_ip", "peer_ip", "peer_name", "qos",
+                  "rom_share", "profile"):
+            out[k] = d.get(k)
+        sid, key = self.session_id, self.key_hex
+        if linked and self.session_written and sid and key:
+            out["session_id"], out["session_key"] = sid, key
+        return out
+
+    def start_linksock(self):
+        try:
+            import linksock
+            srv = linksock.LinkInfoServer(self.link_info, lambda m: self.log("link.sock: " + m))
+            if srv.start():
+                self.linksock = srv
+        except Exception:
+            ptlog.log_exc("link.sock start")
+
+    def stop_linksock(self):
+        if self.linksock:
+            self.linksock.stop()
+            self.linksock = None
 
     # ------------------------------------------------------------ plumbing
     def log(self, msg):
@@ -276,7 +316,7 @@ class Daemon:
             # Real P2P is preferred; without it (or for an "ap:<ssid>" peer found by the scan) the
             # same commands fall back to an access-point link with identical result shapes.
             if a == "listen":
-                return net_wfd.listen(ctx)       # AP when any AP backend works (visible to all guests)
+                return net_wfd.listen(ctx, r.get("call"))   # AP when any AP backend works (visible to all guests)
             if net_wfd.ssid_of_addr(r.get("peer")):
                 return net_wfd.setup_connect(ctx, r.get("peer"))
             return net_p2p.setup_connect(ctx, r.get("peer"))
@@ -315,7 +355,9 @@ class Daemon:
         # disconnect restores it; any other transport restores it right now
         prep = nc.Journal(nc.spath(nc.WIFI_PREP))
         if prep.ops:
-            if self.req.get("transport") == "wifi-direct":
+            if self.req.get("transport") == "wifi-direct" and self.req.get("keep_prep"):
+                pass        # automatic search: the Wi-Fi screen restores it when it is left (wifi-direct restore)
+            elif self.req.get("transport") == "wifi-direct":
                 self.journal.ops.extend(prep.ops)
                 self.journal._save()
                 prep.ops = []
@@ -332,6 +374,7 @@ class Daemon:
             pass
         self.status.set(state="searching", daemon_pid=os.getpid(), message="msg.searching")
         self.status.flush(force=True)
+        self.start_linksock()
         ctx = nc.Ctx(self.journal, self.status, self._cancel_or_role_change, self.log, self.echo)
         final = ("idle", "msg.disconnected")
         fail_detail = None
@@ -377,6 +420,7 @@ class Daemon:
             if final[0] == "error" and fail_detail:
                 self.status.set(detail=fail_detail)        # why (never a secret): shown in the UI error
             self.status.flush(force=True)
+            self.stop_linksock()
             try:
                 os.unlink(nc.spath(PIDFILE))
             except OSError:
@@ -389,12 +433,38 @@ class Daemon:
 
     def _cancel_or_role_change(self):
         """Ctx.cancelled: stop, or a `usb start --role ...` arrived for the running USB session (the
-        wait loops of net_usb call ctx.check() about once a second, so rpc is polled here too)."""
+        wait loops of net_usb call ctx.check() about once a second, so rpc is polled here too).
+        OTG cable: while waiting, the ID pin is watched too; when it flips the side the setup runs
+        again on the other side (both stay possible while unplugged)."""
         if self.stop:
             return True
         if self.req.get("transport") == "usb":
             self.poll_rpc()
+            if self.pending_role is None and self.req.get("role") == "otg":
+                self.otg_watch()
         return self.pending_role is not None
+
+    otg_host_lost = 0
+
+    def otg_watch(self):
+        st = self.status.d
+        if st.get("state") not in ("searching", "waiting_usb") or st.get("usb_attach") == "configured":
+            self.otg_host_lost = 0
+            return
+        import net_usb
+        host, why = net_usb.id_pin_host()
+        side = st.get("usb_detected")
+        if side == "device" and host:
+            self.log("usb otg: the ID pin now makes this console the host (%s): switching sides" % why)
+            self.pending_role = "otg"
+        elif side == "host" and not host:
+            self.otg_host_lost += 1
+            if self.otg_host_lost >= 3:                  # ~3 s with no host signal: present the gadget again
+                self.log("usb otg: no host signal for 3 s (%s): presenting our gadget again" % why)
+                self.pending_role = "otg"
+                self.otg_host_lost = 0
+        else:
+            self.otg_host_lost = 0
 
     def run_usb(self, ctx):
         """USB hot-plug: once the user picked an option keep waiting for the cable (waiting_usb), link
@@ -527,9 +597,18 @@ class Daemon:
             return {"error": "msg.bad_args"}
         cmd, args = req.get("cmd"), req.get("args", {})
         st = self.status
+        if cmd == "usb.current":
+            return {"role": self.req.get("role") if self.req.get("transport") == "usb" else None,
+                    "pending": self.pending_role, "state": st.d.get("state")}
         if cmd == "usb.role":
-            if self.req.get("transport") != "usb" or args.get("role") not in ("transmit", "receive"):
+            if self.req.get("transport") != "usb" or args.get("role") not in ("transmit", "receive", "otg"):
                 return {"error": "msg.bad_args", "detail": "usb.role"}
+            if args["role"] == self.req.get("role") and self.pending_role is None:
+                # the same option again (or the screen re-entered): never tear down a session that is
+                # waiting, enumerating or already linked; only a DIFFERENT role restarts it
+                self.log("usb: %s requested again: keeping the running session (state %s)"
+                         % (args["role"], st.d.get("state")))
+                return {"ok": True, "role": args["role"], "kept": True}
             self.pending_role = args["role"]
             return {"ok": True, "role": args["role"]}
         if cmd == "pair.confirm":
@@ -616,7 +695,9 @@ class Daemon:
         self.echo.open(bind)
         self.echo.allowed = {target}
         if pair_required():
-            self.pairing = net_pair.Pairing(auto=link["transport"] in ("wifi-direct", "usb"))
+            # Wi-Fi: asking (listen --call) or accepting (connect) the link is the user's consent
+            self.pairing = net_pair.Pairing(auto=link["transport"] in ("wifi-direct", "usb")
+                                            and not self.req.get("decline"))
         else:
             self.paired = True
             self.session_id = secrets.token_hex(8)
@@ -687,6 +768,13 @@ class Daemon:
                 if pr.finished_bad:
                     self.fail_key = pr.error
                     break
+                if pr.state == "pending" and self.req.get("decline"):
+                    # "<name> wants to link" answered No: tell the caller (authenticated reject), then stop
+                    for dgram in pr.reject() * 3:
+                        self.echo.send_ctrl(dgram, self.target)
+                    self.log("pairing: declined the link the other console asked for")
+                    self.fail_key = "msg.link_declined_sent"
+                    break
                 if pr.state == "pending" and pending_since is None:
                     pending_since = now
                 if pr.done and not self.paired:
@@ -703,6 +791,7 @@ class Daemon:
             # ---- connection state
             reach = last_reply is not None and now - last_reply <= peer_timeout
             if reach and self.paired and st.d["state"] != "connected" and (not iface or nc.iface_exists(iface)):
+                self.ever_linked = True
                 if not self.connected_once:
                     self.connected_once = True
                     st.set(since=time.time())

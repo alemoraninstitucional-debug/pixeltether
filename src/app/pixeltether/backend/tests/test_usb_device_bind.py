@@ -90,7 +90,8 @@ class DeviceBind(unittest.TestCase):
         self.assertTrue(self.log.has("FunctionFS event SUSPEND"), self.log.lines)
         time.sleep(0.25)
         sess.watch.tick()
-        self.assertTrue(self.log.has("waiting") and self.log.has("ffs_events=BIND,SUSPEND"), self.log.lines)
+        self.assertTrue((self.log.has("waiting") or self.log.has("negotiating"))
+                        and self.log.has("ffs_events=BIND,SUSPEND"), self.log.lines)
 
     def test_mulink_device_also_binds_at_once(self):
         self.fe.fake_udc()

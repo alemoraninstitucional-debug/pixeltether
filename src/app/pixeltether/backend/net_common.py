@@ -106,14 +106,128 @@ def spath(name):
     return os.path.join(state_dir(), name)
 
 
-def _owner():
-    """uid/gid of the invoking user when running through sudo."""
+FRONTENDS = ("retroarch", "emulationstatio", "emulationstation", "es_frontend")   # /proc/<pid>/comm (15 chars)
+PLAYER_USERS = ("ark",)                     # dArkOS: RetroArch / EmulationStation run as "ark"
+_player_cache = [0.0, None]
+_player_logged = [None]
+
+
+def _uid_gid_of(uid):
     try:
-        if os.geteuid() == 0 and os.environ.get("SUDO_UID"):
-            return int(os.environ["SUDO_UID"]), int(os.environ.get("SUDO_GID", os.environ["SUDO_UID"]))
+        import pwd
+        return uid, pwd.getpwuid(uid).pw_gid
+    except (ImportError, KeyError):
+        return uid, uid
+
+
+def _frontend_uids():
+    """uids of running RetroArch / EmulationStation processes that are not root."""
+    out = []
+    try:
+        pids = [p for p in os.listdir("/proc") if p.isdigit()]
+    except OSError:
+        return out
+    for p in pids:
+        try:
+            with open("/proc/%s/comm" % p) as f:
+                comm = f.read().strip().lower()
+            if not comm.startswith(FRONTENDS):
+                continue
+            uid = os.stat("/proc/" + p).st_uid
+        except OSError:
+            continue
+        if uid and uid not in out:
+            out.append(uid)
+    return out
+
+
+def player_ids():
+    """(uid, gid, source) of the player when we run as root on behalf of somebody else, else None.
+
+    Files the cores read (state dir, status.json, session.json) are owned by the player, so a core
+    running as the player can open session.json (0600). Order: SUDO_UID (sudo), PT_PLAYER_UID (the
+    launcher; "" or "0" = root is the player), the owner of a running RetroArch / EmulationStation that
+    is not root, the dArkOS user "ark", the owner of the app's conf dir. A core running as root reads
+    any of them (see the trust rule in the cores), so a wrong guess never locks root out."""
+    if os.geteuid() != 0:
+        return None
+    now = time.monotonic()
+    if _player_cache[1] is not None and now - _player_cache[0] < 5.0:
+        return _player_cache[1] or None
+    got = None
+    try:
+        if os.environ.get("SUDO_UID"):
+            u = int(os.environ["SUDO_UID"])
+            got = (u, int(os.environ.get("SUDO_GID", u)), "SUDO_UID") if u else ()
     except ValueError:
         pass
-    return None
+    if got is None and os.environ.get("PT_PLAYER_UID") is not None:
+        v = os.environ["PT_PLAYER_UID"].strip()
+        try:
+            u = int(v or "0")
+            got = _uid_gid_of(u) + ("PT_PLAYER_UID",) if u else ()
+        except ValueError:
+            got = None
+    test = os.environ.get("PT_ALLOW_TEST") == "1" and os.environ.get("PT_PLAYER_SCAN") != "1"
+    if got is None and not test:
+        fe = _frontend_uids()
+        if fe:
+            got = _uid_gid_of(fe[0]) + ("running frontend",)
+    if got is None and not test:
+        try:
+            import pwd
+            for name in PLAYER_USERS:
+                try:
+                    pw = pwd.getpwnam(name)
+                except KeyError:
+                    continue
+                if pw.pw_uid:
+                    got = (pw.pw_uid, pw.pw_gid, "user %s" % name)
+                    break
+        except ImportError:
+            pass
+    if got is None and not test:
+        d = os.environ.get("PIXELTETHER_CONF_DIR")
+        try:
+            st = os.stat(d) if d else None
+        except OSError:
+            st = None
+        if st is not None and st.st_uid:
+            got = (st.st_uid, st.st_gid, "owner of the app folder")
+    got = got or ()
+    _player_cache[0], _player_cache[1] = now, got
+    if _player_logged[0] != got:
+        _player_logged[0] = got
+        try:
+            import ptlog
+            ptlog.log("player uid: %s" % ("%d (gid %d, from %s)" % got if got else "root (no other player found)"))
+        except Exception:
+            pass
+    return got or None
+
+
+def player_candidates():
+    """Every uid that may be the player (for link.sock access): player_ids() plus SUDO_UID,
+    PT_PLAYER_UID and running frontends (RetroArch is the client, so its uid is always here)."""
+    out = set()
+    p = player_ids()
+    if p:
+        out.add(p[0])
+    for k in ("SUDO_UID", "PT_PLAYER_UID"):
+        try:
+            if os.environ.get(k):
+                out.add(int(os.environ[k]))
+        except ValueError:
+            pass
+    if not (os.environ.get("PT_ALLOW_TEST") == "1" and os.environ.get("PT_PLAYER_SCAN") != "1"):
+        out.update(_frontend_uids())
+    return out
+
+
+def _owner():
+    """uid/gid the state files are chowned to: the player when we run as root for somebody else."""
+    p = player_ids()
+    return (p[0], p[1]) if p else None
 
 
 def _chown(path):
@@ -567,7 +681,7 @@ def _undo_one_raw(op):
         broker.configfs_umount(op["path"])
     elif k == "mulink_ffs":              # our FunctionFS gadget of the muOS-protocol link
         import net_mulink
-        net_mulink.release_device(op["gadget"], op["mnt"])
+        net_mulink.release_device(op["gadget"], op["mnt"], op.get("mnt2"))
     elif k == "proc_cont":               # muOS usb_gadgetd was paused (SIGSTOP): resume it
         if op["pid"] in broker.find_procs(op["name"]):
             broker.proc_signal(op["pid"], op["name"], "CONT")
@@ -814,7 +928,7 @@ def blank_status():
             "jitter_ms": None, "loss_pct": None, "rom_share": True, "message": None,
             "daemon_pid": None, "updated": time.time(),
             # v0.7 (contract sections 2 and 3)
-            "usb_via": None, "usb_power": None, "usb_warning": None, "paired": False, "pair_code": None, "profile": "normal", "qos": False,
+            "usb_via": None, "usb_power": None, "usb_warning": None, "usb_attach": None, "usb_detected": None, "usb_detect_why": None, "paired": False, "pair_code": None, "profile": "normal", "qos": False,
             "protection": {"applied": False, "suspended": [], "refused": []},
             "pair": {"state": "none", "code": None, "local_confirmed": False, "authenticated": False,
                      "seconds_left": None, "error": None, "peer_confirmed": False}}

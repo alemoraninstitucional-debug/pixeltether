@@ -1,3 +1,4 @@
+import re
 """Generic USB-C detection against fake trees of real consoles (no device or firmware names in the code):
 Miyoo Flip / Knulli (RK3566 BSP), RK3566 mainline, Allwinner H700 musb, configfs already mounted, R36S RK3326.
 The same expectations run on every tree: controller, role control, vbus_out, power_in, gadget built."""
@@ -113,7 +114,7 @@ class TreeCase:
         for title in ("system", "model", "udc", "usb_role", "configfs", "dr_mode", "otg_mode / role control files",
                       "kernel config (USB lines)", "modules", "tun", "regulators", "power_supply", "extcon", "typec",
                       "net links", "usb devices", "dmesg (usb, last 40)", "chosen and why", "summary"):
-            self.assertIn("== %s ==" % title, raw)
+            self.assertRegex(raw, r"(?m)^== %s( \(.*\))? ==$" % re.escape(title))
         self.assertNotIn("\0", raw)
         self.assertIn("role_switch", raw)
         self.assertIn(e["role_tail"], raw)
@@ -408,7 +409,7 @@ class Rg35xxhSunxi(unittest.TestCase):
                 raw = usbprobe.report_text()
                 for title in ("sunxi usbc0 (role control discovery)", "platform devices (usb)",
                               "drivevbus regulator consumers (read-only)"):
-                    self.assertIn("== %s ==" % title, raw)
+                    self.assertRegex(raw, r"(?m)^== %s( \(.*\))? ==$" % re.escape(title))
                 self.assertIn("axp2202-drivevbus (regulator.1) state=disabled", raw)
                 if files:
                     self.assertIn("otg_role = null", raw)
@@ -509,6 +510,8 @@ class MulinkFallback(unittest.TestCase):
                 stack.enter_context(mock.patch("net_usb.net_gadget_detail", return_value="no ecm"))   # TAP first
                 stack.enter_context(mock.patch("net_usbrelay.usable", return_value=True))
                 stack.enter_context(mock.patch("net_usbrelay.setup", return_value=relay_link))
+                # the single-interface TAP chain (the dual-interface gadget has its own tests: test_usb_dual)
+                stack.enter_context(mock.patch("net_usbdual.usable", return_value=False))
                 stack.enter_context(mock.patch("broker.mulink_mount_ffs"))
                 stack.enter_context(mock.patch("broker.mulink_umount_ffs"))
                 if what != "net_mulink.write_ffs_descriptors":      # steps before the failing one succeed

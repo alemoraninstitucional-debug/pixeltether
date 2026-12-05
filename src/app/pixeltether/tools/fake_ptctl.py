@@ -2,6 +2,9 @@
 """Fake backend CLI for UI tests/previews (env PIXELTETHER_PTCTL=<this file>).
 
 PT_FAKE_LOG       file: every invocation is appended (space-joined args, without --json)
+PT_FAKE_AIR       directory shared by two simulated consoles (Wi-Fi automatic search): with PT_FAKE_ID,
+                  PT_FAKE_NAME and PT_FAKE_STATUS (that console's status.json) the wifi-direct commands
+                  announce / scan / join / decline through files there and write both status files.
 PT_FAKE_SCENARIO  JSON file: {"<args or first word>": {"reply": {...}, "exit": 0, "sleep": 0}}
                   Lookup order: full argument string, first two words, first word.
 
@@ -35,6 +38,14 @@ DEFAULT = {
                                    {"addr": "aa:bb:cc:33:44:55", "name": "Console-Red"}]},
     "wifi-direct connect": {"started": True},
     "wifi-direct listen": {"started": True},
+    "wifi-direct stop": {"stopped": True},
+    "wifi-direct restore": {"restored": True},
+    "wifi baseline": {"baseline": {"state": {"stack": "nmcli", "radio": True, "network": "x", "tether": False}}},
+    "wifi state": {"state": {"stack": "nmcli", "radio": True, "network": None, "tether": False},
+                   "baseline": {"stack": "nmcli", "radio": True, "network": "x", "tether": False}, "overrides": {}},
+    "wifi set": lambda args: {"item": args[2], "on": args[3] == "on",
+                              "state": {"radio": args[3] == "on" if args[2] == "radio" else True,
+                                        "tether": args[3] == "on" if args[2] == "tether" else False}},
     "usb probe": {"summary": {'udc': 'fcc00000.dwc3', 'configfs': 'mountable', 'net_functions': ['ecm', 'ncm'], 'mulink': True, 'role_method': 'otg_mode', 'role_path': 'fe8a0000.usb2-phy', 'vbus_out': False, 'vbus_source': 'otg_switch', 'power_in': False, 'power_source': 'extcon fe8a0000.usb2-phy', 'can_receive': True, 'can_transmit': True, 'can_mulink': True, 'reason': None}, "raw": "udc: fcc00000.dwc3\nconfigfs: mountable\nnet: ecm ncm\n"},
     "diag full": dict({"summary": {'udc': 'fcc00000.dwc3', 'configfs': 'mountable', 'net_functions': ['ecm', 'ncm'], 'mulink': True, 'role_method': 'otg_mode', 'role_path': 'fe8a0000.usb2-phy', 'vbus_out': False, 'vbus_source': 'otg_switch', 'power_in': False, 'power_source': 'extcon fe8a0000.usb2-phy', 'can_receive': True, 'can_transmit': True, 'can_mulink': True, 'reason': None}, "raw": "udc: fcc00000.dwc3\nconfigfs: mountable\nnet: ecm ncm\n"}, wifi={"ap": True, "p2p": True, "p2p_go": True, "p2p_client": True, "stack": "connmand",
                                     "running": ["connmand", "wpa_supplicant"], "ifaces": ["wlan0"]}),
@@ -98,12 +109,78 @@ DEFAULT = {
 }
 
 
+def _wst(path, **kw):
+    st = {"version": 1, "state": "idle", "transport": None, "role": None, "message": None, "daemon_pid": None}
+    st.update(kw)
+    with open(path, "w") as f:
+        json.dump(st, f)
+
+
+def air(args):
+    """Two consoles in one directory: <id>.ap = an announcement (name, call, status path)."""
+    d = os.environ.get("PT_FAKE_AIR")
+    if not d or not args:
+        return None
+    me = os.environ.get("PT_FAKE_ID", "0000")
+    name = os.environ.get("PT_FAKE_NAME", me)
+    mine = os.environ.get("PT_FAKE_STATUS")
+    own_ap = os.path.join(d, me + ".ap")
+    j = " ".join(args)
+
+    def read(p):
+        try:
+            with open(p) as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return {}
+    if j.startswith("wifi-direct scan"):
+        peers = []
+        for fn in sorted(os.listdir(d)):
+            if fn.endswith(".ap") and fn != me + ".ap":
+                a = read(os.path.join(d, fn))
+                ssid = "PixelTether-%s-%s%s" % (a["name"], a["id"], ("." + a["call"]) if a.get("call") else "")
+                peers.append({"addr": "ap:" + ssid, "name": a["name"], "id": a["id"], "calling": a.get("call")})
+        return {"peers": peers, "self_id": me}
+    if j.startswith("wifi-direct listen"):
+        call = args[args.index("--call") + 1] if "--call" in args else None
+        with open(own_ap, "w") as f:
+            json.dump({"id": me, "name": name, "call": call, "status": mine}, f)
+        _wst(mine, state="connecting", transport="wifi-direct", role="host")
+        return {"started": True}
+    if j.startswith("wifi-direct connect"):
+        tid = args[2].split(".")[0].rsplit("-", 1)[-1]
+        ap_file = os.path.join(d, tid + ".ap")
+        a = read(ap_file)
+        if not a:
+            _wst(mine, state="error", transport="wifi-direct", message="msg.peer_not_found")
+            return {"started": True}
+        os.unlink(ap_file)
+        if "--decline" in args:
+            _wst(a["status"], state="error", transport="wifi-direct", message="msg.pair_rejected")
+            _wst(mine, state="error", transport="wifi-direct", message="msg.link_declined_sent")
+        else:
+            _wst(a["status"], state="connected", transport="wifi-direct", role="host", peer_name=name)
+            _wst(mine, state="connected", transport="wifi-direct", role="guest", peer_name=a["name"])
+        return {"started": True}
+    if j in ("wifi-direct stop", "wifi-direct restore", "disconnect"):
+        if os.path.exists(own_ap):
+            os.unlink(own_ap)
+        if j == "disconnect" or read(mine).get("state") != "connected":
+            _wst(mine, state="idle", message="msg.disconnected")
+        return {"ok": True}
+    return None
+
+
 def main():
     args = [a for a in sys.argv[1:] if a != "--json"]
     log = os.environ.get("PT_FAKE_LOG")
     if log:
         with open(log, "a") as f:
             f.write(" ".join(args) + "\n")
+    a = air(args)
+    if a is not None:
+        print(json.dumps(a))
+        return 0
     scn = {}
     p = os.environ.get("PT_FAKE_SCENARIO")
     if p and os.path.exists(p):

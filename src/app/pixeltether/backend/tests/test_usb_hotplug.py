@@ -1,6 +1,7 @@
 """USB hot-plug, in-place role switch, VBUS safeguards (R36S-like tree), power read-out and the
 both-powered guard. Everything runs against fake sysfs / configfs / udc and the fake `ip`."""
 import os
+import time
 import sys
 import unittest
 from unittest import mock
@@ -348,7 +349,8 @@ class RoleSwitchInPlace(SysMixin, CliBase):
 
     def test_receive_then_transmit_switches_in_place(self):
         self.assertEqual(self.read(self.role), "device")
-        self.assertTrue(os.path.isdir(self.gadget))
+        # the dual-interface gadget is tried first (no FunctionFS here: it fails), then the ECM one
+        self.assertTrue(wait_for(lambda: os.path.isdir(self.gadget), 10))
         d, code = call("usb", "start", "--role", "transmit")
         self.assertEqual((code, d.get("ok")), (0, True), d)
         self.assertTrue(wait_for(lambda: self.read(self.role) == "host", 10))
@@ -361,6 +363,26 @@ class RoleSwitchInPlace(SysMixin, CliBase):
         d, code = call("disconnect")
         self.assertEqual(code, 0)
         self.assertEqual(self.read(self.role), "host")                    # the ORIGINAL role (it was host)
+
+    def test_same_role_again_keeps_the_session(self):
+        """Field: pressing Receive again (or re-entering the screen) destroyed an enumerated gadget."""
+        self.assertTrue(wait_for(lambda: os.path.isdir(self.gadget), 10))
+        ino = os.stat(self.gadget).st_ino
+        pid = nc.read_status().get("daemon_pid")
+        for _ in range(2):
+            d, code = call("usb", "start", "--role", "receive")
+            self.assertEqual((code, d.get("ok"), d.get("kept")), (0, True, True), d)
+        time.sleep(1.5)
+        self.assertEqual(os.stat(self.gadget).st_ino, ino, "the gadget was not recreated")
+        self.assertEqual(nc.read_status().get("daemon_pid"), pid)
+        self.assertEqual(self.state(), "waiting_usb")
+        self.fe.fake_udc(state="configured")                              # and it still links
+        self.put("class/extcon/extcon0/state", "USB=1\nUSB-HOST=0\n")
+        self.assertTrue(wait_for(lambda: self.state() == "connected", 15))
+        d, code = call("usb", "start", "--role", "receive")                # linked: still kept
+        self.assertEqual((code, d.get("kept")), (0, True), d)
+        time.sleep(1.0)
+        self.assertEqual(self.state(), "connected")
 
     def test_transmit_refused_while_power_comes_in_and_receive_keeps_running(self):
         self.put("class/extcon/extcon0/state", "USB=1\nUSB-HOST=0\n")

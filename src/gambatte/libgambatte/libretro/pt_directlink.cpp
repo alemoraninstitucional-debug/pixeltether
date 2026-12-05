@@ -20,6 +20,45 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
+#include <stdarg.h>
+#include "pt_linkinfo.h"
+
+/* Frontend log + always-on core-gambatte.log (pt_linkinfo.h). */
+static void pt_glog(enum retro_log_level level, const char *fmt, ...)
+{
+	char line[600];
+	va_list ap;
+	va_start(ap, fmt);
+	vsnprintf(line, sizeof(line), fmt, ap);
+	va_end(ap);
+	gambatte_log(level, "%s", line);
+	size_t n = strlen(line);
+	while (n && (line[n - 1] == '\n' || line[n - 1] == '\r'))
+		line[--n] = 0;
+	pt_li_filef("%s", line);
+}
+
+static void pt_li_gambatte_hook(const char *line)
+{
+	gambatte_log(RETRO_LOG_INFO, "PixelTether link: %s\n", line);
+}
+
+static void pt_li_setup()
+{
+	static bool done = false;
+	if (done)
+		return;
+	done = true;
+	snprintf(pt_li_name, sizeof(pt_li_name), "gambatte");
+	pt_li_hook = pt_li_gambatte_hook;
+	pt_li_filef("Gambatte link: uid %u euid %u, PIXELTETHER_STATUS %s", (unsigned)getuid(), (unsigned)geteuid(),
+	            getenv("PIXELTETHER_STATUS") ? "set" : "not set");
+}
+
+int pt_link_reason()
+{
+	return pt_li_last();
+}
 
 static unsigned long long pt_now_ms()
 {
@@ -104,21 +143,11 @@ static bool pt_valid_ipv4(const std::string &s)
 bool pt_relay_local_ip(std::string &ip)
 {
 	ip.clear();
-	const char *env = getenv("PIXELTETHER_STATUS");
-	FILE *f = NULL;
-	if (env && *env) {
-		f = fopen(env, "rb");
-	} else {
-		static const char *const cands[] = { "/tmp/pixeltether/status.json", "/run/pixeltether/status.json" };
-		for (unsigned i = 0; i < 2 && !f; i++)
-			f = fopen(cands[i], "rb");
-	}
-	if (!f)
-		return false;
-	char buf[4097];
-	size_t n = fread(buf, 1, sizeof(buf) - 1, f);
-	fclose(f);
-	std::string doc(buf, n), via, local;
+	pt_li_setup();
+	static char buf[PT_LI_DOC];
+	pt_li_get(buf, sizeof(buf));
+	std::string doc(buf), via, local;
+	pt_wipe(buf, sizeof(buf));
 	if (!pt_json_get(doc, "usb_via", via) || via != "relay")
 		return false;
 	if (!pt_json_get(doc, "local_ip", local) || !pt_valid_ipv4(local))
@@ -131,62 +160,30 @@ static bool pt_read_session(PtStatus &out)
 {
 	out.wipe();
 	out = PtStatus();
-	/* status.json candidates: $PIXELTETHER_STATUS, else /tmp/pixeltether, /run/pixeltether */
-	std::string path;
-	const char *env = getenv("PIXELTETHER_STATUS");
-	FILE *f = NULL;
-	if (env && *env) {
-		path = env;
-		f = fopen(path.c_str(), "rb");
-	} else {
-		static const char *const cands[] = { "/tmp/pixeltether/status.json", "/run/pixeltether/status.json" };
-		for (unsigned i = 0; i < 2 && !f; i++) {
-			path = cands[i];
-			f = fopen(path.c_str(), "rb");
-		}
-	}
-	if (!f)
-		return false;
-	char buf[4097];
-	size_t n = fread(buf, 1, sizeof(buf) - 1, f);
-	fclose(f);
-	buf[n] = 0;
-	std::string doc(buf, n), state, role, ip, sid, key, qos;
+	/* linkd's link.sock first, else status.json + session.json (trust rule,
+	 * candidates and logging: pt_linkinfo.h) */
+	pt_li_setup();
+	static char buf[PT_LI_DOC];
+	int why = pt_li_get(buf, sizeof(buf));
+	std::string doc(buf), state, role, ip, sid, key, qos;
 	pt_wipe(buf, sizeof(buf));
-	if (!pt_json_get(doc, "state", state) || state != "connected")
+	if (why != PT_LI_LINKED || !pt_json_get(doc, "state", state) || state != "connected") {
+		if (!doc.empty()) pt_wipe(&doc[0], doc.size());
 		return false;
+	}
 	pt_json_get(doc, "role", role);
 	pt_json_get(doc, "peer_ip", ip);
 	pt_json_get(doc, "local_ip", out.local_ip);
 	pt_json_get(doc, "transport", out.transport);
 	pt_json_get(doc, "qos", qos);
 	out.qos = (qos == "true");
-	/* v0.7: credentials live in session.json (0600, same directory as status.json);
-	 * there is no fallback to status.json.  local_ip and qos stay in status.json. */
-	bool creds = false;
-	{
-		size_t slash = path.rfind('/');
-		std::string sp = (slash == std::string::npos ? std::string(".") : path.substr(0, slash)) + "/session.json";
-		FILE *sf = fopen(sp.c_str(), "rb");
-		if (sf) {
-			struct stat sst;
-			bool safe = fstat(fileno(sf), &sst) == 0 && S_ISREG(sst.st_mode) &&
-			            (sst.st_mode & 077) == 0 && (sst.st_uid == geteuid() || sst.st_uid == 0);
-			if (safe) {
-				char sb[1025];
-				size_t sn = fread(sb, 1, sizeof(sb) - 1, sf);
-				sb[sn] = 0;
-				std::string sdoc(sb, sn);
-				pt_wipe(sb, sizeof(sb));
-				creds = pt_json_get(sdoc, "session_id", sid) && sid.size() == 16 &&
-				        pt_hex_decode(sid.data(), 16, out.session_id) &&
-				        pt_json_get(sdoc, "session_key", key) && key.size() == 64 &&
-				        pt_hex_decode(key.data(), 64, out.session_key);
-				if (!sdoc.empty()) pt_wipe(&sdoc[0], sdoc.size());
-			}
-			fclose(sf);
-		}
-	}
+	/* v0.7: credentials come from session.json (0600) or link.sock, never from
+	 * status.json; pt_li_get only puts them in the document when trusted. */
+	bool creds = pt_json_get(doc, "session_id", sid) && sid.size() == 16 &&
+	             pt_hex_decode(sid.data(), 16, out.session_id) &&
+	             pt_json_get(doc, "session_key", key) && key.size() == 64 &&
+	             pt_hex_decode(key.data(), 64, out.session_key);
+	if (!doc.empty()) pt_wipe(&doc[0], doc.size());
 	if (!key.empty())
 		pt_wipe(&key[0], key.size());
 	if (!creds || !pt_valid_ipv4(out.local_ip)) {
@@ -238,7 +235,7 @@ bool pt_read_status(PtStatus &out)
 PtLink::PtLink()
 : state_(ST_IDLE), is_server_(false), qos_(false), listen_fd_(-1), sock_(-1), connecting_fd_(-1)
 , window_end_(0), attempt_start_(0), next_attempt_(0), outstanding_(0), event_(EV_NONE)
-, role_('G'), hs_step_(0), hs_deadline_(0), auth_fails_(0), auth_failed_shown_(false)
+, role_('G'), hs_step_(0), hs_deadline_(0), auth_fails_(0), auth_failed_shown_(false), last_connect_err_(0)
 , rxlen_(0), tx_seq_(0), rx_seq_(0), bad_frames_(0), bad_bytes_(0), bad_run_(0), garbage_run_(0)
 , in_garbage_(false)
 , thread_running_(false), quit_(false), in_run_(false), last_exit_ms_(0), stalled_(false)
@@ -297,7 +294,7 @@ void PtLink::stop()
 
 void PtLink::logStats(const char *why)
 {
-	gambatte_log(RETRO_LOG_INFO, "PixelTether link: %s, bad_frames=%u bad_bytes=%u tx=%u rx=%u\n",
+	pt_glog(RETRO_LOG_INFO, "PixelTether link: %s, bad_frames=%u bad_bytes=%u tx=%u rx=%u\n",
 	             why, bad_frames_, bad_bytes_, (unsigned)tx_seq_, (unsigned)rx_seq_);
 }
 
@@ -320,7 +317,7 @@ bool PtLink::configureSocket(int fd)
 	setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
 	int nd = 0; socklen_t l = sizeof(nd);
 	if (getsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &nd, &l) < 0 || !nd) {
-		gambatte_log(RETRO_LOG_ERROR, "PixelTether link: TCP_NODELAY not active\n");
+		pt_glog(RETRO_LOG_ERROR, "PixelTether link: TCP_NODELAY not active\n");
 		return false;
 	}
 	if (qos_) {
@@ -365,17 +362,18 @@ bool PtLink::start(const PtStatus &st)
 			setsockopt(fd, IPPROTO_IP, IP_TOS, &tos, sizeof(tos));
 		}
 		if (!bindLocal(fd, PT_LINK_PORT) || listen(fd, 1) < 0) {
-			gambatte_log(RETRO_LOG_ERROR, "PixelTether link: server bind/listen on %s failed: %s\n", local_ip_.c_str(), strerror(errno));
+			pt_glog(RETRO_LOG_ERROR, "PixelTether link: server bind/listen on %s failed: %s\n", local_ip_.c_str(), strerror(errno));
 			close(fd);
 			wipeSecrets();
 			return false;
 		}
 		fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
 		listen_fd_ = fd;
-		gambatte_log(RETRO_LOG_INFO, "PixelTether link: listening on %s:%d\n", local_ip_.c_str(), PT_LINK_PORT);
+		pt_glog(RETRO_LOG_INFO, "PixelTether link: listening on %s:%d\n", local_ip_.c_str(), PT_LINK_PORT);
 	} else {
-		gambatte_log(RETRO_LOG_INFO, "PixelTether link: connecting from %s to %s:%d\n", local_ip_.c_str(), peer_ip_.c_str(), PT_LINK_PORT);
+		pt_glog(RETRO_LOG_INFO, "PixelTether link: connecting from %s to %s:%d\n", local_ip_.c_str(), peer_ip_.c_str(), PT_LINK_PORT);
 	}
+	last_connect_err_ = 0;
 	unsigned long long now = pt_now_ms();
 	window_end_ = now + window;
 	next_attempt_ = now;
@@ -389,7 +387,7 @@ bool PtLink::start(const PtStatus &st)
 	if (pthread_create(&thread_, NULL, &PtLink::watchdogMain, this) == 0) {
 		thread_running_ = true;
 	} else {
-		gambatte_log(RETRO_LOG_WARN, "PixelTether link: watchdog thread unavailable; stall is detected at resume only\n");
+		pt_glog(RETRO_LOG_WARN, "PixelTether link: watchdog thread unavailable; stall is detected at resume only\n");
 	}
 	return true;
 }
@@ -423,7 +421,7 @@ void PtLink::runBegin()
 	in_run_ = true;
 	pthread_mutex_unlock(&lock_);
 	if (state_ == ST_LINKED && (stalled_ || late)) {
-		gambatte_log(RETRO_LOG_INFO, "PixelTether link: frontend stalled; closing link\n");
+		pt_glog(RETRO_LOG_INFO, "PixelTether link: frontend stalled; closing link\n");
 		dropLink(EV_DROPPED);
 	}
 }
@@ -492,7 +490,7 @@ bool PtLink::beginHandshake(int fd)
 
 void PtLink::handshakeFailed(Event ev)
 {
-	gambatte_log(RETRO_LOG_WARN, "PixelTether link: handshake failed (%s)\n",
+	pt_glog(RETRO_LOG_WARN, "PixelTether link: handshake failed (%s)\n",
 	             ev == EV_VERSION ? "version mismatch" : ev == EV_AUTH_FAILED ? "authentication" : "timeout/closed");
 	closeSock();
 	rxlen_ = 0;
@@ -587,7 +585,7 @@ void PtLink::becomeLinked()
 			inet_ntop(AF_INET, &la.sin_addr, lb, sizeof(lb));
 		if (getpeername(sock_, (struct sockaddr *)&pa, &pl) == 0)
 			inet_ntop(AF_INET, &pa.sin_addr, pb, sizeof(pb));
-		gambatte_log(RETRO_LOG_INFO, "PixelTether link: authenticated (pt%d), local=%s peer=%s nodelay=%d tos=0x%02x qos=%d\n",
+		pt_glog(RETRO_LOG_INFO, "PixelTether link: authenticated (pt%d), local=%s peer=%s nodelay=%d tos=0x%02x qos=%d\n",
 		             PT_PROTO_VERSION, lb, pb, nd ? 1 : 0, tos & 0xFF, qos_ ? 1 : 0);
 	}
 	pthread_mutex_lock(&lock_);
@@ -596,14 +594,14 @@ void PtLink::becomeLinked()
 	pthread_mutex_unlock(&lock_);
 	event_ = EV_CONNECTED;
 	outstanding_ = 0;
-	gambatte_log(RETRO_LOG_INFO, "PixelTether link: connected\n");
+	pt_glog(RETRO_LOG_INFO, "PixelTether link: connected\n");
 }
 
 void PtLink::pollPending()
 {
 	unsigned long long now = pt_now_ms();
 	if (now >= window_end_) {
-		gambatte_log(RETRO_LOG_INFO, "PixelTether link: no peer within window\n");
+		pt_glog(RETRO_LOG_INFO, "PixelTether link: no peer within window\n");
 		/* after a rejected peer the auth notice was already shown */
 		dropLink(auth_failed_shown_ ? EV_NONE : EV_FAILED);
 		return;
@@ -618,7 +616,7 @@ void PtLink::pollPending()
 			struct in_addr want;
 			inet_pton(AF_INET, peer_ip_.c_str(), &want);
 			if (ca.sin_addr.s_addr != want.s_addr) {
-				gambatte_log(RETRO_LOG_WARN, "PixelTether link: rejected connection from unexpected address\n");
+				pt_glog(RETRO_LOG_WARN, "PixelTether link: rejected connection from unexpected address\n");
 				close(fd);
 				return;
 			}
@@ -641,9 +639,19 @@ void PtLink::pollPending()
 					next_attempt_ = now + 250;
 				return;
 			}
+			if (err != last_connect_err_) {
+				last_connect_err_ = err;
+				pt_glog(RETRO_LOG_INFO, "PixelTether link: connect to %s:%d failed: %s (retrying)\n",
+				        peer_ip_.c_str(), PT_LINK_PORT, strerror(err ? err : ECONNREFUSED));
+			}
 			close(connecting_fd_); connecting_fd_ = -1;
 			next_attempt_ = now + 250;
 		} else if (now - attempt_start_ > 1500) {
+			if (last_connect_err_ != ETIMEDOUT) {
+				last_connect_err_ = ETIMEDOUT;
+				pt_glog(RETRO_LOG_INFO, "PixelTether link: connect to %s:%d timed out (retrying)\n",
+				        peer_ip_.c_str(), PT_LINK_PORT);
+			}
 			close(connecting_fd_); connecting_fd_ = -1;
 			next_attempt_ = now + 250;
 		}
@@ -659,7 +667,7 @@ void PtLink::pollPending()
 		setsockopt(fd, IPPROTO_IP, IP_TOS, &tos, sizeof(tos));
 	}
 	if (!bindLocal(fd, 0)) {
-		gambatte_log(RETRO_LOG_WARN, "PixelTether link: bind to %s failed: %s\n", local_ip_.c_str(), strerror(errno));
+		pt_glog(RETRO_LOG_WARN, "PixelTether link: bind to %s failed: %s\n", local_ip_.c_str(), strerror(errno));
 		close(fd);
 		next_attempt_ = now + 250;
 		return;
@@ -761,13 +769,13 @@ bool PtLink::extractFrame(unsigned char *payload)
 				in_garbage_ = true;
 				bad_frames_++;
 				if (bad_frames_ <= 32)
-					gambatte_log(RETRO_LOG_WARN, "PixelTether link: dropped bad frame (reason=sid) total=%u\n", bad_frames_);
+					pt_glog(RETRO_LOG_WARN, "PixelTether link: dropped bad frame (reason=sid) total=%u\n", bad_frames_);
 			}
 			bad_bytes_++;
 			garbage_run_++;
 			rxConsume(1);
 			if (garbage_run_ > PT_MAX_GARBAGE) {
-				gambatte_log(RETRO_LOG_WARN, "PixelTether link: too much garbage; closing link\n");
+				pt_glog(RETRO_LOG_WARN, "PixelTether link: too much garbage; closing link\n");
 				dropLink(EV_DROPPED);
 				return false;
 			}
@@ -776,11 +784,11 @@ bool PtLink::extractFrame(unsigned char *payload)
 			bad_frames_++;
 			bad_bytes_ += PT_FRAME_LEN;
 			if (bad_frames_ <= 32)
-				gambatte_log(RETRO_LOG_WARN, "PixelTether link: dropped bad frame (reason=%s) total=%u\n",
+				pt_glog(RETRO_LOG_WARN, "PixelTether link: dropped bad frame (reason=%s) total=%u\n",
 				             r == PT_FRAME_BAD_LEN ? "len" : r == PT_FRAME_BAD_TAG ? "tag" : "seq", bad_frames_);
 			rxConsume(PT_FRAME_LEN);
 			if (++bad_run_ > PT_MAX_BAD_FRAMES) {
-				gambatte_log(RETRO_LOG_WARN, "PixelTether link: too many bad frames; closing link\n");
+				pt_glog(RETRO_LOG_WARN, "PixelTether link: too many bad frames; closing link\n");
 				dropLink(EV_DROPPED);
 				return false;
 			}

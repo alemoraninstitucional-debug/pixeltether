@@ -545,8 +545,10 @@ class DeviceWatch:
 
     SUMMARY_S = 10.0
 
-    def __init__(self, g, label):
+    def __init__(self, g, label, status=None):
         self.g, self.label = g, label
+        self.status = status                 # ctx.status: the UI learns "cable connected, negotiating"
+        self.attach = None
         self.t0 = time.monotonic()
         self.next_summary = self.t0 + float(os.environ.get("PT_USB_SUMMARY_S", self.SUMMARY_S))
         self.last = None
@@ -575,6 +577,13 @@ class DeviceWatch:
             ptlog.log("usb device (%s): UDC %s state %s, gadget %s" % (
                 self.label, u or "(none listed)", cur[2] or "?", "bound to " + bound if bound else "NOT bound"))
             self.last = cur
+            att = attach_of_state(cur[2])
+            if att != self.attach:
+                self.attach = att
+                if att == "configured":
+                    ptlog.log("usb device (%s): the host configured our gadget: cable connected, negotiating"
+                              % self.label)
+                self._report(att)
         if not bound and lst and os.path.isdir(self.g) and self.rebinds < 30 and now >= self.next_rebind:
             self.rebinds += 1
             self.next_rebind = now + 2.0
@@ -586,9 +595,40 @@ class DeviceWatch:
                 ptlog.log("usb device (%s): rebind failed: %s" % (self.label, e.detail))
         if now >= self.next_summary:
             self.next_summary = now + float(os.environ.get("PT_USB_SUMMARY_S", self.SUMMARY_S))
-            ptlog.log("usb device (%s): waiting %d s for the host: udc=%s state=%s bound=%s rebinds=%d ffs_events=%s"
-                      % (self.label, now - self.t0, u or "-", cur[2] or "?", bound or "no", self.rebinds,
+            what = ("configured by the host, negotiating (no link traffic yet)" if self.attach == "configured"
+                    else "waiting for the host")
+            ptlog.log("usb device (%s): %s, %d s: udc=%s state=%s bound=%s rebinds=%d ffs_events=%s"
+                      % (self.label, what, now - self.t0, u or "-", cur[2] or "?", bound or "no", self.rebinds,
                          ",".join(self.events) or "none"))
+
+    def _report(self, att):
+        if self.status is None:
+            return
+        kw = {"usb_attach": att}
+        if att == "configured":
+            kw["message"] = "msg.usb_negotiating"
+        elif att == "none":
+            kw["message"] = "msg.waiting_usb"
+        try:
+            self.status(**kw)
+        except Exception:
+            ptlog.log_exc("usb attach status")
+
+
+def attach_of_state(state):
+    """UDC state -> "none" (no cable / no host), "attached" (powered, enumerating) or "configured"."""
+    st = (state or "").strip().lower()
+    if st == "configured":
+        return "configured"
+    if st in ("", "not attached", "?"):
+        return "none"
+    return "attached"
+
+
+def _own_bus_device(name):
+    """Built-in devices that are always on a host port (the Flip's Wi-Fi on USB, hubs): not the cable."""
+    base = os.path.join(broker.sys_root(), "bus", "usb", "devices", name)
+    return _rd(os.path.join(base, "removable")) == "fixed" or _rd(os.path.join(base, "bDeviceClass")) == "09"
 
 
 def usb_bus_summary():
@@ -626,8 +666,10 @@ class HostScanLog:
     """Host-side diagnostics while waiting: what is on the bus every few seconds (logged when it changes)
     and a summary line every 10 s."""
 
-    def __init__(self, label="host"):
+    def __init__(self, label="host", status=None):
         self.label = label
+        self.status = status
+        self.attach = None
         self.t0 = time.monotonic()
         self.next_scan = 0.0
         self.next_summary = self.t0 + float(os.environ.get("PT_USB_SUMMARY_S", DeviceWatch.SUMMARY_S))
@@ -655,13 +697,29 @@ class HostScanLog:
                 if summary:
                     self.next_summary = now + float(os.environ.get("PT_USB_SUMMARY_S", DeviceWatch.SUMMARY_S))
                 role, _sw = _role_name(cached=True)
+                foreign = [d for d in s["devices"] if not _own_bus_device(d[0])]
+                if role in (None, "none", "") and foreign:
+                    role = "%s (host through an OTG adapter / ID pin: devices are on the bus)" % role
                 ptlog.log("usb %s: %s%d device(s) on the bus %s, /dev/bus/usb nodes=%s, FunctionFS 1d6b:0110=%s, "
                           "CDC ECM/NCM interfaces=%s, new netdevs=%s, role=%s, vbus_out=%s"
                           % (self.label, "waiting %d s: " % (now - self.t0) if summary else "scan: ",
                              len(s["devices"]), ",".join("%s=%s" % d for d in s["devices"]) or "-",
                              s["dev_nodes"], ",".join(s["ffs"]) or "none", ",".join(s["cdc_net"]) or "none",
                              ",".join(new) or "none", role, vbus_out()))
+                if s["ffs"] and (self.last is None or tuple(s["devices"]) != self.last[0]):
+                    link_devices_log("usb %s" % self.label)
                 self.last = cur
+                att = "configured" if s["ffs"] or s["cdc_net"] else ("attached" if foreign else "none")
+                if att != self.attach:
+                    self.attach = att
+                    if self.status is not None:
+                        kw = {"usb_attach": att}
+                        if att == "configured":
+                            kw["message"] = "msg.usb_negotiating"
+                        try:
+                            self.status(**kw)
+                        except Exception:
+                            pass
         except Exception:
             ptlog.log_exc("usb host scan")
 
@@ -1322,12 +1380,66 @@ def wait_limit(hotplug):
     return None if hotplug else 120.0
 
 
+def id_pin_host():
+    """(True, why) when this console is the HOST of an OTG adapter cable, decided by the hardware (the
+    adapter's ID pin), never by us; (False, why) otherwise. Read-only and cheap (linkd polls it ~1/s
+    while waiting): the usb_role class ("host" = the role switch followed the ID pin), extcon USB-HOST=1,
+    a typec port whose data role is [host], or a device on the OTG bus that is not built in (the other
+    console enumerating while this side has no role switch at all, e.g. the H700 353V: role None).
+    Never reads sunxi usb_host / usb_device / usb_null / hw_scan_debug (they act on read)."""
+    import glob as _g
+    for p in sorted(_g.glob(os.path.join(_sys("class", "usb_role"), "*", "role"))):
+        if _rd(p) == "host":
+            return True, "usb_role %s reads host (ID pin)" % os.path.basename(os.path.dirname(p))
+    try:
+        names = sorted(os.listdir(_sys("class", "extcon")))
+    except OSError:
+        names = []
+    for n in names:
+        if _extcon_state(n).get("USB-HOST") == "1":
+            return True, "extcon %s USB-HOST=1 (ID pin)" % n
+    for p in sorted(_g.glob(os.path.join(_sys("class", "typec"), "port*", "data_role"))):
+        if "[host]" in _rd(p):
+            return True, "typec %s data_role [host]" % os.path.basename(os.path.dirname(p))
+    try:
+        foreign = [d for d in usb_bus_summary()["devices"] if not _own_bus_device(d[0])]
+    except Exception:
+        foreign = []
+    if foreign:
+        return True, "device(s) on the OTG bus: %s" % ",".join("%s=%s" % d for d in foreign[:4])
+    return False, "no ID-pin host signal (usb_role / extcon USB-HOST / typec / bus devices)"
+
+
+def prepare_otg_device(ctx):
+    """OTG cable, no ID-pin host: present our gadget WITHOUT forcing a role while the controller is in
+    otg/auto mode (the ID pin keeps deciding). Fallback (RK3566 dwc3 hides the UDC in otg mode): the
+    device role is set, journaled and logged, exactly like Receive does."""
+    import net_muos
+    net_muos.refuse_if_owned()
+    detail = ensure_gadget_support(ctx)
+    if detail:
+        raise PTError("msg.usb_unsupported", detail)
+    sw = role_switch()
+    cur = broker.usb_role_read(sw[1]) if sw else None
+    if udcs():
+        ptlog.log("usb otg: no ID-pin host, presenting our gadget; role control %s left as %s (otg/auto), "
+                  "UDC %s" % (sw[1] if sw else "none", cur, ",".join(udcs())))
+    elif sw:
+        ptlog.log("usb otg: no UDC listed with role control %s = %s (RK3566 dwc3 hides it in otg mode): "
+                  "setting the device role as fallback (journaled)" % (sw[1], cur))
+        _set_role(ctx, sw, sw[2])
+        wait_udc(why="otg fallback device role")
+    _pause_foreign(ctx)
+
+
 def setup(ctx, role=None, hotplug=False):
     """Wait for the cable and return the link. hotplug=True (linkd): wait without a time limit; the
     caller loops this after an unplug, so every plug event runs the TRANSMIT power check again before
-    the host role is set (prepare_transmit) and on every poll afterwards."""
+    the host role is set (prepare_transmit) and on every poll afterwards.
+    role "otg" (OTG adapter cable, the recommended way): the console never asks who has the adapter;
+    id_pin_host() decides and linkd re-runs this when the answer changes while waiting."""
     role = role or "auto"
-    if role not in ("auto", "host", "device", "receive", "transmit", "muos-link"):
+    if role not in ("auto", "host", "device", "receive", "transmit", "muos-link", "otg"):
         raise PTError("msg.bad_args", "usb role")
     import net_muos
     if role == "muos-link":              # muOS owns the cable: Device Link, no gadget / role switch
@@ -1335,6 +1447,15 @@ def setup(ctx, role=None, hotplug=False):
     net_muos.refuse_if_owned()
     ctx.status(state="searching", message="msg.searching")
     mark = len(ctx.journal.ops)
+    if role == "otg":
+        host, why = id_pin_host()
+        ptlog.log("usb otg cable: this console is %s (%s)" % ("the HOST: it powers the cable" if host
+                                                             else "the DEVICE: it receives", why))
+        ctx.status(usb_detected="host" if host else "device", usb_detect_why=why)
+        if host:
+            return _setup_host_any(ctx, "host", "host", hotplug, lambda: None)
+        prepare_otg_device(ctx)
+        return _setup_device_chain(ctx, "device", "receive", hotplug, lambda: None)
     orig = role
     transmit = role == "transmit"
 
@@ -1363,9 +1484,89 @@ def setup(ctx, role=None, hotplug=False):
 
 # Transport order (both consoles must end up on the same one; the device decides what is on the cable):
 #   DEVICE: TAP Device Link (needs TUN; the only thing stock muOS speaks) -> our ECM/NCM gadget -> userspace relay.
+#           The relay device turns into utun (userspace TCP/IP, net_utun) when the host only sends Device
+#           Link beacons (stock muOS / an older PixelTether host).
 #   HOST:   waits for an ECM/NCM interface AND a 1d6b:0110 FunctionFS device at the same time; on the latter
-#           TAP Device Link when TUN exists, else the relay. A TAP bridge that sees relay frames gives up
-#           (net_usbrelay.RELAY_PEER_DETAIL) and the same side starts the relay instead.
+#           it first LISTENS (net_usbrelay.probe_device) and follows what the device sends: relay HELLO ->
+#           the relay (also with TUN); Device Link beacons -> the TAP Device Link with TUN, utun without;
+#           nothing heard -> the old order (TAP Device Link when TUN exists, else the relay with the utun
+#           fallback). A TAP bridge that sees relay frames gives up (net_usbrelay.RELAY_PEER_DETAIL) and
+#           the same side starts the relay instead.
+HOST_PROBE_SECONDS = 3.0
+
+
+def host_ffs_plan(kinds, heard):
+    """The FunctionFS transports the HOST runs, in order, for what the device was heard sending."""
+    tun = "mulink" in kinds
+    relay = "relay" in kinds                   # usbfs + loopback: the relay and utun both work
+    if heard == "relay" and relay:
+        return ["relay"]
+    if heard == "mulink":
+        if tun:
+            return ["mulink"]
+        if relay:
+            return ["utun"]
+    return list(kinds)
+
+
+LINK_IFACE_NAMES = {(0xFF, 0x4D, 0x4C): "Device Link", (0xFF, 0x4D, 0x52): "PixelTether relay"}
+
+
+def link_devices_log(label="usb host"):
+    """Log every 1d6b:0110 device with all its interfaces; returns link_interfaces()."""
+    import usbfs
+    try:
+        devs = usbfs.link_interfaces(0x1D6B, 0x0110)
+    except Exception:
+        ptlog.log_exc("usb link interfaces")
+        return []
+    for d in devs:
+        ptlog.log("%s: 1d6b:0110 %s" % (label, usbfs.describe(d, LINK_IFACE_NAMES)))
+    return devs
+
+
+def host_iface_plan(kinds, classes):
+    """(plan, reason) from the interface classes the device offers, None when it must be listened to."""
+    import net_usbrelay
+    relay_if = tuple(net_usbrelay.RELAY_IFACE_CLASS) in classes
+    dl_if = tuple(net_usbrelay.IFACE_CLASS) in classes
+    if not classes:
+        return None, "no 1d6b:0110 interfaces readable yet: listening on the link"
+    if relay_if and "relay" in kinds:
+        return ["relay"], "the device offers the relay interface (PixelTether): relay"
+    if relay_if and not dl_if:
+        return [], "relay interface only, but the relay cannot run here (usbfs / loopback missing)"
+    if dl_if:
+        return None, "Device Link interface only: listening to tell stock muOS / TAP from an older relay device"
+    return [], "no Device Link / relay interface (classes %s)" % (
+        ", ".join("%02x/%02x/%02x" % c for c in sorted(classes)) or "none")
+
+
+def _host_plan(kinds):
+    import net_usbrelay
+    devs = link_devices_log()
+    classes = {tuple(i["class"]) for d in devs for i in d["interfaces"]}
+    plan, why = host_iface_plan(kinds, classes)
+    if plan is not None:
+        ptlog.log("usb host: transport decision: %s, TUN %s -> %s" % (
+            why, "yes" if "mulink" in kinds else "no", " then ".join(plan) or "nothing usable"))
+        return plan
+    ptlog.log("usb host: %s" % why)
+    secs = float(os.environ.get("PT_USB_PROBE_S", HOST_PROBE_SECONDS)) if os.environ.get("PT_ALLOW_TEST") == "1" \
+        else HOST_PROBE_SECONDS
+    try:
+        heard = net_usbrelay.probe_device(secs)
+    except PTError as e:
+        ptlog.log("usb host: cannot listen to the device first (%s %s): old order" % (e.key, e.detail))
+        heard = None
+    except Exception:
+        ptlog.log_exc("usb host probe")
+        heard = None
+    plan = host_ffs_plan(kinds, heard)
+    why = {"relay": "relay HELLO", "mulink": "Device Link beacons"}.get(heard, "nothing identifying")
+    ptlog.log("usb host: transport decision: device sent %s, TUN %s -> %s" % (
+        why, "yes" if "mulink" in kinds else "no", " then ".join(plan) or "none"))
+    return plan
 def _ffs_tick(ctx, power_guard, scan=None):
     def tick():
         if scan is not None:
@@ -1377,13 +1578,17 @@ def _ffs_tick(ctx, power_guard, scan=None):
 
 
 def _try_ffs(ctx, kind, side, hotplug, tick, failures):
-    """Run the FunctionFS transport `kind` ("mulink" | "relay"). The link, "relay" when the TAP bridge
-    met a relay peer, or None after a fault (its journal entries rolled back, reason in `failures`)."""
+    """Run the FunctionFS transport `kind` ("mulink" | "relay" | "utun": the relay's userspace TCP/IP from
+    the start). The link, "relay" when the TAP bridge met a relay peer, or None after a fault (its journal
+    entries rolled back, reason in `failures`)."""
     import net_mulink
+    import net_usbdual
     import net_usbrelay
-    mod = net_mulink if kind == "mulink" else net_usbrelay
+    mod = net_mulink if kind == "mulink" else net_usbdual if kind == "dual" else net_usbrelay
     mmark = len(ctx.journal.ops)
     try:
+        if kind == "utun":
+            return net_usbrelay.setup(ctx, side, hotplug, tick, utun="now")
         return mod.setup(ctx, side, hotplug, tick)
     except nc.Cancelled:
         raise
@@ -1444,6 +1649,15 @@ def _setup_device_chain(ctx, role, orig, hotplug, power_guard):
     kinds = _ffs_kinds("device")
     tick = _ffs_tick(ctx, power_guard)
     _log_device_order(kinds)
+    import net_usbdual
+    if "relay" in kinds and net_usbdual.usable():
+        ptlog.log("usb device chain: dual-interface gadget first (Device Link ff/4d/4c + relay ff/4d/52 in one "
+                  "configuration; the host picks)")
+        got = _try_ffs(ctx, "dual", "device", hotplug, tick, failures)
+        if got:
+            return got
+        ptlog.log("usb device chain: dual-interface gadget failed (%s): single-interface transports next"
+                  % ("; ".join(failures) or "?"))
     if "mulink" in kinds:
         kinds.remove("mulink")
         got = _try_ffs(ctx, "mulink", "device", hotplug, tick, failures)
@@ -1479,7 +1693,7 @@ def _log_device_order(kinds):
         ptlog.log("usb device chain: mulink=%s, ecm=%s, relay=%s (UDC %s)" % (
             "try" if "mulink" in kinds else "skip (missing %s)" % ",".join(mc.get("missing") or ["?"]),
             "try" if gadget_capable() and not nd else "skip (%s)" % (nd or gadget_missing_detail()),
-            "try" if "relay" in kinds else "skip (missing %s)" % ",".join(rc.get("missing") or ["?"]),
+            "try (utun for a TAP-only host)" if "relay" in kinds else "skip (missing %s)" % ",".join(rc.get("missing") or ["?"]),
             udc_possible()[1]))
     except Exception:
         ptlog.log_exc("usb device chain")
@@ -1490,7 +1704,7 @@ def _setup_host_any(ctx, role, orig, hotplug, power_guard):
     import net_usbrelay
     kinds = _ffs_kinds("host")
     ecm = host_net_capable()
-    scan = HostScanLog("host")
+    scan = HostScanLog("host", status=ctx.status)
     ptlog.log("usb host: waiting for FunctionFS transports %s and ECM/NCM host drivers=%s"
               % (",".join(kinds) or "none", ecm))
     if not kinds:
@@ -1505,8 +1719,9 @@ def _setup_host_any(ctx, role, orig, hotplug, power_guard):
         ctx.check()
         tick()
         if not failures and _ffs_device_seen(kinds):
-            ptlog.log("usb host: FunctionFS device found: starting %s" % ",".join(kinds))
-            got = _run_ffs(ctx, kinds, "host", hotplug, tick, failures)
+            ptlog.log("usb host: FunctionFS device found: listening before choosing (%s)" % ",".join(kinds))
+            plan = _host_plan(kinds)
+            got = _run_ffs(ctx, plan, "host", hotplug, tick, failures)
             if got:
                 return got
             failures = failures or ["usb device link failed"]

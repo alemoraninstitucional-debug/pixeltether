@@ -89,7 +89,7 @@ class UITestCase(unittest.TestCase):
             return []
         with open(self.log) as f:
             lines = [ln.strip() for ln in f if ln.strip()]
-        return lines if keep_info else [ln for ln in lines if ln not in ("cores info", "usb power")]
+        return lines if keep_info else [ln for ln in lines if ln not in ("cores info", "usb power", "wifi state")]
 
     ROUTES = {"wifi-direct": ("wifi",), "usb": ("cable",), "hotspot": ("aplan", "hotspot"),
               "lan": ("aplan", "lan"), "status": ("tools", "status"), "diag": ("tools", "diag"), "usbdiag": ("tools", "usbdiag"),

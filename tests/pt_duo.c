@@ -363,6 +363,9 @@ int main(int argc, char **argv)
   /* both consoles share the paired key unless a test overrides it */
   setenv("PIXELTETHER_SESSION_KEY", "5d1f0c7e2a9b4c3d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d", 0);
   setenv("PIXELTETHER_SESSION_ID", "a1b2c3d4e5f60718", 0);
+  if (getenv("PT_DUO_FILES")) {          /* tools/t_coreipc.sh: credentials from link.sock / session.json only */
+    unsetenv("PIXELTETHER_SESSION_KEY"); unsetenv("PIXELTETHER_SESSION_ID");
+  }
   const bool nolink = !strcmp(scenario, "wait_nolink"), fatal = !strcmp(scenario, "wait_fatal");
   char stdir[2][64] = { "", "" };
   if (nolink) {                          /* no key anywhere: each console gets its own (empty) state dir */

@@ -63,7 +63,7 @@ import net_common as nc  # noqa: E402
 import ptlog  # noqa: E402
 from net_common import PTError  # noqa: E402
 
-NEED_ROOT = {"wifi-direct", "usb", "hotspot", "lan", "disconnect"}
+NEED_ROOT = {"wifi-direct", "usb", "hotspot", "lan", "disconnect", "wifi"}
 READONLY_SUBS = {("lan", "peers"), ("usb", "roles"), ("usb", "power"), ("usb", "probe"), ("diag", "full")}   # everything else touches the supplicant / netlink
 
 
@@ -104,7 +104,7 @@ def invalidate_caps():
         pass
 
 
-def stop_stale_session():
+def stop_stale_session(keep_wifi_prep=False):
     """Every start command goes through here. A connected link is never touched (msg.already_active).
     Any session that is NOT connected (waiting_usb, searching, connecting, pairing, error, or a status
     left by a dead daemon) is stopped cleanly first: daemon, journal undo, session files. Returns an
@@ -116,7 +116,7 @@ def stop_stale_session():
     if alive or st["state"] in ACTIVE_STATES:
         ptlog.log("stopping the previous session (state=%s, daemon %s) before a new start"
                   % (st["state"], "alive" if alive else "gone"))
-        undone, errors, hard = stop_daemon_and_restore()
+        undone, errors, hard = stop_daemon_and_restore(keep_wifi_prep)
         if hard:
             return err("msg.restore_failed", "; ".join(hard))
     nc.cleanup_stale_nm_profiles()          # no session of ours runs now: leftovers of a shutdown are removed
@@ -125,7 +125,7 @@ def stop_stale_session():
 
 
 def start_daemon(req):
-    r = stop_stale_session()
+    r = stop_stale_session(bool(req.get("keep_prep")))
     if r:
         return r
     alive, _ = linkd.daemon_alive()
@@ -150,9 +150,9 @@ def start_daemon(req):
                st.get("detail") or "daemon did not start")
 
 
-def stop_daemon_and_restore():
+def stop_daemon_and_restore(keep_wifi_prep=False):
     invalidate_caps()
-    undone, errors, e2 = broker.disconnect(float(os.environ.get("PT_DISCONNECT_WAIT", 15)))
+    undone, errors, e2 = broker.disconnect(float(os.environ.get("PT_DISCONNECT_WAIT", 15)), keep_wifi_prep)
     for n in (linkd.PIDFILE,):
         try:
             os.unlink(nc.spath(n))
@@ -167,11 +167,44 @@ def stop_daemon_and_restore():
     return undone, errors, e2
 
 
+def _wifi_restore():
+    """The Wi-Fi exactly as it was when the app started (wifi_state baseline; Diagnostics choices kept)."""
+    import wifi_state
+    try:
+        return wifi_state.restore(ptlog.log)
+    except Exception:
+        ptlog.log_exc("wifi restore")
+        return []
+
+
 def cmd_disconnect(args):
     undone, errors, hard = stop_daemon_and_restore()
+    wifi = _wifi_restore()
     if hard:
         return err("msg.restore_failed", "; ".join(hard))
-    return {"disconnected": True, "restored": undone, "message": "msg.disconnected"}, 0
+    return {"disconnected": True, "restored": undone, "wifi": wifi, "message": "msg.disconnected"}, 0
+
+
+def cmd_wifi(args):
+    """wifi baseline | state | restore | set radio|tether on|off (Diagnostics toggles)."""
+    import wifi_state
+    sub = args[0] if args else ""
+    if sub == "baseline" and len(args) == 1:
+        return {"baseline": wifi_state.snapshot()}, 0
+    if sub == "state" and len(args) == 1:
+        b = wifi_state.load() or {}
+        return {"state": wifi_state.read_state(), "baseline": b.get("state"), "overrides": b.get("overrides") or {}}, 0
+    if sub == "restore" and len(args) == 1:
+        return {"restored": wifi_state.restore(ptlog.log)}, 0
+    if sub == "set" and len(args) == 3 and args[1] in ("radio", "tether") and args[2] in ("on", "off"):
+        try:
+            st = wifi_state.set_item(args[1], args[2] == "on", ptlog.log)
+        except PTError as e:
+            return err(e.key, e.detail)
+        except broker.BrokerError as e:
+            return err(e.key, e.detail)
+        return {"state": st, "item": args[1], "on": args[2] == "on"}, 0
+    raise Usage("wifi baseline|state|restore|set radio|tether on|off")
 
 
 # ------------------------------------------------------------------ simple commands
@@ -451,10 +484,21 @@ def cmd_wifi_direct(args):
     def valid_peer(a):
         return nc.MAC_RE.fullmatch(a) or net_wfd.ssid_of_addr(a)
 
+    flags = {a for a in args if a in ("--auto", "--decline")}
+    args = [a for a in args if a not in flags]
+    call = None
+    if sub == "listen" and args[:1] == ["--call"]:
+        if len(args) != 2 or not net_wfd.CALL_RE.fullmatch(args[1]):
+            return err("msg.bad_args", "call id")
+        call, args = args[1], []
     if sub == "connect" and (len(args) != 1 or not valid_peer(args[0])):
         return err("msg.bad_args", "peer address")
+    if sub == "stop":                   # automatic search: end one announcement, keep the Wi-Fi preparation
+        _u, _e, hard = stop_daemon_and_restore(keep_wifi_prep=True)
+        return ({"stopped": True}, 0) if not hard else err("msg.restore_failed", "; ".join(hard))
     if sub in ("scan", "connect", "listen"):
-        r = stop_stale_session()            # a session that is not connected is stopped first
+        # (Wi-Fi to Wi-Fi: the radio-on / network-left preparation stays, no reconnect in between)
+        r = stop_stale_session(keep_wifi_prep=True)            # a session that is not connected is stopped first
         if r:
             return r
     # Wi-Fi Direct = real P2P when the supplicant has it, otherwise an access-point link (net_wfd).
@@ -468,16 +512,34 @@ def cmd_wifi_direct(args):
         # Wi-Fi selected: radio on + leave the current network (kept in wifi_prep.json: the session that
         # follows adopts it, a disconnect or the next non-Wi-Fi start restores it)
         net_wfd.prepare_wifi(nc.Journal(nc.spath(nc.WIFI_PREP)), ptlog.log)
-        return {"peers": net_wfd.scan()}, 0
+        try:
+            me = net_wfd.own_id()
+        except Exception:
+            me = None
+        return {"peers": net_wfd.scan(), "self_id": me}, 0
     if sub == "connect":
         peer = args[0] if net_wfd.ssid_of_addr(args[0]) else args[0].lower()
-        return start_daemon({"transport": "wifi-direct", "action": "connect", "peer": peer})
+        req = {"transport": "wifi-direct", "action": "connect", "peer": peer}
+        if "--auto" in flags:
+            req["keep_prep"] = True
+        if "--decline" in flags:
+            req.update(decline=True, keep_prep=True)
+        return start_daemon(req)
     if sub == "listen":
-        return start_daemon({"transport": "wifi-direct", "action": "listen"})
+        req = {"transport": "wifi-direct", "action": "listen"}
+        if call:
+            req["call"] = call
+        if "--auto" in flags or call:
+            req["keep_prep"] = True
+        return start_daemon(req)
     if sub == "restore":                # leaving Wi-Fi without a session: network back, radio as it was
+        alive = linkd.daemon_alive()[0]
+        if alive and nc.read_status().get("state") != "connected":
+            stop_daemon_and_restore()                 # leaving the screen ends an attempt at once
         _u, errors = nc.Journal(nc.spath(nc.WIFI_PREP)).undo_all(ptlog.log)
-        return ({"restored": True}, 0) if not errors else err("msg.restore_failed", "; ".join(errors))
-    raise Usage("wifi-direct scan|connect <addr>|listen|restore")
+        wifi = _wifi_restore()
+        return ({"restored": True, "wifi": wifi}, 0) if not errors else err("msg.restore_failed", "; ".join(errors))
+    raise Usage("wifi-direct scan|connect <addr> [--auto|--decline]|listen [--call <id>] [--auto]|stop|restore")
 
 
 def cmd_usb(args):
@@ -524,7 +586,7 @@ def _cmd_usb(args):
     if sub != "start":
         raise Usage("usb start|release|roles|power|power-off|probe")
     role = take(args, "--role", "auto")
-    if role not in ("auto", "host", "device", "receive", "transmit", "muos-link"):
+    if role not in ("auto", "host", "device", "receive", "transmit", "muos-link", "otg"):
         return err("msg.bad_args", "role")
     import net_muos
     gadget_detail = None
@@ -542,13 +604,25 @@ def _cmd_usb(args):
         gadget_detail = net_usb.gadget_unavailable_detail()
         if gadget_detail and not net_usb.host_link_capable():
             return err("msg.usb_unsupported", gadget_detail)
+    if role in ("transmit", "receive", "otg") and linkd.daemon_alive()[0] and nc.read_status().get("transport") == "usb":
+        # the same option pressed again / the screen re-entered: keep the running session as it is (its
+        # gadget may be enumerated or linked); no power re-check, no teardown
+        try:
+            cur = linkd.rpc_call("usb.current", timeout=3.0)
+        except PTError:
+            cur = None
+        if isinstance(cur, dict) and cur.get("role") == role and not cur.get("pending"):
+            ptlog.log("usb start --role %s: already the running session (%s): kept" % (role, cur.get("state")))
+            return {"ok": True, "role": role, "kept": True, "state": cur.get("state")}, 0
     if role == "transmit":             # refuse BEFORE starting anything when power is present / unknown
         if not net_usb.host_link_capable():
             return err("msg.usb_unsupported", "no usb ethernet host drivers and no usbfs")
         net_usb.check_transmit()
     if role in ("receive", "device") and gadget_detail:
         return err("msg.usb_unsupported", gadget_detail)
-    if linkd.daemon_alive()[0] and role in ("transmit", "receive") and nc.read_status().get("transport") == "usb":
+    if role == "otg" and gadget_detail and not net_usb.host_link_capable():
+        return err("msg.usb_unsupported", gadget_detail)
+    if linkd.daemon_alive()[0] and role in ("transmit", "receive", "otg") and nc.read_status().get("transport") == "usb":
         # in-place switch of the running USB session (power was re-checked above for transmit: a
         # refusal leaves the receive session running)
         return linkd.rpc_call("usb.role", {"role": role}), 0
@@ -652,7 +726,7 @@ def cmd_cores(args):
 
 COMMANDS = {"status": cmd_status, "caps": cmd_caps, "diag": cmd_diag, "pair": cmd_pair, "profile": cmd_profile,
             "perms": cmd_perms, "protection": cmd_protection, "disconnect": cmd_disconnect,
-            "rom-share": cmd_rom_share, "name": cmd_name, "wifi-direct": cmd_wifi_direct, "usb": cmd_usb,
+            "rom-share": cmd_rom_share, "name": cmd_name, "wifi-direct": cmd_wifi_direct, "wifi": cmd_wifi, "usb": cmd_usb,
             "hotspot": cmd_hotspot, "lan": cmd_lan, "cores": cmd_cores, "_test-loopback": cmd_test_loopback}
 
 

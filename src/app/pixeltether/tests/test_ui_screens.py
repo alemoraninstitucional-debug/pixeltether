@@ -34,6 +34,7 @@ class MainMenuV07(ScreenCase):
         app = self.make_app()
         app.screen.sel_id = "exit"
         self.press(app, A, A)                     # Exit tile, confirm
+        self.press(app, B)                        # "Disconnect the active link?" No: kept for play
         self.assertEqual(app.exit_text, "Connection will remain active.")
         self.clock.advance(2.0)
         app.tick()
@@ -56,8 +57,8 @@ class UsbWaiting(ScreenCase):
             app = self.make_app(lang=lang)
             self.open(app, "usb")
             app.screen.sel_id = "cable-otg"
-            self.press(app, A, DOWN, A)                           # OTG adapter, this console has the other side
-            self.assertEqual(self.calls()[-1], "usb start --role receive")
+            self.press(app, A)                                    # OTG adapter: the role is detected
+            self.assertEqual(self.calls()[-1], "usb start --role otg")
             self.set_status(state="waiting_usb", transport="usb")
             app.refresh_status()
             self.assertIn(msg, self.texts(app))

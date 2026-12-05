@@ -240,6 +240,8 @@ class NewNameAndPeers(UITestCase):
         app = self.make_app()
         app.push(TransportScreen("usb"))
         self.pump(app)
+        app.screen.sel_id = "cable-cc"
+        app.settings.set_cc_experimental_ok()   # (the one-time experimental notice: test_ui_otg)
         self.press(app, A)
         self.pump(app)
         row = [r for r in app.screen.rows(app) if r.id == "usb-give"][0]
@@ -345,6 +347,8 @@ class FieldLogFixes(UITestCase):
         app = self.make_app()
         app.push(TransportScreen("usb"))
         self.pump(app)
+        app.screen.sel_id = "cable-cc"
+        app.settings.set_cc_experimental_ok()   # (the one-time experimental notice: test_ui_otg)
         self.press(app, A)
         self.assertIn("no UDC after device role", app.dialog.text)
 

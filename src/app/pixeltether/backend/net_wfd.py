@@ -67,10 +67,45 @@ def short_name(iface=None):
     return "-".join(p for p in (host, mac) if p) or "console"
 
 
-def make_ssid(name):
-    """PREFIX + sanitized name, at most 32 bytes (ASCII only, so bytes == characters)."""
+CALL_SEP = "."                 # "PixelTether-blue123-ab12.cd34": blue123 (ab12) is calling the console cd34
+CALL_RE = re.compile(r"^[0-9a-z]{1,10}$")
+
+
+def make_ssid(name, call=None):
+    """PREFIX + sanitized name, at most 32 bytes (ASCII only, so bytes == characters). With `call` (the
+    id of the console being asked to link, see peer_id) the SSID carries ".<id>" so that console can
+    show "<name> wants to link" while scanning; the name is shortened to make room, the id is kept."""
     room = 32 - len(PREFIX.encode())
-    return PREFIX + (sanitize(name)[:room] or "console")
+    name = sanitize(name) or "console"
+    if call and CALL_RE.fullmatch(call):
+        room -= len(CALL_SEP) + len(call)
+        import net_name
+        base, tail = net_name.strip_mac_tail(name)
+        name = (base[:room - len(tail) - 1] + "-" + tail) if tail else name[:room]
+        return PREFIX + name[:room] + CALL_SEP + call
+    return PREFIX + name[:room]
+
+
+def split_call(ssid):
+    """(ssid without the call part, called id or None)."""
+    body = ssid[len(PREFIX):] if ssid.startswith(PREFIX) else ssid
+    if CALL_SEP in body:
+        base, call = body.rsplit(CALL_SEP, 1)
+        if CALL_RE.fullmatch(call) and base:
+            return PREFIX + base, call
+    return ssid, None
+
+
+def peer_id(ssid):
+    """Stable id of the console behind an SSID: its MAC tail, else its name."""
+    base = split_call(ssid)[0]
+    return mac_tail_of(base) or display_name(base)
+
+
+def own_id():
+    """This console's id as the others see it in its SSID."""
+    backends = detect_backends()
+    return peer_id(make_ssid(short_name(backends[0][1] if backends else _wifi_iface())))
 
 
 def psk_for(ssid):
@@ -97,12 +132,12 @@ def ssid_of_addr(addr):
 def display_name(ssid):
     """Name shown in peer lists: the device name without the MAC tail the SSID carries."""
     import net_name
-    return net_name.strip_mac_tail(ssid[len(PREFIX):])[0]
+    return net_name.strip_mac_tail(split_call(ssid)[0][len(PREFIX):])[0]
 
 
 def mac_tail_of(ssid):
     import net_name
-    return net_name.strip_mac_tail(ssid[len(PREFIX):])[1]
+    return net_name.strip_mac_tail(split_call(ssid)[0][len(PREFIX):])[1]
 
 
 # ================================================================== detection
@@ -378,18 +413,19 @@ def prepare_wifi(journal, log=None):
         log("wifi prepare: %s" % e)
 
 
-def listen(ctx):
-    """Host entry point (linkd, which prepared Wi-Fi first: radio on, network left)."""
-    return _listen_ap(ctx)
+def listen(ctx, call=None):
+    """Host entry point (linkd, which prepared Wi-Fi first: radio on, network left). `call`: the id of
+    the console this one asks to link (carried in the SSID)."""
+    return _listen_ap(ctx, call)
 
 
-def _listen_ap(ctx):
+def _listen_ap(ctx, call=None):
     """An access point whenever ANY AP backend works, because an AP is visible to P2P and non-P2P
     guests alike; real P2P listen only when no AP backend works."""
     import net_p2p
     if detect_backends():
         try:
-            return setup_listen(ctx)
+            return setup_listen(ctx, call)
         except nc.Cancelled:
             raise
         except PTError as e:
@@ -403,13 +439,15 @@ def _listen_ap(ctx):
     return net_p2p.setup_listen(ctx)
 
 
-def setup_listen(ctx):
+def setup_listen(ctx, call=None):
     """Host: raise an access point named after this console and wait (linkd) for the other console."""
     backends = detect_backends()
     if not backends:
         raise PTError("msg.p2p_unsupported", "no P2P and no access-point backend")
     ctx.status(state="searching", message="msg.searching")
-    ssid = make_ssid(short_name(backends[0][1]))
+    ssid = make_ssid(short_name(backends[0][1]), call)
+    if call:
+        ctx.log("wifi-direct: announcing %s, asking the console %s to link" % (ssid, call))
     psk = psk_for(ssid)
     errors = []
     for mode, iface in host_attempts(backends):
@@ -570,6 +608,8 @@ def scan(duration=None, ctx=None):
         if a not in seen and ssid_of_addr(a):
             seen.add(a)
             peer = {"addr": a, "name": display_name(ssid)}
+            if split_call(ssid)[1]:          # "<name> asks <id> to link" (automatic Wi-Fi search)
+                peer.update(id=peer_id(ssid), calling=split_call(ssid)[1])
             if mac_tail_of(ssid):
                 peer["mac_tail"] = mac_tail_of(ssid)      # lets the UI tell two equal names apart
             peers.append(peer)

@@ -886,12 +886,78 @@ def sec_pixeltether():
         L += _rd(real, 400000).splitlines()[-50:] or ["(empty)"]
     if not done:
         L.append("-- logs: none found")
+    L += sec_link_ipc()
     try:
         import net_common
         caps = net_common.detect_caps()
         L.append("caps: " + json.dumps(caps, sort_keys=True, default=str))
     except Exception as e:
         L.append("caps: error %s" % type(e).__name__)
+    return L
+
+
+HEX_SECRET_RE = re.compile(r"\b[0-9a-fA-F]{32,}\b")
+
+
+def _owner_mode(path):
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return "absent"
+    import stat as _st
+    kind = "socket" if _st.S_ISSOCK(st.st_mode) else "dir" if _st.S_ISDIR(st.st_mode) else \
+        "symlink" if _st.S_ISLNK(st.st_mode) else "file"
+    return "%s uid %d gid %d mode %04o" % (kind, st.st_uid, st.st_gid, st.st_mode & 0o7777)
+
+
+def sec_link_ipc():
+    """How the cores reach the link (owners / modes of the state files, link.sock answer without the
+    session, player uid) and the always-on core logs core-gpsp.log / core-gambatte.log. Never a key:
+    session.json is only stat()ed and long hex strings are masked."""
+    L = []
+    try:
+        import net_common as nc
+        dirs = [os.path.dirname(nc.status_path())]
+        p = nc.player_ids()
+        L.append("player uid: %s; our euid %d" % ("%d (from %s)" % (p[0], p[2]) if p else "none (root / ourselves)",
+                                                  os.geteuid()))
+    except Exception as e:
+        dirs = []
+        L.append("player uid: error %s" % type(e).__name__)
+    for d in ["/tmp/pixeltether", "/run/pixeltether"]:
+        if d not in dirs:
+            dirs.append(d)
+    for d in dirs:
+        if not os.path.isdir(d):
+            continue
+        L.append("-- link files in %s: %s" % (d, _owner_mode(d)))
+        for n in ("status.json", "session.json", "link.sock", "linkd.pid"):
+            L.append("   %s: %s" % (n, _owner_mode(os.path.join(d, n))))
+        try:
+            import linksock
+            r = linksock.query(os.path.join(d, "link.sock"), timeout=1.0)
+        except Exception:
+            r = None
+        if r is None:
+            L.append("   link.sock answer: none (no linkd listening)")
+        else:
+            safe = {k: v for k, v in r.items() if not k.startswith("session")}
+            safe["session"] = "present" if r.get("session_key") else "absent"
+            L.append("   link.sock answer: " + json.dumps(safe, sort_keys=True)[:600])
+        for n in ("core-gpsp.log", "core-gambatte.log"):
+            for suffix in ("", ".1"):
+                path = os.path.join(d, n + suffix)
+                if not os.path.isfile(path):
+                    continue
+                lines = _rd(path, 70000).splitlines()
+                L.append("-- %s (last %d of %d)" % (path, min(60, len(lines)), len(lines)))
+                L += [HEX_SECRET_RE.sub("<hex>", x) for x in lines[-60:]] or ["(empty)"]
+                break
+        path = os.path.join(d, "linkd.log")
+        if os.path.isfile(path):
+            lines = _rd(path, 70000).splitlines()
+            L.append("-- %s (last 40)" % path)
+            L += [HEX_SECRET_RE.sub("<hex>", x) for x in lines[-40:]]
     return L
 
 

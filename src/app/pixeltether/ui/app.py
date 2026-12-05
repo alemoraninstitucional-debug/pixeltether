@@ -11,6 +11,7 @@ from .screens import MainMenu, PairScreen
 log = ptlog.get("app")
 
 EXIT_NOTICE_SECONDS = 1.5
+EXIT_TEARDOWN_SECONDS = 40.0
 STATUS_POLL_SECONDS = 1.0
 LIVE_STATES = ("connected", "connecting", "searching", "pairing", "waiting_usb")
 
@@ -168,6 +169,9 @@ class App(object):
 
     def _watch_pairing(self):
         """Open the pairing screen once each time the link enters the `pairing` state."""
+        hold = getattr(self.screen, "hold_pair_screen", None)
+        if self.status.get("state") == "pairing" and hold and hold(self):
+            return                       # automatic Wi-Fi link: consent already given, it pairs by itself
         if self.status.get("state") == "pairing":
             if not self._pair_open:
                 self._pair_open = True
@@ -181,16 +185,48 @@ class App(object):
         if self.exit_at is None and not (self.dialog and self.dialog.kind == "confirm"):
             self.ask(self.tr("exit.confirm"), self.do_exit)
 
-    def do_exit(self):
-        """Close the UI. Never touches the backend: linkd keeps the connection alive."""
+    def do_exit(self, ask=True):
+        """Close the UI. An attempt that is not linked yet (or the Wi-Fi screen) is closed and the
+        Wi-Fi restored first; an established link asks "Disconnect the active link?" (No: it stays for
+        play and linkd keeps it alive)."""
         if self.exit_at is not None:
             return
         self.refresh_status()
         if self.connected:
-            self.exit_text = self.tr("exit.remains")
-            self.exit_at = self.now() + EXIT_NOTICE_SECONDS
+            if ask:
+                self.ask(self.tr("link.disconnect_active"), lambda: self._exit_after(["disconnect"]),
+                         yes_no=True, on_no=self._exit_keep)
+            else:
+                self._exit_keep()
+            return
+        wifi_open = any(getattr(s, "kind", None) == "wifi-direct" for s in self.stack)
+        busy = (self.status.get("state") or "idle") in ("searching", "connecting", "pairing", "waiting_usb") or \
+            any(getattr(s, "cc_active", False) for s in self.stack)
+        if wifi_open:
+            self._exit_after(["wifi-direct", "restore"])
+        elif busy:
+            self._exit_after(["disconnect"])
         else:
             self.quit = True
+
+    def _exit_keep(self):
+        self.exit_text = self.tr("exit.remains")
+        self.exit_at = self.now() + EXIT_NOTICE_SECONDS
+
+    def _exit_after(self, args):
+        """Tear the attempt / link down, then quit (at the latest after EXIT_TEARDOWN_SECONDS)."""
+        log.info("exit: %s first", " ".join(args))
+        for s in self.stack:
+            if hasattr(s, "_auto_token"):
+                s._auto_token += 1
+            if hasattr(s, "cc_active"):
+                s.cc_active = False
+        self.exit_text = self.tr("exit.closing")
+        self.exit_at = self.now() + EXIT_TEARDOWN_SECONDS
+
+        def done(res):
+            self.quit = True
+        self.worker.submit(args, done, EXIT_TEARDOWN_SECONDS)
 
     # -- input ------------------------------------------------------------------------
     def handle(self, action):
@@ -200,7 +236,7 @@ class App(object):
                   ", dialog" if self.dialog else "")
         if action == inp.QUIT:
             self.dialog = None
-            self.do_exit()
+            self.do_exit(ask=False)
             return
         if action == inp.CAPTURE:
             if self.pad.capturing and not self.dialog:

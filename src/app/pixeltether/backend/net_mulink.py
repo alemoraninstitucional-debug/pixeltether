@@ -132,25 +132,26 @@ FUNCTIONFS_HAS_FS_DESC, FUNCTIONFS_HAS_HS_DESC = 1, 2
 STRING_ID = "PixelTether Device Link"
 
 
-def _interface_desc():
-    return struct.pack("<BBBBBBBBB", 9, 4, 0, 0, 2, *IFACE_CLASS, 1)     # 2 endpoints, iInterface = string 1
+def _interface_desc(cls=IFACE_CLASS):
+    return struct.pack("<BBBBBBBBB", 9, 4, 0, 0, 2, *cls, 1)             # 2 endpoints, iInterface = string 1
 
 
 def _endpoint_desc(addr, mps):
     return struct.pack("<BBBBHB", 7, 5, addr, 2, mps, 0)                  # bulk, interval 0
 
 
-def descriptors_v2():
-    """Blob for ep0: header(magic, length, flags) + fs/hs descriptor counts + FS and HS descriptors."""
-    fs = _interface_desc() + _endpoint_desc(EP_IN, FS_MPS) + _endpoint_desc(EP_OUT, FS_MPS)
-    hs = _interface_desc() + _endpoint_desc(EP_IN, HS_MPS) + _endpoint_desc(EP_OUT, HS_MPS)
+def descriptors_v2(cls=IFACE_CLASS):
+    """Blob for ep0: header(magic, length, flags) + fs/hs descriptor counts + FS and HS descriptors.
+    The endpoint numbers are a request: the UDC may renumber them (the host reads the real ones)."""
+    fs = _interface_desc(cls) + _endpoint_desc(EP_IN, FS_MPS) + _endpoint_desc(EP_OUT, FS_MPS)
+    hs = _interface_desc(cls) + _endpoint_desc(EP_IN, HS_MPS) + _endpoint_desc(EP_OUT, HS_MPS)
     flags = FUNCTIONFS_HAS_FS_DESC | FUNCTIONFS_HAS_HS_DESC
     body = struct.pack("<II", 3, 3) + fs + hs                              # 3 descriptors per speed
     return struct.pack("<III", FUNCTIONFS_DESCRIPTORS_MAGIC_V2, 12 + len(body), flags) + body
 
 
-def strings_blob():
-    s = STRING_ID.encode() + b"\x00"
+def strings_blob(text=STRING_ID):
+    s = text.encode() + b"\x00"
     body = struct.pack("<H", 0x0409) + s
     return struct.pack("<IIII", FUNCTIONFS_STRINGS_MAGIC, 16 + len(body), 1, 1) + body
 
@@ -331,8 +332,9 @@ def blocking_reader(fd, size=16384):
 class Usbfs:
     """Bulk IO through /dev/bus/usb/BBB/DDD with USBDEVFS_BULK (host side)."""
 
-    def __init__(self, fd, ifno, timeout_ms=500):
+    def __init__(self, fd, ifno, timeout_ms=500, ep_in=EP_IN, ep_out=EP_OUT):
         self.fd, self.ifno, self.timeout_ms = fd, ifno, timeout_ms
+        self.ep_in, self.ep_out = ep_in, ep_out
 
     def _bulk(self, ep, buf, size):
         req = _Bulk(ep, size, self.timeout_ms, ctypes.cast(buf, ctypes.c_void_p))
@@ -341,7 +343,7 @@ class Usbfs:
     def read(self):
         buf = ctypes.create_string_buffer(4096)
         try:
-            n = self._bulk(EP_IN, buf, 4096)
+            n = self._bulk(self.ep_in, buf, 4096)
         except OSError as e:
             if e.errno == 110:                  # ETIMEDOUT: idle, try again (also lets stop() be noticed)
                 return b""
@@ -352,7 +354,7 @@ class Usbfs:
         buf = ctypes.create_string_buffer(bytes(data), len(data))
         while True:
             try:
-                n = self._bulk(EP_OUT, buf, len(data))
+                n = self._bulk(self.ep_out, buf, len(data))
             except OSError as e:
                 if e.errno == 110:
                     continue
@@ -423,7 +425,15 @@ def open_tap(name=IFACE):
 
 # ================================================================== host side: find the device
 def find_host_device():
-    """{"bus","dev","ifno","path"} of a muOS-link device in /sys/bus/usb/devices, or None."""
+    """{"bus","dev","ifno","ep_in","ep_out"} of the Device Link interface (ff/4d/4c) of a 1d6b:0110 device,
+    with the endpoint addresses the device really has, or None."""
+    import usbfs
+    try:
+        found = usbfs.find_link(VID, PID, IFACE_CLASS)
+    except Exception:
+        found = None
+    if found:
+        return found
     base = _p("/sys/bus/usb/devices")
     try:
         names = sorted(os.listdir(base))
@@ -687,8 +697,10 @@ def ffs_mount():
     return os.path.join(nc.state_dir(), "mulink-ffs")
 
 
-def create_gadget():
-    """Our own configfs gadget (1d6b:0110) with one FunctionFS function. Returns the gadget path."""
+def create_gadget(functions=("mulink",)):
+    """Our own configfs gadget (1d6b:0110) with FunctionFS functions in ONE configuration: "mulink"
+    (the Device Link interface) and, for the dual-interface device, "ptrelay" (the relay interface).
+    Returns the gadget path."""
     import net_usb
     g = os.path.join(net_usb.gadget_root(), GADGET)
     if os.path.isdir(g):
@@ -707,18 +719,19 @@ def create_gadget():
         os.makedirs(os.path.join(cfg, "strings", "0x409"))
         w(os.path.join(cfg, "strings", "0x409", "configuration"), "PixelTether link")
         w(os.path.join(cfg, "MaxPower"), "500")
-        fn = os.path.join(g, "functions", "ffs.mulink")
-        os.makedirs(fn)
-        os.symlink(fn, os.path.join(cfg, "ffs.mulink"))
+        for name in functions:
+            fn = os.path.join(g, "functions", "ffs." + name)
+            os.makedirs(fn)
+            os.symlink(fn, os.path.join(cfg, "ffs." + name))
     except OSError as e:
         net_usb._teardown(g)
         raise PTError("msg.usb_unsupported", "configfs: %s" % e)
     return g
 
 
-def release_device(g, mnt):
-    """Unbind the UDC, unmount FunctionFS, remove the gadget (this order: the function dir is busy
-    while mounted)."""
+def release_device(g, mnt, mnt2=None):
+    """Unbind the UDC, unmount FunctionFS (both mounts of the dual gadget), remove the gadget (this
+    order: the function dir is busy while mounted)."""
     import broker
     import net_usb
     if os.path.isdir(g):
@@ -726,20 +739,23 @@ def release_device(g, mnt):
             net_usb._w(os.path.join(g, "UDC"), "\n")
         except OSError:
             pass
-    try:
-        broker.mulink_umount_ffs(mnt)
-    except broker.BrokerError:
-        pass
+    for m in (mnt, mnt2):
+        if not m:
+            continue
+        try:
+            broker.mulink_umount_ffs(m)
+        except broker.BrokerError:
+            pass
     net_usb._teardown(g)
 
 
-def write_ffs_descriptors(mnt):
+def write_ffs_descriptors(mnt, cls=IFACE_CLASS, text=STRING_ID):
     """Open ep0, write descriptors then strings (this order; the kernel then creates ep1 / ep2) and
     return the fd, which stays open for the events."""
     t0 = time.monotonic()
     fd = os.open(os.path.join(mnt, "ep0"), os.O_RDWR)
     try:
-        d, s = descriptors_v2(), strings_blob()
+        d, s = descriptors_v2(cls), strings_blob(text)
         os.write(fd, d)
         os.write(fd, s)
     except OSError as e:
@@ -787,7 +803,7 @@ def start_device(ctx):
             os.close(ep0)
         raise PTError("msg.usb_unsupported", "FunctionFS/TAP/bind: %s" % (e.detail if isinstance(e, PTError) else e))
     sess = DeviceSession(tap, [lambda: release_device(g, mnt), lambda: os.close(ep0)], ep0, _open_ffs_eps(mnt))
-    sess.watch = net_usb.DeviceWatch(g, "mulink")
+    sess.watch = net_usb.DeviceWatch(g, "mulink", status=ctx.status)
     return sess.start()
 
 
@@ -803,7 +819,9 @@ def start_host(ctx, found=None):
         fd = os.open(path, os.O_RDWR)
     except OSError as e:
         raise PTError("msg.usb_busy", "cannot open %s: %s" % (path, e))
-    io = Usbfs(fd, found["ifno"])
+    io = Usbfs(fd, found["ifno"], ep_in=found.get("ep_in") or EP_IN, ep_out=found.get("ep_out") or EP_OUT)
+    ptlog.log("usb host (mulink): opened %s interface %d, endpoints in %02x / out %02x" % (
+        path, found["ifno"], io.ep_in, io.ep_out))
     try:
         io.claim()
     except OSError as e:
@@ -864,22 +882,30 @@ def setup(ctx, side, hotplug=False, tick=None):
                 raise PTError("msg.peer_not_found", "no muOS Device Link peer on USB")
             ctx.sleep(min(poll, 0.2) if sess is not None else poll)
         ctx.status(state="connecting", message="msg.connecting")
-        local, peer = contract.usb_link_addresses(sess.mac, sess.peer_mac) or (None, None)
-        if not local:
-            raise PTError("msg.usb_unsupported", "cannot derive link addresses")
-        have = broker.iface_ipv4s(IFACE)
-        foreign = [a for a in have if not _link_local(a)]
-        if foreign:                                             # somebody else's address: leave it alone
-            raise PTError("msg.route_conflict", "%s already has %s (left untouched)" % (IFACE, foreign[0]))
-        _mark(ctx.journal)
-        ctx.journal.add("link_down", iface=IFACE)
-        if local not in have:
-            nc.assign_ip(ctx.journal, IFACE, local, network=ipaddress.IPv4Network(local + "/24", strict=False))
+        return finish_link(ctx, side, sess.mac, sess.peer_mac, sess.link_up, sess.close)
     except BaseException:
         if sess is not None:
             sess.close()
         raise
-    ctx.log("mulink: %s side, peer %s, %s <-> %s" % (side, sess.peer_mac, local, peer))
+
+
+def finish_link(ctx, side, mac, peer_mac, link_up, close):
+    """usblink0 is bridged and the peer's MAC known: assign 169.254.N.x (journaled) and return the link."""
+    import broker
+    import ipaddress
+    import net_usb
+    local, peer = contract.usb_link_addresses(mac, peer_mac) or (None, None)
+    if not local:
+        raise PTError("msg.usb_unsupported", "cannot derive link addresses")
+    have = broker.iface_ipv4s(IFACE)
+    foreign = [a for a in have if not _link_local(a)]
+    if foreign:                                             # somebody else's address: leave it alone
+        raise PTError("msg.route_conflict", "%s already has %s (left untouched)" % (IFACE, foreign[0]))
+    _mark(ctx.journal)
+    ctx.journal.add("link_down", iface=IFACE)
+    if local not in have:
+        nc.assign_ip(ctx.journal, IFACE, local, network=ipaddress.IPv4Network(local + "/24", strict=False))
+    ctx.log("mulink: %s side, peer %s, %s <-> %s" % (side, peer_mac, local, peer))
     return {"transport": "usb", "role": "host" if local.endswith(".1") else "guest", "iface": IFACE,
             "local_ip": local, "peer_ip": peer, "peer_name": None, "usb_via": "mulink",
-            "alive": sess.link_up, "close": sess.close, "guard": net_usb.both_powered}
+            "alive": link_up, "close": close, "guard": net_usb.both_powered}

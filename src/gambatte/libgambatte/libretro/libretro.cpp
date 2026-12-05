@@ -1661,7 +1661,8 @@ static bool gb_direct_prev = false; /* was Direct Link Auto selected at the prev
 
 /* ---- PixelTether notices + Cable Link Session Protection (contract 4/5) ---- */
 enum PtMsg { PT_MSG_NOT_FOUND, PT_MSG_CONNECTED, PT_MSG_PROT_ON, PT_MSG_UNAVAILABLE,
-             PT_MSG_RESTORED, PT_MSG_AUTH, PT_MSG_VERSION, PT_MSG_COUNT };
+             PT_MSG_RESTORED, PT_MSG_AUTH, PT_MSG_VERSION,
+             PT_MSG_NO_SERVICE, PT_MSG_NOT_LINKED, PT_MSG_LOST, PT_MSG_UNTRUSTED, PT_MSG_COUNT };
 
 static unsigned long long pt_msg_last_ms[PT_MSG_COUNT];
 static bool pt_msg_shown[PT_MSG_COUNT];
@@ -1685,7 +1686,11 @@ static void pt_notify(PtMsg m)
       "This function is unavailable during Cable Link.",
       "Cable Link disconnected. Normal controls restored.",
       "Cable Link authentication failed.",
-      "Cable Link version mismatch." };
+      "Cable Link version mismatch.",
+      "Connection not found. PixelTether is not running: open it and connect both consoles.",
+      "Connection not found. Connect both consoles in PixelTether first.",
+      "Connection not found. The link was lost: reconnect both consoles in PixelTether.",
+      "Connection not found. PixelTether is linked but the session cannot be read (see core-gambatte.log)." };
    static const char *const es[PT_MSG_COUNT] = {
       "Conexi\xc3\xb3n no encontrada.",
       "Cable Link conectado.",
@@ -1693,7 +1698,11 @@ static void pt_notify(PtMsg m)
       "Esta funci\xc3\xb3n no est\xc3\xa1 disponible durante Cable Link.",
       "Cable Link desconectado. Funciones normales restauradas.",
       "Fall\xc3\xb3 la autenticaci\xc3\xb3n de Cable Link.",
-      "Versi\xc3\xb3n de Cable Link incompatible." };
+      "Versi\xc3\xb3n de Cable Link incompatible.",
+      "Conexi\xc3\xb3n no encontrada. PixelTether no est\xc3\xa1 en marcha: \xc3\xa1" "brelo y conecta ambas consolas.",
+      "Conexi\xc3\xb3n no encontrada. Conecta primero ambas consolas en PixelTether.",
+      "Conexi\xc3\xb3n no encontrada. Se perdi\xc3\xb3 el enlace: vuelve a conectar ambas consolas en PixelTether.",
+      "Conexi\xc3\xb3n no encontrada. PixelTether est\xc3\xa1 enlazado pero no se puede leer la sesi\xc3\xb3n (ver core-gambatte.log)." };
    unsigned lang = RETRO_LANGUAGE_ENGLISH;
    struct retro_message_ext ext;
    const char *text;
@@ -2650,7 +2659,11 @@ static void check_variables(bool startup)
       }
       else
       {
-         pt_notify(PT_MSG_NOT_FOUND);
+         /* precise reason when there was no link info at all (pt_linkinfo.h) */
+         int why = pt_link_reason();
+         pt_notify(why == PT_LINK_NO_SERVICE ? PT_MSG_NO_SERVICE : why == PT_LINK_NOT_LINKED ? PT_MSG_NOT_LINKED
+                   : why == PT_LINK_LOST ? PT_MSG_LOST : why == PT_LINK_UNTRUSTED ? PT_MSG_UNTRUSTED
+                   : PT_MSG_NOT_FOUND);
          gb_pt_series_notified = true;
          gb_pt_muos_wait = true; /* hot-plug: retry from retro_run while no link info */
       }

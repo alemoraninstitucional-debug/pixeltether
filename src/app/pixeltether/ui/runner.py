@@ -73,6 +73,8 @@ def run(argv=None):
     i18n = I18n(lang=settings.language)
     worker = Worker(Backend())
     app = App(i18n, settings, worker)
+    # the Wi-Fi state at launch (radio, network, tethering): leaving a link restores exactly this
+    worker.submit(["wifi", "baseline"], None, 30.0)
     pad = app.pad
     pad.devices = canvas.devices
     mapper = inp.InputMapper(pad=pad)

@@ -31,9 +31,11 @@ class TreeMixin:
         self.fe.apply(PT_SYS_ROOT=self.sys, PT_PROC_DIR=self.proc, PT_USB_UDC_WAIT="0.5", PT_USB_ROLE_SETTLE="0")
 
     def setenv(self, **kw):
-        p = mock.patch.dict(os.environ, kw)            # (FakeEnv.apply would reset the tree overrides)
-        p.start()
-        self.addCleanup(p.stop)
+        # (FakeEnv.apply would reset the tree overrides; a mock.patch.dict stopped after FakeEnv.cleanup
+        # put the fake environment back for the next test modules: the old values go to FakeEnv instead)
+        for k, v in kw.items():
+            self.fe._old.setdefault(k, os.environ.get(k))
+            os.environ[k] = v
 
     def put(self, rel, text="", root=None):
         p = os.path.join(root or self.sys, rel)
@@ -301,7 +303,7 @@ class StaleSession(TreeMixin, CliBase):
         with mock.patch("net_wfd.wifi_direct_mode", return_value="p2p"), \
                 mock.patch("net_wfd.scan", return_value=["aa:bb:cc:dd:ee:ff"]):
             d, code = call("wifi-direct", "scan")
-        self.assertEqual((code, d), (0, {"peers": ["aa:bb:cc:dd:ee:ff"]}))
+        self.assertEqual((code, d["peers"]), (0, ["aa:bb:cc:dd:ee:ff"]))
         self.assertFalse(linkd.daemon_alive()[0])
         self.assertEqual(nc.read_status()["state"], "idle")
         self.assertEqual(nc.Journal().ops, [])                         # journal undone, gadget iface down

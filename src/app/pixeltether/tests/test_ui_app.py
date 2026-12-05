@@ -113,6 +113,8 @@ class ExitBehaviour(UITestCase):
         self.set_status(state="connected", transport="lan", role="host")
         app = self.make_app()
         self.go_exit(app)
+        self.assertEqual(app.dialog.text, "Disconnect the active link?")   # in use for play: asked first
+        app.handle(inp.BACK)                                              # No: the link stays
         self.assertFalse(app.quit)
         self.assertEqual(app.exit_text, "Connection will remain active.")
         self.clock.advance(1.0)
@@ -128,6 +130,8 @@ class ExitBehaviour(UITestCase):
         self.set_status(state="connected")
         app = self.make_app(lang="es")
         self.go_exit(app)
+        self.assertEqual(app.dialog.text, "¿Desconectar el enlace activo?")
+        app.handle(inp.BACK)
         self.assertEqual(app.exit_text, "La conexión seguirá activa.")
 
     def test_window_close_event_behaves_like_exit(self):
@@ -176,9 +180,15 @@ class TransportFlows(UITestCase):
     def open(self, app, index):
         self.goto(app, ["wifi-direct", "usb", "hotspot", "lan"][index])
 
+    def advanced(self, app):
+        """The manual search / wait rows live under Advanced (the Wi-Fi screen searches by itself)."""
+        app.screen.sel_id = "advanced"
+        self.press(app, A)
+
     def test_wifi_direct_scan_select_connect(self):
         app = self.make_app()
         self.open(app, 0)
+        self.advanced(app)
         self.assertEqual([r.id for r in app.screen.rows(app) if r.selectable],
                          ["search", "listen"])
         self.press(app, A)                                     # Search consoles
@@ -187,12 +197,15 @@ class TransportFlows(UITestCase):
         self.assertEqual(len(peers), 2)
         self.assertIn("Console-Blue", peers[0].text)
         self.press(app, A)                                     # first peer
-        self.assertEqual(self.calls(), ["caps", "wifi-direct scan", "wifi-direct connect aa:bb:cc:00:11:22"])
+        calls = self.calls()                                   # (the automatic search ran before Advanced)
+        self.assertEqual(calls[0], "caps")
+        self.assertEqual(calls[-2:], ["wifi-direct scan", "wifi-direct connect aa:bb:cc:00:11:22"])
         self.assertEqual(app.screen.mode, "progress")
 
     def test_wifi_direct_listen(self):
         app = self.make_app()
         self.open(app, 0)
+        self.advanced(app)
         self.press(app, DOWN, A)
         self.assertEqual(self.calls()[-1], "wifi-direct listen")
 
@@ -200,6 +213,7 @@ class TransportFlows(UITestCase):
         self.scenario({"wifi-direct scan": {"reply": {"peers": []}}})
         app = self.make_app()
         self.open(app, 0)
+        self.advanced(app)
         self.press(app, A)
         self.assertTrue(any("No consoles found" in r.text for r in app.screen.rows(app)))
 

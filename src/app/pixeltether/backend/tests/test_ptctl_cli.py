@@ -19,7 +19,8 @@ from fakes import EchoPeer, FakeEnv, free_port, wait_for  # noqa: E402
 PEER = "02:00:00:00:00:02"
 FIELDS = {"version", "state", "transport", "role", "iface", "local_ip", "peer_ip", "peer_name", "since",
           "rtt_ms", "jitter_ms", "loss_pct", "rom_share", "message", "daemon_pid", "updated", "capabilities",
-          "session_key", "paired", "pair_code", "profile", "qos", "protection", "pair", "usb_via", "device_name", "usb_power", "usb_warning", "stale"}
+          "session_key", "paired", "pair_code", "profile", "qos", "protection", "pair", "usb_via", "device_name", "usb_power", "usb_warning", "stale",
+          "usb_attach", "usb_detected", "usb_detect_why"}
 
 
 def call(*argv):
