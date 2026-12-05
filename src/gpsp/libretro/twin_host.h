@@ -47,6 +47,7 @@ void twin_host_frame_begin(void);      /* before the visible retro_run body */
 void twin_host_frame_end(void);        /* after it */
 void twin_host_push_remote(unsigned side, uint32_t frame, uint16_t mask);
 void twin_host_remote_hash(unsigned side, uint32_t frame, uint64_t hash);
+void twin_host_poll(void);              /* net thread, every few ms */
 bool twin_host_failed(void);
 const char *twin_host_reason(void);
 void twin_host_stats(char *buf, size_t len);

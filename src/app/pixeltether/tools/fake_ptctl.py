@@ -8,7 +8,7 @@ PT_FAKE_AIR       directory shared by two simulated consoles (Wi-Fi automatic se
 PT_FAKE_SCENARIO  JSON file: {"<args or first word>": {"reply": {...}, "exit": 0, "sleep": 0}}
                   Lookup order: full argument string, first two words, first word.
 
-Replies follow docs/V07-CONTRACT.md (section 7). Defaults describe a healthy, connected-capable
+Replies follow the ptctl JSON contract (backend/contract.py). Defaults describe a healthy, connected-capable
 console; scenarios override single commands. A DEFAULT value may be a callable(args) -> dict.
 """
 import json

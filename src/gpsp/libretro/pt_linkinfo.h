@@ -25,6 +25,12 @@
  * Core log: <dir>/core-<name>.log (only when <dir> exists; never created
  * here), capped at PT_LI_LOG_CAP bytes and rotated once to .log.1, plus an
  * optional hook (the libretro log callback). Never logs a key.
+ * Second copy next to the game, on the SD card the user can always reach
+ * (ArkOS/dArkOS hide /tmp and RetroArch's folders): pt_li_set_rom() makes
+ * <rom dir>/pixeltether-logs/ and truncates core-<name>.log there at content
+ * load; capped at PT_LI_ROMLOG_CAP. Silently off when the ROM folder is not
+ * writable. Nothing else is ever written there (divergence dumps go to
+ * pixeltether-logs/divergence/, see pt_li_rom_dir()); ROM files are never touched.
  */
 #ifndef PT_LINKINFO_H
 #define PT_LINKINFO_H
@@ -56,6 +62,7 @@ enum { PT_LI_LINKED = 0, PT_LI_NOT_LINKED, PT_LI_LOST, PT_LI_NO_SERVICE, PT_LI_U
 
 #define PT_LI_DOC 8192
 #define PT_LI_LOG_CAP 65536
+#define PT_LI_ROMLOG_CAP (512 * 1024)
 #define PT_LI_CACHE_MS 500
 #define PT_LI_ABSTRACT "pixeltether-link"
 
@@ -64,6 +71,7 @@ typedef void (*pt_li_hook_fn)(const char *line);
 static char pt_li_name[24] = "core";
 static pt_li_hook_fn pt_li_hook = NULL;
 static pthread_mutex_t pt_li_lock = PTHREAD_MUTEX_INITIALIZER;
+static char pt_li_romdir[1024];   /* <rom dir>/pixeltether-logs, "" = off */
 
 static inline const char *pt_li_reason_name(int r)
 {
@@ -105,6 +113,68 @@ static inline unsigned pt_li_dirs(char dirs[2][1024])
 
 /* ---- core log ---------------------------------------------------------- */
 
+/* Call at content load (after pt_li_name is set). */
+static inline void pt_li_set_rom(const char *rom_path)
+{
+  char dir[1024], path[1100];
+  const char *sl;
+  struct stat s;
+  int fd;
+  pt_li_romdir[0] = 0;
+  if (!rom_path || !(sl = strrchr(rom_path, '/')) || sl == rom_path)
+    return;
+  if (snprintf(dir, sizeof(dir), "%.*s/pixeltether-logs", (int)(sl - rom_path), rom_path) >= (int)sizeof(dir))
+    return;
+  if (mkdir(dir, 0755) && errno != EEXIST)
+    return;
+  if (lstat(dir, &s) || !S_ISDIR(s.st_mode))
+    return;
+  snprintf(path, sizeof(path), "%.1024s/core-%.20s.log", dir, pt_li_name);
+  fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0644);
+  if (fd < 0)
+    return;
+  close(fd);
+  snprintf(pt_li_romdir, sizeof(pt_li_romdir), "%s", dir);
+}
+
+/* <rom dir>/pixeltether-logs/<sub> (created), or 0 when the ROM folder is not writable. */
+static inline int pt_li_rom_dir(const char *sub, char *out, size_t len)
+{
+  struct stat s;
+  if (!pt_li_romdir[0])
+    return 0;
+  if (snprintf(out, len, "%s/%s", pt_li_romdir, sub) >= (int)len)
+    return 0;
+  if (mkdir(out, 0755) && errno != EEXIST)
+    return 0;
+  return !lstat(out, &s) && S_ISDIR(s.st_mode);
+}
+
+static inline void pt_li_rom_line(const char *buf, int k)
+{
+  char path[1100];
+  struct stat s;
+  int fd;
+  if (!pt_li_romdir[0])
+    return;
+  snprintf(path, sizeof(path), "%.1024s/core-%.20s.log", pt_li_romdir, pt_li_name);
+  fd = open(path, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0644);
+  if (fd < 0)
+    return;
+  if (!fstat(fd, &s) && S_ISREG(s.st_mode)) {
+    if (s.st_size > PT_LI_ROMLOG_CAP && !ftruncate(fd, 0)) {
+      static const char m[] = "(log restarted: 512 KB cap)\n";
+      if (write(fd, m, sizeof(m) - 1) < 0) {
+        /* best effort */
+      }
+    }
+    if (write(fd, buf, (size_t)k) < 0) {
+      /* best effort */
+    }
+  }
+  close(fd);
+}
+
 static inline void pt_li_file_line(const char *line)
 {
   static long long win_start;
@@ -124,6 +194,19 @@ static inline void pt_li_file_line(const char *line)
       return;
     line = "(more lines in this 10 s window suppressed)";
   }
+  {
+    time_t t = time(NULL);
+    struct tm tm;
+    localtime_r(&t, &tm);
+    k = snprintf(buf, sizeof(buf), "%04d-%02d-%02d %02d:%02d:%02d [pid %d euid %u] %s\n",
+                 tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec,
+                 (int)getpid(), (unsigned)geteuid(), line);
+  }
+  if (k > (int)sizeof(buf) - 1)
+    k = (int)sizeof(buf) - 1;
+  if (k <= 0)
+    return;
+  pt_li_rom_line(buf, k);
   pt_li_dirs(dirs);
   snprintf(path, sizeof(path), "%.1024s/core-%.20s.log", dirs[0], pt_li_name);
   fd = open(path, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0644);
@@ -141,17 +224,7 @@ static inline void pt_li_file_line(const char *line)
     if (fd < 0)
       return;
   }
-  {
-    time_t t = time(NULL);
-    struct tm tm;
-    localtime_r(&t, &tm);
-    k = snprintf(buf, sizeof(buf), "%04d-%02d-%02d %02d:%02d:%02d [pid %d euid %u] %s\n",
-                 tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec,
-                 (int)getpid(), (unsigned)geteuid(), line);
-  }
-  if (k > (int)sizeof(buf) - 1)
-    k = (int)sizeof(buf) - 1;
-  if (k > 0 && write(fd, buf, (size_t)k) < 0) {
+  if (write(fd, buf, (size_t)k) < 0) {
     /* nothing to do: logging is best effort */
   }
   close(fd);

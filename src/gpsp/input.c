@@ -40,6 +40,19 @@ void retro_set_input_state(retro_input_state_t cb) { input_state_cb = cb; }
  * instead of the frontend (lockstep input for linked instances). */
 uint32_t (*gpsp_pad_hook)(uint32_t local_mask) = NULL;
 
+/* PixelTether: R2 is the link toggle (libretro.c), never game input, never
+ * sent to the other console. */
+#ifdef GPSP_TWIN
+#define PT_NOT_GAME_INPUT (1u << RETRO_DEVICE_ID_JOYPAD_R2)
+#else
+#define PT_NOT_GAME_INPUT 0u
+#endif
+
+int gpsp_frontend_button(unsigned id)
+{
+   return input_state_cb ? input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, id) != 0 : 0;
+}
+
 uint32_t gpsp_frontend_pad(unsigned port)
 {
    uint32_t m = 0;
@@ -49,7 +62,7 @@ uint32_t gpsp_frontend_pad(unsigned port)
    for (id = 0; id < 16; id++)
       if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, id))
          m |= 1u << id;
-   return m;
+   return m & ~PT_NOT_GAME_INPUT;
 }
 
 static uint32_t frontend_pad_mask(void)
@@ -59,11 +72,12 @@ static uint32_t frontend_pad_mask(void)
    if (!input_state_cb)
       return 0;
    if (libretro_supports_bitmasks)
-      return (uint16_t)input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_MASK);
+      return (uint16_t)input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_MASK) &
+             (uint16_t)~PT_NOT_GAME_INPUT;
    for (id = 0; id < 16; id++)
       if (input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, id))
          m |= 1u << id;
-   return m;
+   return m & ~PT_NOT_GAME_INPUT;
 }
 
 extern void set_fastforward_override(bool fastforward);
@@ -121,7 +135,7 @@ u32 update_input(void)
       for (i = 0; i < sizeof(btn_map) / sizeof(map); i++)
          new_key |= (ret & (1 << btn_map[i].retropad)) ? btn_map[i].gba : 0;
 
-      libretro_ff_enabled = libretro_supports_ff_override &&
+      libretro_ff_enabled = libretro_supports_ff_override && !PT_NOT_GAME_INPUT &&
             (ret & (1 << RETRO_DEVICE_ID_JOYPAD_R2));
 
       turbo_a = (ret & (1 << RETRO_DEVICE_ID_JOYPAD_X));
@@ -132,7 +146,7 @@ u32 update_input(void)
       for (i = 0; i < sizeof(btn_map) / sizeof(map); i++)
          new_key |= input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, btn_map[i].retropad) ? btn_map[i].gba : 0;
 
-       libretro_ff_enabled = libretro_supports_ff_override &&
+       libretro_ff_enabled = libretro_supports_ff_override && !PT_NOT_GAME_INPUT &&
             input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2);
 
       turbo_a = input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_X);

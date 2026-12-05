@@ -1104,48 +1104,113 @@ void retro_gpsp_twin_set_pad_hook(uint32_t (*hook)(uint32_t))
    gpsp_pad_hook = hook;
 }
 
+/* Twin state = the serialized machine (GBA_STATE_MEM_SIZE, BSON + zero
+ * padding) followed by the cartridge save memory (SRAM / flash / EEPROM).
+ * The save memory is not part of a gpSP savestate (the frontend owns it as
+ * the .srm), but a game reads it while running: every copy of a GBA must
+ * start from its owner's save memory, or the copies drift apart as soon as
+ * the game reads its save (field case: "divergence: gba N frame 60"). */
+#define PT_TWIN_BACKUP sizeof(gamepak_backup)
+
 size_t retro_gpsp_twin_state_size(void)
+{
+   return GBA_STATE_MEM_SIZE + PT_TWIN_BACKUP;
+}
+
+size_t retro_gpsp_twin_machine_size(void)
 {
    return GBA_STATE_MEM_SIZE;
 }
 
 bool retro_gpsp_twin_save(void *data, size_t size)
 {
-   if (!data || size != GBA_STATE_MEM_SIZE)
+   if (!data || size != retro_gpsp_twin_state_size())
       return false;
    memset(data, 0, GBA_STATE_MEM_SIZE);
    gba_save_state(data);
+   memcpy((u8 *)data + GBA_STATE_MEM_SIZE, gamepak_backup, PT_TWIN_BACKUP);
    return true;
 }
 
 bool retro_gpsp_twin_load(const void *data, size_t size)
 {
-   if (!data || size != GBA_STATE_MEM_SIZE)
+   if (!data || size != retro_gpsp_twin_state_size())
       return false;
-   return gba_load_state(data);
+   if (!gba_load_state(data))
+      return false;
+   memcpy(gamepak_backup, (const u8 *)data + GBA_STATE_MEM_SIZE, PT_TWIN_BACKUP);
+   /* How many samples a frame reads from the sound ring depends on this
+    * fraction carried over from earlier frames (not in the state): every
+    * copy of the GBA restarts it here, at the same emulated instant.
+    * Reproduced divergence at 32768 Hz (the option's default) without it. */
+   audio_samples_accumulator = 0.0f;
+   return true;
 }
 
-/* Canonical hash of the emulated machine: the serialized state up to (not
- * including) its padding. It contains no host pointers or frontend data. */
+/* Bytes of a twin state that carry information: the BSON document (not its
+ * padding) and the save memory. */
+size_t retro_gpsp_twin_state_used(const void *state, size_t *bson_len)
+{
+   u32 len = bson_read_u32((const u8 *)state);
+   if (len > GBA_STATE_MEM_SIZE)
+      len = GBA_STATE_MEM_SIZE;
+   if (bson_len)
+      *bson_len = len;
+   return len;
+}
+
+/* Canonical hash of a twin state: the BSON document up to (not including)
+ * its padding, then the save memory. No host pointers, no frontend data. */
+uint64_t retro_gpsp_twin_hash_of(const void *state)
+{
+   const u8 *p = (const u8 *)state;
+   uint64_t h = 0xcbf29ce484222325ULL;
+   size_t len = retro_gpsp_twin_state_used(state, NULL), i;
+   for (i = 0; i < len; i++) {
+      h ^= p[i];
+      h *= 0x100000001b3ULL;
+   }
+   for (i = 0; i < PT_TWIN_BACKUP; i++) {
+      h ^= p[GBA_STATE_MEM_SIZE + i];
+      h *= 0x100000001b3ULL;
+   }
+   return h;
+}
+
 static u8 *twin_hash_scratch;      /* freed in retro_deinit */
 
 uint64_t retro_gpsp_twin_hash(void)
 {
-   u8 *scratch = twin_hash_scratch;
-   uint64_t h = 0xcbf29ce484222325ULL;
-   u32 len, i;
-   if (!scratch && !(scratch = twin_hash_scratch = (u8 *)malloc(GBA_STATE_MEM_SIZE)))
+   const size_t n = retro_gpsp_twin_state_size();
+   if (!twin_hash_scratch && !(twin_hash_scratch = (u8 *)malloc(n)))
       return 0;
-   memset(scratch, 0, GBA_STATE_MEM_SIZE);
-   gba_save_state(scratch);
-   len = bson_read_u32(scratch);
-   if (len > GBA_STATE_MEM_SIZE)
-      len = GBA_STATE_MEM_SIZE;
-   for (i = 0; i < len; i++) {
-      h ^= scratch[i];
+   retro_gpsp_twin_save(twin_hash_scratch, n);
+   return retro_gpsp_twin_hash_of(twin_hash_scratch);
+}
+
+/* One line describing a twin state: save memory type/size and hash. */
+void retro_gpsp_twin_describe(const void *state, char *out, size_t len)
+{
+   const u8 *bak = (const u8 *)state + GBA_STATE_MEM_SIZE;
+   const u8 *doc = bson_find_key((const u8 *)state, "backup");
+   u32 type = 0, eeprom = 0, flash = 0;
+   size_t used = 0, i;
+   uint64_t h = 0xcbf29ce484222325ULL;
+   static const char *const names[] = { "none", "sram", "flash", "eeprom", "unknown" };
+   if (doc) {
+      bson_read_int32(doc, "backup-type", &type);
+      bson_read_int32(doc, "eeprom-size", &eeprom);
+      bson_read_int32(doc, "flash-size", &flash);
+   }
+   for (i = 0; i < PT_TWIN_BACKUP; i++) {
+      if (bak[i] != 0xFF)
+         used = i + 1;
+      h ^= bak[i];
       h *= 0x100000001b3ULL;
    }
-   return h;
+   snprintf(out, len, "save memory: type=%s eeprom-size=%u flash-size=%u, %zu of %zu bytes not blank, fnv64=%016llx",
+            type < 5 ? names[type] : "?", (unsigned)eeprom, (unsigned)flash, used,
+            (size_t)PT_TWIN_BACKUP, (unsigned long long)h);
 }
 
 uint32_t retro_gpsp_twin_frame(void)
@@ -1227,7 +1292,11 @@ int retro_gpsp_twin_engine(void)
    return dynarec_enable ? 1 : 0;
 }
 
-/* Value of an emulation option as this GBA actually runs it. */
+/* Value of an emulation option as this GBA actually runs it (not what the
+ * frontend reports, not the declared default: e.g. an absent gpsp_sound_rate
+ * runs at 65536 while its declared default is 32768). The other console's
+ * copy of this GBA runs with exactly these values; reproduced divergence when
+ * a copy fell back to its own frontend's value instead. */
 const char *retro_gpsp_twin_option(const char *key)
 {
    static char val[64];
@@ -1236,6 +1305,20 @@ const char *retro_gpsp_twin_option(const char *key)
       return dynarec_enable ? "enabled" : "disabled";
    if (!strcmp(key, "gpsp_bios"))
       return memcmp(bios_rom, open_gba_bios_rom, sizeof(bios_rom)) ? "official" : "builtin";
+   if (!strcmp(key, "gpsp_sound_rate"))
+      return sound_freq_bits == 15 ? "32768" : "65536";
+   if (!strcmp(key, "gpsp_sprlim"))
+      return sprite_limit ? "disabled" : "enabled";
+   if (!strcmp(key, "gpsp_rtc"))
+      return rtc_mode == FEAT_DISABLE ? "disabled" : rtc_mode == FEAT_ENABLE ? "enabled" : "auto";
+   if (!strcmp(key, "gpsp_rumble"))
+      return rumble_mode == FEAT_DISABLE ? "disabled" : rumble_mode == FEAT_ENABLE ? "enabled" : "auto";
+   if (!strcmp(key, "gpsp_boot_mode"))
+      return selected_boot_mode == boot_bios ? "bios" : "game";
+   if (!strcmp(key, "gpsp_turbo_period")) {
+      snprintf(val, sizeof(val), "%u", turbo_period);
+      return val;
+   }
    if (!environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &v) || !v.value)
       return NULL;
    snprintf(val, sizeof(val), "%s", v.value);
@@ -1252,10 +1335,16 @@ static void pt_free_saved_bios(void)
    saved_bios = NULL;
 }
 static int saved_dynarec = -1;
+static int pt_rtc_saved = -1;      /* source to give back after the session, -1 = not pinned */
+static int pt_rtc_option = -1;     /* option changed during the session */
 
 bool retro_gpsp_twin_session_overrides(int builtin_bios, int interpreter)
 {
    if (builtin_bios < 0 && interpreter < 0) {
+      if (pt_rtc_saved >= 0) {
+         rtc_set_time_source((rtc_time_source_type)(pt_rtc_option >= 0 ? pt_rtc_option : pt_rtc_saved));
+         pt_rtc_saved = pt_rtc_option = -1;
+      }
       if (saved_bios && reg[REG_PC] >= 0x4000) {
          memcpy(bios_rom, saved_bios, sizeof(bios_rom));
          free(saved_bios);
@@ -1282,6 +1371,8 @@ bool retro_gpsp_twin_session_overrides(int builtin_bios, int interpreter)
       saved_dynarec = dynarec_enable;
       dynarec_enable = 0;
    }
+   if (pt_rtc_saved < 0)
+      pt_rtc_saved = (int)rtc_pin_deterministic();
    return true;
 }
 
@@ -1412,6 +1503,11 @@ static void check_variables(bool started_from_load)
           !strcmp(var.value, "system"))
          source = RTC_TIME_SOURCE_SYSTEM;
 
+#ifdef GPSP_TWIN
+      if (pt_rtc_saved >= 0)
+         pt_rtc_option = (int)source;     /* linked: applied when the session ends */
+      else
+#endif
       rtc_set_time_source(source);
    }
 
@@ -1665,6 +1761,12 @@ static void set_input_descriptors()
       { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2,     "Fast Forward" },
       { 0 },
    };
+#ifdef GPSP_TWIN
+   /* R2 starts / ends the link (PixelTether), not fast forward */
+   descriptors_ff[12].description = "Link: start / cancel / end";
+   environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, descriptors_ff);
+   return;
+#endif
 
    if (libretro_supports_ff_override)
       environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, descriptors_ff);
@@ -1871,6 +1973,69 @@ size_t retro_get_memory_size(unsigned id)
    return 0;
 }
 
+#ifdef GPSP_TWIN
+int gpsp_frontend_button(unsigned id);
+/* R2 = link toggle (one action per press, never game input):
+ *  idle               -> Link Cable Mode "Two local GBAs" (if it was not) and
+ *                        Start Link Connection: the game pauses and waits;
+ *  waiting            -> cancel the wait, the game resumes;
+ *  preparing / linked -> end the session cleanly on both consoles
+ *                        (END_REQ path), normal controls restored.
+ * Turning the link off also gives Link Cable Mode back if R2 had set it. */
+static bool pt_r2_prev;
+static bool pt_r2_set_mode;
+static char pt_r2_prev_serial[24];
+
+static void pt_r2_mode(bool on)
+{
+   struct retro_variable v = { "gpsp_serial", NULL };
+   if (on) {
+      if (twin_requested)
+         return;
+      snprintf(pt_r2_prev_serial, sizeof(pt_r2_prev_serial), "%s",
+               environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &v) && v.value ? v.value : "auto");
+      twin_requested = true;          /* set first: the echoed update is then a no-op */
+      pt_r2_set_mode = true;
+      v.value = "mul_twin";
+      environ_cb(RETRO_ENVIRONMENT_SET_VARIABLE, &v);
+   } else if (pt_r2_set_mode) {
+      twin_requested = false;
+      pt_r2_set_mode = false;
+      v.value = pt_r2_prev_serial;
+      environ_cb(RETRO_ENVIRONMENT_SET_VARIABLE, &v);
+   }
+}
+
+void pt_r2_press(void)
+{
+   if (replica_waiting() && !pt_replica_linked()) {
+      replica_user_connect(true);     /* second press: cancel ("Link cancelled") */
+      pt_r2_mode(false);
+      replica_log_line("R2: wait cancelled");
+   } else if (pt_replica_linked()) {
+      replica_stop("ended with R2");  /* END_REQ / ACK / COMMIT on both consoles */
+      twin_host_close("ended with R2");
+      pt_r2_mode(false);
+      replica_log_line("R2: session ended");
+   } else {
+      pt_r2_mode(true);
+      replica_log_line("R2: start link connection (%d)", replica_user_connect(true));
+   }
+}
+
+static void pt_r2_tick(void)
+{
+   bool r2;
+   if (!input_poll_cb)
+      return;
+   input_poll_cb();
+   r2 = gpsp_frontend_button(RETRO_DEVICE_ID_JOYPAD_R2) != 0;
+   if (r2 && !pt_r2_prev)
+      pt_r2_press();
+   pt_r2_prev = r2;
+}
+#endif
+
 void retro_run(void)
 {
    bool updated = false;
@@ -1878,6 +2043,7 @@ void retro_run(void)
 #ifdef GPSP_TWIN
    if (!twin_is_shadow) {
       extern bool replica_core_frozen_frame(void);
+      pt_r2_tick();
       pt_protect_tick();
       replica_frame_tick();      /* lets the session start/stop between frames */
       twin_host_frame_begin();

@@ -1,12 +1,49 @@
 # Changelog
 
-## v0.8 "Cable, Permissions & muOS Device Link" — 2026-12-04 (pre-release, AI-generated, being tested on real consoles)
-
-> **v0.7 withdrawn / retirada:** its USB mode did not protect against two ports giving power. Use v0.8 or later. / su modo USB no protegía contra dos puertos con energía. Usa v0.8 o posterior.
-
+## v0.8.0 "Cable, Permissions & muOS Device Link" — 2026-12-04 (pre-release, AI-generated, being tested on real consoles)
 
 Honest status: everything below was built and checked on PC, under QEMU emulation and with simulated firmware.
 No real console has run it yet, so please treat it as a pre-release and tell us what you see.
+
+### In-app updater
+- *Status & diagnostics > Check for update* (also on the Connection status screen), plus a quiet check of about
+  5 s at every start when the console already has internet (never changes the network; silent when up to date,
+  offline or on error; offers a version once per launch). Uses the GitHub releases list (pre-releases included)
+  and compares semantic versions; the build id (`BUILD-ID`) is only a diagnostic line.
+- Downloads `pixeltether.zip` (PortMaster) or the `.muxapp` (muOS, installed into the app's own folder, never
+  through the muOS installer), checks size, SHA-256 (from the API when given), zip CRC, layout, no unsafe paths and
+  the package's own version, keeps `conf/` and the logs, keeps the previous version in `.bak/`, swaps with
+  rollback, and restarts through the launchers (exit code 77, relaunched once). New cores are offered after the
+  restart, never installed silently. HTTPS with certificate checks only (python ssl, else curl / GNU wget).
+- A small pixel-art console bounces (squash and stretch, shadow, sparkles) above the offer, works during the
+  download with a progress bar and does a high happy jump before *Restarting...*.
+- Versioning: the app now reports its full version (`0.8.0`) in the Connection status screen and the log header.
+  From now on every publish is a new version (0.8.1, 0.8.2... for fixes); releases are no longer replaced.
+
+### gpSP link: divergence fix, R2 shortcut, logs next to the game
+- Fixed "divergence: gba N frame 60" (field report: RG35XX-H on muOS ↔ RG353V on dArkOS). Reproduced on PC and
+  under QEMU (aarch64, recompiler on) by making the two consoles differ one factor at a time (not yet confirmed on the two real consoles). Causes found:
+  - the cartridge save memory (.srm / EEPROM / Flash) was not part of the state sent at session start, so the hidden
+    copy of the other GBA ran with a blank save: any game with a save diverged at the first check, even with the same
+    .srm on both consoles;
+  - the sound resampler's fractional position was not part of the state, so a different sound rate on each console
+    (32768 vs 65536 Hz) diverged;
+  - an option a frontend does not report fell back to the local value in the hidden copy; each console now announces
+    the values its GBA really runs with.
+  Different BIOS (official vs built-in), frameskip, color correction / frame mixing, sprite limit, turbo, boot mode and
+  the RTC system clock did **not** reproduce it; the RTC is pinned to a deterministic clock during a session anyway.
+- Link start over slow cable paths (USB relay, userspace TCP/IP): both consoles send their GBA state at the same
+  time; a console now keeps reading while it sends, so the two transfers can no longer wait for each other until
+  the 30 s setup limit (local test with 5 % loss and reordering: 6 of 6 starts, before 3 of 5).
+- First-divergence dump: on a divergence both consoles write both GBAs at the failing frame and at the previous check
+  to `<ROM folder>/pixeltether-logs/divergence/`; `tools/pt_divdiff.py` compares two consoles' dumps per state section.
+- **R2** is the link button in the gpSP core (never game input; no longer fast-forward): R2 while idle starts the link
+  connection (sets *Two local GBAs* if needed) and waits; R2 while waiting cancels; R2 while linked ends the link
+  cleanly on both consoles. The waiting message says "R2 = cancel". Not in Gambatte (no wait/pause model there).
+- Core logs next to the game: `<ROM folder>/pixeltether-logs/core-gpsp.log` and `core-gambatte.log`, truncated at
+  game load and capped at about 512 KB, with the session identity (build, recompiler, BIOS and game checksums, options
+  of both consoles, save memory size and checksum). The `/tmp/pixeltether` copy stays; a read-only ROM folder is
+  skipped silently. Nothing else is ever written there and games are never modified.
 
 ### Permissions
 - Elevation now works like the firmware's own Wi-Fi app: as root when already root, otherwise PortMaster's `$ESUDO`, otherwise `sudo -n`.
@@ -122,49 +159,10 @@ No real console has run it yet, so please treat it as a pre-release and tell us 
 - gpSP: ROM sharing on by default: if the other console lacks the game it is sent into its RAM only (never stored), with progress; option "Share my ROM for the link" to turn it off.
 - Removed leftover options (restore cores inside Wi-Fi, set-default flow). Faster power/caps checks.
 
-## v0.7 "Universal Compatibility, Performance & Stability" — 2026-12-03 (not tested on hardware)
-
-### Compatibility
-- ARM cores built in a Debian buster chroot: gpSP arm64 needs GLIBC_2.27, armhf GLIBC_2.28;
-  Gambatte the same with GLIBCXX_3.4.21. `pt_probe` load probe per architecture.
-- Packager prefers the buster builds and refuses any core needing a newer glibc than its variant.
-- Core installer: "Replace system cores" searches every mounted partition for `gpsp*.so` /
-  `gambatte*.so`, replaces writable copies in place (backup, sha256, manifest, rollback) and restores
-  them from the menu ("Restore system cores"); "Cores already installed." when they are already ours.
-  Never remounts, never writes to read-only filesystems.
-- Broker: privileged elevation limited to a closed list (`ptctl.py`, `cores.py _priv replace|restore <id>`).
-
-### App (visual design)
-- New pixel-art look, same functions: illustrated scenes above the menus, icons in the main menu,
-  colored button hints, scrollbar and blinking arrows when a list continues.
-- USB Direct: two consoles waiting for the cable ("Waiting for connection"); on hot-plug the plugs
-  join and "Connection successful!" is shown.
-- Consoles found are shown as floating consoles with short names (max 12 characters, numbered if
-  repeated); hardware addresses are no longer shown.
-
-### Link (gpSP)
-- Protocol v2: session id + HMAC-SHA256 tag on all traffic, per-type limits, ROM ≤ 32 MiB,
-  state ≤ 1 MiB, peer address filtering, bind to the link interface, QoS marking.
-- Session key only in `session.json` (0600, owner = player); refused if readable by others.
-- `gpsp_link_buffer`: 0 / 1 / 2 (default) / 3 frames or automatic (from measured RTT).
-- Cable Link protection: quick menu ends the link on both consoles (400 ms rule, intentional).
-  Save/load state, fast-forward, rewind, slow motion, frame advance, cheats and reset end a replicated
-  link on both consoles, then run normally. `menu_pause_libretro` forced on during a link and restored.
-- Memory: hidden copy parked on every glibc; namespace malloc limited to one arena; `__ctype_init`
-  on shadow threads (fixed an armhf crash on reconnect); scratch buffer and saved BIOS freed on deinit.
-  x86_64: 100 link/unlink cycles flat (~10 MiB).
-
-### Gambatte
-- Direct Link: mutual HMAC-SHA256 authentication, framed traffic, key from session.json,
-  session protection (game-altering functions end the link). 271 tests × 5 builds.
-
-### Tooling and docs
-- `scripts/build_all.sh`, `test_all.sh`, `package_all.sh`; diagnostics collector `pt_collect.sh`.
-- Full license texts in `licenses/` (GPL-2.0, Terminus Font OFL 1.1).
-- New docs: BUILD, ARCHITECTURE, KNOWN-ISSUES, BENCHMARK-MEMORY, MEMORY-MANAGEMENT,
-  CABLE-LINK-PROTECTION, AUDITORIA-INICIAL, PROTOCOL, NETWORK-BROKER.
-
-## v0.6 "Universal" — 2026-12-03 (local only)
-- gpSP "Two local GBAs" across two consoles (replica session, DRC on all copies), menu ends the link.
-- Gambatte Direct Link Auto. SDL2 app (EN/ES), Wi-Fi Direct / USB / SoftAP / LAN, core installer,
-  firmware adapters, PortMaster and muOS packages.
+## Earlier development (v0.6, v0.7 — no longer published)
+Not released any more; v0.8 replaces them. Main steps: gpSP "Two local GBAs" between two consoles (replica session,
+recompiler on every copy, hidden copy parked between sessions so memory stays flat); Gambatte Direct Link Auto;
+protocol v2 (session id + HMAC-SHA256 on every packet, size limits, peer filtering, session key only in a 0600 file);
+Cable Link protection (quick menu and game-altering functions end the link on both consoles); ARM cores built against
+glibc 2.28 with a load probe; core installer that replaces the system's gpSP/Gambatte in place with backup and restore;
+privileged broker with a closed list of operations; SDL2 app (EN/ES) with pixel-art scenes; PortMaster and muOS packages.

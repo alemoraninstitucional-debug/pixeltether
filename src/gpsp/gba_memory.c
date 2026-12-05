@@ -1519,6 +1519,22 @@ static void rtc_init_base_time(void)
   rtc_base_time = (s64)t;
 }
 
+/* PixelTether replica: while linked, every copy of a GBA must read the same
+ * clock, and the hidden copies always run the deterministic one. A visible GBA
+ * on "System Clock" is rebased onto the deterministic clock at the current
+ * wall-clock time (no visible jump) for the session; returns the previous
+ * source, to be given back to rtc_set_time_source() afterwards. */
+rtc_time_source_type rtc_pin_deterministic(void)
+{
+  rtc_time_source_type prev = rtc_time_source;
+  if (prev == RTC_TIME_SOURCE_SYSTEM)
+  {
+    rtc_base_time = (s64)time(NULL) - (s64)((double)frame_counter * GBA_FRAME_SECONDS);
+    rtc_time_source = RTC_TIME_SOURCE_DETERMINISTIC;
+  }
+  return prev;
+}
+
 static time_t rtc_current_time(void)
 {
   if (rtc_time_source == RTC_TIME_SOURCE_SYSTEM)

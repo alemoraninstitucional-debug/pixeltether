@@ -47,7 +47,7 @@ class Cancelled(PTError):
 
 # ---------------------------------------------------------------- firmware table
 # Facts per firmware. "src" says where the fact comes from. NOTHING here was
-# verified on a device (see BLOCKERS.md B5); entries are best knowledge.
+# verified on a device (see docs/KNOWN-ISSUES.md); entries are best knowledge.
 FIRMWARE = {
     "muos": {"wpa_dirs": ["/run/wpa_supplicant", "/var/run/wpa_supplicant"], "netmgr": None,
              "src": "assumed, unverified: muOS drives wpa_supplicant/iw from its own shell scripts"},

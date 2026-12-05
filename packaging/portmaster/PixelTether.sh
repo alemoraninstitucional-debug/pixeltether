@@ -72,5 +72,12 @@ if [ -z "$PY" ]; then
 fi
 
 $PY "$GAMEDIR/pixeltether.py"
+# 77 = the in-app updater installed a new version: start it once more (cd again: the old folder was moved
+# to pixeltether/.bak, so the current directory now points into the previous version)
+if [ $? -eq 77 ]; then
+  echo "=== PixelTether restarts after an update ==="
+  cd "$GAMEDIR" || true
+  $PY "$GAMEDIR/pixeltether.py"
+fi
 
 pm_finish

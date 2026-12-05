@@ -1,4 +1,4 @@
-# Memory management (spec §10)
+# Memory management (v0.8)
 
 How PixelTether keeps memory flat across many Cable Link sessions. Measurements are from the
 `pt_duo` harness (x86_64 native and QEMU arm64/armhf with the glibc 2.28 sysroot), not from

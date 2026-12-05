@@ -1,7 +1,7 @@
-# PixelTether v0.7 - privileges, networking and PortMaster mechanisms by firmware
+# PixelTether v0.8 - privileges, networking and PortMaster mechanisms by firmware
 
-Merged from `docs/research/PERMISSIONS-RESEARCH.md` (researched 2026-12-03) and
-`docs/research/FIRMWARE-ABI.md`. **No device was used.** "Confirmed by source" means read in the cited
+From firmware source research (2026-12-03; working notes not published) and the v0.8 field reports
+(RG353V / dArkOS, Miyoo Flip / Knulli, RG35XX-H / muOS). "Confirmed by source" means read in the cited
 repository/script; "theoretical" means unverified, inferred or not found. No credentials appear here.
 Contract (section 7): `ptctl` runs privileged commands directly when euid is 0, else through `PT_ESUDO`
 (PortMaster's `$ESUDO`, exported by the launcher), else `sudo -n`, else `msg.no_root`.

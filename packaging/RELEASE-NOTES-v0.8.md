@@ -1,5 +1,3 @@
-> **v0.7 withdrawn / retirada:** its USB mode did not protect against two ports giving power. Use v0.8 or later. / su modo USB no protegía contra dos puertos con energía. Usa v0.8 o posterior.
-
 **PixelTether v0.8: pre-release, AI-generated, being tested on real consoles. / Pre-release, generado con IA, en pruebas en consolas reales.**
 
 ## English
@@ -21,6 +19,11 @@ without P2P, a new grid menu, and compatibility with muOS Device Link.
 You only need ONE app per console. The core zips are for manual installs.
 
 ### What's new
+- gpSP link: fixed "divergence: gba N frame 60" between different consoles (the save memory and the sound resampler position were missing from the shared state; options are now announced as they really run). Checked on PC and under QEMU, not yet on the two real consoles.
+- **Updates from the app**: *Status & diagnostics > Check for update*, and a quiet 5 s check at start when there is already internet. A happy little console jumps above *New version X.Y.Z available. Update?*; the update is verified, keeps your settings and logs, keeps the previous version in `.bak`, rolls back on any error and restarts the app. This is the last time v0.8.0 is republished: from now on every change is a new version (0.8.1, 0.8.2...).
+- gpSP link start over slow cable paths (USB relay): the state swap keeps reading while it sends, so it no longer times out.
+- gpSP: **R2** is the link button: R2 starts the link connection and waits, R2 again cancels the wait or ends the link cleanly on both consoles. R2 is never passed to the game (no fast-forward on R2).
+- Core logs next to the game: `<ROM folder>/pixeltether-logs/core-gpsp.log` / `core-gambatte.log` (session identity, both consoles' options, save memory checksum). On a divergence gpSP also writes `pixeltether-logs/divergence/`; compare two consoles with `tools/pt_divdiff.py`. Please attach them from both consoles to reports.
 - Cable: one option, **USB cable**. Connect a USB-C cable from the OTG port of one console to the charging/DC port of the other (two-port consoles such as RG353V / RG35XX-H); if both consoles have a single port, use an OTG adapter on one of them. No role questions: the screen shows "Waiting for the other console…", then "Giving power" or "Receiving power", and relinks on hot-plug. A plain muOS Device Link (PixelTether not running on the muOS console) is recognised and linked without pairing.
 - Cores find the link through linkd's socket (fixes "No link yet" on dArkOS) and say why when there is none; always-on core logs in Diagnostics.
 - Wi-Fi: "fake Wi-Fi Direct" (access point + join) when P2P is missing; fixed IPs 192.168.77.1 / .2.
@@ -68,6 +71,11 @@ para consolas sin P2P, un menú nuevo en cuadrícula y compatibilidad con muOS D
 Solo necesitas UNA app por consola. Los zips de cores son para instalar a mano.
 
 ### Novedades
+- Enlace gpSP: arreglada la "divergence: gba N frame 60" entre consolas distintas (faltaban la memoria de guardado y la posición del remuestreador de sonido en el estado compartido; las opciones se anuncian ahora como se ejecutan de verdad). Comprobado en PC y bajo QEMU, aún no en las dos consolas reales.
+- **Actualizaciones desde la app**: *Diagnóstico y estado > Buscar actualización*, y una comprobación silenciosa de 5 s al arrancar si ya hay internet. Una consolita salta contenta encima de *Nueva versión X.Y.Z disponible. ¿Actualizar?*; la actualización se verifica, conserva tus ajustes y registros, guarda la versión anterior en `.bak`, vuelve atrás ante cualquier error y reinicia la app. Es la última vez que se republica la v0.8.0: a partir de ahora cada cambio es una versión nueva (0.8.1, 0.8.2...).
+- Inicio del enlace gpSP por cables lentos (relé USB): el intercambio de estado sigue leyendo mientras envía, así que ya no agota el tiempo.
+- gpSP: **R2** es el botón del enlace: R2 inicia la conexión y espera; R2 otra vez cancela la espera o cierra el enlace limpiamente en las dos consolas. R2 nunca llega al juego (R2 ya no hace avance rápido).
+- Registros de los cores junto al juego: `<carpeta de ROMs>/pixeltether-logs/core-gpsp.log` / `core-gambatte.log` (identidad de la sesión, opciones de las dos consolas, suma de control de la memoria de guardado). Si hay divergencia, gpSP escribe además `pixeltether-logs/divergence/`; compara dos consolas con `tools/pt_divdiff.py`. Adjúntalos de las dos consolas a los informes.
 - Cable: una sola opción, **Cable USB**. Conecta un cable USB-C desde el puerto OTG de una consola al puerto de carga/DC de la otra (consolas de dos puertos como RG353V / RG35XX-H); si las dos tienen un solo puerto, usa un adaptador OTG en una de ellas. Sin preguntas de papeles: la pantalla muestra "Esperando a la otra consola…", luego "Dando energía" o "Recibiendo energía", y reconecta al enchufar. Un Device Link normal de muOS (sin PixelTether abierto en la consola muOS) se reconoce y enlaza sin emparejar.
 - Los cores encuentran el enlace por el socket de linkd (arregla "Aún no hay enlace" en dArkOS) y dicen por qué cuando no lo hay; registros de los cores siempre activos en el diagnóstico.
 - Wi-Fi: "falso Wi-Fi Direct" (punto de acceso + unirse) cuando falta P2P; IPs fijas 192.168.77.1 / .2.

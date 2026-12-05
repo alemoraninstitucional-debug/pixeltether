@@ -5,6 +5,7 @@ import time
 from . import backend as backend_mod
 from . import input as inp
 from . import log as ptlog
+from . import update
 from .pad import Pad
 from .screens import MainMenu, PairScreen
 
@@ -17,7 +18,7 @@ LIVE_STATES = ("connected", "connecting", "searching", "pairing", "waiting_usb")
 
 
 class Dialog(object):
-    def __init__(self, kind, text, on_yes=None, yes_no=False, on_no=None, tone=None, hints=None):
+    def __init__(self, kind, text, on_yes=None, yes_no=False, on_no=None, tone=None, hints=None, art=None):
         self.kind = kind            # 'confirm' | 'info'
         self.text = text
         self.on_yes = on_yes
@@ -25,6 +26,7 @@ class Dialog(object):
         self.on_no = on_no
         self.tone = tone            # "warn": safety warning (highlighted text)
         self.hints = hints          # footer hints [(button, key)] instead of the defaults
+        self.art = art              # optional illustration above the text, a scene dict ({"kind": "buddy"})
 
 
 class App(object):
@@ -45,6 +47,13 @@ class App(object):
         self.status = {"state": "idle"}
         self._next_status = 0.0
         self._pair_open = False
+        self.exit_code = 0                  # update.RESTART_EXIT after an update: the launcher starts us again
+        self.update_declined = set()        # versions the user said "later" to (this session only)
+        self.update_offered = False         # the automatic check offers at most once per launch
+        self.update_auto_done = False
+        self.update_auto_result = None
+        self.pending_update = None
+        self._post_update = update.take_flag()
         self.refresh_status()
 
     # -- helpers ----------------------------------------------------------------------
@@ -93,9 +102,9 @@ class App(object):
             log.info("screen pop: %s -> %s (depth %d)", type(gone).__name__,
                      type(self.stack[-1]).__name__, len(self.stack))
 
-    def ask(self, text, on_yes, yes_no=False, on_no=None, tone=None, hints=None):
+    def ask(self, text, on_yes, yes_no=False, on_no=None, tone=None, hints=None, art=None):
         log.info("dialog confirm: %s", ptlog.clip(text))
-        self.dialog = Dialog("confirm", text, on_yes, yes_no, on_no, tone=tone, hints=hints)
+        self.dialog = Dialog("confirm", text, on_yes, yes_no, on_no, tone=tone, hints=hints, art=art)
 
     def info(self, text):
         log.info("dialog info: %s", ptlog.clip(text))
@@ -211,6 +220,14 @@ class App(object):
         else:
             self.quit = True
 
+    def restart_for_update(self, version):
+        """A new version is installed: show a short notice, then exit with RESTART_EXIT (the launcher
+        starts the app once more)."""
+        log.info("restart after update to %s (exit code %d)", version, update.RESTART_EXIT)
+        self.exit_code = update.RESTART_EXIT
+        self.exit_text = self.tr("update.restarting", version=version)
+        self.exit_at = self.now() + EXIT_NOTICE_SECONDS
+
     def _exit_keep(self):
         self.exit_text = self.tr("exit.remains")
         self.exit_at = self.now() + EXIT_NOTICE_SECONDS
@@ -308,6 +325,10 @@ class App(object):
             self.refresh_status()
         self._watch_pairing()
         self._watch_usb_warning()
+        if self._post_update and not self.dialog:
+            flag, self._post_update = self._post_update, None
+            update.after_update(self, flag)
+        update.poll_auto(self)
         self.screen.on_tick(self)
         if self.exit_at is not None and now >= self.exit_at:
             self.quit = True

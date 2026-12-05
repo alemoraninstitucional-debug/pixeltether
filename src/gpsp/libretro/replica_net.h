@@ -16,6 +16,8 @@ bool replica_is_frozen(void);
 bool replica_session_protected(void);
 unsigned replica_bad_frames(void);
 const char *replica_shadow_option(const char *key);
+void replica_log_line(const char *fmt, ...);
+bool replica_dump_dir(char *out, size_t len);
 #endif
 
 #endif

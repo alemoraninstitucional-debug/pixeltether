@@ -11,13 +11,14 @@ Scene kinds:
   peers  names=[...] sel=index|None                       consoles found, floating
   pair   code="4827"                                      pairing code between two consoles
   status link=cable|wifi connected=bool                   connection status
+  buddy  mode=happy|working|success t0=s progress=None|0..1|-1   update: bouncing console (+ progress bar)
 Common keys: label (text), tone (None|ok|warn|bad), lines (text lines requested).
 """
 import math
 
-from . import art
+from . import art, buddy
 
-LINES = {"hero": 4, "cable": 5, "wifi": 5, "peers": 5, "pair": 4, "status": 4}
+LINES = {"hero": 4, "cable": 5, "wifi": 5, "peers": 5, "pair": 4, "status": 4, "buddy": 8}
 TONE = {None: (240, 238, 250), "ok": (110, 231, 150), "warn": (255, 207, 90), "bad": (255, 110, 130)}
 
 
@@ -74,7 +75,8 @@ def draw(c, L, scene, x, y, w, k, now):
     gh = (k - nb - (1 if show_label or kind == "peers" else 0)) * L.lh - L.pad
     gy = y + L.pad // 2
     label_y = y + (k - 1 - nb) * L.lh
-    fn = {"hero": _hero, "cable": _cable, "wifi": _wifi, "peers": _peers, "pair": _pair, "status": _status}.get(kind)
+    fn = {"hero": _hero, "cable": _cable, "wifi": _wifi, "peers": _peers, "pair": _pair, "status": _status,
+          "buddy": _buddy}.get(kind)
     if fn:
         fn(c, L, scene, x, gy, w, gh, now, label_y)
     if kind != "peers" and show_label:
@@ -202,6 +204,16 @@ def _status(c, L, sc, x, gy, w, gh, now, label_y):
             _cable_drawing(c, u, art.VERTICAL, art.COMPACT, "connected" if connected else "idle", 1.0, now, lpos, rpos)
     else:
         _wifi(c, L, dict(sc, state="connected" if connected else "idle"), x, gy, w, gh, now, label_y)
+
+
+# ------------------------------------------------------------------ buddy (updater)
+def _buddy(c, L, sc, x, gy, w, gh, now, label_y):
+    mode = sc.get("mode") or "happy"
+    bar = "progress" in sc
+    u = buddy.fit_unit(gh, w, L.s, mode, bar)
+    if u:
+        buddy.draw(c, x + w // 2, gy, gh, u, now - float(sc.get("t0") or 0.0), mode,
+                   sc.get("progress"), bar, w)
 
 
 # ------------------------------------------------------------------ peers (floating consoles)

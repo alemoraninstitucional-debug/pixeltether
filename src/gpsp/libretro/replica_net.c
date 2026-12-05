@@ -178,6 +178,7 @@ void retro_gpsp_twin_identity(char *bios, size_t blen, char *bios_avail, size_t 
                               char *drc, size_t dlen, char *engine, size_t elen);
 bool retro_gpsp_twin_session_overrides(int builtin_bios, int interpreter);
 const char *retro_gpsp_twin_option(const char *key);
+void retro_gpsp_twin_describe(const void *state, char *out, size_t len);
 
 static const char *const kEmuOptions[] = {
   "gpsp_drc", "gpsp_bios", "gpsp_rtc", "gpsp_rumble", "gpsp_sound_rate",
@@ -256,6 +257,7 @@ static struct {
   uint32_t rx_have[TX_RING];
   unsigned port_base, peer_port_base;
   char peer_override[64];
+  char save_dir[1024];     /* frontend save directory (divergence dump fallback) */
   bool restore_overrides;
   int my_buf;              /* option read on the main thread */
   unsigned delay;          /* input delay of the running session */
@@ -292,12 +294,12 @@ static const char *text(unsigned id)
     "The other game is not available on this console.",
     "Insufficient memory for replicated Cable Link.", "Cable Link could not start.",
     "Set Link Cable Mode to Two local GBAs first", "Already linked", "Link cancelled",
-    "Waiting for the other console... Choose Start Link Connection on the other console too. Change this option again to cancel.",
-    "No link yet: connect both consoles in PixelTether first. Waiting for the other console... Change Start Link Connection again to cancel.",
-    "Cable Link could not start. Trying again... Change Start Link Connection again to cancel.",
-    "No link yet: PixelTether is not running. Open PixelTether and connect both consoles. Waiting for the other console... Change Start Link Connection again to cancel.",
-    "No link yet: the link was lost. Reconnect both consoles in PixelTether. Waiting for the other console... Change Start Link Connection again to cancel.",
-    "No link yet: PixelTether is linked but this core cannot read the session (see core-gpsp.log). Waiting... Change Start Link Connection again to cancel." };
+    "Waiting for the other console... Choose Start Link Connection or press R2 on the other console too. R2 = cancel.",
+    "No link yet: connect both consoles in PixelTether first. Waiting for the other console... R2 = cancel.",
+    "Cable Link could not start. Trying again... R2 = cancel.",
+    "No link yet: PixelTether is not running. Open PixelTether and connect both consoles. Waiting for the other console... R2 = cancel.",
+    "No link yet: the link was lost. Reconnect both consoles in PixelTether. Waiting for the other console... R2 = cancel.",
+    "No link yet: PixelTether is linked but this core cannot read the session (see core-gpsp.log). Waiting... R2 = cancel." };
   static const char *es[] = {
     "Buscando conexión...", "Conexión no encontrada.",
     "Cable Link conectado.", "Cable Link desconectado. Funciones normales restauradas.",
@@ -305,12 +307,12 @@ static const char *text(unsigned id)
     "El juego de la otra consola no está disponible en esta.",
     "Memoria insuficiente para iniciar Cable Link replicado.", "No se pudo iniciar Cable Link.",
     "Primero pon Link Cable Mode en Two local GBAs", "Ya conectado", "Enlace cancelado",
-    "Esperando a la otra consola... Elige Start Link Connection también en la otra consola. Cambia esta opción otra vez para cancelar.",
-    "Aún no hay enlace: conecta primero ambas consolas en PixelTether. Esperando a la otra consola... Cambia Start Link Connection otra vez para cancelar.",
-    "No se pudo iniciar Cable Link. Reintentando... Cambia Start Link Connection otra vez para cancelar.",
-    "Aún no hay enlace: PixelTether no está en marcha. Abre PixelTether y conecta ambas consolas. Esperando a la otra consola... Cambia Start Link Connection otra vez para cancelar.",
-    "Aún no hay enlace: se perdió el enlace. Vuelve a conectar ambas consolas en PixelTether. Esperando a la otra consola... Cambia Start Link Connection otra vez para cancelar.",
-    "Aún no hay enlace: PixelTether está enlazado pero este núcleo no puede leer la sesión (ver core-gpsp.log). Esperando... Cambia Start Link Connection otra vez para cancelar." };
+    "Esperando a la otra consola... Elige Start Link Connection o pulsa R2 también en la otra consola. R2 = cancelar.",
+    "Aún no hay enlace: conecta primero ambas consolas en PixelTether. Esperando a la otra consola... R2 = cancelar.",
+    "No se pudo iniciar Cable Link. Reintentando... R2 = cancelar.",
+    "Aún no hay enlace: PixelTether no está en marcha. Abre PixelTether y conecta ambas consolas. Esperando a la otra consola... R2 = cancelar.",
+    "Aún no hay enlace: se perdió el enlace. Vuelve a conectar ambas consolas en PixelTether. Esperando a la otra consola... R2 = cancelar.",
+    "Aún no hay enlace: PixelTether está enlazado pero este núcleo no puede leer la sesión (ver core-gpsp.log). Esperando... R2 = cancelar." };
   return rp.spanish ? es[id] : en[id];
 }
 
@@ -339,6 +341,17 @@ static void logf_(const char *fmt, ...)
   pt_li_file_line(line);
   if (pt_li_hook)
     pt_li_hook(line);
+}
+
+/* For the other files of the core (libretro.c, twin_host.c). */
+void replica_log_line(const char *fmt, ...)
+{
+  char line[600];
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(line, sizeof(line), fmt, ap);
+  va_end(ap);
+  logf_("%s", line);
 }
 
 static retro_log_printf_t rp_log_cb;
@@ -487,14 +500,25 @@ static bool find_local_rom(const char *sha, uint64_t size, char *out, size_t len
 
 /* ---- framing ---------------------------------------------------------- */
 
-static bool write_all(int fd, const void *buf, size_t len)
+static int pump_tcp(void);
+
+/* drain: while the socket is full, also read what the peer sends into the receive buffer (only from the
+ * network thread, which owns that buffer). Needed when both consoles send a large message at the same time
+ * (the state swap: ~544 KiB each way): on a path with small buffers (USB relay, utun) two blocked senders
+ * that never read would wait for each other. */
+static bool write_all_ex(int fd, const void *buf, size_t len, bool drain)
 {
   const uint8_t *p = buf;
   while (len) {
     ssize_t n = send(fd, p, len, MSG_NOSIGNAL);
     if (n < 0) {
       if (errno == EINTR) continue;
-      if (errno == EAGAIN) { struct pollfd pf = { fd, POLLOUT, 0 }; poll(&pf, 1, 100); continue; }
+      if (errno == EAGAIN) {
+        struct pollfd pf = { fd, (short)(POLLOUT | (drain ? POLLIN : 0)), 0 };
+        if (poll(&pf, 1, 100) > 0 && drain && (pf.revents & POLLIN) && pump_tcp() < 0)
+          return false;
+        continue;
+      }
       return false;
     }
     p += n;
@@ -503,7 +527,12 @@ static bool write_all(int fd, const void *buf, size_t len)
   return true;
 }
 
-static bool send_msg(unsigned type, const void *data, uint32_t len)
+static bool write_all(int fd, const void *buf, size_t len)
+{
+  return write_all_ex(fd, buf, len, false);
+}
+
+static bool send_msg_ex(unsigned type, const void *data, uint32_t len, bool drain)
 {
   uint32_t h[4] = { htonl(RP_MAGIC_TCP), htonl(type), htonl(rp.session), htonl(len) };
   uint8_t tag[RP_TAG];
@@ -512,10 +541,15 @@ static bool send_msg(unsigned type, const void *data, uint32_t len)
     return false;
   pthread_mutex_lock(&rp.tx_lock);
   tag_make('T', sec.tx_seq++, h, sizeof(h), data, len, tag);
-  ok = write_all(rp.tcp, h, sizeof(h)) && (!len || write_all(rp.tcp, data, len)) &&
-       write_all(rp.tcp, tag, RP_TAG);
+  ok = write_all_ex(rp.tcp, h, sizeof(h), drain) && (!len || write_all_ex(rp.tcp, data, len, drain)) &&
+       write_all_ex(rp.tcp, tag, RP_TAG, drain);
   pthread_mutex_unlock(&rp.tx_lock);
   return ok;
+}
+
+static bool send_msg(unsigned type, const void *data, uint32_t len)
+{
+  return send_msg_ex(type, data, len, false);
 }
 
 /* Incremental receive buffer for the TCP stream. */
@@ -1370,6 +1404,20 @@ static bool step_fail(int line)
   return false;
 }
 
+static void log_identity(const char *who, const struct hello *h)
+{
+  char o[400];
+  size_t k = 0;
+  o[0] = 0;
+  for (unsigned i = 0; i < h->nopts && k < sizeof(o); i++)
+    k += (size_t)snprintf(o + k, sizeof(o) - k, "%s%s=%s", i ? " " : "", h->opts[i][0], h->opts[i][1]);
+  logf_("identity, %s: build=%s engine=%s drc=%s bios=%s%s bios_file=%s", who, h->build, h->engine,
+        h->drc, strcmp(h->bios, "builtin") ? "official sha256=" : "", h->bios, h->bios_avail);
+  logf_("identity, %s: rom=%s sha256=%s size=%llu", who, h->rom_name, h->rom_sha,
+        (unsigned long long)h->rom_size);
+  logf_("identity, %s: options %s", who, o);
+}
+
 static bool run_session(void)
 {
   memset(&pk, 0, sizeof(pk));
@@ -1391,6 +1439,8 @@ static bool run_session(void)
     return fail_with(T_INCOMPATIBLE);
   rp.my_side = (rp.me.nonce < rp.peer.nonce) ? 0 : 1;
   rp.session = (uint32_t)((rp.me.nonce ^ rp.peer.nonce) | 1);
+  log_identity("this console", &rp.me);
+  log_identity("other console", &rp.peer);
 
   /* Input buffer, fixed for the whole session. Both fixed: the larger one.
    * Any side on auto: side 0 measures the round trip and announces it. */
@@ -1437,6 +1487,17 @@ static bool run_session(void)
   if (interp)
     set_shadow_opt("gpsp_drc", "disabled");
   set_shadow_opt("gpsp_bios", (peer_builtin || !strcmp(rp.peer.bios, "builtin")) ? "builtin" : "official");
+  {
+    char o[400];
+    size_t k = 0;
+    o[0] = 0;
+    for (unsigned i = 0; i < shadow_opts.n && k < sizeof(o); i++)
+      k += (size_t)snprintf(o + k, sizeof(o) - k, "%s%s=%s", i ? " " : "", shadow_opts.kv[i][0], shadow_opts.kv[i][1]);
+    logf_("session: this console plays gba %u; interpreter for both GBAs: %d; built-in BIOS for "
+          "this GBA: %d, for the other GBA: %d", rp.my_side, interp, my_builtin,
+          peer_builtin || !strcmp(rp.peer.bios, "builtin"));
+    logf_("session: hidden copy of the other GBA runs with: %s", o);
+  }
 
   /* Memory: the hidden GBA needs its ROM, emulator buffers and the states
    * in transit. Refuse early rather than risk the visible GBA. */
@@ -1482,8 +1543,15 @@ static bool run_session(void)
   pthread_mutex_unlock(&rp.lock);
   if (!wait_main(&rp.have_snapshot, deadline))
     return step_fail(__LINE__);
-  if (!send_msg(M_STATE, rp.own_state, rp.me.state_size) || !pump(&pk.state, deadline))
+  if (!send_msg_ex(M_STATE, rp.own_state, rp.me.state_size, true) || !pump(&pk.state, deadline))
     return step_fail(__LINE__);
+  {
+    char d[200];
+    retro_gpsp_twin_describe(rp.own_state, d, sizeof(d));
+    logf_("this GBA starts with %s", d);
+    retro_gpsp_twin_describe(rp.peer_state, d, sizeof(d));
+    logf_("other GBA starts with %s", d);
+  }
   if (!send_msg(M_READY, NULL, 0) || !pump(&pk.ready, deadline))
     return step_fail(__LINE__);
 
@@ -1622,6 +1690,7 @@ static void running_loop(void)
     }
 
     /* The hidden GBA failed (divergence) or the pair was torn down. */
+    twin_host_poll();
     if (!twin_host_active() || twin_host_failed()) {
       end_session(twin_host_failed() ? twin_host_reason() : "pair closed");
       return;
@@ -1731,6 +1800,13 @@ void replica_attach_content(const char *path, retro_environment_t env)
   snprintf(rp.path, sizeof(rp.path), "%s", path ? path : "");
   rp.env = env;
   snprintf(pt_li_name, sizeof(pt_li_name), "gpsp");
+  pt_li_set_rom(rp.path);            /* <rom dir>/pixeltether-logs/core-gpsp.log, truncated */
+  rp.save_dir[0] = 0;
+  {
+    const char *sd = NULL;
+    if (env && env(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &sd) && sd)
+      snprintf(rp.save_dir, sizeof(rp.save_dir), "%s", sd);
+  }
   {
     struct retro_log_callback lc;
     rp_log_cb = (env && env(RETRO_ENVIRONMENT_GET_LOG_INTERFACE, &lc)) ? lc.log : NULL;
@@ -1755,6 +1831,22 @@ void replica_attach_content(const char *path, retro_environment_t env)
              (uint64_t)(uintptr_t)&rp ^ rp.port_base;
   rp.nonce |= 1;
   rp.ov_builtin_bios = rp.ov_interp = -1;
+}
+
+/* Where the first-divergence dump goes: <rom dir>/pixeltether-logs/divergence,
+ * else <frontend save dir>/pixeltether-divergence. */
+bool replica_dump_dir(char *out, size_t len)
+{
+  struct stat st;
+  if (pt_li_rom_dir("divergence", out, len))
+    return true;
+  if (!rp.save_dir[0])
+    return false;
+  if (snprintf(out, len, "%s/pixeltether-divergence", rp.save_dir) >= (int)len)
+    return false;
+  if (mkdir(out, 0755) && errno != EEXIST)
+    return false;
+  return !lstat(out, &st) && S_ISDIR(st.st_mode);
 }
 
 void replica_detach_content(void)

@@ -60,6 +60,41 @@ int pt_link_reason()
 	return pt_li_last();
 }
 
+/* Core log next to the game (<rom dir>/pixeltether-logs/core-gambatte.log,
+ * truncated here; silently off when the ROM folder is not writable) and the
+ * identity lines that let two consoles' logs be compared. */
+void pt_log_content(const char *rom_path, const void *rom, size_t rom_size, const char *version)
+{
+	pt_sha256 s;
+	uint8_t d[32];
+	char hex[65];
+	const char *base = rom_path ? strrchr(rom_path, '/') : NULL;
+	pt_li_setup();
+	pt_li_set_rom(rom_path);
+	pt_sha256_init(&s);
+	pt_sha256_update(&s, rom, rom_size);
+	pt_sha256_final(&s, d);
+	for (int i = 0; i < 32; i++)
+		snprintf(hex + 2 * i, 3, "%02x", d[i]);
+	pt_li_filef("identity: core gambatte %s, rom=%s size=%zu sha256=%s", version ? version : "",
+	            base ? base + 1 : (rom_path ? rom_path : "?"), rom_size, hex);
+}
+
+void pt_log_save_memory(const char *when, const void *p, size_t n)
+{
+	const unsigned char *b = (const unsigned char *)p;
+	unsigned long long h = 0xcbf29ce484222325ULL;
+	size_t used = 0;
+	for (size_t i = 0; b && i < n; i++) {
+		if (b[i] != 0xFF && b[i] != 0x00)
+			used = i + 1;
+		h ^= b[i];
+		h *= 0x100000001b3ULL;
+	}
+	pt_li_filef("identity: save memory %s: %zu bytes, last non-blank byte at %zu, fnv64=%016llx",
+	            when, n, used, h);
+}
+
 static unsigned long long pt_now_ms()
 {
 	struct timespec ts;

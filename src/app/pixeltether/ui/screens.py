@@ -297,6 +297,17 @@ def wifi_ifaces_now():
             or os.path.exists(os.path.join(base, n, "phy80211"))]
 
 
+def app_version():
+    """Installed version (backend/contract.py APP_VERSION, e.g. "0.8.0") plus the packager's build id."""
+    v = ptlog.app_version() if hasattr(ptlog, "app_version") else "?"
+    try:
+        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "BUILD-ID")) as f:
+            b = f.read().strip()
+    except OSError:
+        b = ""
+    return v + (" (" + b.split("+", 1)[-1][:12] + ")" if b else "")
+
+
 def ptlog_info(m):
     log.info("%s", m)
 
@@ -307,7 +318,7 @@ class ToolsMenu(ListMenu):
              ("diag", "menu.diag", "diag"), ("usbdiag", "menu.usb_diag", "usb"),
              ("optimize", "menu.optimize", "optimize"), ("perms", "menu.perms", "perms"),
              ("controls", "menu.controls", "controls"), ("language", "menu.language", "language"),
-             ("disconnect", "menu.disconnect", "disconnect")]
+             ("update", "menu.update", "install-cores"), ("disconnect", "menu.disconnect", "disconnect")]
 
     def on_accept(self, app, row):
         i = row.id
@@ -327,6 +338,9 @@ class ToolsMenu(ListMenu):
             app.start_controls()
         elif i == "language":
             app.push(LanguageScreen())
+        elif i == "update":
+            from . import update
+            update.manual_check(app, self)
         elif i == "disconnect":
             app.ask(app.tr("disc.confirm"), lambda: self._disconnect(app))
         elif i in ("wifi-radio", "wifi-tether"):
@@ -379,6 +393,74 @@ class ToolsMenu(ListMenu):
             app.refresh_status()
             app.info(app.tr("msg.disconnected") if res.ok else app.error_text(res))
         self.job(app, ["disconnect"], "common.working", cb, 30.0)
+
+
+class UpdateScreen(Screen):
+    """Download + verify + install (`ptctl update apply`): the bouncing console with a working face and a
+    progress bar; on success an extra-high happy jump, then "Restarting...". B does nothing while it runs
+    (stopping half-way is what the backend's rollback is for, not the user)."""
+    title_key = "update.title"
+    PROGRESS_EVERY = 0.25
+    SUCCESS_SECONDS = 1.6
+    PHASES = {"download": "update.phase_download", "verify": "update.phase_verify", "install": "update.phase_install"}
+
+    def __init__(self, t0=0.0):
+        Screen.__init__(self)
+        self.t0 = t0
+        self.state = "working"          # working | success
+        self.progress = -1.0            # -1 = unknown amount
+        self.phase = "download"
+        self.to = None
+        self.done_at = None
+        self._next_read = 0.0
+
+    def on_enter(self, app):
+        from . import update
+        self.t0 = app.now()
+        app.worker.submit(["update", "apply"], lambda res: update.apply_done(app, self, res), update.APPLY_TIMEOUT)
+
+    def on_tick(self, app):
+        now = app.now()
+        if self.state == "working" and now >= self._next_read:
+            self._next_read = now + self.PROGRESS_EVERY
+            from . import update
+            pr = update.read_progress()
+            if pr:
+                self.phase = pr.get("phase") or self.phase
+                tot = pr.get("total") or 0
+                self.progress = min(1.0, float(pr.get("done") or 0) / tot) if tot and self.phase == "download" \
+                    else (1.0 if self.phase in ("verify", "install") else -1.0)
+        if self.state == "success" and self.done_at is not None and now >= self.done_at:
+            self.done_at = None
+            app.restart_for_update(self.to or "?")
+
+    def succeeded(self, app, to):
+        self.state = "success"
+        self.to = to
+        self.t0 = app.now()
+        self.progress = 1.0
+        self.done_at = app.now() + self.SUCCESS_SECONDS
+
+    def label(self, app):
+        if self.state == "success":
+            return app.tr("update.phase_done", version=self.to or "?")
+        if self.phase == "download" and self.progress >= 0:
+            return app.tr("update.phase_download_pct", pct=int(self.progress * 100))
+        return app.tr(self.PHASES.get(self.phase, "update.installing"))
+
+    def scene(self, app):
+        return {"kind": "buddy", "mode": "success" if self.state == "success" else "working", "t0": self.t0,
+                "progress": self.progress, "label": self.label(app), "tone": "ok" if self.state == "success" else None,
+                "lines": 12}      # as many lines as the layout allows (scenes.lines_for clamps)
+
+    def allow_lang(self, app):
+        return False
+
+    def hints(self, app):
+        return []
+
+    def on_back(self, app):
+        pass
 
 
 class CoresMenu(ListMenu):
@@ -1486,6 +1568,8 @@ class StatusScreen(Screen):
         rows.append(item("diag", t("status.diag")))
         on = self._rom_value(app)
         rows.append(item("rom", "%s: %s" % (t("status.rom_share"), t("common.on") if on else t("common.off"))))
+        rows.append(kv(t("status.version"), app_version()))
+        rows.append(item("update", t("menu.update")))
         return rows
 
     def scene(self, app):
@@ -1496,6 +1580,9 @@ class StatusScreen(Screen):
     def on_accept(self, app, row):
         if row.id == "diag":
             app.push(DiagScreen())
+        elif row.id == "update":
+            from . import update
+            update.manual_check(app, self)
         elif row.id == "rom":
             new = not self._rom_value(app)
 

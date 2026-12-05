@@ -53,7 +53,7 @@ MUOS_FOLDER_RE = {"gba": r"^(nintendo )?game ?boy advance$|^gba$", "gbc": r"^(ni
                   "gb": r"^(nintendo )?game ?boy$|^gb$"}
 MUOS_ROM_ROOTS = ("/mnt/mmc/ROMS", "/mnt/sdcard/ROMS", "/run/muos/storage/roms", "/mnt/union/ROMS")
 RO_FSTYPES = ("squashfs", "erofs", "iso9660", "cramfs")
-# per-core RetroArch ABI forced by the firmware launcher (research/FIRMWARE-ABI.md: runemu.sh, not run on a device)
+# per-core RetroArch ABI forced by the firmware launcher (docs/COMPATIBILITY.md: runemu.sh, not run on a device)
 CORE_ARCH_PREF = {"rocknix": {"gpsp": "armhf"}, "unofficialos": {"gpsp": "armhf"}}
 LAUNCH_NOTE = "config-level verification only; a real launch cannot be verified here"
 
@@ -277,7 +277,7 @@ class Ctx:
 
     def ra_for(self, key):
         """RetroArch that loads core ``key``. ROCKNIX/UnofficialOS force retroarch32 for names matching
-        "gpsp" (research/FIRMWARE-ABI.md, runemu.sh), so gpSP gets the armhf one when it exists."""
+        "gpsp" (docs/COMPATIBILITY.md, runemu.sh), so gpSP gets the armhf one when it exists."""
         pref = CORE_ARCH_PREF.get(self.fw["id"], {}).get(key)
         if pref and self.arch != pref and any(c["arch"] == pref for c in self.ra.get("candidates", [])):
             if key not in self._ra_cache:
@@ -1012,7 +1012,7 @@ class MuosAdapter(Adapter):
         ok = bool(m) and m[-1] == spec["file"] and os.path.isfile(
             os.path.join(os.path.realpath(ctx.full(ctx.core_dir_lex(spec))), spec["file"]))
         shadow = []
-        if rom:       # per-game cfg (research/FIRMWARE-ABI.md: info/content/<dir>/<stem>.cfg, unverified)
+        if rom:       # per-game cfg (docs/COMPATIBILITY.md: info/content/<dir>/<stem>.cfg, unverified)
             stem = os.path.splitext(os.path.basename(rom))[0]
             g = ctx.full("/opt/muos/share/info/content/%s/%s.cfg" % (os.path.basename(os.path.dirname(rom)), stem))
             if os.path.isfile(g):

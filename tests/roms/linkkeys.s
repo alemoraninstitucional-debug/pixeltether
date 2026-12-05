@@ -38,6 +38,20 @@ main:
   ldr r0, =0x0400012A
   strh r3, [r0]
 loop:
+.ifdef SRAMREAD
+  @ save-memory variant: every loop reads one byte of the cartridge save memory
+  @ (0x0E000000 + i, i = 0..255) into a running sum at 0x02000020 / index at 0x02000024
+  ldr r2, =0x02000020
+  ldr r1, [r2, #4]
+  add r1, r1, #1
+  and r1, r1, #0xFF
+  str r1, [r2, #4]
+  ldr r0, =0x0E000000
+  ldrb r3, [r0, r1]
+  ldr r4, [r2]
+  add r4, r4, r3
+  str r4, [r2]
+.endif
   ldr r0, =0x04000128       @ re-read id: a cable may be plugged mid-game
   ldrh r1, [r0]
   and r1, r1, #4

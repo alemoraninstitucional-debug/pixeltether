@@ -1,4 +1,4 @@
-# PixelTether v0.7 — Memory benchmark (link/unlink cycles)
+# PixelTether v0.8 — Memory benchmark (link/unlink cycles)
 
 Evidence level: **local test** (x86_64 native) and **QEMU user-mode** (arm64, armhf).
 No physical device was measured. Numbers come from `tests/pt_duo` with `SCENARIO=cycles`

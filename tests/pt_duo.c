@@ -14,7 +14,13 @@
  *             reset resume it; then session files appear and A+B link
  *   wait_fatal   both trigger, ROM sharing off: the real incompatibility
  *             ends the wait on both consoles and both games resume
- * Options: DRC=enabled|disabled, ROM_A, ROM_B, SHARE=true|false. */
+ *   r2        the R2 link toggle: start + pause, cancel, link, end, edge only
+ * Options: DRC=enabled|disabled, ROM_A, ROM_B, SHARE=true|false.
+ * Per-console asymmetries (divergence hunting; X = A or B):
+ *   SYSDIR_X  system directory (gba_bios.bin), default "."
+ *   BIOS_X    gpsp_bios option value, default "builtin"
+ *   SRAM_X    file loaded into the save memory after load, like a frontend's .srm
+ *   OPTS_X    extra core options "key=value;key=value" (override everything else) */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <arpa/inet.h>
@@ -62,6 +68,10 @@ struct dev {
   /* MEM=guest in PROC mode: main asks B to measure itself */
   volatile int mem_req;
   volatile long mem_rss, mem_pss;
+  volatile int r2;          /* R2 held */
+  volatile int nserial;     /* SET_VARIABLE gpsp_serial calls */
+  char serial_buf[32];
+  volatile int msgs_r2hint;
 };
 
 static struct dev *D;
@@ -76,6 +86,33 @@ static retro_time_t now_us(void)
   return (retro_time_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
 }
 
+static const char *side_env(const struct dev *d, const char *name)
+{
+  char k[64];
+  snprintf(k, sizeof(k), "%s_%c", name, d->tag);
+  return getenv(k);
+}
+
+/* OPTS_X: "key=value;key=value" */
+static const char *side_opt(const struct dev *d, const char *key)
+{
+  static __thread char val[2][96];
+  static __thread int slot;
+  const char *o = side_env(d, "OPTS");
+  size_t kl = strlen(key);
+  while (o && *o) {
+    const char *e = strchr(o, ';');
+    size_t n = e ? (size_t)(e - o) : strlen(o);
+    if (n > kl && !strncmp(o, key, kl) && o[kl] == '=') {
+      char *v = val[slot ^= 1];
+      snprintf(v, sizeof(val[0]), "%.*s", (int)(n - kl - 1), o + kl + 1);
+      return v;
+    }
+    o = e ? e + 1 : NULL;
+  }
+  return NULL;
+}
+
 static bool env_common(struct dev *d, unsigned cmd, void *data)
 {
   switch (cmd) {
@@ -83,10 +120,11 @@ static bool env_common(struct dev *d, unsigned cmd, void *data)
     struct retro_variable *v = data;
     const char *k = v->key;
     v->value = NULL;
+    if ((v->value = side_opt(d, k))) return true;
     if (!strcmp(k, "gpsp_serial")) v->value = d->serial;
     else if (!strcmp(k, "gpsp_link_connect")) v->value = d->connect ? d->connect : "ready";
     else if (!strcmp(k, "gpsp_drc")) v->value = drc;
-    else if (!strcmp(k, "gpsp_bios")) v->value = "builtin";
+    else if (!strcmp(k, "gpsp_bios")) v->value = side_env(d, "BIOS") ? side_env(d, "BIOS") : "builtin";
     else if (!strcmp(k, "pixeltether_port_base")) v->value = d->port_base;
     else if (!strcmp(k, "pixeltether_peer")) v->value = getenv("PT_MUOS_TEST") ? "" : "127.0.0.1";   /* PT_MUOS_TEST: peer comes from the muOS link info */
     else if (!strcmp(k, "pixeltether_peer_port_base")) v->value = d->peer_port_base;
@@ -103,6 +141,13 @@ static bool env_common(struct dev *d, unsigned cmd, void *data)
     return true;
   case RETRO_ENVIRONMENT_SET_VARIABLE: {
     const struct retro_variable *v = data;
+    if (v && v->key && v->value && !d->refuse_set && !strcmp(v->key, "gpsp_serial")) {
+      snprintf(d->serial_buf, sizeof(d->serial_buf), "%s", v->value);
+      d->serial = d->serial_buf;
+      d->nserial++;
+      d->updated = 1;
+      return true;
+    }
     if (!v || !v->key || d->refuse_set || strcmp(v->key, "gpsp_link_connect")) return false;
     d->connect = !strcmp(v->value, "go") ? "go" : "ready";
     d->nset++;
@@ -110,7 +155,11 @@ static bool env_common(struct dev *d, unsigned cmd, void *data)
     return true;
   }
   case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
-    *(const char **)data = ".";
+    *(const char **)data = side_env(d, "SYSDIR") ? side_env(d, "SYSDIR") : ".";
+    return true;
+  case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:
+    if (!side_env(d, "SAVEDIR")) return false;
+    *(const char **)data = side_env(d, "SAVEDIR");
     return true;
   case RETRO_ENVIRONMENT_GET_PERF_INTERFACE:
     ((struct retro_perf_callback *)data)->get_time_usec = now_us;
@@ -126,6 +175,7 @@ static bool env_common(struct dev *d, unsigned cmd, void *data)
     if (strstr(m->msg, "Already linked")) d->msgs_already++;
     if (strstr(m->msg, "Waiting for the other")) d->msgs_waiting++;
     if (strstr(m->msg, "Link cancelled")) d->msgs_cancel++;
+    if (strstr(m->msg, "R2 = cancel")) d->msgs_r2hint++;
     if (strstr(m->msg, "No link yet")) d->msgs_nolink++;
     if (strstr(m->msg, "Trying again")) d->msgs_retry++;
     else if (strstr(m->msg, "could not start")) d->msgs_failed++;
@@ -158,6 +208,7 @@ static uint16_t pad_for(struct dev *d)
 static int16_t input_common(struct dev *d, unsigned port, unsigned dev, unsigned idx, unsigned id)
 {
   if (port || dev != RETRO_DEVICE_JOYPAD || idx || id >= 16) return 0;
+  if (id == RETRO_DEVICE_ID_JOYPAD_R2) return d->r2 != 0;
   return (pad_for(d) >> id) & 1;
 }
 static int16_t input_a(unsigned a, unsigned b, unsigned c, unsigned i) { return input_common(&D[0], a, b, c, i); }
@@ -219,7 +270,19 @@ static bool load_dev(struct dev *d, const char *core, retro_environment_t env, r
   retro_set_input_state(in);
   retro_init();
   struct retro_game_info gi = { d->rom, NULL, 0, NULL };
-  return retro_load_game(&gi);
+  if (!retro_load_game(&gi))
+    return false;
+  const char *sram = side_env(d, "SRAM");
+  if (sram) {                              /* what a frontend does with the .srm right after load */
+    size_t (*msz)(unsigned) = (size_t (*)(unsigned))dlsym(d->lib, "retro_get_memory_size");
+    uint8_t *m = d->mem(RETRO_MEMORY_SAVE_RAM);
+    FILE *f = fopen(sram, "rb");
+    size_t n = 0;
+    if (f && m && msz) { n = fread(m, 1, msz(RETRO_MEMORY_SAVE_RAM), f); }
+    if (f) fclose(f);
+    printf("[%c] save memory: %zu bytes loaded from %s\n", d->tag, n, sram);
+  }
+  return true;
 }
 
 static int target_frames;
@@ -258,6 +321,7 @@ static void *dev_thread(void *arg)
     }
     d->run();
     d->frame++;
+    __atomic_add_fetch(&d->snap_seq, 1, __ATOMIC_ACQ_REL);   /* odd: snapshot being written */
     d->status(d->st, sizeof(d->st));
     memcpy(d->ram4, d->mem(RETRO_MEMORY_SYSTEM_RAM), sizeof(d->ram4));
     __atomic_add_fetch(&d->snap_seq, 1, __ATOMIC_RELEASE);
@@ -330,7 +394,7 @@ static void report(const char *when)
       memcpy(r, d->mem(RETRO_MEMORY_SYSTEM_RAM), sizeof(r));
     } else {
       uint32_t seq;
-      do { seq = __atomic_load_n(&d->snap_seq, __ATOMIC_ACQUIRE);
+      do { while ((seq = __atomic_load_n(&d->snap_seq, __ATOMIC_ACQUIRE)) & 1) sched_yield();
            memcpy(st, d->st, sizeof(st)); memcpy(r, d->ram4, sizeof(r));
       } while (seq != __atomic_load_n(&d->snap_seq, __ATOMIC_ACQUIRE));
       st[sizeof(st) - 1] = 0;
@@ -384,6 +448,8 @@ int main(int argc, char **argv)
     unsetenv("PT_MUOS_FAKE_IFADDR");
     setenv("PT_MUOS_LINK_FILE", "/nonexistent/pt_muos_link", 1);
   }
+  const bool r2 = !strcmp(scenario, "r2");
+  if (r2) proc_mode = 1;
   if (!strcmp(scenario, "wrongkey") || !strcmp(scenario, "wait") || !strcmp(scenario, "wait_nopeer") || nolink || fatal) proc_mode = 1;   /* B needs its own environment */
   D = mmap(NULL, 2 * sizeof(struct dev), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
   if (D == MAP_FAILED) return 2;
@@ -394,7 +460,7 @@ int main(int argc, char **argv)
 
   const bool trigger = !strcmp(scenario, "trigger");
   if (trigger) D[0].serial = "disabled";
-  if (!strcmp(scenario, "wait") || !strcmp(scenario, "wait_nopeer") || nolink || fatal)
+  if (!strcmp(scenario, "wait") || !strcmp(scenario, "wait_nopeer") || nolink || fatal || r2)
     D[0].serial = D[1].serial = "disabled";   /* no load-time search */
   const bool solo = !strcmp(scenario, "nopeer") || trigger;
   pid_t child = -1;
@@ -515,6 +581,43 @@ int main(int argc, char **argv)
       snprintf(p, sizeof(p), "%s/session.json", stdir[i]); unlink(p);
       rmdir(stdir[i]);
     }
+    return bad != 0;
+  }
+  if (r2) {
+    int bad = 0;
+#define PRESS(i) do { D[i].r2 = 1; usleep(400000); D[i].r2 = 0; usleep(300000); } while (0)
+    sleep(1);
+    PRESS(0);                                                          /* A: R2 -> link mode + wait */
+    sleep(1);
+    EXPECT(D[0].msgs_waiting >= 1 && D[0].msgs_r2hint >= 1, "R2 starts the wait, message with the R2 hint (waiting=%d hint=%d)", D[0].msgs_waiting, D[0].msgs_r2hint);
+    EXPECT(D[0].nserial == 1 && !strcmp(D[0].serial, "mul_twin"), "Link Cable Mode set to Two local GBAs (%s, %d)", D[0].serial, D[0].nserial);
+    { uint32_t f0 = PROG(0); sleep(2); EXPECT(PROG(0) == f0, "game paused while waiting (%u -> %u)", f0, PROG(0)); }
+    PRESS(0);                                                          /* A: R2 again -> cancel */
+    sleep(1);
+    EXPECT(D[0].msgs_cancel == 1, "second press cancels: 'Link cancelled' (%d)", D[0].msgs_cancel);
+    EXPECT(!strcmp(D[0].serial, "disabled"), "Link Cable Mode given back (%s)", D[0].serial);
+    { uint32_t f0 = PROG(0); sleep(2); EXPECT(PROG(0) > f0, "game resumed after cancel (%u -> %u)", f0, PROG(0)); }
+    D[0].r2 = 1; sleep(2);                                             /* held for 2 s: one action only */
+    EXPECT(D[0].msgs_cancel == 1 && D[0].nserial == 3, "held R2 acts once (cancel=%d serial sets=%d)", D[0].msgs_cancel, D[0].nserial);
+    D[0].r2 = 0; usleep(300000);
+    PRESS(1);                                                          /* B: R2 -> both linked */
+    for (int i = 0; i < 30 && !(D[0].msgs_connected && D[1].msgs_connected); i++) sleep(1);
+    EXPECT(D[0].msgs_connected && D[1].msgs_connected, "R2 on both consoles links them (A=%d B=%d)", D[0].msgs_connected, D[1].msgs_connected);
+    { uint32_t a0 = PROG(0), b0 = PROG(1); sleep(2);
+      EXPECT(PROG(0) > a0 && PROG(1) > b0, "both running linked (A %u -> %u, B %u -> %u)", a0, PROG(0), b0, PROG(1)); }
+    report("r2-linked");
+    EXPECT(linked_ok, "session is up on both (hashes checked)");
+    PRESS(0);                                                          /* A: R2 while linked -> end */
+    for (int i = 0; i < 50 && !(D[0].msgs_disconnected && D[1].msgs_disconnected); i++) usleep(100000);
+    EXPECT(D[0].msgs_disconnected >= 1 && D[1].msgs_disconnected >= 1, "R2 while linked ends the session on both (A=%d B=%d)", D[0].msgs_disconnected, D[1].msgs_disconnected);
+    EXPECT(!strcmp(D[0].serial, "disabled"), "A: Link Cable Mode given back after the session (%s)", D[0].serial);
+    { uint32_t a0 = PROG(0), b0 = PROG(1); sleep(2);
+      EXPECT(PROG(0) > a0 && PROG(1) > b0, "both keep running unlinked (A %u -> %u, B %u -> %u)", a0, PROG(0), b0, PROG(1)); }
+    EXPECT(D[0].msgs_connected == 1 && D[1].msgs_connected == 1, "no silent reconnect");
+    printf("RESULT r2=%s", bad ? "FAIL" : "PASS"); putchar(10);
+    D[0].stop = D[1].stop = 1;
+    pthread_join(t[0], NULL);
+    join_b(t[1], child);
     return bad != 0;
   }
   if (fatal) {

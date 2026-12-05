@@ -4,7 +4,7 @@
 #   glibc 2.28 -> output build/gpsp-<arch>/ (the release binaries).
 # TOOLCHAIN=host: Ubuntu 24.04 cross compilers (glibc 2.39) -> build/gpsp-<arch>-host/.
 # Prints BUILD OK / BUILD FAILED. A failed build never leaves a stale library.
-# ARM64 uses the static JIT section (MMAP_JIT_CACHE=0), see DECISIONS.md D7.
+# ARM64 uses the static JIT section (MMAP_JIT_CACHE=0), see docs/KNOWN-ISSUES.md.
 arch=${1:-arm64}; shift || true
 V=~/gbl/v07
 tc=${TOOLCHAIN:-buster}

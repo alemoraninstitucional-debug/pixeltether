@@ -2,7 +2,7 @@
  *
  * A SerialIO implementation that carries the stock Gambatte 2-byte network
  * serial frames over a TCP socket whose endpoints and credentials come from
- * the PixelTether status file (see INTERFACES.md, V07-CONTRACT.md 2/4).
+ * the PixelTether status file (see docs/PROTOCOL.md).
  * Linux only; elsewhere a stub is compiled and the option simply reports
  * "Connection not found.".
  *
@@ -76,6 +76,10 @@ bool pt_read_status(PtStatus &out);
 /* Why the last pt_read_status found no PixelTether link: PT_LINK_* (pt_linkinfo.h PT_LI_*). */
 enum { PT_LINK_LINKED = 0, PT_LINK_NOT_LINKED, PT_LINK_LOST, PT_LINK_NO_SERVICE, PT_LINK_UNTRUSTED };
 int pt_link_reason();
+
+/* <rom dir>/pixeltether-logs/core-gambatte.log + identity lines (pt_linkinfo.h). */
+void pt_log_content(const char *rom_path, const void *rom, size_t rom_size, const char *version);
+void pt_log_save_memory(const char *when, const void *p, size_t n);
 
 class PtLink : public gambatte::SerialIO
 {

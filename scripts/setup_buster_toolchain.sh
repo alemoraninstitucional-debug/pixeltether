@@ -1,7 +1,7 @@
 #!/bin/bash
 # Reproducible old-glibc toolchain: Debian 10 "buster" (glibc 2.28, GCC 8.3) chroot with
 # crossbuild-essential for arm64 and armhf. Cores built here run on any firmware with
-# glibc >= 2.28 (see docs/research/FIRMWARE-ABI.md). Idempotent.
+# glibc >= 2.28 (see docs/COMPATIBILITY.md). Idempotent.
 set -e
 R=/opt/pt-buster
 MIRROR=http://archive.debian.org/debian

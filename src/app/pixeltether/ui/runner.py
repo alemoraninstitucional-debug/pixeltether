@@ -75,6 +75,10 @@ def run(argv=None):
     app = App(i18n, settings, worker)
     # the Wi-Fi state at launch (radio, network, tethering): leaving a link restores exactly this
     worker.submit(["wifi", "baseline"], None, 30.0)
+    # quiet update check (own thread, ~5 s, only works when there is already internet; never changes the network)
+    if os.environ.get("PIXELTETHER_NO_UPDATE_CHECK") != "1":
+        from . import update
+        update.auto_check(app)
     pad = app.pad
     pad.devices = canvas.devices
     mapper = inp.InputMapper(pad=pad)
@@ -106,4 +110,4 @@ def run(argv=None):
     finally:
         worker.stop()
         canvas.close()
-    return 0
+    return getattr(app, "exit_code", 0) or 0

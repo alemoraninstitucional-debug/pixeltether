@@ -1,4 +1,4 @@
-# Building and testing PixelTether v0.7
+# Building and testing PixelTether v0.8
 
 ## Host requirements
 - Linux x86_64 (developed on Ubuntu 24.04 under WSL2), run as **root** (the chroot and bind mounts need it).
@@ -38,6 +38,9 @@ bash scripts/test_all.sh quick    # without the gpSP battery
 - Gambatte: `tools/t_gambatte_all.sh buster` (x86_64, arm64, armhf, arm64-buster, armhf-buster).
 - gpSP: `tools/t_sec.sh` — run, wire fuzzing, wrong key, buffer 0/3/auto, reconnect, Cable Link
   protection scenarios, 100 link/unlink cycles; ARM under `qemu-aarch64`/`qemu-arm` with the buster sysroot.
+- gpSP between two different consoles: `tools/t_asym.sh [x86_64|arm64]` (one factor differs at a time: save
+  memory, BIOS, options, sound rate, RTC...), `tools/t_divdump.sh [x86_64|arm64]` (core log next to the ROM,
+  first-divergence dump, `tools/pt_divdiff.py`, read-only ROM folder) and `SCENARIO=r2` of `pt_duo` (R2 toggle).
 - ARM memory, guest-only: `tools/t_arm_guestmem.sh` (see BENCHMARK-MEMORY.md).
 Logs go to `logs/`.
 
@@ -45,9 +48,10 @@ Logs go to `logs/`.
 ```
 bash scripts/package_all.sh
 ```
-Writes `dist/v0.7/`: `pixeltether.zip` (PortMaster), `PixelTether-v0.7-Universal.muxapp` (muOS),
-`PixelTether-v0.7-Source.zip`, `PixelTether-v0.7-Diagnostics.zip`, `PixelTether-v0.7-Complete.zip`
-and `SHA256SUMS`. Every archive is re-extracted and checked for forbidden content (games, BIOS,
+Writes `dist/v0.8/`: `pixeltether.zip` (PortMaster), `PixelTether-v0.8-Universal.muxapp` (muOS) and `SHA256SUMS`;
+`dist/v0.8/release/` holds the five release assets: `pixeltether.zip`, `PixelTether-v0.8.muxapp`,
+`PixelTether-v0.8-gpSP-core.zip`, `PixelTether-v0.8-Gambatte-core.zip` and `PixelTether-v0.8-Source.zip`. Every
+archive is re-extracted and checked for forbidden content (games, BIOS,
 `session.json`). The packager refuses a core that needs a newer glibc than its variant (`packaging/variants.json`).
 
 ## 5. Patched cores as patches

@@ -1,11 +1,11 @@
-# PixelTether v0.7 - firmware compatibility, core install and packaging
+# PixelTether v0.8 - firmware compatibility, core install and packaging
 
 **Status: implemented and tested ONLY on fake firmware trees (`backend/fakes_fw`), fake mount tables,
 and the host x86_64 build of the load probe. No claim is made about any physical device or real firmware
 image.** Two labels are used throughout:
 
 - **confirmed by source**: the path/rule was read in a primary source (firmware repository or its scripts),
-  as recorded in `docs/research/FIRMWARE-ABI.md` and `PERMISSIONS-RESEARCH.md` (2026-12-03). Even then it was
+  during the 2026-12-03 firmware research (notes not published; sources listed in section 6). Even then it was
   read from build recipes and scripts, not observed on a running device.
 - **theoretical**: from memory, a secondary source, inference, or not found. May be wrong.
 
@@ -99,9 +99,9 @@ behaviour but was **not tested against a real RetroArch**.
 
 ## 5. Packaging
 
-- `packaging/build_package.py` (via `tools/package.sh`) produces, in `dist/`: `pixeltether.zip` (PortMaster),
-  `gameboylink.zip` (identical byte copy, the user-requested alias; `--no-legacy-name` suppresses it),
-  `PixelTether-v0.7-Universal.muxapp`, `SHA256SUMS`, `BUILD-NOTES.txt`. Reproducible (fixed mtimes, sorted entries).
+- `packaging/build_package.py` (via `scripts/package_all.sh`) produces, in `dist/v0.8/`: `pixeltether.zip` (PortMaster),
+  `PixelTether-v0.8-Universal.muxapp`, `SHA256SUMS`, `BUILD-NOTES.txt`, and in `dist/v0.8/release/` the five release
+  assets (both apps, the two core zips, the Source zip). Reproducible (fixed mtimes, sorted entries).
 - Layout per section 1. The default variant is taken from `build/<core>-<arm64|armhf>/`; other variants from
   `build/<core>-<arch>-<variant>/`. `bin/<arch>/pt_probe` is taken from `build/probe/<arch>/pt_probe` (or
   `build/probe-<arm64|armhf>/pt_probe`), executable bit set. A missing probe is only a build warning, but installs
@@ -118,10 +118,10 @@ behaviour but was **not tested against a real RetroArch**.
   contents on real images, Batocera-family acceptance of custom core names.
 - `msg.set_default_question`-style UI text and the `ask_default` / `default_mapping` reply fields are an interface
   convention between cores.py and the UI, not a contract key.
-- Sources: see `docs/research/FIRMWARE-ABI.md` and `PERMISSIONS-RESEARCH.md` (URLs per row), the MustardOS
+- Sources: the muOS
   internal scripts, ES-fcamod, ROCKNIX/UnofficialOS/Knulli/AmberELEC repositories, portmaster.games packaging docs.
 
-## 9. "Replace system cores" mode (user decision 2026-12-03; cores.py, fake trees only)
+## 9. "Replace system cores" mode (cores.py; fake trees, then field reports)
 
 This mode **overrides the same-partition rule of section 1 on purpose**; the named-core install (section 1) stays the
 fallback for every firmware or file this mode skips. Nothing below was run on a device.

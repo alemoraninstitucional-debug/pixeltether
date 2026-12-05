@@ -56,6 +56,12 @@ fi
 echo "=== PixelTether launch $(date '+%Y-%m-%d %H:%M:%S') | firmware=${CFW_NAME:-unknown} | device=${DEVICE_NAME:-${DEVICE_INFO:-unknown}} | ESUDO set: $([ -n "$PT_ESUDO" ] && echo yes || echo no) | euid=$(id -u) | $(uname -sr) $(uname -m) ==="
 if command -v python3 >/dev/null 2>&1; then
     python3 "$APP_DIR/pixeltether.py"
+    # 77 = the in-app updater installed a new version into this folder: start it once more
+    if [ $? -eq 77 ]; then
+        echo "=== PixelTether restarts after an update ==="
+        cd "$APP_DIR" || true
+        python3 "$APP_DIR/pixeltether.py"
+    fi
 else
     echo 'python3 not available'
 fi

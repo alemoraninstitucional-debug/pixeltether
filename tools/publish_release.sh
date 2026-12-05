@@ -2,13 +2,26 @@
 # Push the clean source export to GitHub (keeping history) and publish release v$VER.0 with exactly
 # five assets: gpSP core zip, Gambatte core zip, pixeltether.zip (PortMaster), .muxapp (muOS), Source zip.
 # Checksums go into the release notes. Older releases are left untouched.
+# Versioning (from v0.8.0 on): every publish is a NEW version taken from packaging/build_package.py VERSION
+# ("0.8" reads as 0.8.0 -> tag v0.8.0; "0.8.1" -> v0.8.1). An existing tag or release is never overwritten:
+# the script refuses before touching the repository. Each version needs its own CHANGELOG entry and
+# packaging/RELEASE-NOTES-v<VERSION>.md. (tmp/republish2.sh deleted v0.8.0 once, for its last in-place
+# republish; that is not repeated.)
 # Usage: publish_release.sh [owner/repo]
 set -eu
 V=/root/gbl/v07; R=/root/gbl/repo-v07
 REPO=${1:-alemoraninstitucional-debug/pixeltether}
 VER=$(python3 -c "import re,sys;print(re.search(r'^VERSION = \"([^\"]+)\"', open(sys.argv[1]).read(), re.M).group(1))" "$V/packaging/build_package.py")
-TAG=v$VER.0; D=$V/dist/v$VER; A=$D/release
+SEMVER=$(python3 -c "import re,sys;p=[int(x) for x in re.findall(r'\\d+',sys.argv[1])[:3]];p+=[0]*(3-len(p));print('%d.%d.%d'%tuple(p))" "$VER")
+TAG=v$SEMVER; D=$V/dist/v$VER; A=$D/release
 gh auth status >/dev/null 2>&1 || { echo "NOT LOGGED IN: run gh auth login first"; exit 2; }
+if gh release view "$TAG" -R "$REPO" >/dev/null 2>&1 || gh api "repos/$REPO/git/ref/tags/$TAG" >/dev/null 2>&1; then
+  echo "REFUSED: $TAG already exists on $REPO. Releases are never replaced: bump VERSION in packaging/build_package.py"
+  echo "and APP_VERSION in src/app/pixeltether/backend/contract.py, add a CHANGELOG entry and RELEASE-NOTES-v<new>.md."
+  exit 3
+fi
+[ -f "$V/packaging/RELEASE-NOTES-v$VER.md" ] || { echo "missing packaging/RELEASE-NOTES-v$VER.md"; exit 1; }
+grep -qE "^## v($VER|$SEMVER)\b" "$V/CHANGELOG.md" || { echo "CHANGELOG.md has no '## v$SEMVER' entry"; exit 1; }
 ASSETS="PixelTether-v$VER-gpSP-core.zip PixelTether-v$VER-Gambatte-core.zip pixeltether.zip PixelTether-v$VER.muxapp PixelTether-v$VER-Source.zip"
 for f in $ASSETS; do [ -f "$A/$f" ] || { echo "missing $A/$f (run scripts/package_all.sh)"; exit 1; }; done
 [ "$(ls "$A" | wc -l)" -eq 5 ] || { echo "release dir must hold exactly 5 files"; ls "$A"; exit 1; }
@@ -29,17 +42,8 @@ git log --oneline | head -3
 NOTES=$V/tmp/release-notes-$TAG.md
 { cat "$V/packaging/RELEASE-NOTES-v$VER.md"; printf '\n## SHA-256\n```\n'; cat "$D/SHA256SUMS"; printf '```\n'; } > "$NOTES"
 cd "$A"
-if gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
-  gh release edit "$TAG" -R "$REPO" --notes-file "$NOTES" >/dev/null
-  # keep exactly our 5 assets
-  for old in $(gh release view "$TAG" -R "$REPO" --json assets --jq '.assets[].name'); do
-    case " $ASSETS " in *" $old "*) ;; *) gh release delete-asset "$TAG" "$old" -R "$REPO" -y ;; esac
-  done
-  gh release upload "$TAG" -R "$REPO" --clobber $ASSETS
-else
-  gh release create "$TAG" -R "$REPO" --prerelease --title "PixelTether v$VER (pre-release, in testing)" \
-    --notes-file "$NOTES" $ASSETS
-fi
+gh release create "$TAG" -R "$REPO" --prerelease --title "PixelTether v$SEMVER (pre-release, in testing)" \
+  --notes-file "$NOTES" $ASSETS
 gh release view "$TAG" -R "$REPO" --json url,isPrerelease,assets --jq '.url, (.assets[] | "\(.name) \(.size)")'
 # verify: download what GitHub serves and check it
 rm -rf /tmp/rv; mkdir /tmp/rv; cd /tmp/rv

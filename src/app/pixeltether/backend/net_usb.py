@@ -4,7 +4,7 @@ Device side: a configfs (libcomposite) gadget exposing ONE ethernet function (NC
 fallback) -> usb0. Host side: the other console enumerates it and gets a cdc_ncm/cdc_ether
 interface (enx*/usb*).
 
-DESIGN CHOICE (BLOCKERS B4: repeated USB-C gadget sessions froze the H700 on NextUI): the
+DESIGN CHOICE (reports from other projects: repeated USB-C gadget sessions froze the H700 on NextUI): the
 gadget is created ONCE and KEPT across sessions. `disconnect` removes our IP address and
 brings the interface down, but does not unbind/remove the gadget. Only the explicit
 `ptctl usb release` removes it (reboot also does). Nothing is modprobed persistently and no

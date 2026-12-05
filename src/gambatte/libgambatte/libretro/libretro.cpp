@@ -2837,6 +2837,10 @@ static void check_variables(bool startup)
    }
 }
 
+#ifdef PT_DIRECTLINK
+static bool pt_save_logged = false;
+#endif
+
 bool retro_load_game(const struct retro_game_info *info)
 {
    bool can_dupe = false;
@@ -3002,6 +3006,14 @@ bool retro_load_game(const struct retro_game_info *info)
 #endif
 
    rom_path = info->path ? info->path : "";
+#ifdef PT_DIRECTLINK
+   {
+      struct retro_system_info si;
+      retro_get_system_info(&si);
+      pt_log_content(info->path, info->data, info->size, si.library_version);
+      pt_save_logged = false;
+   }
+#endif
    strncpy(internal_game_name, (const char*)info->data + 0x134, sizeof(internal_game_name) - 1);
    internal_game_name[sizeof(internal_game_name)-1]='\0';
 
@@ -3250,6 +3262,14 @@ static void pt_prot_sync(void)
 
 void retro_run()
 {
+#ifdef PT_DIRECTLINK
+   if (!pt_save_logged && rom_loaded)
+   {
+      /* the frontend loads the .srm after retro_load_game: log it on the first frame */
+      pt_save_logged = true;
+      pt_log_save_memory("at start", gb.savedata_ptr(), gb.savedata_size());
+   }
+#endif
 #ifdef PT_DIRECTLINK
    /* muOS Device Link hot-plug: while direct mode is on and no link info was
     * available, look again at most every PT_MUOS_RECHECK_MS (never busy-poll). */

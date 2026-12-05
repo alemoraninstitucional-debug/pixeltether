@@ -25,10 +25,17 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <dirent.h>
+#include <sys/stat.h>
 #include "../twin_link.h"
 #include "../gpsp_config.h"
 
 const char *replica_shadow_option(const char *key);
+bool replica_dump_dir(char *out, size_t len);
+void replica_log_line(const char *fmt, ...);
+uint64_t retro_gpsp_twin_hash_of(const void *state);
+size_t retro_gpsp_twin_state_used(const void *state, size_t *bson_len);
+size_t retro_gpsp_twin_machine_size(void);
 
 #define PADQ        512
 #define HASH_EVERY  60
@@ -163,6 +170,163 @@ static void mark_failed(const char *why)
 
 /* ---- divergence checks ------------------------------------------------- */
 
+/* Field diagnostic: every hashed state of the last two checks is kept, per
+ * GBA, so the FIRST divergence can be written out (both GBAs, that check and
+ * the previous one) for tools/pt_divdiff.py. The buffers live as long as the
+ * core: a dump may still be writing while the pair is torn down. */
+#define DIV_KEEP 2
+static struct {
+  uint8_t *buf[2][DIV_KEEP];
+  uint32_t frame[2][DIV_KEEP];
+  volatile uint8_t ok[2][DIV_KEEP];
+  size_t size;
+  volatile int pending, done;
+  unsigned side;
+  uint32_t frame_div;
+  uint64_t mine, theirs;
+  char why[96];
+  int64_t deadline_ms;     /* fail anyway after this, even if a GBA has not reached the frame */
+} dv;
+
+static int64_t mono_ms(void)
+{
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static void div_alloc(void)
+{
+  const size_t n = retro_gpsp_twin_state_size();
+  if (dv.size == n)
+    return;
+  for (unsigned s = 0; s < 2; s++)
+    for (unsigned k = 0; k < DIV_KEEP; k++) {
+      free(dv.buf[s][k]);
+      dv.buf[s][k] = malloc(n);
+      dv.ok[s][k] = 0;
+    }
+  dv.size = n;
+}
+
+/* Serialize a GBA into its slot and hash that very image. */
+static uint64_t state_hash(unsigned s, uint32_t frame, bool (*save)(void *, size_t),
+                           uint64_t (*fallback)(void))
+{
+  const unsigned k = (frame / HASH_EVERY) % DIV_KEEP;
+  uint8_t *b = dv.buf[s][k];
+  if (b && dv.size) {
+    __atomic_store_n(&dv.ok[s][k], 0, __ATOMIC_RELEASE);
+    if (save(b, dv.size)) {
+      /* tests only (tools/t_divdump.sh): PIXELTETHER_TEST_DIVERGE=<frame> alters
+       * one byte of the hidden GBA's save memory image at that check */
+      const char *td = getenv("PIXELTETHER_TEST_DIVERGE");
+      if (td && s != th.vis_side && frame == (uint32_t)atoi(td))
+        b[retro_gpsp_twin_machine_size() + 0x10] ^= 0x5A;   /* in the save memory */
+      dv.frame[s][k] = frame;
+      __atomic_store_n(&dv.ok[s][k], 1, __ATOMIC_RELEASE);
+      return retro_gpsp_twin_hash_of(b);
+    }
+  }
+  return fallback();
+}
+
+static void div_write(const char *dir, unsigned s, uint32_t f, const char *role, FILE *info)
+{
+  for (unsigned k = 0; k < DIV_KEEP; k++) {
+    if (!__atomic_load_n(&dv.ok[s][k], __ATOMIC_ACQUIRE) || dv.frame[s][k] != f)
+      continue;
+    char path[600];
+    size_t bson = 0;
+    retro_gpsp_twin_state_used(dv.buf[s][k], &bson);
+    snprintf(path, sizeof(path), "%s/gba%u_%s_f%u.bin", dir, s, role, f);
+    FILE *o = fopen(path, "wb");
+    if (!o)
+      return;
+    /* BSON document (no padding), then the save memory */
+    size_t ok = fwrite(dv.buf[s][k], 1, bson, o);
+    ok += fwrite(dv.buf[s][k] + retro_gpsp_twin_machine_size(), 1, dv.size - retro_gpsp_twin_machine_size(), o);
+    fclose(o);
+    if (info)
+      fprintf(info, "gba%u_%s_f%u.bin: gba %u (%s) at frame %u, %zu bytes, fnv64 %016llx\n", s, role, f,
+              s, !strcmp(role, "vis") ? "played on this console" : "hidden copy of the other console's GBA",
+              f, ok, (unsigned long long)retro_gpsp_twin_hash_of(dv.buf[s][k]));
+    return;
+  }
+}
+
+/* First divergence of this core load: both GBAs at that check and the one before. */
+static void div_dump(void)
+{
+  char dir[512];
+  if (__atomic_exchange_n(&dv.done, 1, __ATOMIC_SEQ_CST))
+    return;
+  if (!dv.size || !replica_dump_dir(dir, sizeof(dir)))
+    return;
+  DIR *d = opendir(dir);                  /* replace an older dump: our own files only */
+  if (d) {
+    struct dirent *e;
+    while ((e = readdir(d))) {
+      const size_t n = strlen(e->d_name);
+      if ((!strncmp(e->d_name, "gba", 3) && n > 4 && !strcmp(e->d_name + n - 4, ".bin")) ||
+          !strcmp(e->d_name, "info.txt")) {
+        char p[800];
+        snprintf(p, sizeof(p), "%s/%s", dir, e->d_name);
+        unlink(p);
+      }
+    }
+    closedir(d);
+  }
+  char ip[600];
+  snprintf(ip, sizeof(ip), "%s/info.txt", dir);
+  FILE *info = fopen(ip, "w");
+  if (info) {
+    fprintf(info, "PixelTether gpSP divergence dump\n"
+            "reason: divergence: gba %u frame %u\n"
+            "this console plays gba %u; gba %u here is its hidden copy of the other console's GBA\n"
+            "hash at frame %u: this console %016llx, other console %016llx\n"
+            "compare with the other console's dump: python3 tools/pt_divdiff.py <this dir> <other dir>\n",
+            dv.side, dv.frame_div, th.vis_side, th.vis_side ^ 1, dv.frame_div,
+            (unsigned long long)dv.mine, (unsigned long long)dv.theirs);
+  }
+  const uint32_t f = dv.frame_div;
+  for (unsigned s = 0; s < 2; s++) {
+    const char *role = s == th.vis_side ? "vis" : "hid";
+    div_write(dir, s, f, role, info);
+    if (f >= HASH_EVERY)
+      div_write(dir, s, f - HASH_EVERY, role, info);
+  }
+  if (info)
+    fclose(info);
+  replica_log_line("divergence dump written to %s", dir);
+}
+
+static bool slot_has(unsigned s, uint32_t f)
+{
+  for (unsigned k = 0; k < DIV_KEEP; k++)
+    if (__atomic_load_n(&dv.ok[s][k], __ATOMIC_ACQUIRE) && dv.frame[s][k] == f)
+      return true;
+  return false;
+}
+
+/* A divergence is pending: dump once both GBAs have the failing check (or
+ * the deadline passed), then end the pair. Any thread. */
+static void div_check(void)
+{
+  if (!__atomic_load_n(&dv.pending, __ATOMIC_ACQUIRE) || th.failed)
+    return;
+  if (!(slot_has(0, dv.frame_div) && slot_has(1, dv.frame_div)) && mono_ms() < dv.deadline_ms)
+    return;
+  div_dump();
+  mark_failed(dv.why);
+}
+
+void twin_host_poll(void)
+{
+  if (th.open)
+    div_check();
+}
+
 static void record_hash(struct hash_rec table[2][HASH_SLOTS], unsigned side,
                         uint32_t frame, uint64_t hash)
 {
@@ -181,7 +345,18 @@ static void compare_hash(unsigned side, uint32_t frame)
     if (a->hash != b->hash) {
       char why[96];
       snprintf(why, sizeof(why), "divergence: gba %u frame %u", side, frame);
-      mark_failed(why);
+      if (!dv.pending && dv.size && !dv.done) {
+        /* first divergence: let the other GBA of this console reach the same
+         * check (a few frames at most) so the dump has both, then fail */
+        dv.side = side;
+        dv.frame_div = frame;
+        dv.mine = a->hash;
+        dv.theirs = b->hash;
+        snprintf(dv.why, sizeof(dv.why), "%s", why);
+        dv.deadline_ms = mono_ms() + 1000;
+        __atomic_store_n(&dv.pending, 1, __ATOMIC_RELEASE);
+      } else if (!dv.pending)
+        mark_failed(why);
     }
   }
 }
@@ -194,6 +369,7 @@ static void local_hash(unsigned side, uint32_t frame, uint64_t hash)
   pthread_mutex_unlock(&th.hash_lock);
   if (th.net.send_hash)
     th.net.send_hash(th.net.ctx, side, frame, hash);
+  div_check();
 }
 
 void twin_host_remote_hash(unsigned side, uint32_t frame, uint64_t hash)
@@ -204,6 +380,7 @@ void twin_host_remote_hash(unsigned side, uint32_t frame, uint64_t hash)
   record_hash(th.theirs, side, frame, hash);
   compare_hash(side, frame);
   pthread_mutex_unlock(&th.hash_lock);
+  div_check();
 }
 
 /* ---- pad hooks (called from the respective instance's update_input) ----- */
@@ -351,7 +528,7 @@ static void *shadow_main(void *unused)
     if (th.mode == TWIN_MODE_REPLICA && done <= 64 && !th.quit)
       debug_dump("hid", s, done, th.tsave);
     if (th.mode == TWIN_MODE_REPLICA && done % HASH_EVERY == 0 && !th.quit)
-      local_hash(s, done, th.thash());
+      local_hash(s, done, state_hash(s, done, th.tsave, th.thash));
   }
   return NULL;
 }
@@ -570,6 +747,12 @@ bool twin_host_open(enum twin_mode mode, const struct twin_shadow_spec *spec,
   th.hash_checks = 0;
   th.engine_failed = false;
   th.shadow_frames = 0;
+  if (mode == TWIN_MODE_REPLICA)
+    div_alloc();
+  dv.pending = 0;
+  for (unsigned s = 0; s < 2; s++)
+    for (unsigned k = 0; k < DIV_KEEP; k++)
+      dv.ok[s][k] = 0;
   padq_init(&th.q[0]);
   padq_init(&th.q[1]);
   th.open = true;   /* destroy() is valid from here on */
@@ -754,7 +937,7 @@ void twin_host_frame_end(void)
     if (done <= 64)
       debug_dump("vis", s, done, retro_gpsp_twin_save);
     if (done % HASH_EVERY == 0)
-      local_hash(s, done, retro_gpsp_twin_hash());
+      local_hash(s, done, state_hash(s, done, retro_gpsp_twin_save, retro_gpsp_twin_hash));
   }
   /* The cable was cut from inside the frame (abort or divergence): finish
    * tearing the pair down now that the visible GBA is between frames. */

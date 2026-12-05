@@ -1,4 +1,4 @@
-"""gpSP replica link: wire security + configurable input buffer (docs/V07-CONTRACT.md §4, §8).
+"""gpSP replica link: wire security + configurable input buffer (docs/PROTOCOL.md).
 
  - every TCP frame, UDP input/NACK datagram and discovery beacon carries a 16-byte
    trailer: session_id (8) + HMAC-SHA256(session_key, dom||seq||header||payload)[0:8];

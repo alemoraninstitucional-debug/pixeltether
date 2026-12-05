@@ -1,5 +1,5 @@
 """Drawing of the app state onto a Canvas. Everything is word-wrapped to the layout columns."""
-from . import art, scenes
+from . import art, buddy, scenes
 from .layout import wrap
 from .screens import short_name
 
@@ -317,17 +317,38 @@ def draw_more(c, L, y, up, down, now):
             c.rect(cx + dx - w // 2, yy, w, u, col)
 
 
-def draw_dialog(c, L, text_s, color=TEXT):
+def draw_dialog(c, L, text_s, color=TEXT, y=None):
     """Centered panel replacing the body (so no text can overlap)."""
     lines = wrap(text_s, L.cols - 2)[:max(1, L.body_lines - 2)]
     h = (len(lines) + 2) * L.lh
-    y = L.body_y + max(0, (L.body_h - h) // 2)
-    c.rect(L.content_x, L.body_y, L.content_w, L.body_h, BG)
+    if y is None:
+        y = L.body_y + max(0, (L.body_h - h) // 2)
+        c.rect(L.content_x, L.body_y, L.content_w, L.body_h, BG)
     c.rect(L.content_x, y, L.content_w, h, AMBER)
     c.rect(L.content_x + L.s * 2, y + L.s * 2, L.content_w - L.s * 4, h - L.s * 4, PANEL_HI)
     for i, ln in enumerate(lines):
         tx = L.content_x + (L.content_w - L.text_w(ln)) // 2
         c.text(tx, y + (i + 1) * L.lh + (L.lh - L.ch) // 2, ln, color, L.s)
+
+
+def draw_buddy_dialog(c, L, text_s, color, sc, now):
+    """Dialog with the bouncing console above its text (update offer). The text keeps its full panel; the
+    console only gets the room left above it, or is left out when there is none."""
+    lines = wrap(text_s, L.cols - 2)[:max(1, L.body_lines - 2)]
+    th = (len(lines) + 2) * L.lh
+    room = L.body_h - th - L.pad
+    mode = sc.get("mode") or "happy"
+    c.rect(L.content_x, L.body_y, L.content_w, L.body_h, BG)
+    u = buddy.fit_unit(room, L.content_w, L.s, mode, False) if room > 0 else 0
+    if not u:
+        draw_dialog(c, L, text_s, color, L.body_y + max(0, (L.body_h - th) // 2))
+        return False
+    gh = min(room, buddy.needed_units(mode, False) * u)
+    top = L.body_y + max(0, (L.body_h - th - gh - L.pad) // 2)
+    buddy.draw(c, L.content_x + L.content_w // 2, top, gh, u, now - float(sc.get("t0") or 0.0), mode,
+               w=L.content_w)
+    draw_dialog(c, L, text_s, color, top + gh + L.pad)
+    return True
 
 
 def draw(app, c, L):
@@ -338,7 +359,11 @@ def draw(app, c, L):
         draw_footer(app, c, L, [])
     elif app.dialog:
         tone = getattr(app.dialog, "tone", None)
-        draw_dialog(c, L, app.dialog.text, BAD if tone == "warn" else TEXT)
+        sc = getattr(app.dialog, "art", None)
+        if sc and sc.get("kind") == "buddy":
+            draw_buddy_dialog(c, L, app.dialog.text, BAD if tone == "warn" else TEXT, sc, app.now())
+        else:
+            draw_dialog(c, L, app.dialog.text, BAD if tone == "warn" else TEXT)
         if getattr(app.dialog, "hints", None):
             draw_footer(app, c, L, app.dialog.hints)
         elif app.dialog.kind == "confirm" and app.dialog.yes_no:

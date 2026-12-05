@@ -16,6 +16,8 @@ rom() { # src out defs...
 for d in 1400 40; do rom linktest.s $B/linktest_$d.gba --defsym DELAY=$d; done
 rom linkkeys.s $B/a/linkkeys_a.gba --defsym DELAY=900 --defsym TAG=0xAAAA0001
 rom linkkeys.s $B/b/linkkeys_b.gba --defsym DELAY=900 --defsym TAG=0xBBBB0002
+rom linkkeys.s $B/a/savekeys_a.gba --defsym DELAY=900 --defsym TAG=0xAAAA0003 --defsym SRAMREAD=1
+rom linkkeys.s $B/b/savekeys_b.gba --defsym DELAY=900 --defsym TAG=0xBBBB0004 --defsym SRAMREAD=1
 cp $B/a/linkkeys_a.gba $B/b/linkkeys_same.gba
 cp $B/a/linkkeys_a.gba $B/a/linkkeys_same.gba
 INC=$V/src/gpsp/libretro/libretro-common/include

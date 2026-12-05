@@ -1,9 +1,9 @@
-# Cable Link Session Protection (spec §13, revised 2026-12-03)
+# Cable Link Session Protection (v0.8)
 
 While two consoles are linked, nothing may change one side's emulated state or timing on its
 own: the other console would desynchronise or receive corrupt link data.
 
-**Rule (user decision 2026-12-03):** during a replicated link (gpSP "Two local GBAs" between two
+**Rule:** during a replicated link (gpSP "Two local GBAs" between two
 consoles, Gambatte Direct Link), any RetroArch function that alters the game **ends the link
 cleanly on both consoles** — exactly like opening the quick menu — and then runs normally in
 single-player mode. Nothing the player does is silently refused.

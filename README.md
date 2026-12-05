@@ -41,7 +41,7 @@ It has three parts:
 Vertical dual-stick (R36S type) · Clamshell (Miyoo Flip type) · Horizontal (RG35XXH type) · Vertical compact
 (RG35XX Plus / RG34XX type). The targets are ARM64 and ARM32 Linux handhelds with RetroArch and glibc ≥ 2.28,
 on firmwares such as muOS, ArkOS, dArkOS, ROCKNIX, Knulli, AmberELEC and others with PortMaster.
-**None of these devices has been tested yet** (see [KNOWN-ISSUES](docs/KNOWN-ISSUES.md)). The drawings are generic
+**Only three consoles are being tested so far** (see the field reports below and [KNOWN-ISSUES](docs/KNOWN-ISSUES.md)). The drawings are generic
 silhouettes; device names are only used to describe the shape. PixelTether is not affiliated with any maker.
 
 ### Download
@@ -56,6 +56,18 @@ Get the files from **[Releases](../../releases)**:
 | `PixelTether-v0.8-Source.zip` | source code snapshot |
 
 Checksums are listed in the release notes.
+
+**Updates.** PixelTether can update itself: *Status & diagnostics > Check for update*. It also checks quietly
+for about 5 s each time it starts, but only when the console already has internet (it never turns Wi-Fi on or
+changes your network); it says nothing when you are up to date or offline. When a newer version exists, a small
+console jumps happily above *New version X.Y.Z available. Update?* (A = update, B = later). The update downloads
+the same `pixeltether.zip` (PortMaster) or `.muxapp` (muOS) as this page, checks it (size, SHA-256 from GitHub
+when GitHub gives one, zip integrity, layout and version), keeps your settings and logs, keeps the previous
+version in a `.bak` folder inside the app folder, and restarts the app. If anything fails, the installed version
+is left as it was. It never installs cores by itself: when the new version brings new link cores, it offers the
+usual *Install cores* step after the restart. The package is not signed, so the check proves it arrived intact
+from this project's GitHub releases, not who built it. Versions are numbered `0.8.0`, `0.8.1`... and every
+release stays available.
 
 No games, BIOS images or RetroArch are included. Use your own legally obtained games.
 
@@ -75,6 +87,9 @@ Attach these files from `ports/pixeltether/`:
 - `pixeltether.log`
 - `backend.log`
 - `log.txt`
+
+If the problem happened inside a game, also attach `pixeltether-logs/core-gpsp.log` or `core-gambatte.log` from the ROM
+folder of both consoles (see [Troubleshooting: core logs](#troubleshooting-core-logs)).
 
 The diagnostics report is anonymised (MAC, IP, Wi-Fi names, serials, host and user names are removed). The logs
 are not filtered in the same way, so please read them before posting. You can remove anything you do not want
@@ -293,6 +308,16 @@ Then start the game in RetroArch with the PixelTether core on **both** consoles.
 7. To cancel while waiting, change **Start Link Connection** again (*Link cancelled*). Switching **Link Cable Mode** away
    from *Two local GBAs*, resetting or loading a state also cancels the wait, and the game resumes at once.
 
+**Shortcut: R2.** With the PixelTether gpSP core, **R2** is the link button and is never passed to the game (it no longer
+fast-forwards):
+- **R2 while not linked** does steps 2-3 for you: it sets *Two local GBAs* if needed, starts the link connection and the
+  console waits (*Waiting for the other console... R2 = cancel.*). Press R2 (or choose Start Link Connection) on the other
+  console too.
+- **R2 while waiting** cancels the wait; the game resumes at once.
+- **R2 while linked** ends the link cleanly on **both** consoles (*Cable Link disconnected. Normal controls restored.*).
+  If R2 had set *Two local GBAs*, the previous Link Cable Mode comes back.
+One press is one action (holding R2 does nothing more). Gambatte has no R2 shortcut.
+
 Optional: **Cable Link Input Buffer** (0-3 or *Automatic*, default 2). Lower is more responsive but needs a better network.
 
 <p align="center">
@@ -316,12 +341,12 @@ Optional: **Cable Link Input Buffer** (0-3 or *Automatic*, default 2). Lower is 
 
 | Message | What it means |
 |---|---|
-| Waiting for the other console... | This console is frozen until the other one chooses *Start Link Connection* too. Change the option again to cancel. |
+| Waiting for the other console... R2 = cancel. | This console is frozen until the other one chooses *Start Link Connection* (or presses R2) too. Press R2 or change the option again to cancel. |
 | No link yet: connect both consoles in PixelTether first. Waiting... | Still waiting, but there is no PixelTether connection (or muOS Device Link) yet. Connect both consoles in the PixelTether app; the wait continues by itself. |
 | Cable Link could not start. Trying again... | A start attempt failed (for example a timeout); the console keeps waiting and tries again. |
 | The other game is not available on this console. | The other console's game is not here and ROM sharing is off. The wait ends and the game resumes. |
 | Receiving game from the other console... NN% | The other console did not have the game; it is being sent to RAM only. |
-| Link cancelled | You changed the option again while waiting. |
+| Link cancelled | You pressed R2 or changed the option again while waiting. |
 | Set Link Cable Mode to Two local GBAs first | *Link Cable Mode* is not *Two local GBAs*. |
 | Already linked | The link is already running. |
 
@@ -360,6 +385,23 @@ Changes to options that affect emulation (recompiler, sprite limit, buffer) wait
 With RetroArch's own *conventional* netplay cable (not a PixelTether link), save/load state, cheats and reset
 are refused instead, because the core cannot close that connection.
 
+### Troubleshooting: core logs
+The link cores write a log **next to your game**, in a `pixeltether-logs` folder inside the ROM folder:
+- `<ROM folder>/pixeltether-logs/core-gpsp.log` (GBA) and `<ROM folder>/pixeltether-logs/core-gambatte.log` (GB/GBC).
+  The log starts empty each time you load a game and is capped at about 512 KB. It records the session identity
+  (core build, recompiler or interpreter, BIOS official or built-in with its checksum, game checksum, the options of both
+  consoles, size and checksum of the save memory) and every link event. A copy also goes to `/tmp/pixeltether/`.
+- If the two copies of a game diverge (*the two copies of a game diverge* above), gpSP also writes
+  `<ROM folder>/pixeltether-logs/divergence/`: both GBAs at the frame that failed and at the previous check, plus
+  `info.txt`. Comparing the folders of the two consoles with `python3 tools/pt_divdiff.py <folder 1> <folder 2>` shows
+  which part of the GBA state differs. Each new divergence replaces the previous dump.
+- If the ROM folder is read-only, nothing is written there: the log stays in `/tmp/pixeltether/` and the divergence
+  dump goes to the RetroArch save folder (`pixeltether-divergence`). PixelTether never writes anything else in the ROM
+  folder and never modifies your games.
+
+Please attach `core-gpsp.log` / `core-gambatte.log` from **both** consoles (and the `divergence` folder, if any) to a
+compatibility report. They contain file names and checksums of your game and BIOS, never their contents.
+
 ### How it was built
 - **Starting point:** the open-source libretro cores [gpSP](https://github.com/libretro/gpsp) and
   [Gambatte](https://github.com/libretro/gambatte-libretro) (GPL-2.0). Every change is kept as a patch
@@ -378,7 +420,7 @@ are refused instead, because the core cannot close that connection.
 - **Testing:** harnesses that run two consoles (four GBAs) on one PC with real sockets, on x86_64 and
   under QEMU for arm64/armhf; fake firmware trees and fake network tools for the app (≈480 tests).
 - **AI-assisted:** designed and developed with Claude (Anthropic) via Claude Code, with every result
-  recorded at its real evidence level ([ESTADO-REAL](ESTADO-REAL.md)).
+  recorded at its real evidence level ([KNOWN-ISSUES](docs/KNOWN-ISSUES.md)).
 - **Art:** generated by [`tools/make_art.py`](tools/make_art.py); the app draws its pixel-art consoles, icons and
   animations itself ([`ui/art.py`](src/app/pixeltether/ui/art.py), [`ui/scenes.py`](src/app/pixeltether/ui/scenes.py)); pixel text uses Terminus Font (OFL 1.1).
 
@@ -391,6 +433,9 @@ bash scripts/package_all.sh
 ```
 Details: [docs/BUILD.md](docs/BUILD.md) · Architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) ·
 Protocol: [docs/PROTOCOL.md](docs/PROTOCOL.md) · Changes: [CHANGELOG.md](CHANGELOG.md).
+More: [Cable Link protection](docs/CABLE-LINK-PROTECTION.md) · [Memory management](docs/MEMORY-MANAGEMENT.md) ·
+[Network broker](docs/NETWORK-BROKER.md) · [Firmware compatibility](docs/COMPATIBILITY.md) ·
+[Permissions by firmware](docs/PERMISSIONS-BY-FIRMWARE.md) · [Known issues](docs/KNOWN-ISSUES.md).
 
 ### License
 gpSP and Gambatte and the PixelTether changes to them: GPL-2.0. App and tools: GPL-2.0-or-later.
@@ -426,7 +471,7 @@ Tiene tres partes:
 Vertical con dos sticks (tipo R36S) · Concha (tipo Miyoo Flip) · Horizontal (tipo RG35XXH) · Vertical compacta
 (tipo RG35XX Plus / RG34XX). El objetivo son portátiles Linux ARM64 y ARM32 con RetroArch y glibc ≥ 2.28, con
 firmwares como muOS, ArkOS, dArkOS, ROCKNIX, Knulli, AmberELEC y otros con PortMaster.
-**Ninguno de estos dispositivos se ha probado todavía** (ver [KNOWN-ISSUES](docs/KNOWN-ISSUES.md)). Los dibujos son
+**Por ahora solo se están probando tres consolas** (ver los informes de campo abajo y [KNOWN-ISSUES](docs/KNOWN-ISSUES.md)). Los dibujos son
 siluetas genéricas; los nombres de dispositivos solo describen la forma. PixelTether no está afiliado a ningún fabricante.
 
 ### Descarga
@@ -441,6 +486,18 @@ Los archivos están en **[Releases](../../releases)**:
 | `PixelTether-v0.8-Source.zip` | copia del código fuente |
 
 Las sumas de verificación están en las notas de la versión.
+
+**Actualizaciones.** PixelTether puede actualizarse solo: *Diagnóstico y estado > Buscar actualización*. También
+lo comprueba en silencio unos 5 s cada vez que arranca, pero solo si la consola ya tiene internet (nunca enciende
+el Wi-Fi ni cambia tu red); no dice nada si ya estás al día o sin conexión. Cuando hay una versión más nueva, una
+consolita salta contenta encima de *Nueva versión X.Y.Z disponible. ¿Actualizar?* (A = actualizar, B = más tarde).
+La actualización descarga el mismo `pixeltether.zip` (PortMaster) o `.muxapp` (muOS) de esta página, lo comprueba
+(tamaño, SHA-256 de GitHub cuando GitHub lo da, integridad del zip, estructura y versión), conserva tus ajustes y
+registros, guarda la versión anterior en una carpeta `.bak` dentro de la carpeta de la app y reinicia la app. Si
+algo falla, la versión instalada queda como estaba. Nunca instala cores por su cuenta: si la versión nueva trae
+cores de enlace nuevos, ofrece el paso habitual *Instalar cores* después de reiniciar. El paquete no está firmado:
+la comprobación garantiza que llegó entero desde las versiones de GitHub de este proyecto, no quién lo compiló. Las
+versiones se numeran `0.8.0`, `0.8.1`... y todas siguen disponibles.
 
 No incluye juegos, BIOS ni RetroArch. Usa tus propios juegos obtenidos legalmente.
 
@@ -460,6 +517,9 @@ Adjunta estos archivos de `ports/pixeltether/`:
 - `pixeltether.log`
 - `backend.log`
 - `log.txt`
+
+Si el problema pasó dentro de un juego, adjunta también `pixeltether-logs/core-gpsp.log` o `core-gambatte.log` de la
+carpeta de ROMs de las dos consolas (ver [Solución de problemas: registros de los cores](#solución-de-problemas-registros-de-los-cores)).
 
 El informe de diagnóstico está anonimizado (se quitan MAC, IP, nombres de redes Wi-Fi, números de serie y
 nombres de equipo y de usuario). Los logs no se filtran igual, así que revísalos antes de publicarlos. Puedes
@@ -682,6 +742,15 @@ Después inicia el juego en RetroArch con el core de PixelTether en **ambas** co
    Mode** a otro valor distinto de *Two local GBAs*, reiniciar o cargar un estado también cancela la espera, y el juego
    continúa al instante.
 
+**Atajo: R2.** Con el core gpSP de PixelTether, **R2** es el botón del enlace y nunca llega al juego (ya no hace avance
+rápido):
+- **R2 sin enlace** hace por ti los pasos 2-3: pone *Two local GBAs* si hace falta, inicia la conexión y la consola espera
+  (*Esperando a la otra consola... R2 = cancelar.*). Pulsa R2 (o elige Start Link Connection) también en la otra consola.
+- **R2 mientras esperas** cancela la espera; el juego continúa al instante.
+- **R2 con el enlace activo** lo cierra limpiamente en **las dos** consolas (*Cable Link desconectado. Funciones normales
+  restauradas.*). Si fue R2 quien puso *Two local GBAs*, vuelve el valor anterior de Link Cable Mode.
+Cada pulsación es una sola acción (mantener R2 no hace nada más). Gambatte no tiene atajo R2.
+
 Opcional: **Cable Link Input Buffer** (0-3 o *Automatic*, por defecto 2). Menos es más reactivo pero necesita una mejor red.
 
 <p align="center">
@@ -705,12 +774,12 @@ Opcional: **Cable Link Input Buffer** (0-3 o *Automatic*, por defecto 2). Menos 
 
 | Mensaje (en inglés si RetroArch está en inglés) | Qué significa |
 |---|---|
-| Esperando a la otra consola... *(Waiting for the other console...)* | Esta consola está congelada hasta que la otra elija también *Start Link Connection*. Cambia la opción otra vez para cancelar. |
+| Esperando a la otra consola... R2 = cancelar. *(Waiting for the other console... R2 = cancel.)* | Esta consola está congelada hasta que la otra elija también *Start Link Connection* (o pulse R2). Pulsa R2 o cambia la opción otra vez para cancelar. |
 | Aún no hay enlace: conecta primero ambas consolas en PixelTether. Esperando... *(No link yet: connect both consoles in PixelTether first.)* | Sigue esperando, pero aún no hay conexión de PixelTether (ni muOS Device Link). Conecta ambas consolas en la app PixelTether; la espera continúa sola. |
 | No se pudo iniciar Cable Link. Reintentando... *(Cable Link could not start. Trying again...)* | Falló un intento de inicio (por ejemplo, un tiempo de espera); la consola sigue esperando y lo vuelve a intentar. |
 | El juego de la otra consola no está disponible en esta. *(The other game is not available on this console.)* | El juego de la otra consola no está aquí y compartir la ROM está desactivado. La espera termina y el juego continúa. |
 | Recibiendo juego de la otra consola... NN% *(Receiving game...)* | La otra consola no tenía el juego; se le envía solo a la RAM. |
-| Enlace cancelado *(Link cancelled)* | Cambiaste la opción otra vez mientras esperabas. |
+| Enlace cancelado *(Link cancelled)* | Pulsaste R2 o cambiaste la opción otra vez mientras esperabas. |
 | Primero pon Link Cable Mode en Two local GBAs *(Set Link Cable Mode to Two local GBAs first)* | *Link Cable Mode* no está en *Two local GBAs*. |
 | Ya conectado *(Already linked)* | El enlace ya está en marcha. |
 
@@ -748,6 +817,24 @@ Los cambios de opciones que afectan a la emulación (recompilador, límite de sp
 Con el cable *convencional* de netplay de RetroArch (no un enlace PixelTether), guardar/cargar estado, trucos y reset se
 rechazan, porque el core no puede cerrar esa conexión.
 
+### Solución de problemas: registros de los cores
+Los cores de enlace escriben un registro **junto a tu juego**, en una carpeta `pixeltether-logs` dentro de la carpeta de ROMs:
+- `<carpeta de ROMs>/pixeltether-logs/core-gpsp.log` (GBA) y `<carpeta de ROMs>/pixeltether-logs/core-gambatte.log`
+  (GB/GBC). El registro empieza vacío cada vez que cargas un juego y tiene un tope de unos 512 KB. Guarda la identidad de
+  la sesión (versión del core, recompilador o intérprete, BIOS oficial o integrada con su suma de control, suma de control
+  del juego, las opciones de las dos consolas, tamaño y suma de control de la memoria de guardado) y cada evento del
+  enlace. También se escribe una copia en `/tmp/pixeltether/`.
+- Si las dos copias de un juego divergen (*las dos copias del juego divergen*, arriba), gpSP escribe además
+  `<carpeta de ROMs>/pixeltether-logs/divergence/`: las dos GBA en el fotograma que falló y en la comprobación anterior,
+  más `info.txt`. Comparar las carpetas de las dos consolas con `python3 tools/pt_divdiff.py <carpeta 1> <carpeta 2>`
+  muestra qué parte del estado de la GBA difiere. Cada divergencia nueva sustituye al volcado anterior.
+- Si la carpeta de ROMs es de solo lectura, no se escribe nada en ella: el registro queda en `/tmp/pixeltether/` y el
+  volcado va a la carpeta de guardado de RetroArch (`pixeltether-divergence`). PixelTether nunca escribe nada más en la
+  carpeta de ROMs y nunca modifica tus juegos.
+
+Adjunta `core-gpsp.log` / `core-gambatte.log` de **las dos** consolas (y la carpeta `divergence`, si existe) a un informe
+de compatibilidad. Contienen nombres de archivo y sumas de control de tu juego y BIOS, nunca su contenido.
+
 ### Cómo se hizo
 - **Punto de partida:** los cores libretro de código abierto [gpSP](https://github.com/libretro/gpsp) y
   [Gambatte](https://github.com/libretro/gambatte-libretro) (GPL-2.0). Cada cambio está en una serie de parches en
@@ -766,7 +853,7 @@ rechazan, porque el core no puede cerrar esa conexión.
 - **Pruebas:** arneses que ejecutan dos consolas (cuatro GBA) en un PC con sockets reales, en x86_64 y bajo QEMU para
   arm64/armhf; firmwares y herramientas de red simuladas para la app (≈480 pruebas).
 - **Con ayuda de IA:** diseñado y desarrollado con Claude (Anthropic) mediante Claude Code, registrando cada resultado
-  con su nivel real de evidencia ([ESTADO-REAL](ESTADO-REAL.md)).
+  con su nivel real de evidencia ([KNOWN-ISSUES](docs/KNOWN-ISSUES.md)).
 - **Arte:** generado por [`tools/make_art.py`](tools/make_art.py); la app dibuja ella misma sus consolas pixel art, iconos y
   animaciones ([`ui/art.py`](src/app/pixeltether/ui/art.py), [`ui/scenes.py`](src/app/pixeltether/ui/scenes.py)); el texto pixelado usa Terminus Font (OFL 1.1).
 
@@ -779,6 +866,9 @@ bash scripts/package_all.sh
 ```
 Detalles: [docs/BUILD.md](docs/BUILD.md) · Arquitectura: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) ·
 Protocolo: [docs/PROTOCOL.md](docs/PROTOCOL.md) · Cambios: [CHANGELOG.md](CHANGELOG.md).
+Más (en inglés): [Protección de Cable Link](docs/CABLE-LINK-PROTECTION.md) · [Gestión de memoria](docs/MEMORY-MANAGEMENT.md) ·
+[Intermediario de red](docs/NETWORK-BROKER.md) · [Compatibilidad de firmwares](docs/COMPATIBILITY.md) ·
+[Permisos por firmware](docs/PERMISSIONS-BY-FIRMWARE.md) · [Problemas conocidos](docs/KNOWN-ISSUES.md).
 
 ### Licencia
 gpSP, Gambatte y los cambios de PixelTether sobre ellos: GPL-2.0. App y herramientas: GPL-2.0 o posterior.

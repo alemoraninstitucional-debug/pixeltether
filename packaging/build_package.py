@@ -22,6 +22,25 @@ MARKS = re.compile(rb"nintendo|game[ _-]?boy", re.I)
 VERSION = "0.8"
 
 
+def _semver(v):
+    """'0.8' -> (0, 8, 0); '0.8.1' -> (0, 8, 1)."""
+    p = [int(x) for x in re.findall(r"\d+", str(v))[:3]]
+    return tuple(p + [0] * (3 - len(p)))
+
+
+def build_id(tree):
+    """Diagnostic build id: <version>+<sha256 prefix of the app tree> (reproducible: no timestamp)."""
+    h = hashlib.sha256()
+    for dp, dns, fns in os.walk(tree):
+        dns.sort()
+        for fn in sorted(fns):
+            p = os.path.join(dp, fn)
+            h.update(os.path.relpath(p, tree).encode())
+            with open(p, "rb") as f:
+                h.update(f.read())
+    return "%d.%d.%d+%s" % (_semver(VERSION) + (h.hexdigest()[:12],))
+
+
 def _vkey(v):
     return tuple(int(x) for x in v.split("."))
 
@@ -160,6 +179,12 @@ def main():
     for exp in EXPECTED:
         if not os.path.exists(os.path.join(tree, exp)):
             notes.append("MISSING from app tree: %s" % exp)
+    # the app's own version must be the package version (the in-app updater compares it with release tags)
+    cpath = os.path.join(tree, "backend", "contract.py")
+    m = re.search(r"^APP_VERSION\s*=\s*[\"']([^\"']+)", open(cpath).read(), re.M) if os.path.isfile(cpath) else None
+    if not m or _semver(m.group(1)) != _semver(VERSION):
+        raise SystemExit("version mismatch: backend/contract.py APP_VERSION=%s, packaging VERSION=%s"
+                         % (m.group(1) if m else "?", VERSION))
 
     # cores: cores/<arch>/<variant>/ (variants from packaging/variants.json; the default variant is built
     # in build/<core>-<arch>/, other variants in build/<core>-<arch>-<variant>/). Nothing is built here.
@@ -219,6 +244,9 @@ def main():
         dest = os.path.join(tree, "bin", arch)
         os.makedirs(dest, exist_ok=True)
         shutil.copyfile(found, os.path.join(dest, "pt_probe"))
+    with open(os.path.join(tree, "BUILD-ID"), "w") as f:     # read by the updater / status screen (diagnostic)
+        f.write(build_id(tree) + "\n")
+    notes.append("build id: %s" % open(os.path.join(tree, "BUILD-ID")).read().strip())
     # screenshot
     shot = os.path.join(stage, "screenshot.png")
     prev = os.path.join(root, "build/previews")

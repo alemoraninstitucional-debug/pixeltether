@@ -6,7 +6,7 @@ environment (PT_PORT_DIAG ...) ONLY for tests; production never sets them.
 import ipaddress
 import os
 
-APP_VERSION = "0.8"
+APP_VERSION = "0.8.0"      # semantic version; must match packaging/build_package.py VERSION
 PROTO = "pt7"           # pairing handshake protocol id (contract section 3)
 APP_NAME = "PixelTether"
 
@@ -40,7 +40,7 @@ def link_networks(iface, link_iface=MUOS_LINK_IFACE):
         return (LINKLOCAL_NETWORK,)
     return ALLOWED_NETWORKS
 
-# Defaults, see INTERFACES.md
+# Defaults, see docs/PROTOCOL.md
 DIAG_PORT = 47771       # UDP echo / heartbeat
 GAMBATTE_PORT = 56400   # TCP
 BEACON_PORT = 47772     # UDP gpSP discovery + LAN beacons

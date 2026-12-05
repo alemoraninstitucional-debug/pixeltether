@@ -1,4 +1,4 @@
-# PixelTether v0.7 — Architecture
+# PixelTether v0.8 — Architecture
 
 ```
  Console A                                         Console B
@@ -23,7 +23,12 @@
   desyncing silently. The local input buffer (`gpsp_link_buffer`, 0–3 frames or automatic from RTT)
   hides network latency.
 - Session start: ROM of the other console is transferred into RAM only (memfd), with the user's
-  authorization; state snapshot; both sides verify engine (DRC/interpreter) and hashes.
+  authorization; state snapshot including the cartridge save memory; both sides verify engine
+  (DRC/interpreter) and hashes. Each console announces the option values its GBA really runs with, and the
+  hidden copy uses them. The RTC is pinned to a deterministic clock for the session.
+- Divergence: on the first hash mismatch both consoles dump both GBAs (failing frame and previous check) to
+  `<ROM folder>/pixeltether-logs/divergence/` before ending the link; `tools/pt_divdiff.py` compares two dumps.
+- R2 in the visible core toggles the link (start + wait / cancel / END_REQ); it is never game input.
 - End: END_REQ/ACK/COMMIT on both sides. Quick menu (core not run for > 400 ms) or any
   game-altering frontend function (save/load state, FF, rewind, slow motion, frame advance, cheats,
   reset) ends the link on both consoles; no silent reconnect.
@@ -45,9 +50,21 @@ session.json key; the same protection rules (game-altering functions end the lin
   and `session.json`. `broker.py`: the only code that runs privileged, with a closed list of
   operations (network setup, `cores.py _priv replace|restore <entry-id>`); it never runs commands
   received from the network.
-- `net_*.py`: Wi-Fi Direct (wpa_supplicant P2P), SoftAP, LAN, USB gadget, pairing, profiles, diagnostics.
+- `net_*.py`: Wi-Fi (P2P, or "fake Wi-Fi Direct": one console starts an access point and the other joins), LAN,
+  USB cable (role detection, gadget, muOS Device Link compatible transport, userspace USB relay for kernels
+  without USB network functions or TUN), pairing, profiles, diagnostics.
+- The cores find the active link through linkd's socket (`link.sock`, SO_PEERCRED) with `session.json` as fallback;
+  on muOS they can also read the muOS Device Link status.
 - `cores.py`: installs PixelTether cores, or replaces the system's gpSP/Gambatte cores in place on
   any writable partition (backup + manifest + restore), validated with `pt_probe`.
 - `protection.py`: checks and applies RetroArch settings that must hold during a link
   (e.g. `menu_pause_libretro = true`) and restores them afterwards.
 - `firmware.py`, `retroarch.py`: firmware detection and per-firmware adapters.
+- `updater.py`: in-app updater (`ptctl update check|apply`): GitHub releases list, semantic version compare,
+  verified download, staging + swap + rollback inside the app's own folder, `.bak/` with the previous version.
+  The UI exits with code 77 and the launchers start it once more.
+
+## Logs
+- App: `pixeltether.log`, `backend.log` in the app folder; anonymised report `pixeltether-diag.txt`.
+- Cores: `<ROM folder>/pixeltether-logs/core-gpsp.log` and `core-gambatte.log` (truncated at game load, ~512 KB
+  cap, silently skipped when the folder is read-only) plus a copy in `/tmp/pixeltether/`.

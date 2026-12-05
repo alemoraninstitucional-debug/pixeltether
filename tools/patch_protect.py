@@ -1,4 +1,4 @@
-"""gpSP: Cable Link Session Protection (docs/V07-CONTRACT.md §5).
+"""gpSP: Cable Link Session Protection (docs/CABLE-LINK-PROTECTION.md).
 Active while a replica session is being prepared/running, while the twin pair is
 open, or while a conventional cable link (RetroArch netpacket) is up."""
 p = '/root/gbl/v07/src/gpsp/libretro/libretro.c'

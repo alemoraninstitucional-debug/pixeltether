@@ -13,6 +13,7 @@
   hotspot start | scan | join [--ssid S] --pass P|-   (`-` reads the passphrase from stdin)
   lan start [--peer IP] | lan peers
   cores <sub> ...   (forwarded to cores.main(argv), imported lazily)
+  update check [--quick] | update apply   (in-app updater, updater.py; runs as the app's user)
 
 Errors: exit != 0 and {"error": "msg.key", "detail": "..."}.
 Network-changing commands need root: euid 0 -> direct; else the PortMaster launcher's PT_ESUDO
@@ -724,10 +725,18 @@ def cmd_cores(args):
     return ({"output": text} if code == 0 else {"error": "msg.internal", "detail": text[:200]}), code
 
 
+def cmd_update(args):
+    try:
+        import updater
+    except Exception as e:
+        return err("msg.internal", "updater: %s" % e)
+    return updater.main(list(args))
+
+
 COMMANDS = {"status": cmd_status, "caps": cmd_caps, "diag": cmd_diag, "pair": cmd_pair, "profile": cmd_profile,
             "perms": cmd_perms, "protection": cmd_protection, "disconnect": cmd_disconnect,
             "rom-share": cmd_rom_share, "name": cmd_name, "wifi-direct": cmd_wifi_direct, "wifi": cmd_wifi, "usb": cmd_usb,
-            "hotspot": cmd_hotspot, "lan": cmd_lan, "cores": cmd_cores, "_test-loopback": cmd_test_loopback}
+            "hotspot": cmd_hotspot, "lan": cmd_lan, "cores": cmd_cores, "update": cmd_update, "_test-loopback": cmd_test_loopback}
 
 
 def run_cmd(argv):

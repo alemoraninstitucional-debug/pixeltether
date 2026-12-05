@@ -1,9 +1,20 @@
-# PixelTether changes to Gambatte (v0.7)
+# PixelTether changes to Gambatte (v0.8)
 
 Base: libretro/gambatte-libretro (GPLv2), copied pristine in the first commit of
 this repository. Everything below is on top of it. The core is built as
 `gambatte_pixeltether_libretro.so` ("PixelTether Link (Gambatte)", for GB/GBC games).
-Contract: `docs/V07-CONTRACT.md` (sections 2, 4, 5).
+"Contract" below refers to the app ↔ core interface (session.json, status.json, protection rules),
+described in the main repository's `docs/PROTOCOL.md` and `docs/CABLE-LINK-PROTECTION.md`.
+
+## v0.8
+* The link is found through linkd's `link.sock` (SO_PEERCRED) with `session.json` as fallback; a core
+  running as root accepts the player's session file; precise EN/ES "no link" reasons.
+* muOS Device Link: the core reads the muOS link status (or the `usblink` interface) and links with no
+  PixelTether session (address-derived key: integrity only).
+* Log: `<ROM folder>/pixeltether-logs/core-gambatte.log` (truncated at game load, ~512 KB cap, silently
+  skipped when the folder is not writable) with build, game name / sha256 / size and save memory
+  size / hash, plus the copy in `/tmp/pixeltether/`.
+* No R2 shortcut (gpSP only): Direct Link has no wait/pause model.
 
 ## What changed
 
@@ -101,7 +112,7 @@ consoles, then succeeds, both games keep running, no relink, no FF override call
 relink by re-selection), `wire` (SHA-256/HMAC RFC vectors, frame rejection codes), `nosession` (no session.json, or mode 0644: not connected). The link scenarios also check that status.json carries no key and the log never shows it.
 
 Results (checks passed / failed), x86_64 native, arm64 (qemu-aarch64), armhf (qemu-arm) and the
-buster builds of arm64/armhf: see logs/gambatte-v07-tests-*.log (all 0 failed). Logs: `logs/gambatte-v07-*.log`.
+buster builds of arm64/armhf: `tools/t_gambatte_all.sh buster` (logs in `logs/`).
 Buster maxima: arm64 GLIBC_2.27 / GLIBCXX_3.4.21 / CXXABI_1.3; armhf GLIBC_2.28 / GLIBCXX_3.4.21 / CXXABI_1.3.
 
 ## Limits / not verified

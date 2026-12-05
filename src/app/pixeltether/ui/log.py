@@ -196,6 +196,10 @@ def _app_version():
         return "?"
 
 
+def app_version():
+    return _app_version()
+
+
 def _user():
     try:
         euid = os.geteuid()
