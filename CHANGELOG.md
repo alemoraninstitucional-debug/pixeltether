@@ -66,7 +66,9 @@ No real console has run it yet, so please treat it as a pre-release and tell us 
 - Wi-Fi: radio on + leave current network on entry (journaled, restored); AP verified before use; join-only mode with
   msg.wifi_ap_unsupported; tool errors printed with exit 0 now fail.
 - USB diag: report saved into the app folder; muOS native verdict; functionfs detected without /proc/filesystems.
-- New in-app "USB diagnostics" screen (checklist + "Save report" to pixeltether-usb-diag.txt).
+- Tools > "Diagnostics" (was "USB diagnostics"): USB checklist + Wi-Fi verdict + "Save full report" to
+  pixeltether-diag.txt: a read-only, anonymised system report (`ptctl diag full`; standalone
+  "PixelTether Diagnostics.sh" with the same sections replaces "PixelTether USB Diag.sh").
 - Cable falls back to plain USB networking if the muOS-compatible mode fails to start.
 - muOS app: no Cable tile (muOS has its own Device Link); USB diagnostics kept.
 - gpSP: new core option "Start Link Connection" (first, above Link Cable Mode and Input Buffer) to start or retry the link: the console pauses and waits until the other console also chooses it, then both resume linked. Change it again to cancel.

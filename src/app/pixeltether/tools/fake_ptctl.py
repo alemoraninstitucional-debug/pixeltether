@@ -36,6 +36,8 @@ DEFAULT = {
     "wifi-direct connect": {"started": True},
     "wifi-direct listen": {"started": True},
     "usb probe": {"summary": {'udc': 'fcc00000.dwc3', 'configfs': 'mountable', 'net_functions': ['ecm', 'ncm'], 'mulink': True, 'role_method': 'otg_mode', 'role_path': 'fe8a0000.usb2-phy', 'vbus_out': False, 'vbus_source': 'otg_switch', 'power_in': False, 'power_source': 'extcon fe8a0000.usb2-phy', 'can_receive': True, 'can_transmit': True, 'can_mulink': True, 'reason': None}, "raw": "udc: fcc00000.dwc3\nconfigfs: mountable\nnet: ecm ncm\n"},
+    "diag full": dict({"summary": {'udc': 'fcc00000.dwc3', 'configfs': 'mountable', 'net_functions': ['ecm', 'ncm'], 'mulink': True, 'role_method': 'otg_mode', 'role_path': 'fe8a0000.usb2-phy', 'vbus_out': False, 'vbus_source': 'otg_switch', 'power_in': False, 'power_source': 'extcon fe8a0000.usb2-phy', 'can_receive': True, 'can_transmit': True, 'can_mulink': True, 'reason': None}, "raw": "udc: fcc00000.dwc3\nconfigfs: mountable\nnet: ecm ncm\n"}, wifi={"ap": True, "p2p": True, "p2p_go": True, "p2p_client": True, "stack": "connmand",
+                                    "running": ["connmand", "wpa_supplicant"], "ifaces": ["wlan0"]}),
     "name new": {"device_name": "green456", "previous": "blue123"},
     "usb power": {"vbus_out": False, "power_in": False, "role": "device"},
     "usb power-off": {"vbus_out": False, "power_in": False, "role": "device"},

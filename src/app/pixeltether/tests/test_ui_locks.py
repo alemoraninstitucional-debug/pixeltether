@@ -353,33 +353,36 @@ class FieldLogFixes(UITestCase):
         want = {
             "en": ["OK UDC: fcc00000.dwc3", "OK Config: can be mounted", "OK Net: ecm, ncm", "OK Device Link: yes",
                    "OK OTG ctl: otg_mode fe8a0000.usb2-phy", "OK Power out: no power (otg_switch)",
-                   "OK Power in: no (extcon fe8a0000.usb2-phy)", "This console can RECEIVE, GIVE POWER, use muOS Device Link."],
+                   "OK Power in: no (extcon fe8a0000.usb2-phy)", "This console can RECEIVE, GIVE POWER, use muOS Device Link.",
+                   "OK Wi-Fi: AP yes, P2P yes, connmand"],
             "es": ["OK UDC: fcc00000.dwc3", "OK Config: se puede montar", "OK Red: ecm, ncm", "OK Device Link: sí",
                    "OK Ctl OTG: otg_mode fe8a0000.usb2-phy", "OK Energía sale: sin energía (otg_switch)",
                    "OK Energía entra: no (extcon fe8a0000.usb2-phy)",
-                   "Esta consola puede RECIBIR, DAR ENERGÍA, usar muOS Device Link."]}
+                   "Esta consola puede RECIBIR, DAR ENERGÍA, usar muOS Device Link.",
+                   "OK Wi-Fi: AP sí, P2P sí, connmand"]}
         for lang in ("en", "es"):
             app = self.make_app(lang=lang)
             self.goto(app, "usbdiag")
-            self.assertIn("usb probe", self.calls())
+            self.assertIn("diag full", self.calls())
             texts = [r.text for r in app.screen.rows(app) if r.kind == "text"]
             self.assertEqual(texts, want[lang])
             tones = [r.tone for r in app.screen.rows(app) if r.kind == "text"]
             self.assertEqual(set(tones), {"ok"})
             app.screen.sel_id = "save"
             self.press(app, A)
-            path = os.path.join(self.tmp, "pixeltether-usb-diag.txt")
+            path = os.path.join(self.tmp, "pixeltether-diag.txt")
             self.assertTrue(os.path.exists(path))
             self.assertIn("fcc00000.dwc3", open(path).read())
             self.assertIn(path, app.dialog.text)
+            self.assertIn("anonim", app.dialog.text.replace("anonymi", "anonimi"))
             self.press(app, A)
-            n = self.calls().count("usb probe")
+            n = self.calls().count("diag full")
             app.screen.sel_id = "again"
             self.press(app, A)
-            self.assertEqual(self.calls().count("usb probe"), n + 1)
+            self.assertEqual(self.calls().count("diag full"), n + 1)
 
     def test_usb_diag_tolerates_missing_fields_and_shows_reason(self):
-        self.scenario({"usb probe": {"reply": {"summary": {"udc": None, "configfs": "missing", "net_functions": [],
+        self.scenario({"diag full": {"reply": {"summary": {"udc": None, "configfs": "missing", "net_functions": [],
                                                               "vbus_out": True, "reason": "no UDC after device role"}}}})
         app = self.make_app()
         self.goto(app, "usbdiag")
@@ -388,18 +391,18 @@ class FieldLogFixes(UITestCase):
         self.assertIn("NO Config: missing", texts)
         self.assertIn("? Device Link: unknown", texts)
         self.assertIn("NO Power out: giving power", texts)
-        self.assertEqual(texts[-1], "This console cannot link by USB: no UDC after device role")
-        self.scenario({"usb probe": {"reply": {}}})
+        self.assertEqual(texts[-1], "This console cannot link by USB: no UDC after device role")   # no Wi-Fi row
+        self.scenario({"diag full": {"reply": {}}})
         app = self.make_app()
         self.goto(app, "usbdiag")                 # no summary at all: still renders
         self.assertTrue(app.screen.rows(app))
 
     def test_usb_diag_error_and_b_cancels_while_checking(self):
-        self.scenario({"usb probe": {"exit": 1, "reply": {"error": "msg.usb_unsupported"}}})
+        self.scenario({"diag full": {"exit": 1, "reply": {"error": "msg.usb_unsupported"}}})
         app = self.make_app()
         self.goto(app, "usbdiag")
         self.assertTrue(app.screen.rows(app)[0].tone == "bad")
-        slow = {"usb probe": {"sleep": 1.0, "reply": {}}}
+        slow = {"diag full": {"sleep": 1.0, "reply": {}}}
         self.scenario(slow)
         app = self.make_app()
         app.screen.sel_id = "tools"

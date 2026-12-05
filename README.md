@@ -163,7 +163,9 @@ Permissions and compatibility** shows whether "muOS Device Link" is supported.
 - Use the OTG / data port.
 - If it says *"Device Link is off"*, enable **USB Cable** in muOS.
 - Never connect two ports that are both giving power.
-- If it fails, send `pixeltether.log`.
+- If it fails, open **Status & diagnostics → Diagnostics → Save full report** (or run *PixelTether Diagnostics* from
+  Ports) and attach `pixeltether-diag.txt` when you open an issue. The report is anonymised (no MAC, IP, Wi-Fi
+  names, serials or user names) and safe to share.
 
 **The app.** The main menu is a grid: **Wi-Fi, Cable, AP & LAN, Status & diagnostics, Cores, Exit**, with animated icons.
 Press **Y** to switch the language between English and Spanish. Your console gets a random fun name
@@ -472,7 +474,9 @@ Permisos y compatibilidad** indica si "muOS Device Link" es compatible.
 - Usa el puerto OTG / de datos.
 - Si dice *"Device Link está apagado"*, activa **USB Cable** en muOS.
 - Nunca conectes dos puertos que estén dando energía.
-- Si falla, envía `pixeltether.log`.
+- Si falla, abre **Estado y diagnóstico → Diagnóstico → Guardar informe completo** (o ejecuta *PixelTether
+  Diagnostics* desde Ports) y adjunta `pixeltether-diag.txt` cuando abras un issue. El informe está anonimizado
+  (sin MAC, IP, nombres de redes Wi-Fi, números de serie ni usuarios) y se puede compartir.
 
 **La app.** El menú principal es una cuadrícula: **Wi-Fi, Cable, AP y LAN, Estado y diagnóstico, Cores, Salir**, con iconos animados.
 Pulsa **Y** para cambiar el idioma entre inglés y español. Tu consola recibe un nombre divertido al azar

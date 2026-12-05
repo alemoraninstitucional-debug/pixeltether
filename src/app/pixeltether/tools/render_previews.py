@@ -74,7 +74,7 @@ USB_MUOS_LINK = {"caps": {"reply": dict(
     usb_muos_link={"available": True, "enabled": True, "cable": "disconnected", "iface": "usb0"},
     usb_roles={"receive": False, "transmit": False, "how": "muos-link"})}}
 CORES = ["gpsp_pixeltether_libretro.so", "gambatte_pixeltether_libretro.so"]
-USB_RELAY_PROBE = {"usb probe": {"reply": {"summary": {
+USB_RELAY_PROBE = {"diag full": {"reply": {"summary": {
     "udc": "fcc00000.dwc3", "configfs": "mounted", "net_functions": [], "mulink": False, "role_method": "otg_mode",
     "role_path": "fe8a0000.usb2-phy", "vbus_out": False, "vbus_source": "otg_switch", "power_in": False,
     "power_source": "extcon fe8a0000.usb2-phy", "can_receive": True, "can_transmit": True, "can_mulink": False,

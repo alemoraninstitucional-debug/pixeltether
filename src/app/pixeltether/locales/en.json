@@ -418,9 +418,9 @@
   "grid.searching": "Searching...",
   "hint.stop": "Stop",
   "disc.continue": "Disconnect and continue?",
-  "menu.usb_diag": "USB diagnostics",
-  "usbdiag.title": "USB diagnostics",
-  "usbdiag.checking": "Checking USB...",
+  "menu.usb_diag": "Diagnostics",
+  "usbdiag.title": "Diagnostics",
+  "usbdiag.checking": "Collecting diagnostics...",
   "usbdiag.udc": "UDC",
   "usbdiag.config": "Config",
   "usbdiag.net": "Net",
@@ -443,9 +443,9 @@
   "usbdiag.v_ml": "use muOS Device Link",
   "usbdiag.verdict": "This console can {what}.",
   "usbdiag.verdict_none": "This console cannot link by USB: {reason}",
-  "usbdiag.save": "Save report",
+  "usbdiag.save": "Save full report",
   "usbdiag.again": "Run again",
-  "usbdiag.saved": "Report saved: {path}",
+  "usbdiag.saved": "Report saved: {path}. It is anonymised (no MAC, IP, Wi-Fi names, serials or user names) and can be shared, e.g. in a GitHub issue.",
   "usbdiag.save_fail": "Could not save the report: {err}",
   "msg.wifi_ap_unsupported": "This console cannot create a Wi-Fi hotspot. Use Search on this console (the other one creates it), or use LAN if both are on the same Wi-Fi.",
   "usbdetail.no_netgadget_tun": "this console's system has no USB network functions and no TUN",
@@ -458,5 +458,7 @@
   "usbdiag.relay": "USB relay",
   "usbdiag.v_rl": "use the USB relay",
   "usbdiag.info_only": "not needed",
-  "usbdiag.v_muos": "muOS Device Link handles the cable (enable it in muOS network settings)."
+  "usbdiag.v_muos": "muOS Device Link handles the cable (enable it in muOS network settings).",
+  "usbdiag.wifi": "Wi-Fi",
+  "usbdiag.wifi_val": "AP {ap}, P2P {p2p}, {stack}"
 }

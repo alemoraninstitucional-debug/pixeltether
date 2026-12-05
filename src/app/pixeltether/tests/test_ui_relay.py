@@ -14,7 +14,7 @@ DARKOS = {"udc": "fcc00000.dwc3", "configfs": "mounted", "net_functions": [], "m
 
 class Relay(UITestCase):
     def diag(self, lang, summary):
-        self.scenario({"usb probe": {"reply": {"summary": summary, "raw": "x"}}})
+        self.scenario({"diag full": {"reply": {"summary": summary, "raw": "x"}}})
         app = self.make_app(lang=lang)
         self.goto(app, "usbdiag")
         return [(r.text, r.tone) for r in app.screen.rows(app) if r.kind == "text"]
@@ -71,6 +71,23 @@ class Relay(UITestCase):
             s = dict(DARKOS, can_receive=False, can_transmit=False, relay=False, muos_native=True, reason="muos_native")
             rows = self.diag(lang, s)
             self.assertEqual(rows[-1], (want, "ok"))
+
+    def test_wifi_verdict_row(self):
+        for wifi, want, tone in (({"ap": True, "p2p": False, "stack": "NetworkManager"}, "OK Wi-Fi: AP yes, P2P no, NetworkManager", "ok"),
+                                 ({"ap": False, "p2p": False, "stack": None}, "NO Wi-Fi: AP no, P2P no, none", "warn"),
+                                 ({"ap": None, "p2p": None, "stack": "connmand"}, "? Wi-Fi: AP unknown, P2P unknown, connmand", None)):
+            self.scenario({"diag full": {"reply": {"summary": DARKOS, "wifi": wifi, "raw": "x"}}})
+            app = self.make_app()
+            self.goto(app, "usbdiag")
+            rows = [(r.text, r.tone) for r in app.screen.rows(app) if r.kind == "text"]
+            self.assertEqual(rows[-1], (want, tone))
+            self.assertEqual([r.id for r in app.screen.rows(app) if r.kind == "item"], ["save", "again"])
+
+    def test_menu_name(self):
+        for lang, want in (("en", "Diagnostics"), ("es", "Diagnóstico")):
+            app = self.make_app(lang=lang)
+            self.assertEqual(app.tr("menu.usb_diag"), want)
+            self.assertIn(app.tr("usbdiag.save"), ("Save full report", "Guardar informe completo"))
 
     def test_tap_only_peer_message(self):
         for lang, want in (("en", "only offers the muOS Device Link"), ("es", "solo ofrece el Device Link de muOS")):

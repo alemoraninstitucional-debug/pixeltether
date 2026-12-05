@@ -64,7 +64,7 @@ import ptlog  # noqa: E402
 from net_common import PTError  # noqa: E402
 
 NEED_ROOT = {"wifi-direct", "usb", "hotspot", "lan", "disconnect"}
-READONLY_SUBS = {("lan", "peers"), ("usb", "roles"), ("usb", "power"), ("usb", "probe")}   # everything else touches the supplicant / netlink
+READONLY_SUBS = {("lan", "peers"), ("usb", "roles"), ("usb", "power"), ("usb", "probe"), ("diag", "full")}   # everything else touches the supplicant / netlink
 
 
 class Usage(Exception):
@@ -318,9 +318,15 @@ def _diag_view(d):
 
 
 def cmd_diag(args):
-    sub = args[0] if args and args[0] in ("status", "cancel", "probe") else None
+    sub = args[0] if args and args[0] in ("status", "cancel", "probe", "full") else None
     if sub:
         args = args[1:]
+    if sub == "full":                       # read-only, anonymised full system report (Tools > Diagnostics)
+        import sysreport
+        d = sysreport.full()
+        ptlog.log("diag full: usb=%s wifi=%s" % (json.dumps(d["summary"], sort_keys=True)[:600],
+                                                 json.dumps(d["wifi"], sort_keys=True)))
+        return d, 0
     if sub == "probe":                      # no link needed: the USB facts for "Advanced diagnostics"
         import usbprobe
         return {"usb_probe": usbprobe.log_probe("diag")}, 0

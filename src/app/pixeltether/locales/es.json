@@ -418,9 +418,9 @@
   "grid.searching": "Buscando...",
   "hint.stop": "Parar",
   "disc.continue": "¿Desconectar y continuar?",
-  "menu.usb_diag": "Diagnóstico USB",
-  "usbdiag.title": "Diagnóstico USB",
-  "usbdiag.checking": "Revisando USB...",
+  "menu.usb_diag": "Diagnóstico",
+  "usbdiag.title": "Diagnóstico",
+  "usbdiag.checking": "Recogiendo diagnóstico...",
   "usbdiag.udc": "UDC",
   "usbdiag.config": "Config",
   "usbdiag.net": "Red",
@@ -443,9 +443,9 @@
   "usbdiag.v_ml": "usar muOS Device Link",
   "usbdiag.verdict": "Esta consola puede {what}.",
   "usbdiag.verdict_none": "Esta consola no puede enlazar por USB: {reason}",
-  "usbdiag.save": "Guardar informe",
+  "usbdiag.save": "Guardar informe completo",
   "usbdiag.again": "Revisar de nuevo",
-  "usbdiag.saved": "Informe guardado: {path}",
+  "usbdiag.saved": "Informe guardado: {path}. Está anonimizado (sin MAC, IP, nombres de redes Wi-Fi, números de serie ni usuarios) y se puede compartir, p. ej. en un issue de GitHub.",
   "usbdiag.save_fail": "No se pudo guardar el informe: {err}",
   "msg.wifi_ap_unsupported": "Esta consola no puede crear una red Wi-Fi. Usa Buscar en esta consola (la otra crea la red), o usa LAN si las dos están en el mismo Wi-Fi.",
   "usbdetail.no_netgadget_tun": "el sistema de esta consola no trae funciones de red por USB ni TUN",
@@ -458,5 +458,7 @@
   "usbdiag.relay": "Relé USB",
   "usbdiag.v_rl": "usar el relé USB",
   "usbdiag.info_only": "no hace falta",
-  "usbdiag.v_muos": "El Device Link de muOS se encarga del cable (actívalo en los ajustes de red de muOS)."
+  "usbdiag.v_muos": "El Device Link de muOS se encarga del cable (actívalo en los ajustes de red de muOS).",
+  "usbdiag.wifi": "Wi-Fi",
+  "usbdiag.wifi_val": "AP {ap}, P2P {p2p}, {stack}"
 }

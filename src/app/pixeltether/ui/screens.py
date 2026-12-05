@@ -1219,9 +1219,10 @@ class ProfileScreen(Screen):
 
 # ---------------------------------------------------------------------------------------
 class UsbDiagScreen(Screen):
-    """USB diagnostics: `usb probe` shown as a checklist (summary), plus Save report / Run again."""
+    """Diagnostics: `diag full` (anonymised system report). USB checklist + verdict, a Wi-Fi verdict row,
+    Save full report (pixeltether-diag.txt) / Run again."""
     title_key = "usbdiag.title"
-    FILE = "pixeltether-usb-diag.txt"
+    FILE = "pixeltether-diag.txt"
 
     def __init__(self):
         Screen.__init__(self)
@@ -1239,12 +1240,29 @@ class UsbDiagScreen(Screen):
                 log.info("usb diag: %s", ptlog.clip(res.data, 2000))
             else:
                 self.data, self.error = None, app.error_text(res)
-        self.job(app, ["usb", "probe"], "usbdiag.checking", cb, 60.0)
+        self.job(app, ["diag", "full"], "usbdiag.checking", cb, 90.0)
 
     # -- content ----------------------------------------------------------------------
     def summary(self):
         s = (self.data or {}).get("summary")
         return s if isinstance(s, dict) else {}
+
+    def wifi(self):
+        w = (self.data or {}).get("wifi")
+        return w if isinstance(w, dict) else {}
+
+    def wifi_row(self, app):
+        """(marker, tone, text) or None when the backend sent no Wi-Fi summary."""
+        t, w = app.tr, self.wifi()
+        if not w:
+            return None
+
+        def yn(v):
+            return t("usbdiag.yes") if v is True else t("usbdiag.no") if v is False else t("usbdiag.unknown")
+        ap, p2p = w.get("ap"), w.get("p2p")
+        ok = True if (ap or p2p) else (False if ap is False and p2p is False else None)
+        val = t("usbdiag.wifi_val", ap=yn(ap), p2p=yn(p2p), stack=w.get("stack") or t("usbdiag.none"))
+        return self._mark(ok), ("ok" if ok else "warn" if ok is False else None), "%s: %s" % (t("usbdiag.wifi"), val)
 
     def raw_text(self):
         d = self.data or {}
@@ -1332,6 +1350,9 @@ class UsbDiagScreen(Screen):
         rows = [text("%s %s" % (m, line), tone) for m, tone, line in self.checklist(app)]
         v, tone = self.verdict(app)
         rows.append(text(v, tone))
+        w = self.wifi_row(app)
+        if w:
+            rows.append(text("%s %s" % (w[0], w[2]), w[1]))
         rows += [item("save", t("usbdiag.save")), item("again", t("usbdiag.again"))]
         return rows
 
@@ -1361,7 +1382,7 @@ class UsbDiagScreen(Screen):
             except OSError as e:
                 app.info(app.tr("usbdiag.save_fail", err=str(e)))
                 return
-            log.info("usb diag report saved to %s:\n%s", path, self.raw_text())
+            log.info("diagnostics report saved to %s (%d bytes)", path, len(self.raw_text()))
             app.info(app.tr("usbdiag.saved", path=path))
 
 

@@ -9,5 +9,10 @@ PixelTether v0.8 - Diagnostics kit
   KNOWN-ISSUES.md       known problems and devices that have not been tested.
   BENCHMARK-MEMORY.md   memory measurements and how to reproduce them.
 
+  PixelTether Diagnostics.sh  copy into ports/ and run it from the Ports menu: writes ports/pixeltether/pixeltether-diag.txt,
+                        a read-only, anonymised system report (device, display, input, audio, power, Wi-Fi, USB,
+                        kernel, software, privileges, app). Same report as the app's Tools > Diagnostics.
+                        Attach pixeltether-diag.txt when you open an issue.
+
 Network latency/throughput diagnostics are inside the app (Wi-Fi Direct menu > Diagnostics).
 Only reports produced on a real console count as physical evidence.
