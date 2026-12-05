@@ -284,6 +284,91 @@ class Rg35xxhSunxi(unittest.TestCase):
         self.assertEqual((s["role_method"], s["can_receive"], s["can_transmit"], s["reason"]), ("otg_role", True, True, "ok"))
         self.assertFalse(s["muos_native"])
 
+    def test_action_on_read_attributes_are_never_opened(self):
+        """usb probe, diag full, caps, power and a full RECEIVE role switch + restore: usb_host / usb_device /
+        usb_null / hw_scan_debug are never opened (on the Allwinner BSP reading them switches the role)."""
+        import builtins
+        import io
+        self.tree()
+        seen = []
+        real_open, real_io_open, real_os_open = builtins.open, io.open, os.open
+
+        def rec(fn):
+            def wrapper(p, *a, **kw):
+                if isinstance(p, (str, bytes, os.PathLike)):
+                    seen.append(os.fsdecode(p))
+                return fn(p, *a, **kw)
+            return wrapper
+        with mock.patch("builtins.open", rec(real_open)), mock.patch("io.open", rec(real_io_open)), \
+                mock.patch("os.open", rec(real_os_open)):
+            d, code = call("usb", "probe")
+            self.assertEqual(code, 0)
+            f, code = call("diag", "full")
+            self.assertEqual(code, 0)
+            call("caps", "--refresh")
+            net_usb.usb_power()
+            net_usb.usb_roles()
+            ctx = nc.Ctx(nc.Journal())
+            net_usb.prepare_receive(ctx)
+            ctx.journal.undo_all()
+        bad = [p for p in seen if os.path.basename(p) in broker.ACTION_ON_READ]
+        self.assertEqual(bad, [])
+        self.assertTrue(any(p.endswith("usbc0/otg_role") for p in seen))          # the real control was read
+        self.assertIn("usb_host", f["raw"])                                        # names are still listed
+        self.assertNotIn("READING THIS SWITCHES", f["raw"] + d["raw"])
+        for name in broker.ACTION_ON_READ:
+            p = os.path.join(os.path.dirname(net_usb.role_switch()[1]), name)
+            with self.assertRaises(broker.BrokerError):
+                broker.usb_role_read(p)
+            self.assertEqual(net_usb._rd(p, "x"), "x")
+            self.assertEqual(usbprobe._rd(p), None)
+
+    def test_sunxi_role_write_runs_in_a_child_with_a_timeout(self):
+        self.tree()
+        sw = net_usb.role_switch()
+        rc, msg = broker.usb_role_write(sw[1], "device")
+        self.assertEqual((rc, open(sw[1]).read().strip()), (0, "device"))
+        def stuck(path, value):
+            time.sleep(10)
+            return (0, "")
+        with mock.patch("broker._role_write", side_effect=stuck), \
+                mock.patch.dict(os.environ, {"PT_ROLE_WRITE_TIMEOUT": "0.5"}):
+            t0 = time.monotonic()
+            rc, msg = broker.usb_role_write(sw[1], "host")
+            self.assertLess(time.monotonic() - t0, 3.0)
+        self.assertEqual(rc, 1)
+        self.assertIn("timed out", msg)
+        with self.assertRaises(broker.BrokerError):
+            broker.usb_role_write(sw[1], "peripheral")                 # only null / host / device
+
+    def test_otg_role_reverted_by_the_usb_manager_is_reported(self):
+        self.tree()
+        sw = net_usb.role_switch()
+        real = broker._role_write_child
+
+        def write_then_revert(path, value):
+            r = real(path, value)
+            with open(path, "w") as f:
+                f.write("null\n")                         # the BSP manager thread puts it back
+            return r
+        with mock.patch("broker._role_write_child", side_effect=write_then_revert):
+            rc, msg = broker.usb_role_write(sw[1], "host")
+        self.assertEqual(rc, 1)
+        self.assertIn("reverted to null", msg)
+        rc, msg = broker.usb_role_write(sw[1], "host")
+        self.assertEqual((rc, msg), (0, ""))
+
+    def test_second_field_diag_facts(self):
+        self.tree()
+        d, code = call("usb", "probe")
+        self.assertEqual(code, 0)
+        self.assertEqual(d["raw"].count("sunxi_otg_role "), 2)                      # usbc0 and its bus link listed
+        self.assertIn("axp2202-drivevbus (regulator.1) state=disabled num_users=0", d["raw"])
+        s = d["summary"]
+        self.assertTrue(s["can_receive"])
+        self.assertTrue(s["can_transmit"])
+        self.assertEqual(s["net_functions"], ["fs"])
+
     def test_role_writes_only_and_restore(self):
         self.tree()
         sw = net_usb.role_switch()
@@ -327,7 +412,8 @@ class Rg35xxhSunxi(unittest.TestCase):
                 self.assertIn("axp2202-drivevbus (regulator.1) state=disabled", raw)
                 if files:
                     self.assertIn("otg_role = null", raw)
-                    self.assertIn("usb_host = 0", raw)
+                    self.assertIn("\n  usb_host\n", raw)             # the name only: reading it switches the role
+                    self.assertNotIn("usb_host =", raw)
 
     def test_muos_native(self):
         self.tree()

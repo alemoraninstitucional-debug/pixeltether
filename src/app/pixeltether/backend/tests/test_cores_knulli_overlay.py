@@ -196,6 +196,29 @@ class InstallFlow(KnulliBase):
         self.assertEqual(self.custom().strip().splitlines()[-1], "echo later")
         self.assertNotIn(cores.OVL_BEGIN, self.custom())
 
+    def test_a_stale_copy_in_the_mounted_overlay_is_refreshed_even_when_unmount_fails(self):
+        self.assertEqual(self.run_cmd("install")[0], 0)
+        up = os.path.join(self.root, "run/pixeltether-ovl/upper/lib")
+        stale = os.path.join(up, "gpsp_pixeltether_libretro.so")
+        with open(stale, "wb") as f:
+            f.write(b"older PixelTether build")
+        want = self.read(SRC + "/gpsp_pixeltether_libretro.so")
+        real_exec = self.m.exec
+
+        def busy(argv):                                   # RetroArch holds the core open: umount fails
+            if argv[0] == "umount":
+                raise cores.CoreError("msg.cores_active_after_reboot", "target is busy")
+            return real_exec(argv)
+        # the merged mount of the fake tree is a plain dir: writing "through" it lands in the upper dir
+        with mock.patch.object(cores, "_ovl_exec", busy), \
+                mock.patch.object(cores, "_ovl_write_dir", lambda root, n, t: os.path.join(root, "run/pixeltether-ovl/upper", n)):
+            rc, r = self.run_cmd("install")
+            res = cores.ovl_apply("up", self.root)
+        self.assertEqual(rc, 0, r)
+        self.assertEqual(open(stale, "rb").read(), want)
+        self.assertEqual(res["refreshed"], [])                        # already current: nothing rewritten
+        self.assertEqual(sorted(os.listdir(up)), ["gambatte_pixeltether_libretro.so", "gpsp_pixeltether_libretro.so"])
+
     def test_uninstall_one_core_keeps_hook_and_refreshes_overlay(self):
         self.run_cmd("install")
         rc, r = self.run_cmd("uninstall", "gpsp")

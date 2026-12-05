@@ -17,6 +17,19 @@ No real console has run it yet, so please treat it as a pre-release and tell us 
   using nmcli, connman, iwd or hostapd, whichever the firmware has.
 - Fixed addresses 192.168.77.1 and 192.168.77.2.
 - Your own Wi-Fi connection is restored afterwards.
+- Radios without an AP+station combination (Miyoo Flip rtl8733bu) skip the virtual interface and use the station
+  interface directly; a real second Wi-Fi interface on another radio (RG35XX-H rtl8821cs wlan1) hosts the access
+  point while wlan0 keeps its network. Never 5 GHz with the world regulatory domain (country 00) or no-IR channels.
+
+### Cores
+- Updating replaces an older PixelTether core in place (stock backups stay the true originals); stale copies in
+  the Knulli tmpfs overlay are refreshed even while RetroArch holds them open.
+
+### Diagnostics
+- Report fixes from the field: version numbers are no longer taken for IP addresses, IPv6 addresses are removed
+  whole, board names and config file paths are kept, terminal escape codes are removed, quieter kernel section,
+  cores marked pixeltether=yes / yes (older build) / no, and the shell fallback says why it ran and includes the
+  app logs.
 
 ### Cable / USB
 - New safe flow: entering Cable turns this console's OTG power off and waits. Plug in the cable, then press

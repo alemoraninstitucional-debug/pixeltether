@@ -20,6 +20,7 @@ import net_usb  # noqa: E402
 import net_wfd  # noqa: E402
 import usb_trees  # noqa: E402
 import usbprobe  # noqa: E402
+import wifi_fixtures as wf  # noqa: E402
 from fakes import FakeEnv, wait_for  # noqa: E402
 from test_net_wfd import HOME_SVC, HOME_UUID, HOST_SSID, WfdBase  # noqa: E402
 from test_ptctl_cli import CliBase, call  # noqa: E402
@@ -201,6 +202,163 @@ class ConnmanNotSupported(WfdBase):
         self.assertEqual(cm.exception.key, "msg.wifi_ap_unsupported")
         self.assertNotIn("wpa_supplicant -B", self.fe.log_text())
         self.assertFalse(os.path.exists(os.path.join(self.fe.cm, "off")))
+        self.assertEqual(j.ops, [])
+
+
+class IwParsing(unittest.TestCase):
+    def test_knulli_flip_iw_list_has_no_ap_combination_and_country_00_forbids_5ghz(self):
+        self.assertIs(broker.iw_ap_concurrency(wf.KNULLI_FLIP_IW_LIST), False)
+        self.assertEqual(broker.reg_country(wf.KNULLI_FLIP_IW_REG), "00")
+        self.assertIs(broker.band5_allowed(wf.KNULLI_FLIP_IW_LIST, wf.KNULLI_FLIP_IW_REG), False)
+        # even with a real country, channel 36 marked "no IR" in iw list stays forbidden
+        self.assertIs(broker.band5_allowed(wf.KNULLI_FLIP_IW_LIST, wf.US_IW_REG), False)
+
+    def test_a_combination_with_managed_and_ap_allows_the_virtual_interface(self):
+        self.assertIs(broker.iw_ap_concurrency(wf.COMBO_IW_LIST), True)
+        self.assertIs(broker.band5_allowed(wf.COMBO_IW_LIST, wf.DE_IW_REG), True)
+        self.assertIs(broker.band5_allowed(wf.COMBO_IW_LIST, wf.KNULLI_FLIP_IW_REG), False)
+        one = wf.COMBO_IW_LIST.replace("#{ managed } <= 1, #{ AP } <= 1", "#{ managed, AP } <= 1")
+        one = one.replace("#{ P2P-client, P2P-GO } <= 1,\n\t\t   total <= 3", "#{ P2P-GO } <= 1, total <= 1")
+        self.assertIs(broker.iw_ap_concurrency(one), False)           # AP and managed exclusive
+
+    def test_unknown_stays_unknown(self):
+        self.assertIsNone(broker.iw_ap_concurrency(""))
+        self.assertIsNone(broker.band5_allowed("", ""))
+        self.assertIsNone(broker.reg_country(""))
+
+
+class KnulliFlipWifi(WfdBase):
+    """Miyoo Flip / Knulli: rtl8733bu (0bda:b733) without an interface-combinations block, connmand + a
+    D-Bus-only wpa_supplicant (no ctrl dir), hostapd 2.11 / dnsmasq 2.90 installed but idle, country 00."""
+    modes = "connman-ap,hostapd"
+
+    def setUp(self):
+        WfdBase.setUp(self)
+        self.fe.install_tool("connmanctl")
+        self.fe.write_state("cm", "services", "*AO HomeWifi         %s\n" % HOME_SVC)
+        for name, text in (("iw_list", wf.KNULLI_FLIP_IW_LIST), ("iw_reg", wf.KNULLI_FLIP_IW_REG)):
+            path = os.path.join(self.fe.root, name)
+            with open(path, "w") as f:
+                f.write(text)
+            os.environ["FAKE_" + name.upper()] = path
+        os.environ["FAKE_CM_TETHER_ERR"] = "1"                 # connman tethering: "Not supported"
+        os.environ["PT_AP_VERIFY_WAIT"] = "0.6"
+
+    def tearDown(self):
+        for k in ("FAKE_IW_LIST", "FAKE_IW_REG", "FAKE_CM_TETHER_ERR", "FAKE_NO_AP", "PT_AP_VERIFY_WAIT"):
+            os.environ.pop(k, None)
+        WfdBase.tearDown(self)
+
+    def test_no_combination_skips_the_virtual_interface_and_hostapd_takes_wlan0_on_channel_6(self):
+        self.assertIsNone(nc.find_sta_ctrl())                  # wpa_supplicant without a ctrl_interface dir
+        names = [m for m, _ in net_wfd.host_attempts(net_wfd.detect_backends())]
+        self.assertNotIn("hostapd-virtual", names)
+        self.assertEqual(names[:2], ["connman-ap", "hostapd"])
+        ctx, j = self.ctx()
+        link = net_wfd.setup_listen(ctx)
+        self.assertEqual((link["iface"], link["extra"]["mode"]), ("wlan0", "hostapd"))
+        log = self.fe.log_text()
+        self.assertNotIn("interface add", log)                 # no `iw interface add` at all
+        self.assertNotIn("wpa_cli", log)
+        self.assertNotIn("dnsmasq", log)                       # static addresses: no DHCP server needed
+        kinds = self.kinds(j)
+        self.assertEqual(kinds.count("cm_wifi"), 1)            # ConnMan's Wi-Fi off, journaled
+        self.assertLess(kinds.index("cm_wifi"), kinds.index("kill"))
+        conf = open(nc.spath("ap.conf")).read()
+        self.assertIn("interface=wlan0", conf)
+        self.assertIn("channel=6\n", conf)
+        self.assertIn("hw_mode=g", conf)
+        self.assertTrue(any(HOST in str(e) for e in self.fe.ip_entries()))       # the host address is on wlan0
+        _, errors = j.undo_all()
+        self.assertEqual(errors, [])
+        self.assertFalse(os.path.exists(os.path.join(self.fe.cm, "off")))      # ConnMan's Wi-Fi back on
+        self.assertEqual(self.fe.ip_entries(), [])
+
+    def test_5ghz_is_never_tried_with_country_00(self):
+        os.environ["FAKE_NO_AP"] = "1"                         # 2.4 GHz fails too: still no 5 GHz attempt
+        ctx, j = self.ctx()
+        with self.assertRaises(nc.PTError):
+            net_wfd.setup_listen(ctx)
+        log = self.fe.log_text()
+        self.assertEqual(log.count("hostapd -B"), 1)           # channel 6 only
+        self.assertNotIn("hw_mode=a", open(nc.spath("ap.conf")).read() if os.path.exists(nc.spath("ap.conf")) else "")
+        self.assertEqual(j.ops, [])
+        self.assertFalse(os.path.exists(os.path.join(self.fe.cm, "off")))
+
+    def test_p2p_go_frequency_stays_on_2ghz(self):
+        import net_p2p
+        self.assertEqual(net_p2p.preferred_frequency("/nonexistent/wlan0"), 2437)
+
+    def test_prepare_wifi_uses_connmanctl_not_wpa_cli(self):
+        j = nc.Journal()
+        net_wfd.prepare_wifi(j)
+        log = self.fe.log_text()
+        self.assertIn("connmanctl", log)
+        self.assertNotIn("wpa_cli", log)
+        self.assertEqual([o["tool"] for o in j.ops if o["op"] == "wifi_assoc"], ["connman"])
+        _, errors = j.undo_all()
+        self.assertEqual(errors, [])
+
+
+class Rg35xxhMuosWifi(WfdBase):
+    """rg35xxh_muos_wifi: two radios (phy0/wlan0, phy1/wlan1), no combinations block, country 00, no hostapd /
+    dnsmasq, wpa_supplicant present but not running, no network manager."""
+    modes = "hostapd"          # the generic own-AP backend: hostapd when present, else wpa_supplicant mode=2
+
+    def setUp(self):
+        WfdBase.setUp(self)
+        os.makedirs(os.path.join(self.fe.sysfs, "wlan1"))
+        for name, text in (("iw_list", wf.RG35XXH_MUOS_IW_LIST), ("iw_reg", wf.RG35XXH_MUOS_IW_REG),
+                           ("iw_dev", wf.RG35XXH_MUOS_IW_DEV)):
+            path = os.path.join(self.fe.root, name)
+            with open(path, "w") as f:
+                f.write(text)
+            os.environ["FAKE_" + name.upper()] = path
+        os.environ["PT_AP_VERIFY_WAIT"] = "0.6"
+        self.fe.remove_tool("hostapd")
+        os.environ["PATH"] = self.fe.bin + os.pathsep + "/usr/bin:/bin"
+        self.assertIsNone(broker.which("hostapd"))
+
+    def tearDown(self):
+        for k in ("FAKE_IW_LIST", "FAKE_IW_REG", "FAKE_IW_DEV", "FAKE_NO_AP", "PT_AP_VERIFY_WAIT"):
+            os.environ.pop(k, None)
+        WfdBase.tearDown(self)
+
+    def test_parsers(self):
+        self.assertEqual(broker.iw_wiphys(wf.RG35XXH_MUOS_IW_LIST),
+                         {"phy0": {"IBSS", "managed", "AP"}, "phy1": {"IBSS", "managed", "AP", "P2P-client", "P2P-GO"}})
+        self.assertEqual([(d["name"], d["phy"], d["type"]) for d in broker.iw_dev_phys()],
+                         [("wlan1", "phy1", "managed"), ("wlan0", "phy0", "managed")])
+        self.assertIs(broker.iw_ap_concurrency(wf.RG35XXH_MUOS_IW_LIST), False)
+
+    def test_ap_on_the_second_radio_with_wpa_supplicant_on_channel_6_station_untouched(self):
+        import net_hotspot
+        self.assertEqual(net_hotspot._station_iface(), "wlan0")
+        self.assertEqual(net_hotspot.second_ap_iface("wlan0"), "wlan1")
+        self.assertEqual([m for m, _ in net_wfd.host_attempts(net_wfd.detect_backends())][0], "hostapd-virtual")
+        ctx, j = self.ctx()
+        link = net_wfd.setup_listen(ctx)
+        self.assertEqual((link["iface"], link["extra"]["mode"]), ("wlan1", "hostapd"))
+        log = self.fe.log_text()
+        self.assertIn("wpa_supplicant -B -i wlan1", log)
+        self.assertNotIn("interface add", log)                  # a real second netdev: no virtual interface
+        self.assertNotIn("hostapd", log)
+        self.assertNotIn("dnsmasq", log)                        # static 192.168.77.x on both sides
+        self.assertNotIn("wlan0 down", log)                     # the station interface keeps its network
+        self.assertNotIn("iface_managed", self.kinds(j))
+        self.assertIn("frequency=2437", open(nc.spath("ap.conf")).read())
+        self.assertTrue(any(HOST in str(e) and "wlan1" in str(e) for e in self.fe.ip_entries()))
+        _, errors = j.undo_all()
+        self.assertEqual(errors, [])
+        self.assertEqual(self.fe.ip_entries(), [])
+
+    def test_never_5ghz_with_country_00(self):
+        os.environ["FAKE_NO_AP"] = "1"
+        ctx, j = self.ctx()
+        with self.assertRaises(nc.PTError):
+            net_wfd.setup_listen(ctx)
+        self.assertNotIn("frequency=5180", open(nc.spath("ap.conf")).read() if os.path.exists(nc.spath("ap.conf")) else "")
+        self.assertNotIn("5180", self.fe.log_text())
         self.assertEqual(j.ops, [])
 
 

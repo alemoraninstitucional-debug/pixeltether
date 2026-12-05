@@ -1626,9 +1626,11 @@ def ovl_apply(op, root="/"):
         os.makedirs(run, exist_ok=True)
         _ovl_exec(["mount", "-t", "tmpfs", "-o", OVL_TMPFS_OPTS, "tmpfs", OVL_RUN] if root == "/" else
                   ["mount", "-t", "tmpfs", "-o", OVL_TMPFS_OPTS, "tmpfs", run])
+    res["refreshed"] = []
     for n, t, ext in OVL_TARGETS:
         if n in st["ours"]:
             res["skipped"].append(n)
+            res["refreshed"] += _ovl_sync(src, _ovl_write_dir(root, n, t), ext)
             continue
         if n in st["foreign"]:
             raise CoreError("msg.cores_active_after_reboot", "another overlay is mounted on %s" % t)
@@ -1648,6 +1650,40 @@ def ovl_apply(op, root="/"):
         _ovl_exec(["mount", "-t", "overlay", "overlay", "-o", opts, t if root == "/" else p(t)])
         res["mounted"].append(n)
     return res
+
+
+def _ovl_write_dir(root, name, target):
+    """Where a refreshed copy is written while our overlay is mounted: through the merged mount (the kernel copies
+    it up into the tmpfs upper dir); never into the upper dir behind the mounted overlay's back."""
+    return target if root == "/" else os.path.join(root, target.lstrip("/"))
+
+
+def _ovl_sync(src, merged, ext):
+    """Our files in ``merged`` whose sha differs from the persistent copy in ``src``: replaced (tmp + rename in
+    the same dir, 0644). Returns the refreshed names. Only our prefixed names are ever written."""
+    out = []
+    for fn in sorted(os.listdir(src)):
+        if not (fn.endswith("_libretro" + ext) and fn.startswith(OUR_PREFIXES)):
+            continue
+        s, d = os.path.join(src, fn), os.path.join(merged, fn)
+        want = _sha256(s)
+        if os.path.isfile(d) and not os.path.islink(d) and _sha256(d) == want:
+            continue
+        tmp = os.path.join(merged, ".%s.pt-new%d" % (fn, os.getpid()))
+        try:
+            shutil.copyfile(s, tmp)
+            os.chmod(tmp, 0o644)
+            if _sha256(tmp) != want:
+                raise CoreError("msg.core_hash_mismatch", fn)
+            os.rename(tmp, d)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+        out.append(fn)
+    return out
 
 
 def _ovl_request(ctx, op):
@@ -1768,7 +1804,10 @@ def _restore_block(ctx, rec, target, force):
 def ovl_refresh(ctx):
     """Activate now (down then up so updated cores are copied). Returns (active, detail)."""
     try:
-        _ovl_request(ctx, "down")
+        try:
+            _ovl_request(ctx, "down")
+        except (CoreError, OSError) as e:             # busy (RetroArch has a core open): "up" refreshes in place
+            ctx.log("overlay down failed, refreshing in place: %s" % (getattr(e, "detail", None) or e))
         _ovl_request(ctx, "up")
     except (CoreError, OSError) as e:
         ctx.log("overlay activation failed: %s" % (getattr(e, "detail", None) or e))
@@ -2225,7 +2264,7 @@ def _write_progress(ctx, **kw):
         pass
 
 
-def _eval_hit(ctx, real, key, mounts, shipped, app_real, app_dev):
+def _eval_hit(ctx, real, key, mounts, shipped, app_real, app_dev, current=None):
     item = {"path": real, "name": os.path.basename(real), "core": key, "arch": None, "writable": False,
             "reason": None, "sha256": None, "is_ours": False, "outside_app_partition": False,
             "needs_priv": False, "mountpoint": None}
@@ -2240,6 +2279,15 @@ def _eval_hit(ctx, real, key, mounts, shipped, app_real, app_dev):
     low = item["name"].lower()
     if (low.startswith(OUR_PREFIXES) or _within(real, app_real) or item["sha256"] in shipped):
         item["is_ours"], item["reason"] = True, "ours"
+        item["current"] = current is None or item["sha256"] in current or _within(real, app_real)
+        if not item["current"]:                       # an older build of ours: can it be updated in place?
+            d = describe(real, mounts) if mounts else None
+            item["mountpoint"] = d["mountpoint"] if d else None
+            elf = retroarch.read_elf(real)
+            item["arch"] = elf.get("arch") if elf else None
+            item["writable"] = bool(d and not d["ro"] and d["fstype"] not in RO_FSTYPES
+                                    and os.lstat(real).st_nlink == 1 and _can_write(real)
+                                    and _can_write(os.path.dirname(real)))
         return item
     d = describe(real, mounts) if mounts else None
     item["mountpoint"] = d["mountpoint"] if d else None
@@ -2288,7 +2336,8 @@ def cmd_scan(ctx, budget=None):
     mounts = ctx.mounts()
     app_real = os.path.realpath(ctx.app_dir)
     app_dev = _st_dev(app_real)
-    shipped = _shipped(ctx.app_dir)
+    current = _shipped(ctx.app_dir)
+    shipped = dict(current)
     for e in _rload(_rconf(ctx))["entries"]:             # never treat a file we installed as an original
         shipped.setdefault(e.get("our_sha256"), e.get("ours_src"))
     seen, hits, truncated, ndirs = set(), [], False, 0
@@ -2368,7 +2417,7 @@ def cmd_scan(ctx, budget=None):
             for fn in files:
                 if fn.lower().endswith(".so"):
                     consider(os.path.join(base, fn))
-    found = [_eval_hit(ctx, real, key, mounts, shipped, app_real, app_dev) for real, key in hits]
+    found = [_eval_hit(ctx, real, key, mounts, shipped, app_real, app_dev, current) for real, key in hits]
     found.sort(key=lambda f: f["path"])
     el = round(_clock() - t0, 2)
     _write_progress(ctx, phase="done", dirs=ndirs, found=len(found), elapsed_s=el)
@@ -2459,6 +2508,35 @@ def _do_replace(rc, e):
     return "replaced"
 
 
+def _do_upgrade(rc, e):
+    """Our older build at a replaced stock path -> the build we ship now. The entry already carries the new
+    our_sha256 / ours_src and the old ones as prev_*; the stock sha256 and its backup are never touched."""
+    _check_entry(rc, e)
+    if not _hex64(e.get("prev_our_sha256")):
+        raise CoreError("msg.replace_failed", "invalid manifest entry")
+    if _cur_sha(e["realpath"]) != e["prev_our_sha256"]:
+        raise CoreError("msg.replace_failed", "file changed during the run: %s" % e["realpath"])
+    if _cur_sha(e["ours_src"]) != e["our_sha256"]:
+        raise CoreError("msg.core_hash_mismatch", e["ours_src"])
+    _install_file(e["ours_src"], e["realpath"], e["mode"], e["uid"], e["gid"])
+    if _cur_sha(e["realpath"]) != e["our_sha256"]:
+        raise CoreError("msg.core_hash_mismatch", e["realpath"])
+    return "updated"
+
+
+def _settle_upgrade(e):
+    """An entry left in state "upgrading": keep whichever of our builds the file now holds."""
+    if e.get("state") != "upgrading":
+        return False
+    cur = _cur_sha(e["realpath"])
+    if cur != e["our_sha256"]:                         # not installed (or a third party wrote it): previous build
+        e["our_sha256"], e["ours_src"] = e["prev_our_sha256"], e.get("prev_ours_src")
+    e.pop("prev_our_sha256", None)
+    e.pop("prev_ours_src", None)
+    e["state"] = "replaced"
+    return True
+
+
 def _do_restore(rc, e, force=False):
     _check_entry(rc, e)
     cur = _cur_sha(e["realpath"])
@@ -2477,7 +2555,8 @@ def _do_restore(rc, e, force=False):
 
 def _via(ctx, rc, op, e, force=False):
     """Run replace/restore of one recorded entry directly, or through the privileged closed op."""
-    fn = (lambda: _do_replace(rc, e)) if op == "replace" else (lambda: _do_restore(rc, e, force))
+    fn = {"replace": lambda: _do_replace(rc, e), "upgrade": lambda: _do_upgrade(rc, e),
+          "restore": lambda: _do_restore(rc, e, force)}[op]
     if _can_write(e["realpath"]) and _can_write(os.path.dirname(e["realpath"])):
         return fn()
     argv = _priv_argv(["_priv", op, e["eid"]] + (["--force"] if force else []))
@@ -2503,13 +2582,14 @@ def _priv_main(argv, out):
         if argv and argv[0] == "ovl":
             out.write(json.dumps({"ok": True, "result": _priv_ovl(argv[1:])}) + "\n")
             return 0
-        if len(argv) < 2 or argv[0] not in ("replace", "restore") or not re.fullmatch(r"[0-9a-f]{12}", argv[1]):
+        if len(argv) < 2 or argv[0] not in ("replace", "upgrade", "restore") or not re.fullmatch(r"[0-9a-f]{12}", argv[1]):
             raise CoreError("msg.bad_args", "_priv")
         rc = os.path.dirname(_conf_dir(_app_dir()))
         e = next((x for x in _rload(rc)["entries"] if x.get("eid") == argv[1]), None)
         if e is None:
             raise CoreError("msg.replace_failed", "unknown entry")
-        res = _do_replace(rc, e) if argv[0] == "replace" else _do_restore(rc, e, "--force" in argv)
+        res = {"replace": lambda: _do_replace(rc, e), "upgrade": lambda: _do_upgrade(rc, e),
+               "restore": lambda: _do_restore(rc, e, "--force" in argv)}[argv[0]]()
         out.write(json.dumps({"ok": True, "result": res}) + "\n")
         return 0
     except CoreError as ex:
@@ -2533,6 +2613,9 @@ def _recover_replace(ctx, rc):
     m = _rload(rc)
     changed = False
     for e in list(m["entries"]):
+        if _settle_upgrade(e):
+            changed = True
+            continue
         if e.get("state") != "pending":
             continue
         cur = _cur_sha(e["realpath"])
@@ -2590,20 +2673,40 @@ def cmd_replace(ctx, core=None):
     targets = [f for f in found if f["reason"] is None and f["writable"] and not f["is_ours"]]
     skipped = [{"path": f["path"], "core": f["core"], "reason": f["reason"]} for f in found
                if f["reason"] not in (None, "ours")]
-    already = [f["path"] for f in found if f["is_ours"] and f["reason"] == "ours" and _is_ours_installed(rc, f)]
-    if already and not targets:
+    already = [f["path"] for f in found if f["is_ours"] and f["reason"] == "ours" and f.get("current", True)
+               and _is_ours_installed(rc, f)]
+    # our OLDER builds: a replaced stock path (manifest entry: upgrade, stock backup untouched) or any other copy of
+    # ours (prefixed name / untracked: refreshed in place). Never a file whose sha is neither stock nor ours.
+    live = {(e["realpath"], e["our_sha256"]): e for e in _rload(rc)["entries"] if not e.get("superseded")}
+    stale = [f for f in found if f["is_ours"] and not f.get("current", True)]
+    upgrades = [f for f in stale if (f["path"], f["sha256"]) in live]
+    for f in upgrades:
+        f["arch"] = live[(f["path"], f["sha256"])]["arch"]          # the arch recorded when it was replaced
+    refresh = [f for f in stale if f not in upgrades and f.get("arch") and f.get("writable")]
+    for f in stale:
+        if f in upgrades or f in refresh:
+            continue
+        skipped.append({"path": f["path"], "core": f["core"], "reason": "ours_older_not_writable"
+                        if f.get("arch") else "ours_older_unknown_arch"})
+    for f in upgrades + refresh:
+        f["src"] = _pkg_core(ctx, f["core"], f["arch"])
+    for f in [x for x in upgrades + refresh if not x["src"]]:
+        skipped.append({"path": f["path"], "core": f["core"], "reason": "no_package_binary"})
+    upgrades = [f for f in upgrades if f["src"]]
+    refresh = [f for f in refresh if f["src"]]
+    if already and not targets and not upgrades and not refresh:
         raise CoreError("msg.cores_already_installed", ", ".join(already))
-    for f in targets:
-        if f["outside_app_partition"] and f["path"] not in ctx.authorized:
+    for f in targets + upgrades + refresh:
+        if f.get("outside_app_partition") and f["path"] not in ctx.authorized:
             raise NeedsAuth(f["path"])
-    res = {"replaced": [], "skipped": skipped, "already_ours": already, "unchanged": already, "truncated": scan["truncated"],
-           "elapsed_s": scan["elapsed_s"], "warnings": [], "fallback": []}
-    if not targets:
+    res = {"replaced": [], "updated": [], "skipped": skipped, "already_ours": already, "unchanged": already,
+           "truncated": scan["truncated"], "elapsed_s": scan["elapsed_s"], "warnings": [], "fallback": []}
+    if not (targets or upgrades or refresh):
         res["fallback"] = sorted({f["core"] for f in found if f["reason"] not in (None, "ours")}) if found else []
         return res
     # ours: packaged binary per (core, arch), load-probed once before anything is touched
     ours = {}
-    for f in targets:
+    for f in targets + upgrades + refresh:
         k = (f["core"], f["arch"])
         if k not in ours:
             src = _pkg_core(ctx, f["core"], f["arch"])
@@ -2616,7 +2719,7 @@ def cmd_replace(ctx, core=None):
     os.makedirs(rc, exist_ok=True)
     if _free_bytes(rc) < new_backup + (1 << 20):
         raise CoreError("msg.no_space", rc)
-    for f in targets:
+    for f in targets + upgrades + refresh:
         if _free_bytes(os.path.dirname(f["path"])) < os.path.getsize(ours[(f["core"], f["arch"])][0]) + (1 << 20):
             raise CoreError("msg.no_space", f["path"])
     m = _rload(rc)
@@ -2667,7 +2770,69 @@ def cmd_replace(ctx, core=None):
         raise CoreError(key, detail)
     res["replaced"] = [{"path": e["realpath"], "core": e["core"], "arch": e["arch"], "original_sha256": e["sha256"],
                         "sha256": e["our_sha256"]} for e in done]
+    res["updated"] = _update_ours(ctx, rc, m, live, upgrades, refresh, ours, res["warnings"])
+    if (upgrades or refresh) and not res["updated"] and not done:
+        raise CoreError("msg.replace_failed", "; ".join(res["warnings"]) or "update failed")
     return res
+
+
+def _update_ours(ctx, rc, m, live, upgrades, refresh, ours, warnings):
+    """Older builds of ours -> the build we ship now. Replaced stock paths go through the manifest entry (closed
+    privileged op, stock backup untouched); other copies of ours are rewritten in place (same mode/owner, atomic,
+    verified). One failure does not stop the others; it is reported in warnings."""
+    out = []
+    for f in upgrades:
+        src, osha = ours[(f["core"], f["arch"])]
+        e = next(x for x in m["entries"] if x["eid"] == live[(f["path"], f["sha256"])]["eid"])
+        old = e["our_sha256"]
+        e.update({"prev_our_sha256": old, "prev_ours_src": e.get("ours_src"), "our_sha256": osha, "ours_src": src,
+                  "state": "upgrading"})
+        _rsave(rc, m)
+        try:
+            _via(ctx, rc, "upgrade", e)
+        except (CoreError, OSError) as ex:
+            warnings.append("%s: %s" % (f["path"], getattr(ex, "detail", None) or getattr(ex, "key", None) or ex))
+        _settle_upgrade(e)
+        _rsave(rc, m)
+        if e["our_sha256"] == osha:
+            out.append({"path": f["path"], "core": f["core"], "arch": f["arch"], "previous_sha256": old,
+                        "sha256": osha, "original_sha256": e["sha256"]})
+            ctx.log("updated %s to the current PixelTether core (was %s)" % (f["path"], old[:12]))
+    for f in refresh:
+        src, osha = ours[(f["core"], f["arch"])]
+        try:
+            st = os.stat(f["path"])
+            if _cur_sha(f["path"]) != f["sha256"]:
+                raise CoreError("msg.replace_failed", "file changed during the run")
+            _install_file(src, f["path"], st.st_mode & 0o7777, st.st_uid, st.st_gid)
+            if _cur_sha(f["path"]) != osha:
+                raise CoreError("msg.core_hash_mismatch", f["path"])
+        except (CoreError, OSError) as ex:
+            warnings.append("%s: %s" % (f["path"], getattr(ex, "detail", None) or getattr(ex, "key", None) or ex))
+            continue
+        _refresh_install_manifest(ctx, f["path"], osha)
+        out.append({"path": f["path"], "core": f["core"], "arch": f["arch"], "previous_sha256": f["sha256"],
+                    "sha256": osha, "original_sha256": None})
+        ctx.log("updated %s to the current PixelTether core (was %s)" % (f["path"], f["sha256"][:12]))
+    return out
+
+
+def _refresh_install_manifest(ctx, real, sha):
+    """A refreshed copy that the named install tracks: its recorded sha follows, so a later install/update does
+    not take it for a foreign file."""
+    try:
+        man = _load_json(ctx.manifest_path, None)
+    except Exception:
+        return
+    if not isinstance(man, dict):
+        return
+    hit = False
+    for e in man.get("entries") or []:
+        p = os.path.realpath(os.path.join(ctx.root, str(e.get("path", "")).lstrip("/")))
+        if p == os.path.realpath(real) and e.get("kind") == "core":
+            e["sha256"], e["size"], hit = sha, os.path.getsize(real), True
+    if hit:
+        _save_json(ctx.manifest_path, man)
 
 
 def _is_ours_installed(rc, f):

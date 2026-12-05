@@ -32,6 +32,11 @@ def _f(name, default):
 
 def preferred_frequency(ctrl_path):
     """Least busy non-DFS 5 GHz channel from `iw survey dump`; 5180 when unknown (v0.5)."""
+    try:
+        if broker.band5_allowed() is False:          # country 00 / channel 36 no-IR: 2.4 GHz channel 6
+            return 2437
+    except broker.BrokerError:
+        pass
     iface = nc.ctrl_iface(ctrl_path)
     if not nc.IFACE_RE.fullmatch(iface):
         return 5180

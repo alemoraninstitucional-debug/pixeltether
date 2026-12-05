@@ -5,7 +5,7 @@ import os
 import shutil
 import sys
 
-SKIP_DIRS = {".git", "build", "dist", "tmp", "logs", "__pycache__", "conf", ".pytest_cache"}
+SKIP_DIRS = {".git", "build", "dist", "tmp", "logs", "__pycache__", "conf", ".pytest_cache", ".claude"}
 SKIP_EXT = (".o", ".d", ".so", ".a", ".pyc", ".pyo", ".log", ".zip", ".muxapp", ".tar", ".gz")
 FORBIDDEN_EXT = (".gba", ".gb", ".gbc", ".sgb", ".sav", ".srm", ".state", ".bin", ".rom", ".7z")
 FORBIDDEN_NAMES = {"session.json", "gba_bios.bin", ".env", "credentials.json"}

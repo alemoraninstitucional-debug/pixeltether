@@ -59,6 +59,35 @@ Checksums are listed in the release notes.
 
 No games, BIOS images or RetroArch are included. Use your own legally obtained games.
 
+### Help make PixelTether work on more consoles
+PixelTether has not been tested on real hardware yet, so reports from real consoles are the most useful help
+there is. **Post a comment in the [Compatibility reports thread](https://github.com/alemoraninstitucional-debug/pixeltether/issues/1)** (pinned). If you prefer a
+separate issue, [open a compatibility report](../../issues/new?template=compatibility-report.md). All reports carry the
+[compatibility](../../issues?q=label%3Acompatibility) label.
+
+Please tell us:
+- your console model, and the firmware and its version;
+- what you tried (Wi-Fi Listen / Search, Cable give / receive, LAN) and which other console was on the other end;
+- what happened.
+
+Attach these files from `ports/pixeltether/`:
+- `pixeltether-diag.txt` (*Status & diagnostics > Diagnostics > Save full report*, or the standalone **PixelTether Diagnostics** port);
+- `pixeltether.log`
+- `backend.log`
+- `log.txt`
+
+The diagnostics report is anonymised (MAC, IP, Wi-Fi names, serials, host and user names are removed). The logs
+are not filtered in the same way, so please read them before posting. You can remove anything you do not want
+to make public.
+
+Consoles we have field reports from so far:
+
+| Console | Firmware | Status |
+|---|---|---|
+| Anbernic RG353V | dArkOS | field reports received, testing in progress |
+| Miyoo Flip | Knulli | field reports received, testing in progress |
+| Anbernic RG35XX-H | muOS | field reports received, testing in progress |
+
 ### The app
 
 <p align="center">
@@ -370,6 +399,35 @@ Las sumas de verificación están en las notas de la versión.
 
 No incluye juegos, BIOS ni RetroArch. Usa tus propios juegos obtenidos legalmente.
 
+### Ayuda a que PixelTether funcione en más consolas
+PixelTether todavía no se ha probado en consolas reales, así que los informes desde consolas reales son la mejor
+ayuda posible. **Deja un comentario en el [hilo de informes de compatibilidad](https://github.com/alemoraninstitucional-debug/pixeltether/issues/1)** (fijado). Si
+prefieres un issue aparte, [abre un informe de compatibilidad](../../issues/new?template=compatibility-report.md). Todos los informes llevan la
+etiqueta [compatibility](../../issues?q=label%3Acompatibility).
+
+Cuéntanos:
+- el modelo de tu consola, y el firmware y su versión;
+- qué probaste (Wi-Fi Escuchar / Buscar, Cable dar / recibir, LAN) y qué consola estaba al otro lado;
+- qué pasó.
+
+Adjunta estos archivos de `ports/pixeltether/`:
+- `pixeltether-diag.txt` (*Diagnóstico y estado > Diagnóstico > Guardar informe completo*, o el port independiente **PixelTether Diagnostics**);
+- `pixeltether.log`
+- `backend.log`
+- `log.txt`
+
+El informe de diagnóstico está anonimizado (se quitan MAC, IP, nombres de redes Wi-Fi, números de serie y
+nombres de equipo y de usuario). Los logs no se filtran igual, así que revísalos antes de publicarlos. Puedes
+borrar cualquier dato que no quieras hacer público.
+
+Consolas de las que ya tenemos informes de campo:
+
+| Consola | Firmware | Estado |
+|---|---|---|
+| Anbernic RG353V | dArkOS | informes de campo recibidos, pruebas en curso |
+| Miyoo Flip | Knulli | informes de campo recibidos, pruebas en curso |
+| Anbernic RG35XX-H | muOS | informes de campo recibidos, pruebas en curso |
+
 ### La app
 
 <p align="center">
@@ -474,7 +532,7 @@ Permisos y compatibilidad** indica si "muOS Device Link" es compatible.
 - Usa el puerto OTG / de datos.
 - Si dice *"Device Link está apagado"*, activa **USB Cable** en muOS.
 - Nunca conectes dos puertos que estén dando energía.
-- Si falla, abre **Estado y diagnóstico → Diagnóstico → Guardar informe completo** (o ejecuta *PixelTether
+- Si falla, abre **Diagnóstico y estado → Diagnóstico → Guardar informe completo** (o ejecuta *PixelTether
   Diagnostics* desde Ports) y adjunta `pixeltether-diag.txt` cuando abras un issue. El informe está anonimizado
   (sin MAC, IP, nombres de redes Wi-Fi, números de serie ni usuarios) y se puede compartir.
 

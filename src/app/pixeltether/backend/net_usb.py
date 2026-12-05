@@ -352,6 +352,8 @@ def _w(path, text):
 
 
 def _rd(path, default=""):
+    if not broker.read_safe(path):           # usb_host / usb_device / usb_null: reading switches the role
+        return default
     try:
         with open(path) as f:
             return f.read().strip()

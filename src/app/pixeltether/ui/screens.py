@@ -1772,10 +1772,16 @@ class ReplaceCoresScreen(Screen):
         found = as_list((self.data or {}).get("found"))
         ready = [f for f in found if isinstance(f, dict) and f.get("reason") is None and f.get("writable")]
         ours = [f for f in found if isinstance(f, dict) and f.get("is_ours") and f.get("reason") == "ours"
+                and f.get("current", True) is not False
                 and not str(f.get("name") or "").lower().startswith(
                     ("gpsp_pixeltether", "gambatte_pixeltether"))]
         skipped = [f for f in found if isinstance(f, dict) and f.get("reason") not in (None, "ours")]
         return ready, ours, skipped
+
+    def outdated(self):
+        """Older PixelTether builds the replace run updates to this version."""
+        return [f for f in as_list((self.data or {}).get("found")) if isinstance(f, dict) and f.get("is_ours")
+                and f.get("current", True) is False]
 
     def _replace_rows(self, app):
         t = app.tr
@@ -1792,6 +1798,10 @@ class ReplaceCoresScreen(Screen):
             if ready:
                 rows.append(head(t("cores.list_ready")))
                 rows += [text("%s (%s)" % (f.get("path"), f.get("arch") or "?")) for f in ready]
+            old = self.outdated()
+            if old:
+                rows.append(head(t("cores.list_outdated")))
+                rows += [text(str(f.get("path")), "warn") for f in old]
             if ours:
                 rows.append(head(t("cores.list_ours")))
                 rows += [text(str(f.get("path")), "ok") for f in ours]
@@ -1800,7 +1810,9 @@ class ReplaceCoresScreen(Screen):
                 rows += [text("%s: %s" % (f.get("path"), self._reason(app, f.get("reason"))), "warn") for f in skipped]
                 rows.append(text(t("cores.fallback"), "muted"))
             if ready:
-                rows.append(item("run", t("cores.replace_run", n=len(ready))))
+                rows.append(item("run", t("cores.replace_run", n=len(ready) + len(old))))
+            elif old:
+                rows.append(item("run", t("cores.update_run", n=len(old))))
         return rows + self._log_rows(app)
 
     def _restore_rows(self, app):
@@ -1881,8 +1893,10 @@ class ReplaceCoresScreen(Screen):
                 self.log.append(("err", res.error or "msg.unknown_error", res.detail))
                 return
             d = res.data
-            self.log.append(("ok", "cores.replace_ok"))
-            for key, label in (("replaced", "cores.list_replaced"), ("already_ours", "cores.list_ours")):
+            only_updated = as_list(d.get("updated")) and not as_list(d.get("replaced"))
+            self.log.append(("ok", "cores.update_ok" if only_updated else "cores.replace_ok"))
+            for key, label in (("replaced", "cores.list_replaced"), ("updated", "cores.list_updated"),
+                               ("already_ours", "cores.list_ours")):
                 names = [str(e.get("path")) if isinstance(e, dict) else str(e) for e in as_list(d.get(key))]
                 if names:
                     self.log.append(("kv", label, ", ".join(names)))

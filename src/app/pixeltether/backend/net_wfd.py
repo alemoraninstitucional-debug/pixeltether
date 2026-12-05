@@ -296,7 +296,7 @@ def host_attempts(backends):
     """Order of host attempts: the virtual-interface AP first (keeps home Wi-Fi), then the network
     managers, and the station interface itself (loses home Wi-Fi) last."""
     hp = [i for m, i in backends if m == "hostapd"]
-    att = [("hostapd-virtual", hp[0])] if hp else []
+    att = [("hostapd-virtual", hp[0])] if hp and _virtual_ap_possible() else []
     att += [(m, i) for m, i in backends if m != "hostapd"]
     att += [("hostapd", hp[0])] if hp else []
     base = hp[0] if hp else (backends[0][1] if backends else None)
@@ -305,8 +305,22 @@ def host_attempts(backends):
     return att
 
 
+def _virtual_ap_possible():
+    """False only when `iw list` describes the radio and has no AP + managed combination (no "valid interface
+    combinations" block: single interface): then `iw interface add` is not even tried. Unknown: tried."""
+    try:
+        if broker.iw_ap_concurrency() is not False:
+            return True
+        import net_hotspot
+        return net_hotspot.second_ap_iface(net_hotspot._station_iface()) is not None
+    except broker.BrokerError:
+        return True
+
+
 def _wpa_ap_possible():
     try:
+        if any("AP" in m for m in broker.iw_wiphys().values()):        # any radio (RG35XX-H: two wiphys)
+            return True
         return broker.iw_supports_ap()
     except broker.BrokerError:
         return False

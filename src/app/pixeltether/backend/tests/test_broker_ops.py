@@ -81,6 +81,7 @@ class ValidatorTests(unittest.TestCase):
             "iwd_join", "iwd_connected", "iwd_disconnect", "iwd_forget", "iwd_reconnect", "iwd_scan",
             "iface_set_managed", "iw_scan_ssids", "cm_powered", "rfkill_wifi_blocked", "rfkill_wifi", "nm_radio_state",
             "nm_radio", "nm_dev_disconnect", "cm_disable_wifi", "cm_tethering", "iw_aps", "iw_supports_ap",
+            "iw_ap_concurrency", "reg_country", "band5_allowed", "iw_wiphys", "iw_dev_phys",   # read-only
             "usb_role_read", "usb_role_write", "proc_signal", "usb_udc_write",
             "mulink_modprobe", "mulink_mount_ffs", "mulink_umount_ffs", "usb_devnode",
             "usb_modprobe", "configfs_mount", "configfs_umount", "configfs_mounted"})

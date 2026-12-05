@@ -352,3 +352,115 @@ class ReplaceRestoreTests(ReplaceBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UpgradeTests(ReplaceBase):
+    """stock -> ours v1 -> ours v2: the old build of ours is updated in place; the stock backup stays the original."""
+
+    def setUp(self):
+        ReplaceBase.setUp(self)
+        self.a = os.path.join(self.internal, "gpsp_libretro.so")
+        self.b = os.path.join(self.internal, "gambatte_libretro.so")
+        self.da = self.stock(self.a, tag=b"stock-gpsp", mode=0o750)
+        self.db = self.stock(self.b, tag=b"stock-gamb", mode=0o644)
+        self.pkg = os.path.join(self.app, "cores/aarch64/glibc2.28")
+
+    def new_release(self, tag=b"v2"):
+        for n in ("gpsp", "gambatte"):
+            p = os.path.join(self.pkg, n + "_pixeltether_libretro.so")
+            with open(p, "ab") as f:
+                f.write(b"-" + tag)
+        return {n: sha(os.path.join(self.pkg, n + "_pixeltether_libretro.so")) for n in ("gpsp", "gambatte")}
+
+    def test_old_build_is_updated_and_restore_still_gives_the_stock_original(self):
+        self.assertEqual(self.run_cmd("replace")[0], 0)
+        v1 = sha(self.a)
+        bk = self.backups()
+        v2 = self.new_release()
+        rc, r = self.run_cmd("replace")
+        self.assertEqual(rc, 0, r)
+        self.assertEqual(r["replaced"], [])
+        self.assertEqual(sorted(os.path.basename(x["path"]) for x in r["updated"]),
+                         ["gambatte_libretro.so", "gpsp_libretro.so"])
+        self.assertEqual((sha(self.a), sha(self.b)), (v2["gpsp"], v2["gambatte"]))
+        u = [x for x in r["updated"] if x["path"] == self.a][0]
+        self.assertEqual((u["previous_sha256"], u["sha256"], u["original_sha256"]),
+                         (v1, v2["gpsp"], hashlib.sha256(self.da).hexdigest()))
+        self.assertEqual(self.backups(), bk)                              # still the stock originals, untouched
+        self.assertEqual(os.stat(self.a).st_mode & 0o7777, 0o750)
+        e = [x for x in self.rman()["entries"] if x["realpath"] == self.a][0]
+        self.assertEqual((e["our_sha256"], e["state"], e["sha256"]), (v2["gpsp"], "replaced", hashlib.sha256(self.da).hexdigest()))
+        self.assertNotIn("prev_our_sha256", e)
+        rc, r = self.run_cmd("replace")                                   # now current: already installed
+        self.assertEqual((rc, r["error"]), (1, "msg.cores_already_installed"))
+        rc, r = self.run_cmd("restore-originals")
+        self.assertEqual(rc, 0, r)
+        self.assertEqual((open(self.a, "rb").read(), open(self.b, "rb").read()), (self.da, self.db))
+        self.assertEqual(self.backups(), {})
+
+    def test_already_installed_only_when_the_hashes_are_current(self):
+        self.run_cmd("replace")
+        rc, r = self.run_cmd("replace")
+        self.assertEqual((rc, r["error"]), (1, "msg.cores_already_installed"))
+        self.new_release()
+        rc, r = self.run_cmd("replace")
+        self.assertEqual(rc, 0, r)
+        self.assertEqual(len(r["updated"]), 2)
+
+    def test_file_modified_by_someone_else_is_not_touched(self):
+        self.run_cmd("replace")
+        open(self.a, "wb").write(b"third-party-build")
+        self.new_release()
+        rc, r = self.run_cmd("replace")
+        self.assertEqual(rc, 0, r)
+        self.assertEqual([os.path.basename(x["path"]) for x in r["updated"]], ["gambatte_libretro.so"])
+        self.assertEqual(open(self.a, "rb").read(), b"third-party-build")
+
+    def test_a_failed_upgrade_keeps_the_old_build_and_the_entry_consistent(self):
+        self.run_cmd("replace")
+        v1 = sha(self.a)
+        self.new_release()
+        real = cores._install_file
+
+        def boom(src, dst, *a, **kw):
+            if dst == self.a:
+                raise OSError(28, "No space left on device")
+            return real(src, dst, *a, **kw)
+        with mock.patch.object(cores, "_install_file", boom):
+            rc, r = self.run_cmd("replace")
+        self.assertEqual(rc, 0, r)
+        self.assertEqual([os.path.basename(x["path"]) for x in r["updated"]], ["gambatte_libretro.so"])
+        self.assertTrue(any("No space" in w for w in r["warnings"]))
+        e = [x for x in self.rman()["entries"] if x["realpath"] == self.a][0]
+        self.assertEqual((sha(self.a), e["our_sha256"], e["state"]), (v1, v1, "replaced"))
+
+    def test_crash_during_upgrade_is_settled(self):
+        self.run_cmd("replace")
+        v1 = sha(self.a)
+        m = self.rman()
+        e = [x for x in m["entries"] if x["realpath"] == self.a][0]
+        e.update({"prev_our_sha256": v1, "prev_ours_src": e["ours_src"], "our_sha256": "f" * 64, "state": "upgrading"})
+        with open(os.path.join(self.app, "conf", "core-replace.json"), "w") as f:
+            json.dump(m, f)
+        rc, r = self.run_cmd("replaced")
+        rc, r = self.run_cmd("restore-originals", "--path", self.a)
+        self.assertEqual(rc, 0, r)
+        self.assertEqual(open(self.a, "rb").read(), self.da)
+
+    def test_stale_prefixed_copy_is_refreshed_and_a_current_one_left_alone(self):
+        d = os.path.join(self.mmc, "RetroArch/cores")
+        old = os.path.join(d, "gpsp_pixeltether_libretro.so")
+        self.stock(old, tag=b"Start Link Connection old-build")       # an older build of ours (valid ELF header)
+        cur = os.path.join(d, "gambatte_pixeltether_libretro.so")
+        with open(os.path.join(self.pkg, "gambatte_pixeltether_libretro.so"), "rb") as f, open(cur, "wb") as g:
+            g.write(f.read())
+        os.remove(self.a)
+        os.remove(self.b)
+        rc, r = self.run_cmd("replace", "--authorize", old)
+        self.assertEqual(rc, 0, r)
+        self.assertEqual([x["path"] for x in r["updated"]], [os.path.realpath(old)])
+        self.assertEqual(sha(old), sha(os.path.join(self.pkg, "gpsp_pixeltether_libretro.so")))
+        self.assertEqual(self.backups(), {})                               # ours: nothing backed up
+        rc, r = self.run_cmd("replace")
+        self.assertEqual(rc, 0, r)
+        self.assertEqual(r["updated"], [])

@@ -60,7 +60,8 @@ case "$*" in
     mkdir -p "$FAKE_SYSFS/$5"; exit 0;;
   *" del"*) rmdir "$FAKE_SYSFS/$2" 2>/dev/null; exit 0;;
   "dev")
-    printf 'phy#0\n\tInterface wlan0\n\t\ttype managed\n'
+    if [ -n "$FAKE_IW_DEV" ] && [ -f "$FAKE_IW_DEV" ]; then cat "$FAKE_IW_DEV"; else
+    printf 'phy#0\n\tInterface wlan0\n\t\ttype managed\n'; fi
     # access points that exist: "iface ssid pid" lines of $FAKE_AP (pid "-" = permanent, else must be alive)
     [ -f "$FAKE_AP" ] && while read -r i s p; do
       if [ "$p" = "-" ] || kill -0 "$p" 2>/dev/null; then
@@ -68,7 +69,11 @@ case "$*" in
       fi
     done < "$FAKE_AP"
     exit 0;;
+  "reg get")
+    [ -n "$FAKE_IW_REG" ] && [ -f "$FAKE_IW_REG" ] && cat "$FAKE_IW_REG"; exit 0;;
   "list")
+    # a real `iw list` captured from a console (FAKE_IW_LIST=file) wins
+    if [ -n "$FAKE_IW_LIST" ] && [ -f "$FAKE_IW_LIST" ]; then cat "$FAKE_IW_LIST"; exit 0; fi
     # `iw list` stays empty unless a test opts in with FAKE_IW_AP=1 (the driver lists the AP mode)
     if [ -n "$FAKE_IW_AP" ]; then
       printf 'Wiphy phy0\n\tSupported interface modes:\n\t\t * IBSS\n\t\t * managed\n\t\t * AP\n\t\t * monitor\n'

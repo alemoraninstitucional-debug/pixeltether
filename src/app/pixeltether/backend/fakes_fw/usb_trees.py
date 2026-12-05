@@ -75,7 +75,8 @@ class _T:
     def env(self, **extra):
         e = {"PT_SYS_ROOT": self.sys, "PT_PROC_DIR": self.proc, "PT_UDC_DIR": self.udc, "PT_CONFIGFS": self.cfs,
              "PT_MULINK_ROOT": self.mu, "PT_LIB_MODULES": self.mods, "PT_KERNEL_RELEASE": "5.10.209",
-             "PT_MOUNTINFO": self.mountinfo, "PT_HOST_NET": "1", "PT_USB_ROLE_SETTLE": "0", "PT_USB_UDC_WAIT": "0.5"}
+             "PT_MOUNTINFO": self.mountinfo, "PT_HOST_NET": "1", "PT_USB_ROLE_SETTLE": "0", "PT_USB_UDC_WAIT": "0.5",
+             "PT_OTG_ROLE_RECHECK": "0"}
         e.update(extra)
         return e
 
@@ -228,7 +229,10 @@ SUNXI_CONFIG = ("CONFIG_USB_GADGET=y", "CONFIG_USB_LIBCOMPOSITE=y", "CONFIG_USB_
                 "CONFIG_USB_CONFIGFS_F_FS=y", "CONFIG_USB_F_FS=y", "# CONFIG_USB_CONFIGFS_ECM is not set",
                 "# CONFIG_USB_CONFIGFS_NCM is not set", "# CONFIG_USB_CONFIGFS_RNDIS is not set",
                 "# CONFIG_USB_CONFIGFS_EEM is not set", "CONFIG_TUN=y", "CONFIG_USB_SUNXI_USB=y",
-                "CONFIG_USB_SUNXI_HCI=y", "CONFIG_USB_SUNXI_UDC0=y")
+                "CONFIG_USB_SUNXI_HCI=y", "CONFIG_USB_SUNXI_UDC0=y", "CONFIG_USB_SUNXI_USB_MANAGER=y",
+                "CONFIG_USB_USBNET=y", "CONFIG_USB_NET_CDCETHER=y", "CONFIG_USB_NET_CDC_NCM=y",
+                "CONFIG_USB_NET_CDC_SUBSET=y", "CONFIG_USB_NET_ZAURUS=y", "CONFIG_USB_NET_NET1080=y",
+                "# CONFIG_USB_NET_RNDIS_HOST is not set")
 
 
 def rg35xxh_sunxi(root, role_files=True):
@@ -236,18 +240,36 @@ def rg35xxh_sunxi(root, role_files=True):
     5100000.udc-controller, no dwc3 / musb / usb_role / otg_mode; configfs mounted with usb_gadget; F_FS and TUN
     built in, no ECM/NCM/RNDIS/EEM; regulator axp2202-drivevbus (disabled) = VBUS drive; power_supply
     axp2202-usb (USB, online=0); extcon only HEADPHONE and HDMI; sunxi-ehci/ohci hosts at 5200000/5310000/5311000.
-    ASSUMED (not in the diag): the BSP usb manager's usbc0/otg_role (+ usb_host / usb_device attributes) under
-    /sys/devices/platform/soc/usbc0 and its /sys/bus/platform/devices/usbc0 link (role_files=False: absent)."""
+    usbc0 (CONFIRMED by the field diag, muOS on RG35XX-H): driver -> "otg manager", attributes driver_override,
+    hw_scan_debug, modalias, of_node, otg_role (rw, reads "null"), power/, subsystem, uevent, usb_device, usb_host,
+    usb_null. usb_host / usb_device / usb_null / hw_scan_debug (0400) SWITCH THE ROLE WHEN READ and can hang the
+    console: nothing may ever open them. CONFIRMED by the second field diag (muOS 2606): usbc0 at
+    /sys/devices/platform/soc/usbc0 plus the /sys/bus/platform/devices/usbc0 link (the same file, counted once);
+    drivevbus regulator device 5-0034 (AXP PMIC on twi), num_users 0; CONFIG_USB_SUNXI_USB_MANAGER=y; host
+    drivers CDCETHER / CDC_NCM / CDC_SUBSET / ZAURUS / NET1080, no RNDIS_HOST. role_files=False: no usbc0."""
     t = _T(root)
     t.udc_at("5100000.udc-controller", "devices/platform/soc/5100000.udc-controller")
     for h in ("5200000.ehci0-controller", "5310000.ehci-controller", "5311000.ohci-controller"):
         t.w("devices/platform/soc/%s/uevent" % h, "DRIVER=sunxi-%s\n" % ("ohci" if "ohci" in h else "ehci"))
-    if role_files:                                           # ASSUMED layout
-        t.w("devices/platform/soc/usbc0/otg_role", "null\n")
-        t.w("devices/platform/soc/usbc0/usb_host", "0\n")
-        t.w("devices/platform/soc/usbc0/usb_device", "0\n")
+    if role_files:                                           # the real usbc0 listing (see the docstring)
+        u = "devices/platform/soc/usbc0/"
+        os.makedirs(os.path.join(t.sys, "bus/platform/drivers/otg manager"), exist_ok=True)
+        os.makedirs(os.path.join(t.sys, "firmware/devicetree/base/soc/usbc0"), exist_ok=True)
+        t.w(u + "otg_role", "null\n")
+        t.w(u + "driver_override", "(null)\n")
+        t.w(u + "modalias", "of:Nusbc0T(null)Callwinner,sunxi-otg-manager\n")
+        t.w(u + "uevent", "DRIVER=otg manager\nOF_NAME=usbc0\nOF_COMPATIBLE_0=allwinner,sunxi-otg-manager\n")
+        for trap in ("usb_host", "usb_device", "usb_null", "hw_scan_debug"):   # act when READ on hardware
+            t.w(u + trap, "READING THIS SWITCHES THE ROLE\n")
+        os.makedirs(os.path.join(t.sys, u + "power"), exist_ok=True)
+        t.link(u + "driver", os.path.join(t.sys, "bus/platform/drivers/otg manager"))
+        t.link(u + "subsystem", os.path.join(t.sys, "bus/platform"))
+        t.link(u + "of_node", os.path.join(t.sys, "firmware/devicetree/base/soc/usbc0"))
         t.link("bus/platform/devices/usbc0", os.path.join(t.sys, "devices/platform/soc/usbc0"))
     t.reg(1, "axp2202-drivevbus", "disabled")
+    t.w("class/regulator/regulator.1/num_users", "0\n")
+    os.makedirs(os.path.join(t.sys, "devices/platform/soc/twi5/i2c-5/5-0034"), exist_ok=True)
+    t.link("class/regulator/regulator.1/device", os.path.join(t.sys, "devices/platform/soc/twi5/i2c-5/5-0034"))
     t.reg(2, "axp2202-dcdc1", "enabled")
     t.w("class/power_supply/axp2202-usb/type", "USB\n")
     t.w("class/power_supply/axp2202-usb/online", "0\n")

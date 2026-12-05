@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Compatibility reports thread / Hilo de informes de compatibilidad
+    url: https://github.com/alemoraninstitucional-debug/pixeltether/issues/1
+    about: Post your console report as a comment there. / Deja ahí el informe de tu consola como comentario.

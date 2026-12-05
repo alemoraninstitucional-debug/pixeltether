@@ -26,7 +26,17 @@ def _proc():
     return broker.proc_dir()
 
 
+# sysfs attributes whose READ handler acts (Allwinner BSP usb manager switches the USB role and can
+# hang the console): never opened, by name, anywhere in the probe or the report.
+try:
+    from broker import ACTION_ON_READ
+except Exception:                                   # standalone copy without the broker: same set
+    ACTION_ON_READ = frozenset(("usb_host", "usb_device", "usb_null", "hw_scan_debug"))
+
+
 def _rd(path, limit=200):
+    if os.path.basename(path) in ACTION_ON_READ:
+        return None
     try:
         with open(path, "rb") as f:
             return f.read(limit * 4).decode("utf-8", "replace").replace("\0", "").strip()[:limit]
@@ -308,8 +318,9 @@ def _sunxi_usbc():
             out.append("%s:" % d)
             for n in _names(d):
                 p = os.path.join(d, n)
-                if os.path.isfile(p) and n in ("otg_role", "usb_host", "usb_device", "usb_null", "role", "mode",
-                                               "otg_mode", "dr_mode", "driver_override"):
+                # NEVER read usb_host / usb_device / usb_null / hw_scan_debug: on the Allwinner BSP their
+                # *read* handler switches the USB role (and can hang the console). Names only.
+                if os.path.isfile(p) and n in ("otg_role", "role", "mode", "otg_mode", "dr_mode"):
                     out.append("  %s = %s" % (n, _rd(p, 60)))
                 else:
                     out.append("  %s%s" % (n, "/" if os.path.isdir(p) else ""))

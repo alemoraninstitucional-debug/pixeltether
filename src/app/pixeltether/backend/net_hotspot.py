@@ -42,9 +42,40 @@ def _station_iface():
     ctrl = nc.find_sta_ctrl()
     if ctrl:
         return nc.ctrl_iface(ctrl)
-    for w in broker.list_interfaces()["wifi"]:
-        if w["type"] == "managed":
-            return w["name"]
+    managed = [w["name"] for w in broker.list_interfaces()["wifi"] if w["type"] == "managed"]
+    if len(managed) > 1:          # several radios (`iw dev` lists phy#1 first): the one in use, else wlan0 first
+
+        def in_use(n):
+            try:
+                return bool(broker.link_info(n).get("freq_mhz") or broker.iface_ipv4s(n))
+            except broker.BrokerError:
+                return False
+        managed = sorted(managed, key=lambda n: (not in_use(n), n))
+    return managed[0] if managed else None
+
+
+def second_ap_iface(base):
+    """A REAL second Wi-Fi interface on ANOTHER radio (e.g. RG35XX-H rtl8821cs: phy0/wlan0 + phy1/wlan1) whose
+    wiphy lists AP, in managed mode, not associated and without an IPv4 address: the AP goes there and the
+    station interface keeps the home network. No `iw interface add` is needed. None when there is none."""
+    try:
+        devs = broker.iw_dev_phys()
+        modes = broker.iw_wiphys()
+    except broker.BrokerError:
+        return None
+    phy_of = {d["name"]: d["phy"] for d in devs}
+    for d in devs:
+        n = d["name"]
+        if n == base or d["type"] != "managed" or not d["phy"] or d["phy"] == phy_of.get(base):
+            continue
+        if "AP" not in modes.get(d["phy"], set()) or not nc.IFACE_RE.fullmatch(n) or n == AP_IFACE:
+            continue
+        try:
+            if broker.iface_ipv4s(n) or broker.link_info(n).get("freq_mhz"):
+                continue
+        except broker.BrokerError:
+            continue
+        return n
     return None
 
 
@@ -160,7 +191,8 @@ def _take_station_iface(ctx, base, engine="hostapd"):
 def setup_host(ctx, ssid, pw, allow_main=False, engine=None, virtual=True):
     """engine: None (hostapd when present, else wpa_supplicant) | "hostapd" | "wpa_supplicant".
     virtual=False skips the second interface and takes the station interface directly. 2.4 GHz channel 6
-    is tried first (every handheld radio has it), 5 GHz channel 36 second."""
+    is tried first (every handheld radio has it), 5 GHz channel 36 second, and only when broker.band5_allowed()
+    (a country is set and channel 36 is not no-IR: never with the world domain 00)."""
     _check(ssid, pw)
     if not softap_possible():
         raise PTError("msg.softap_unsupported", "need iw + hostapd or wpa_supplicant")
@@ -172,7 +204,19 @@ def setup_host(ctx, ssid, pw, allow_main=False, engine=None, virtual=True):
     ctx.journal.add("rm", path=creds)
     _write_private(creds, '{"ssid": "%s", "passphrase": "%s"}' % (ssid, pw))
     ap_if = AP_IFACE
-    if virtual:
+    second = second_ap_iface(base)
+    if second:                                       # another radio: no virtual iface, station untouched
+        ptlog.log("AP on the second Wi-Fi interface %s (%s keeps its network)" % (second, base))
+        nc.netmgr_pause(ctx.journal, second)
+        ap_if, virtual = second, None
+    elif virtual and broker.iw_ap_concurrency() is False:      # iw list: no AP + managed combination
+        if not allow_main:
+            raise PTError("msg.softap_unsupported", "no concurrent AP interface: iw list has no AP+managed "
+                          "interface combination")
+        virtual = False
+    if virtual is None:
+        pass
+    elif virtual:
         ctx.journal.add("iw_del", iface=AP_IFACE)
         rc, out = broker.iface_add_ap(base, AP_IFACE)
         if rc:
@@ -183,7 +227,9 @@ def setup_host(ctx, ssid, pw, allow_main=False, engine=None, virtual=True):
             nc.netmgr_pause(ctx.journal, AP_IFACE)
     else:
         ap_if = _take_station_iface(ctx, base, engine or "hostapd")
-    pid = _start_ap(ctx, ap_if, ssid, pw, 2, engine) or _start_ap(ctx, ap_if, ssid, pw, 5, engine)
+    pid = _start_ap(ctx, ap_if, ssid, pw, 2, engine)
+    if not pid and broker.band5_allowed() is True:     # never on 5 GHz with country 00 / no-IR / unknown domain
+        pid = _start_ap(ctx, ap_if, ssid, pw, 5, engine)
     if not pid:
         raise PTError("msg.softap_unsupported", "AP process did not start")
     verify_ap(ctx, ssid)               # the AP must really exist before an address goes anywhere

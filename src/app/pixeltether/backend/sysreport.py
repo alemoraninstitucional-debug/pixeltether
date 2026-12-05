@@ -36,8 +36,22 @@ MAC_RE = re.compile(r"(?<![0-9A-Fa-f])(?<![0-9A-Fa-f][:-])([0-9A-Fa-f]{2})([:-])
                     r"[0-9A-Fa-f]{2}\2[0-9A-Fa-f]{2}\2[0-9A-Fa-f]{2}(?![0-9A-Fa-f])(?![:-][0-9A-Fa-f])")
 MAC_DOT_RE = re.compile(r"(?<![0-9A-Fa-f.])([0-9A-Fa-f]{4})\.([0-9A-Fa-f]{2})[0-9A-Fa-f]{2}\.[0-9A-Fa-f]{4}"
                         r"(?![0-9A-Fa-f])(?!\.[0-9A-Fa-f])")
-IP4_RE = re.compile(r"(?<![\w.-])((?:\d{1,3}\.){3}\d{1,3})(?![\w-])(?!\.\d)")
-IP6_RE = re.compile(r"(?<![\w:.<])((?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4})(?![\w:])")
+# IPv4: exactly 4 octets (each <= 255, checked in _ip4), no letter / digit / '.' / '-' glued before or after
+# ("2.27.0.20170315" and "1.2.3.4.5" are versions, not addresses); a sentence-ending '.' is allowed.
+IP4_RE = re.compile(r"(?<![\w.-])((?:\d{1,3}\.){3}\d{1,3})(?![\w-])(?!\.\w)")
+# IPv6: the WHOLE token (compressed, full, IPv4-mapped tail); a zone id (%wlan0) and a /prefix stay outside it.
+IP6_RE = re.compile(r"(?<![\w:.<])((?:[0-9A-Fa-f]{0,4}:){2,7}(?:\d{1,3}(?:\.\d{1,3}){3}|[0-9A-Fa-f]{0,4}))"
+                    r"(?![\w:])(?!\.\w)")
+ANSI_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[()*+][0-9A-Za-z]|[@-Z\\-_=>78])")
+CTRL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+# kernel / firmware-provided board lines: the host name there is the board's name, kept as it is. os-release
+# lines are protected through their NAME / ID / VARIANT words (see _board_tokens), not as whole lines, because a
+# PRETTY_NAME can carry a user-chosen name.
+KEEP_HOST_LINE_RE = re.compile(r"^\s*(?:model|compatible|firmware: id=|  \.DEVICE =|Hardware|Model)\b")
+CONF_EXT = r"(?!\.(?:conf|cfg|ini|json|sh|txt|log|xml|service|info|so)\b)"
+DEFAULT_HOSTS = {"batocera", "knulli", "rocknix", "jelos", "unofficialos", "amberelec", "arkos", "darkos", "muos",
+                 "mustardos", "lakka", "recalbox", "retropie", "odroid", "minui", "onion", "spruce", "crossmix",
+                 "trimui", "garlicos", "emuelec", "351elec", "retroarch", "localhost"}
 SSID_KEY = r"(?i)\b(b?ssid|essid|ap_ssid|wifi_ssid|network_name)([\"']?[ \t]*[=:][ \t]*|[ \t]+)"
 SSID_Q_RE = re.compile(SSID_KEY + r"(\"[^\"\n]*\"|'[^'\n]*')")
 SSID_U_RE = re.compile(r"(?mi)" + SSID_KEY[4:] + r"(?![\"'<])([^\n]*?[^\s,}])[ \t]*$")
@@ -55,10 +69,12 @@ HOME_RE = re.compile(r"(/home/|/Users/)([A-Za-z0-9._-]+)")
 class Redactor:
     """Consistent numbering inside one report: the same IP is always <ip-1>, the same SSID <ssid-2>, ..."""
 
-    def __init__(self, hosts=(), users=()):
+    def __init__(self, hosts=(), users=(), keep=()):
+        """keep: board / compatible / model tokens: a host name equal to one of them is the board's name, kept."""
         self.maps = {"ip": {}, "ssid": {}}
-        self.hosts = sorted({h for h in hosts if h and len(h) >= 3 and h.lower() not in ("localhost",)},
-                            key=len, reverse=True)
+        keep = {k.lower() for k in keep if k}
+        self.hosts = sorted({h for h in hosts if h and len(h) >= 3 and h.lower() not in DEFAULT_HOSTS
+                             and h.lower() not in keep}, key=len, reverse=True)
         self.users = sorted({u for u in users if u and u not in DEFAULT_USERS and len(u) >= 2}, key=len, reverse=True)
 
     def _tag(self, kind, value):
@@ -84,13 +100,17 @@ class Redactor:
         s = m.group(1)
         if not re.search(r"[0-9A-Fa-f]", s) or s in ("::", "::1"):
             return s
-        if "::" not in s and s.count(":") != 7:
+        if "::" not in s and s.count(":") != 7 and not (s.count(":") == 6 and "." in s):
             return s
-        return self._tag("ip", s.lower())
+        low = s.lower()
+        if re.match(r"fe[89ab][0-9a-f]:", low):          # link-local: the kind stays, the interface id goes
+            return "fe80::" + self._tag("ip", low)
+        return self._tag("ip", low)                      # the whole address (prefix included); "/len" stays
 
     def text(self, s):
         s = "" if s is None else str(s)
-        s = s.replace("\0", "")
+        s = ANSI_RE.sub("", s)
+        s = CTRL_RE.sub("", s.replace("\0", ""))
         s = FLAG_RE.sub(lambda m: m.group(1) + "<secret>", s)
         s = SECRET_RE.sub(lambda m: m.group(1) + "<secret>", s)
         s = HEX64_RE.sub("<secret>", s)
@@ -104,16 +124,24 @@ class Redactor:
         s = MAC_DOT_RE.sub(lambda m: "%s.%sxx.xxxx" % (m.group(1).lower(), m.group(2).lower()), s)
         s = IP6_RE.sub(self._ip6, s)
         s = IP4_RE.sub(self._ip4, s)
-        for h in self.hosts:
-            s = re.sub(r"(?<![\w-])%s(?![\w-])" % re.escape(h), "<host>", s)
+        if self.hosts:
+            pats = [re.compile(r"(?<![\w-])%s(?![\w-])%s" % (re.escape(h), CONF_EXT)) for h in self.hosts]
+            lines = s.split("\n")
+            for i, ln in enumerate(lines):
+                if KEEP_HOST_LINE_RE.match(ln):
+                    continue
+                for p in pats:
+                    ln = p.sub("<host>", ln)
+                lines[i] = ln
+            s = "\n".join(lines)
         s = HOME_RE.sub(lambda m: m.group(1) + (m.group(2) if m.group(2) in DEFAULT_USERS else "<user>"), s)
         for u in self.users:
             s = re.sub(r"(?<![\w.-])%s(?![\w.-])" % re.escape(u), "<user>", s)
         return s
 
 
-def redact(text, hosts=(), users=()):
-    return Redactor(hosts, users).text(text)
+def redact(text, hosts=(), users=(), keep=()):
+    return Redactor(hosts, users, keep).text(text)
 
 
 # ------------------------------------------------------------------ helpers (read-only)
@@ -141,7 +169,17 @@ def _proc(rel=""):
     return base + rel
 
 
+# sysfs attributes whose READ handler acts (Allwinner BSP usb manager switches the USB role and can
+# hang the console): never opened, by name, anywhere in the probe or the report.
+try:
+    from broker import ACTION_ON_READ
+except Exception:                                   # standalone copy without the broker: same set
+    ACTION_ON_READ = frozenset(("usb_host", "usb_device", "usb_null", "hw_scan_debug"))
+
+
 def _rd(path, limit=4000):
+    if os.path.basename(path) in ACTION_ON_READ:
+        return ""
     try:
         with open(path, "rb") as f:
             return f.read(limit).decode("utf-8", "replace").replace("\0", " ").strip()
@@ -171,8 +209,9 @@ def _run(argv, limit=200):
         return []
     try:
         p = subprocess.run([exe] + list(argv[1:]), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                           stdin=subprocess.DEVNULL, timeout=CMD_TIMEOUT, env=dict(os.environ, LC_ALL="C", LANG="C"))
-        return p.stdout.decode("utf-8", "replace").splitlines()[:limit]
+                           stdin=subprocess.DEVNULL, timeout=CMD_TIMEOUT, env=dict(os.environ, LC_ALL="C", LANG="C", TERM="dumb"))
+        out = ANSI_RE.sub("", p.stdout.decode("utf-8", "replace"))
+        return [CTRL_RE.sub("", x) for x in out.splitlines()[:limit]]
     except subprocess.TimeoutExpired:
         return ["(%s: timed out after %ds)" % (argv[0], CMD_TIMEOUT)]
     except Exception as e:
@@ -190,6 +229,34 @@ def _procs():
     return out
 
 
+def _rd_nul_list(path, limit=1000):
+    try:
+        with open(path, "rb") as f:
+            raw = f.read(limit)
+    except OSError:
+        return []
+    return [x.decode("utf-8", "replace").strip() for x in raw.split(b"\0") if x.strip()]
+
+
+def _compatible():
+    """The device-tree compatible list (NUL separated in the file)."""
+    return _rd_nul_list(_proc("/device-tree/compatible")) or _rd_nul_list(_sys("/firmware/devicetree/base/compatible"))
+
+
+def _board_tokens():
+    """Words of the compatible list and the model ("anbernic,rg353v" -> anbernic, rg353v): never a host to hide."""
+    words = set()
+    model = _rd_nul_list(_proc("/device-tree/model")) or _rd_nul_list(_sys("/firmware/devicetree/base/model"))
+    for ln in _rd(_root("/etc/os-release"), 4000).splitlines():
+        k, _, v = ln.partition("=")
+        if k.strip() in ("NAME", "ID", "ID_LIKE", "VARIANT_ID"):
+            model.append(v.strip().strip('"'))
+    for item in _compatible() + model:
+        words.add(item)
+        words.update(w for w in re.split(r"[,\s/]+", item) if w)
+    return words
+
+
 def _kv_file(path, keys_only=True, limit=40):
     """key names of a key=value file (values dropped)."""
     out = []
@@ -204,8 +271,7 @@ def _kv_file(path, keys_only=True, limit=40):
 def sec_device():
     L = []
     L.append("model: " + (_rd(_proc("/device-tree/model"), 200) or _rd(_sys("/firmware/devicetree/base/model"), 200) or "-"))
-    comp = _rd(_proc("/device-tree/compatible"), 400) or _rd(_sys("/firmware/devicetree/base/compatible"), 400)
-    L.append("compatible: " + (" ".join(comp.split()) or "-"))
+    L.append("compatible: " + (", ".join(_compatible()) or "-"))
     L.append("devicetree base: " + ("present" if os.path.isdir(_sys("/firmware/devicetree/base")) else "absent"))
     for ln in _rd(_proc("/cpuinfo"), 60000).splitlines():
         k = ln.split(":", 1)[0].strip()
@@ -426,7 +492,37 @@ def wifi_summary(iwl=None, st=None):
     stack = mgr or ("wpa_supplicant" if "wpa_supplicant" in in_use else None)
     return {"ap": m["ap"], "p2p": (m["p2p_go"] and m["p2p_client"]) if m["p2p_go"] is not None else None,
             "p2p_go": m["p2p_go"], "p2p_client": m["p2p_client"], "stack": stack, "running": in_use,
-            "ifaces": [w["iface"] for w in wifi_ifaces()]}
+            "ifaces": [w["iface"] for w in wifi_ifaces()], "wpa_ctrl": wpa_ctrl(in_use),
+            "ap_concurrency": _iw_concurrency(iwl), "reg_country": _reg_country()}
+
+
+def wpa_ctrl(in_use):
+    """"socket" (a wpa_supplicant ctrl_interface socket exists), "dbus-only" (it runs without one: ConnMan /
+    NetworkManager talk to it over D-Bus; we use their tools then), None (not running)."""
+    if "wpa_supplicant" not in in_use:
+        return None
+    try:
+        import net_common
+        socks = [d for d in net_common.wpa_dirs() if os.path.isdir(d) and _ls(d)]
+    except Exception:
+        socks = [d for d in ("/var/run/wpa_supplicant", "/run/wpa_supplicant") if os.path.isdir(d) and _ls(d)]
+    return "socket" if socks else "dbus-only"
+
+
+def _iw_concurrency(iwl):
+    try:
+        import broker
+        return broker.iw_ap_concurrency("\n".join(iwl) if isinstance(iwl, list) else (iwl or ""))
+    except Exception:
+        return None
+
+
+def _reg_country():
+    try:
+        import broker
+        return broker.reg_country("\n".join(_run(["iw", "reg", "get"], 60)))
+    except Exception:
+        return None
 
 
 def sec_wifi(state):
@@ -462,7 +558,9 @@ def sec_wifi(state):
         L.append("wpa_supplicant ctrl dirs: -")
     ws = wifi_summary(iwl, st)
     state["wifi"] = ws
-    L.append("verdict: AP=%s P2P-GO=%s P2P-client=%s stack=%s" % (ws["ap"], ws["p2p_go"], ws["p2p_client"], ws["stack"]))
+    L.append("verdict: AP=%s P2P-GO=%s P2P-client=%s stack=%s wpa_ctrl=%s AP+STA=%s country=%s"
+             % (ws["ap"], ws["p2p_go"], ws["p2p_client"], ws["stack"], ws["wpa_ctrl"], ws["ap_concurrency"],
+                ws["reg_country"]))
     return L
 
 
@@ -496,9 +594,11 @@ def sec_usb(state):
     return usbprobe.report_text(d, s).splitlines() + ["== lsusb-like =="] + (_usb_devices() or ["(none)"])
 
 
-KCONF_RE = re.compile(r"^(# )?CONFIG_(NET|WIRELESS|CFG80211|NL80211_TESTMODE|MAC80211|TUN|BRIDGE|VETH|NETFILTER|"
-                      r"NF_TABLES|NF_NAT|IP_NF_|USB_NET_|USB_USBNET|USB_GADGET|USB_CONFIGFS|USB_F_|USB_LIBCOMPOSITE|"
-                      r"USB_FUNCTIONFS|USB_ROLE_SWITCH|USB_OTG|USB_DWC|USB_MUSB|USB_SUNXI|PACKET|UNIX)\w*")
+KCONF_RE = re.compile(r"^(# )?CONFIG_(?:(?:NET|WIRELESS|CFG80211|CFG80211_WEXT|NL80211_TESTMODE|MAC80211|TUN|BRIDGE|"
+                      r"VETH|PACKET|UNIX|NETFILTER|NF_TABLES|USB_USBNET|USB_GADGET|USB_LIBCOMPOSITE|USB_ROLE_SWITCH|"
+                      r"USB_OTG|USB_ETH|USB_ETH_RNDIS|USB_ETH_EEM)(?=[= ])|(?:USB_NET_|USB_CONFIGFS|USB_F_|"
+                      r"USB_FUNCTIONFS|USB_DWC2|USB_DWC3|USB_MUSB|USB_SUNXI|USB_OTG_)\w*)")
+KCONF_DROP_RE = re.compile(r"CONFIG_(?:NET_VENDOR_|NETFILTER_XT_|IP_NF_|IP6_NF_)|DEBUG")
 
 
 def sec_kernel():
@@ -516,7 +616,7 @@ def sec_kernel():
         except Exception:
             cfg = None
     if isinstance(cfg, list):
-        L += [x for x in cfg if KCONF_RE.match(x)][:400]
+        L += [x for x in cfg if KCONF_RE.match(x) and not KCONF_DROP_RE.search(x)][:400]
     else:
         L.append("/proc/config.gz not readable")
     mods = sorted(ln.split()[0] for ln in _rd(_proc("/modules"), 200000).splitlines() if ln.split())
@@ -573,30 +673,146 @@ def sec_software():
     L.append("retroarch: %s" % (ra or "-"))
     if ra:
         L += ["  " + x for x in _run([_root(ra), "--version"], 4)[:3]]
-    cdirs = set()
-    try:
-        import firmware
-        fw = firmware.detect(os.environ.get("PT_DIAG_ROOT", "/") if _test() else "/")
-        if fw.get("cores_dir"):
-            cdirs.add(fw["cores_dir"])
-    except Exception:
-        pass
-    cdirs |= {"/usr/lib/libretro", "/opt/muos/share/core", "/home/ark/.config/retroarch/cores", "/tmp/cores",
-              "/usr/share/libretro/cores", "/storage/.config/retroarch/cores", "/userdata/system/cores"}
-    for d in sorted(cdirs):
-        if not os.path.isdir(_root(d)):
-            continue
-        found = [f for f in _ls(_root(d)) if re.match(r"(gpsp|gambatte)\w*_libretro\.so$", f)]
-        L.append("cores dir %s: %d gpsp/gambatte" % (d, len(found)))
-        for f in found:
-            p = os.path.join(_root(d), f)
-            L.append("  %s size=%d sha256=%s" % (f, os.path.getsize(p), _sha12(p)))
+    L += sec_cores()
     try:
         import ptctl
         info, _code = ptctl.cmd_cores(["info"])
         L.append("pixeltether cores info: " + json.dumps(info, sort_keys=True, default=str)[:3000])
     except Exception as e:
         L.append("pixeltether cores info: error %s" % type(e).__name__)
+    return L
+
+
+# ------------------------------------------------------------------ cores: ours or not, which build
+# Strings only our core builds contain (gpsp: the core option label and the status export; gambatte: its log text).
+CORE_MARKERS = (b"Start Link Connection", b"retro_pixeltether_status", b"PixelTether")
+# sha256[:12] of the cores shipped with the current release (v0.8); the app's own bundled cores are added at run time
+RELEASE_CORES = {"252bc182ae53": "gpsp aarch64", "978c2adf7286": "gambatte aarch64",
+                 "b20345e536f4": "gpsp armhf", "0eccd2c1e2a1": "gambatte armhf"}
+CORE_NAME_RE = re.compile(r"(gpsp|gambatte)\w*_libretro\.so$")
+CORE_DIRS = ("/usr/lib/libretro", "/opt/muos/share/core", "/home/ark/.config/retroarch/cores", "/tmp/cores",
+             "/opt/retroarch/cores", "/root/.config/retroarch/cores", "/usr/share/libretro/cores",
+             "/storage/.config/retroarch/cores", "/userdata/system/cores", "/userdata/system/pixeltether/cores")
+RA_CFGS = ("/home/ark/.config/retroarch/retroarch.cfg", "/root/.config/retroarch/retroarch.cfg",
+           "/storage/.config/retroarch/retroarch.cfg", "/userdata/system/configs/retroarch/retroarchcustom.cfg",
+           "/opt/muos/share/info/config/retroarch.cfg", "/run/muos/storage/info/config/retroarch.cfg")
+OVL_RUN = "/run/pixeltether-ovl"
+OVL_HOOK_MARK = "# >>> PixelTether cores overlay >>>"
+
+
+def core_marker(path):
+    """True / False: the file contains one of our marker strings; None: unreadable."""
+    try:
+        with open(path, "rb") as f:
+            data = f.read(32 << 20)
+    except OSError:
+        return None
+    return any(m in data for m in CORE_MARKERS)
+
+
+def _current_shas():
+    app = os.path.dirname(HERE)
+    return set(RELEASE_CORES) | {_sha12(p) for p in glob.glob(os.path.join(app, "cores", "*", "*", "*.so"))}
+
+
+def core_verdict(path, current=None):
+    """(sha12, "pixeltether=yes" | "pixeltether=yes (older build)" | "pixeltether=no" | "pixeltether=unreadable").
+    No build id is embedded in the cores: "older build" = our marker but not a hash of the current release."""
+    current = _current_shas() if current is None else current
+    sha, mk = _sha12(path), core_marker(path)
+    if mk is None:
+        return sha, "pixeltether=unreadable"
+    if not mk:
+        return sha, "pixeltether=no"
+    return sha, "pixeltether=yes" if sha in current else "pixeltether=yes (older build)"
+
+
+def _ra_core_dirs():
+    """libretro_directory of every RetroArch config found ("~" = that config's home; ":" = RetroArch's dir)."""
+    out = []
+    cfgs = list(RA_CFGS)
+    home = os.environ.get("HOME")
+    if home:
+        cfgs.append(os.path.join(home, ".config/retroarch/retroarch.cfg"))
+    try:
+        import firmware
+        fw = firmware.detect(os.environ.get("PT_DIAG_ROOT", "/") if _test() else "/")
+        cfgs += list(fw.get("retroarch_cfg") or [])
+        if fw.get("cores_dir"):
+            out.append((fw["cores_dir"], "firmware cores_dir"))
+    except Exception:
+        pass
+    for c in dict.fromkeys(cfgs):
+        for ln in _rd(_root(c), 400000).splitlines():
+            m = re.match(r'\s*libretro_directory\s*=\s*"?([^"]*)"?\s*$', ln)
+            if not m or not m[1] or m[1] == "default" or m[1].startswith(":"):
+                continue
+            d = m[1]
+            if d.startswith("~"):
+                h = c.split("/.config/")[0] if "/.config/" in c else (home or "")
+                d = h + d[1:]
+            out.append((d, "libretro_directory in " + c))
+    return out
+
+
+def _mounts_now():
+    try:
+        import cores
+        return cores.parse_mountinfo(_rd(_proc("/self/mountinfo"), 400000))
+    except Exception:
+        return []
+
+
+def overlay_state():
+    """Our Knulli/Batocera cores overlay: {"ours": [...], "foreign": [...], "tmpfs": bool, "hook": bool} or None."""
+    try:
+        import cores
+        st = cores._ovl_state(os.environ.get("PT_DIAG_ROOT", "/") if _test() else "/", _mounts_now())
+    except Exception:
+        st = {"ours": [], "foreign": [], "tmpfs": False}
+    if not (st["ours"] or st["tmpfs"] or os.path.isdir(_root(OVL_RUN))):
+        return None
+    st["hook"] = OVL_HOOK_MARK in _rd(_root("/userdata/system/custom.sh"), 400000)
+    return st
+
+
+def sec_cores():
+    L = []
+    ovl = overlay_state()
+    if ovl:
+        L.append("cores overlay: OURS (tmpfs %s, mounted on %s): NOT persistent, gone after a reboot; boot hook in "
+                 "/userdata/system/custom.sh: %s" % (OVL_RUN, ", ".join({"lib": "/usr/lib/libretro",
+                 "info": "/usr/share/libretro/info"}[n] for n in ovl["ours"]) or "nothing (tmpfs only)",
+                                                     "yes" if ovl["hook"] else "no"))
+        if ovl["foreign"]:
+            L.append("  another overlay is mounted on: %s" % ", ".join(ovl["foreign"]))
+    dirs = [(d, "known path") for d in CORE_DIRS] + _ra_core_dirs()
+    home = os.environ.get("HOME")
+    if home:
+        dirs.append((os.path.join(home, ".config/retroarch/cores"), "$HOME"))
+    current = _current_shas()
+    seen = set()
+    for d, why in dirs:
+        real = os.path.realpath(_root(d))
+        if real in seen or not os.path.isdir(real):
+            continue
+        seen.add(real)
+        found = [f for f in _ls(real) if CORE_NAME_RE.match(f)]
+        tag = " [our tmpfs overlay, non-persistent]" if d == "/usr/lib/libretro" and ovl and "lib" in ovl["ours"] else ""
+        L.append("cores dir %s (%s)%s: %d gpsp/gambatte" % (d, why, tag, len(found)))
+        for f in found:
+            p = os.path.join(real, f)
+            sha, v = core_verdict(p, current)
+            L.append("  %s size=%d sha256=%s %s" % (f, os.path.getsize(p), sha, v))
+    conf = os.environ.get("PIXELTETHER_CONF_DIR") or os.path.join(os.path.dirname(HERE), "conf")
+    for bdir, pat in ((os.path.join(conf, "backups"), "*.bak"),
+                      (os.path.join(os.path.dirname(conf), "core-backups"), "*.so")):
+        files = sorted(glob.glob(os.path.join(bdir, pat)))
+        if files:
+            L.append("installer core backups %s: %d" % (bdir, len(files)))
+        for p in files[:20]:
+            sha, v = core_verdict(p, current)
+            L.append("  %s size=%d sha256=%s %s" % (os.path.basename(p), os.path.getsize(p), sha, v))
     return L
 
 
@@ -650,18 +866,26 @@ def sec_pixeltether():
         L.append("settings: " + json.dumps(st, sort_keys=True)[:1500])
     except Exception:
         L.append("settings: -")
+    logs = []
     try:
         import ptlog
-        for p in (ptlog.log_path(),):
-            L.append("-- %s (last 50)" % os.path.basename(p))
-            L += _rd(p, 400000).splitlines()[-50:] or ["(none)"]
+        logs.append(ptlog.log_path())
     except Exception:
         pass
-    for cand in [os.environ.get("PIXELTETHER_LOG_DIR"), os.path.dirname(HERE), "/tmp/pixeltether"]:
-        if cand and os.path.isfile(os.path.join(cand, "pixeltether.log")):
-            L.append("-- pixeltether.log (last 50)")
-            L += _rd(os.path.join(cand, "pixeltether.log"), 400000).splitlines()[-50:]
-            break
+    app = os.path.dirname(HERE)
+    for cand in [os.environ.get("PIXELTETHER_LOG_DIR"), app, os.path.join(app, "logs"), "/tmp/pixeltether"]:
+        if cand:
+            logs += [os.path.join(cand, n) for n in ("backend.log", "pixeltether.log", "log.txt")]
+    done = set()
+    for p in logs:
+        real = os.path.realpath(p)
+        if real in done or not os.path.isfile(real):
+            continue
+        done.add(real)
+        L.append("-- %s (last 50)" % p)
+        L += _rd(real, 400000).splitlines()[-50:] or ["(empty)"]
+    if not done:
+        L.append("-- logs: none found")
     try:
         import net_common
         caps = net_common.detect_caps()
@@ -715,7 +939,7 @@ def build():
         parts += [str(x) for x in lines]
         parts.append("")
     hosts, users = _identity()
-    body = Redactor(hosts, users).text("\n".join(parts))
+    body = Redactor(hosts, users, _board_tokens()).text("\n".join(parts))
     head = [HEADER, "PixelTether diagnostics %s  (%.1f s)" % (time.strftime("%Y-%m-%d %H:%M:%S"),
                                                              time.monotonic() - t0), ""]
     return "\n".join(head) + "\n" + body, state

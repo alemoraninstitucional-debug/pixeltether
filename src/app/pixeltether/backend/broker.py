@@ -499,6 +499,11 @@ def list_interfaces():
             m = re.match(r"^\d+:\s+([^:@\s]+)", line)
             if m and IFACE_RE.fullmatch(m[1]):
                 names.append(m[1])
+    if not names:                                   # BusyBox ip without -o: the kernel's own list
+        try:
+            names = sorted(n for n in os.listdir(sys_root() + "/class/net") if IFACE_RE.fullmatch(n))
+        except OSError:
+            pass
     wifi = []
     rc, out = _exec(["iw", "dev"], root=False)
     if rc == 0:
@@ -866,6 +871,16 @@ ROLE_KINDS = (
 ROLE_VALUES = {"role": ("host", "device", "none"), "otg_mode": ("otg", "peripheral", "host"),
                "mode": ("host", "peripheral", "device", "otg"), "otg_role": ("null", "host", "device")}
 ROLE_DENY_RE = re.compile(r"regulator|gpio", re.I)
+# sysfs attributes whose READ handler acts: on the Allwinner BSP "otg manager" (usbc0) reading usb_host /
+# usb_device / usb_null switches the USB role (host_chose / device_chose / null_chose) and can hang the console;
+# hw_scan_debug is its debug knob. Never opened (read or write) by any module; listing their names is fine.
+ACTION_ON_READ = frozenset(("usb_host", "usb_device", "usb_null", "hw_scan_debug"))
+
+
+def read_safe(path):
+    """False for an attribute whose read handler acts (ACTION_ON_READ): callers must not open it."""
+    return os.path.basename(os.path.realpath(path)) not in ACTION_ON_READ and \
+        os.path.basename(path) not in ACTION_ON_READ
 PAUSABLE_PROCS = ("usb_gadgetd",)
 UDC_NAME_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
 
@@ -896,6 +911,8 @@ def v_role_path(p):
     if not real.startswith(root + "/") or ROLE_DENY_RE.search(real[len(root):]) \
             or ROLE_DENY_RE.search(p[len(sys_root()):]):
         raise BrokerError("msg.bad_args", "role path outside /sys or forbidden")
+    if not read_safe(p):
+        raise BrokerError("msg.bad_args", "attribute acts when read: never opened")
     if os.path.basename(real) not in ROLE_VALUES:
         raise BrokerError("msg.bad_args", "role attribute")
     if not any(fnmatch.fnmatchcase(p, sys_root() + suf) for _k, sufs, _r, _t in ROLE_KINDS for suf in sufs):
@@ -927,17 +944,86 @@ def usb_role_write(path, value):
     if os.path.basename(os.path.realpath(path)) == "otg_mode" and usb_role_read(path) is None:
         raise BrokerError("msg.bad_args", "phy without a controllable role (UNKNOWN): never written")
     t0 = time.monotonic()
+    if os.path.basename(os.path.realpath(path)) == "otg_role":
+        res = _role_write_child(path, value)          # sunxi store handler switches the role synchronously
+        if res[0] == 0:
+            res = _otg_role_recheck(path, value)
+    else:
+        res = _role_write(path, value)
+    ptlog.log("usb_role_write %s=%s rc=%d %dms %s" % (path, value, res[0], int((time.monotonic() - t0) * 1000), res[1]))
+    return res
+
+
+def _otg_role_recheck(path, value):
+    """The Allwinner BSP usb manager thread (CONFIG_USB_SUNXI_USB_MANAGER) polls ID / VBUS and may put otg_role
+    back on its own after a manual write: read otg_role again PT_OTG_ROLE_RECHECK s (2) later and report a revert
+    as a failure. otg_role is a plain attribute (never one of ACTION_ON_READ)."""
+    try:
+        wait = max(0.0, min(10.0, float(os.environ.get("PT_OTG_ROLE_RECHECK", "2"))))
+    except ValueError:
+        wait = 2.0
+    time.sleep(wait)
+    try:
+        with open(path) as f:
+            now = f.read().strip()
+    except OSError as e:
+        return (0, "re-read failed: %s" % e)
+    if now.replace("usb_", "") != value:
+        ptlog.log("usb_role_write %s: reverted to %r %.1fs after writing %r (BSP usb manager)" % (path, now, wait, value))
+        return (1, "otg_role reverted to %s by the usb manager %.0f s after the write" % (now, wait))
+    return (0, "")
+
+
+def _role_write(path, value):
     try:
         fd = os.open(path, os.O_WRONLY | os.O_TRUNC)
         try:
             os.write(fd, (value + "\n").encode())
         finally:
             os.close(fd)
-        res = (0, "")
+        return (0, "")
     except OSError as e:
-        res = (1, str(e))
-    ptlog.log("usb_role_write %s=%s rc=%d %dms %s" % (path, value, res[0], int((time.monotonic() - t0) * 1000), res[1]))
-    return res
+        return (1, str(e))
+
+
+def role_write_timeout():
+    try:
+        return max(0.5, min(30.0, float(os.environ.get("PT_ROLE_WRITE_TIMEOUT", "8"))))
+    except ValueError:
+        return 8.0
+
+
+def _role_write_child(path, value):
+    """The Allwinner BSP otg_role store handler runs the whole host/device switch (hcd/udc bring-up) in the
+    writer's context and may block: write from a forked child and wait at most role_write_timeout(). On a
+    timeout the child is left to finish (a task blocked in the kernel cannot be killed); the app goes on and
+    reports the failure instead of freezing."""
+    try:
+        pid = os.fork()
+    except OSError as e:
+        return (1, "fork: %s" % e)
+    if pid == 0:                                           # child: one write, nothing else
+        rc = 1
+        try:
+            rc = _role_write(path, value)[0]
+        finally:
+            os._exit(rc)
+    end = time.monotonic() + role_write_timeout()
+    while True:
+        try:
+            done, status = os.waitpid(pid, os.WNOHANG)
+        except ChildProcessError:
+            return (1, "role write child lost")
+        if done:
+            code = os.waitstatus_to_exitcode(status) if hasattr(os, "waitstatus_to_exitcode") else (status >> 8)
+            return (0, "") if code == 0 else (1, "write failed (child exit %s)" % code)
+        if time.monotonic() >= end:
+            try:
+                os.kill(pid, 9)
+            except OSError:
+                pass
+            return (1, "timed out after %.1fs (the kernel is still switching the role)" % role_write_timeout())
+        time.sleep(0.02)
 
 
 def proc_dir():
@@ -1274,6 +1360,119 @@ def iw_supports_ap():
     return bool(m and re.search(r"\*\s*AP\b(?!/)", m[1]))
 
 
+def _iw_list():
+    rc, out = _exec(["iw", "list"], root=False)
+    return out if rc == 0 else ""
+
+
+COMBO_GROUP_RE = re.compile(r"#\{\s*([^}]*)\}\s*<=\s*(\d+)")
+COMBO_TOTAL_RE = re.compile(r"total\s*<=\s*(\d+)")
+
+
+def iw_ap_concurrency(text=None):
+    """Can the driver run an AP NEXT TO the station interface (a second, virtual interface)? From `iw list`
+    "valid interface combinations": True when one combination allows managed + AP with total >= 2. False
+    when `iw list` describes the wiphy (has "Supported interface modes") but lists no such combination,
+    e.g. no combinations block at all (Realtek rtl8733bu on the Miyoo Flip). None when unknown (iw
+    missing, empty output). Read-only."""
+    text = _iw_list() if text is None else text
+    if "Supported interface modes" not in text:
+        return None
+    m = re.search(r"valid interface combinations:\s*\n((?:[ \t]+.*\n?)+)", text)
+    if not m:
+        return False
+    for combo in re.finditer(r"\*\s*(#\{.*?total\s*<=\s*\d+)", m[1], re.S):   # a combination may wrap lines
+        line = combo[1]
+        total = COMBO_TOTAL_RE.search(line)
+        if not total or int(total[1]) < 2:
+            continue
+        groups = [([x.strip() for x in g.split(",")], int(n)) for g, n in COMBO_GROUP_RE.findall(line)]
+        sta = [i for i, (names, n) in enumerate(groups) if "managed" in names]
+        ap = [i for i, (names, n) in enumerate(groups) if "AP" in names]
+        if any(a != s or groups[a][1] >= 2 for a in ap for s in sta):
+            return True
+    return False
+
+
+def iw_wiphys(text=None):
+    """{"phy0": set(modes), ...} from `iw list`: the "Supported interface modes" of EACH wiphy. Read-only."""
+    text = _iw_list() if text is None else text
+    out, cur, inmodes = {}, None, False
+    for line in text.splitlines():
+        m = re.match(r"^Wiphy (\S+)", line)
+        if m:
+            cur, inmodes = m[1], False
+            out[cur] = set()
+            continue
+        if cur is None:
+            continue
+        s = line.strip()
+        if s.startswith("Supported interface modes:"):
+            inmodes = True
+            continue
+        if inmodes:
+            mm = re.match(r"^\*\s*(\S+)", s)
+            if mm and line.startswith("\t\t"):
+                out[cur].add(mm[1])
+                continue
+            inmodes = False
+    return out
+
+
+def iw_dev_phys():
+    """[{"name", "phy", "type"}] from `iw dev` (phy#N headers). Read-only."""
+    rc, out = _exec(["iw", "dev"], root=False)
+    res, phy = [], None
+    if rc:
+        return res
+    for line in out.splitlines():
+        s = line.strip()
+        m = re.match(r"^phy#(\d+)", s)
+        if m:
+            phy = "phy" + m[1]
+        elif s.startswith("Interface "):
+            res.append({"name": s.split(None, 1)[1], "phy": phy, "type": None})
+        elif s.startswith("type ") and res:
+            res[-1]["type"] = s[5:].strip()
+    return res
+
+
+def reg_country(text=None):
+    """The global regulatory country from `iw reg get` ("00" = world), None when unknown. Read-only."""
+    if text is None:
+        rc, text = _exec(["iw", "reg", "get"], root=False)
+        if rc:
+            return None
+    m = re.search(r"^country (\w\w):", text, re.M)
+    return m[1] if m else None
+
+
+def band5_allowed(iw_text=None, reg_text=None):
+    """May WE start a transmitter (AP / GO) on 5 GHz channel 36? False when the regulatory domain is the world
+    domain 00 / 99 (every 5 GHz rule is NO-IR / PASSIVE-SCAN), when the 5170-5250 rule says NO-IR, or when
+    `iw list` marks 5180 MHz "no IR" / "disabled" / "passive scan" or does not list it. True when a country
+    is set and channel 36 is usable. None when nothing is known (iw missing). Never changes the domain."""
+    iw_text = _iw_list() if iw_text is None else iw_text
+    if reg_text is None:
+        rc, reg_text = _exec(["iw", "reg", "get"], root=False)
+        reg_text = "" if rc else reg_text
+    country = reg_country(reg_text)
+    freqs = re.findall(r"\*\s*(\d{4}(?:\.\d)?) MHz \[(\d+)\](.*)", iw_text)
+    if country is None and not freqs:
+        return None
+    if country in ("00", "99"):
+        return False
+    for line in reg_text.splitlines():
+        r = re.match(r"\s*\((\d+)\s*-\s*(\d+)\s*@", line)
+        if r and int(r[1]) <= 5170 and int(r[2]) >= 5190 and re.search(r"NO-IR|PASSIVE-SCAN", line):
+            return False
+    if freqs:
+        ch36 = [rest for f, ch, rest in freqs if ch == "36" and f.startswith("5180")]
+        if not ch36 or re.search(r"(?i)no IR|disabled|passive scan|no ibss", ch36[0]):
+            return False
+    return country is not None
+
+
 def cm_services():
     """[{"flags","name","id"}] from `connmanctl services` (Wi-Fi services only). Read-only."""
     rc, out = _exec(["connmanctl", "services"], root=False)
@@ -1499,6 +1698,7 @@ OPS = {
     "cm_powered": cm_powered, "rfkill_wifi_blocked": rfkill_wifi_blocked, "rfkill_wifi": rfkill_wifi,
     "nm_radio_state": nm_radio_state, "nm_radio": nm_radio, "nm_dev_disconnect": nm_dev_disconnect,
     "cm_disable_wifi": cm_disable_wifi, "cm_tethering": cm_tethering, "iw_aps": iw_aps, "iw_supports_ap": iw_supports_ap,
+    "iw_ap_concurrency": iw_ap_concurrency, "iw_wiphys": iw_wiphys, "iw_dev_phys": iw_dev_phys, "reg_country": reg_country, "band5_allowed": band5_allowed,
     # USB role choice
     "usb_role_read": usb_role_read, "usb_role_write": usb_role_write, "proc_signal": proc_signal,
     "usb_udc_write": usb_udc_write,
