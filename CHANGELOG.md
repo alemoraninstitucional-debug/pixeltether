@@ -54,10 +54,18 @@ No real console has run it yet, so please treat it as a pre-release and tell us 
   fallback; a core running as root accepts the player's session file; precise EN/ES "no link" reasons (service
   not running / not linked / link lost / session not readable) and always-on `core-gpsp.log` / `core-gambatte.log`
   (included, redacted, in Diagnostics). Fixes "No link yet" on dArkOS (app as root through sudo, RetroArch as ark).
-- **Experimental:** *USB-C to USB-C cable (experimental)*: still in development and may not work on all consoles;
-  it switches the USB port role, asks for confirmation the first time, and disconnecting restores the port.
-- New safe flow (USB-C to USB-C, experimental): entering Cable turns this console's OTG power off and waits. Plug
-  in the cable, then press "Give power" on ONE console only.
+- One cable option, **USB cable**: no role questions. The screen shows "Waiting for the other console…", the
+  port rule (DC of one console ↔ OTG of the other; an OTG adapter with a USB-A → USB-C cable also works) and then
+  this console's detected role ("Giving power" / "Receiving power"). A plain USB-C cable from one console's OTG port
+  to the other's DC/charging port is enough on two-port consoles; an OTG adapter is only needed when both consoles
+  have a single port. Port table in the README (RG353V, RG35XX-H, TrimUI Brick / Smart Pro, R36S, single-port).
+- Manual give / receive power only under *Advanced (diagnostics)*; the one-time notice is gone.
+- B on the Cable / Wi-Fi screen and Start+Select tear the link or attempt down at once, linked or not (no question).
+- Stock muOS Device Link peer (PixelTether not running there) recognised from its beacons: linked without the
+  pairing screen ("Linked with muOS (Device Link)"), with the address-derived key the muOS side's cores use; a
+  PixelTether peer on muOS still pairs normally. Every decision and the record counters are logged.
+- Built-in USB devices on a host-only controller (the Flip's USB Wi-Fi) never count as the other console, also in
+  the attach detection.
 - Live OTG power indicator and a "Turn off port power" action.
 - Both-powered guard: if both ports give power the app warns and goes back to receiving.
 - Transmit is refused when incoming power cannot be read (R36S family).
@@ -67,13 +75,15 @@ No real console has run it yet, so please treat it as a pre-release and tell us 
 
 ### muOS Device Link compatibility
 - On muOS the app uses muOS's native Device Link.
-- On other firmwares, an independent clean-room implementation of the Device Link USB protocol (experimental).
+- On other firmwares, an independent clean-room implementation of the Device Link USB protocol (untested on hardware).
   It needs TUN plus FunctionFS (to receive) or usbfs (to give power).
 - The gpSP and Gambatte cores read the muOS link status (or the `usblink` interface) and link with no PixelTether session,
   so two muOS consoles only need the cable plus the cores.
 - This cable-only mode uses a key derived from the link addresses: it protects integrity only, it is not a secret.
 
 ### Cores
+- Install updates an older PixelTether build found at our own core name (it was refused as "foreign");
+  "Replace stock cores" asks once for every folder outside the app partition instead of once per file.
 - Installed per firmware: overlay firmwares, the muOS manifest, and the Knulli boot overlay via `custom.sh`.
 - The default core is assigned automatically only when the stock core could not be replaced; "Set default cores" is gone from the menu.
 
@@ -88,7 +98,7 @@ No real console has run it yet, so please treat it as a pre-release and tell us 
 
 ### Known limits / needs testers
 - Not tested on any real console. Cable power control (OTG regulators, role switches) is the riskiest part.
-- muOS Device Link on non-muOS firmwares is experimental: TUN/FunctionFS/usbfs behaviour is unverified on real kernels,
+- muOS Device Link on non-muOS firmwares is untested on hardware: TUN/FunctionFS/usbfs behaviour is unverified on real kernels,
   and which side muOS picks as host is up to muOS.
 - Some consoles cannot read incoming USB power or switch roles; the app refuses to give power there.
 - Testers wanted: R36S OTG power (see the release notes), RG353V/dArkOS permissions, Knulli boot overlay, muOS ↔ muOS cable-only link.

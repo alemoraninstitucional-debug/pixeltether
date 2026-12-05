@@ -73,7 +73,7 @@ class MuosLink(UITestCase):
     def test_other_firmware_keeps_the_normal_steps(self):
         self.scenario(caps(available=False))
         app = self.open_usb()
-        self.assertEqual(list(self.items(app)), ["cable-otg", "cable-cc"])
+        self.assertEqual(list(self.items(app)), ["cable-usb", "usb-advanced"])
 
     def test_back_leaves_the_screen(self):
         self.scenario(caps())

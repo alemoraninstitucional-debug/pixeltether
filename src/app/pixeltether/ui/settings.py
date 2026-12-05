@@ -79,28 +79,6 @@ class Settings:
         self.data["version"] = VERSION
         return save(self.data, self.path)
 
-    @property
-    def usb_cable(self):
-        """Last USB Direct connection choice: "cc" (USB-C to USB-C) or "otg" (adapter + cable)."""
-        return self.data.get("usb_cable") if self.data.get("usb_cable") in ("cc", "otg") else "otg"
-
-    def set_usb_cable(self, value):
-        if value not in ("cc", "otg"):
-            return False
-        self.data["usb_cable"] = value
-        self.data["version"] = VERSION
-        return save(self.data, self.path)
-
-    @property
-    def cc_experimental_ok(self):
-        """The experimental USB-C to USB-C notice was confirmed once (it is not shown again)."""
-        return self.data.get("cc_experimental_ok") is True
-
-    def set_cc_experimental_ok(self):
-        self.data["cc_experimental_ok"] = True
-        self.data["version"] = VERSION
-        return save(self.data, self.path)
-
     def set_language(self, lang):
         if lang not in LANGUAGES:
             return False

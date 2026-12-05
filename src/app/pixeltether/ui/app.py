@@ -17,12 +17,14 @@ LIVE_STATES = ("connected", "connecting", "searching", "pairing", "waiting_usb")
 
 
 class Dialog(object):
-    def __init__(self, kind, text, on_yes=None, yes_no=False, on_no=None):
+    def __init__(self, kind, text, on_yes=None, yes_no=False, on_no=None, tone=None, hints=None):
         self.kind = kind            # 'confirm' | 'info'
         self.text = text
         self.on_yes = on_yes
         self.yes_no = yes_no        # footer says Yes / No instead of Confirm / Cancel
         self.on_no = on_no
+        self.tone = tone            # "warn": safety warning (highlighted text)
+        self.hints = hints          # footer hints [(button, key)] instead of the defaults
 
 
 class App(object):
@@ -91,9 +93,9 @@ class App(object):
             log.info("screen pop: %s -> %s (depth %d)", type(gone).__name__,
                      type(self.stack[-1]).__name__, len(self.stack))
 
-    def ask(self, text, on_yes, yes_no=False, on_no=None):
+    def ask(self, text, on_yes, yes_no=False, on_no=None, tone=None, hints=None):
         log.info("dialog confirm: %s", ptlog.clip(text))
-        self.dialog = Dialog("confirm", text, on_yes, yes_no, on_no)
+        self.dialog = Dialog("confirm", text, on_yes, yes_no, on_no, tone=tone, hints=hints)
 
     def info(self, text):
         log.info("dialog info: %s", ptlog.clip(text))
@@ -182,20 +184,20 @@ class App(object):
 
     # -- exit -------------------------------------------------------------------------
     def request_exit(self):
+        """Main menu Exit / B there: "Exit PixelTether?"; an established link stays for play."""
         if self.exit_at is None and not (self.dialog and self.dialog.kind == "confirm"):
-            self.ask(self.tr("exit.confirm"), self.do_exit)
+            self.ask(self.tr("exit.confirm"), lambda: self.do_exit(teardown=False))
 
-    def do_exit(self, ask=True):
-        """Close the UI. An attempt that is not linked yet (or the Wi-Fi screen) is closed and the
-        Wi-Fi restored first; an established link asks "Disconnect the active link?" (No: it stays for
-        play and linkd keeps it alive)."""
+    def do_exit(self, teardown=True):
+        """Close the UI. Start+Select (teardown): no question, the link or attempt is closed and the
+        Wi-Fi restored first. Main menu Exit / window close (teardown=False): an established link stays
+        for play (linkd keeps it alive); an attempt that is not linked yet is still closed."""
         if self.exit_at is not None:
             return
         self.refresh_status()
         if self.connected:
-            if ask:
-                self.ask(self.tr("link.disconnect_active"), lambda: self._exit_after(["disconnect"]),
-                         yes_no=True, on_no=self._exit_keep)
+            if teardown:
+                self._exit_after(["disconnect"])
             else:
                 self._exit_keep()
             return
@@ -236,11 +238,15 @@ class App(object):
                   ", dialog" if self.dialog else "")
         if action == inp.QUIT:
             self.dialog = None
-            self.do_exit(ask=False)
+            self.do_exit(teardown=False)
             return
         if action == inp.CAPTURE:
             if self.pad.capturing and not self.dialog:
                 self.screen.on_capture(self, self.pad.last_capture)
+            return
+        if action == inp.EXIT_COMBO:
+            self.dialog = None
+            self.do_exit(teardown=True)         # Start+Select: no question, tear down and quit
             return
         if self.dialog:
             d = self.dialog
@@ -254,9 +260,6 @@ class App(object):
                 log.info("dialog dismissed (%s): %s", d.kind, ptlog.clip(d.text, 120))
                 if d.kind == "confirm" and d.on_no:
                     d.on_no()
-            return
-        if action == inp.EXIT_COMBO:
-            self.request_exit()
             return
         scr = self.screen
         if scr.busy:

@@ -103,12 +103,29 @@ class ScanTests(ReplaceBase):
         self.assertIn("elapsed_s", r)
         self.assertFalse(r["truncated"])
         rc, r = self.run_cmd("replace")
-        self.assertEqual((rc, r), (1, {"needs_authorization": os.path.realpath(b)}))
+        self.assertEqual((rc, r), (1, {"needs_authorization": os.path.realpath(b),
+                                       "authorize_dirs": [os.path.dirname(os.path.realpath(b))]}))
         self.assertEqual(open(a, "rb").read()[-3:], b"int")          # nothing written before authorization
         self.assertEqual(self.backups(), {})
         rc, r = self.run_cmd("replace", "--authorize", b)
         self.assertEqual(rc, 0, r)
         self.assertEqual(len(r["replaced"]), 2)
+
+    def test_one_authorization_per_folder_for_the_whole_set(self):
+        # field: 4 files outside the app partition asked 4 times; now one answer covers every folder
+        d1, d2 = os.path.join(self.mmc, "MUOS/core"), os.path.join(self.mmc, "RetroArch/cores")
+        files = [os.path.join(d1, "gpsp_libretro.so"), os.path.join(d1, "gambatte_libretro.so"),
+                 os.path.join(d2, "gpsp_libretro.so"), os.path.join(d2, "gambatte_libretro.so")]
+        for i, p in enumerate(files):
+            self.stock(p, tag=b"f%d" % i)
+        rc, r = self.run_cmd("replace")
+        self.assertEqual(rc, 1, r)
+        dirs = sorted({os.path.dirname(os.path.realpath(p)) for p in files})
+        self.assertEqual(r["authorize_dirs"], dirs, "every folder in one answer")
+        self.assertEqual(self.backups(), {}, "nothing written before the yes")
+        rc, r = self.run_cmd("replace", *sum([["--authorize", d] for d in dirs], []))
+        self.assertEqual(rc, 0, r)
+        self.assertEqual(len(r["replaced"]), 4)
 
     def test_readonly_squashfs_skipped(self):
         p = os.path.join(self.sd2, "cores/gpsp_libretro.so")

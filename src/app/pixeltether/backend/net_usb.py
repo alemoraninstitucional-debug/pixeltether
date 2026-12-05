@@ -645,6 +645,74 @@ def _on_otg_bus(name):
     return bool(set(real.split(os.sep)) & otg_owner_names())
 
 
+def _usb_dev_of(path):
+    """The USB device name ("1-1") a sysfs device path belongs to, or None (not on USB)."""
+    import re
+    name = None
+    for part in os.path.realpath(path).split(os.sep):
+        if re.fullmatch(r"\d+-[\d.]+", part):
+            name = part                      # the deepest "B-P[.P...]" component is the device
+    return name
+
+
+def wifi_adapters():
+    """Wi-Fi interfaces (sysfs only): [{"iface", "driver", "usb_dev", "usb_id"}]. usb_dev/usb_id are set for
+    a USB Wi-Fi adapter (dongle), e.g. "1-1", "0bda:8179"."""
+    base = os.path.join(broker.sys_root(), "class", "net")
+    out = []
+    try:
+        names = sorted(os.listdir(base))
+    except OSError:
+        return out
+    for n in names:
+        d = os.path.join(base, n)
+        if not (os.path.isdir(os.path.join(d, "wireless")) or os.path.exists(os.path.join(d, "phy80211"))):
+            continue
+        dev = os.path.join(d, "device")
+        drv = os.path.basename(os.path.realpath(os.path.join(dev, "driver"))) if os.path.exists(os.path.join(dev, "driver")) else None
+        usb = _usb_dev_of(dev) if os.path.exists(dev) else None
+        uid = None
+        if usb:
+            ub = os.path.join(broker.sys_root(), "bus", "usb", "devices", usb)
+            uid = "%s:%s" % (_rd(os.path.join(ub, "idVendor")) or "?", _rd(os.path.join(ub, "idProduct")) or "?")
+        out.append({"iface": n, "driver": drv, "usb_dev": usb, "usb_id": uid})
+    return out
+
+
+def wireless_usb_devices():
+    """USB devices that are Wi-Fi adapters: a wireless netdev whose device is on them, or a USB interface of
+    class e0 (wireless controller). Never "the other console"."""
+    out = {a["usb_dev"] for a in wifi_adapters() if a["usb_dev"]}
+    base = os.path.join(broker.sys_root(), "bus", "usb", "devices")
+    try:
+        names = os.listdir(base)
+    except OSError:
+        names = []
+    for n in names:
+        if ":" in n and _rd(os.path.join(base, n, "bInterfaceClass")) == "e0":
+            out.add(n.split(":")[0])
+    return out
+
+
+def otg_wifi_dongles():
+    """Wi-Fi adapters plugged into the OTG port (behind the OTG controller): [(name, "vid:pid")]."""
+    wl = wireless_usb_devices()
+    return [d for d in usb_bus_summary()["devices"] if d[0] in wl and _on_otg_bus(d[0])]
+
+
+def peer_bus_devices(devices):
+    """The bus devices that may be the other console: not built in (_own_bus_device) and behind the OTG
+    controller (_on_otg_bus), or a peer gadget id (PEER_USB_IDS) on any port. Used by every "a peer is on
+    the bus" decision (ID pin, attach detection): the Flip's built-in USB Wi-Fi (0bda:b733 on the
+    host-only controller) never counts."""
+    try:
+        wl = wireless_usb_devices()                  # a Wi-Fi dongle (R36S: in the only OTG port) is not a console
+    except Exception:
+        wl = set()
+    return [d for d in devices if d[0] not in wl and not _own_bus_device(d[0])
+            and (_on_otg_bus(d[0]) or d[1] in PEER_USB_IDS)]
+
+
 def usb_bus_summary():
     """What a host port sees now (sysfs only): {"devices": [(name, "vid:pid")], "ffs": [...],
     "cdc_net": [...], "dev_nodes": int|None}."""
@@ -711,7 +779,7 @@ class HostScanLog:
                 if summary:
                     self.next_summary = now + float(os.environ.get("PT_USB_SUMMARY_S", DeviceWatch.SUMMARY_S))
                 role, _sw = _role_name(cached=True)
-                foreign = [d for d in s["devices"] if not _own_bus_device(d[0])]
+                foreign = peer_bus_devices(s["devices"])
                 if role in (None, "none", "") and foreign:
                     role = "%s (host through an OTG adapter / ID pin: devices are on the bus)" % role
                 ptlog.log("usb %s: %s%d device(s) on the bus %s, /dev/bus/usb nodes=%s, FunctionFS 1d6b:0110=%s, "
@@ -1419,7 +1487,7 @@ def id_pin_host():
         if "[host]" in _rd(p):
             return True, "typec %s data_role [host]" % os.path.basename(os.path.dirname(p))
     try:
-        foreign = [d for d in usb_bus_summary()["devices"] if not _own_bus_device(d[0]) and (_on_otg_bus(d[0]) or d[1] in PEER_USB_IDS)]   # a PixelTether / muOS peer counts on any port (RG35XX-H: its OTG-labelled port is a host-only controller)
+        foreign = peer_bus_devices(usb_bus_summary()["devices"])   # a PixelTether / muOS peer counts on any port (RG35XX-H: its OTG-labelled port is a host-only controller)
     except Exception:
         foreign = []
     if foreign:
@@ -1470,7 +1538,19 @@ def setup(ctx, role=None, hotplug=False):
                                                              else "the DEVICE: it receives", why))
         ctx.status(usb_detected="host" if host else "device", usb_detect_why=why)
         if host:
-            return _setup_host_any(ctx, "host", "host", hotplug, lambda: None)
+            def otg_guard():
+                """Before and while being host: power coming IN on the OTG port itself (the other console
+                sourcing VBUS: OTG to OTG) means we must not stay host. Only the role controls already
+                journaled are undone; no regulator / GPIO is written."""
+                st = power_state(after_switch=True)
+                if st["present"] and st["specific"]:
+                    ctx.journal.undo_since(mark)
+                    ptlog.log("usb otg: power is coming IN on the OTG port (%s) while this side would be host: "
+                              "looks like OTG to OTG; not staying host, role restored"
+                              % ", ".join(st["sources"]))
+                    raise PTError("msg.usb_otg_to_otg", "power in: " + ", ".join(st["sources"]))
+            otg_guard()
+            return _setup_host_any(ctx, "host", "host", hotplug, otg_guard)
         prepare_otg_device(ctx)
         return _setup_device_chain(ctx, "device", "receive", hotplug, lambda: None)
     orig = role

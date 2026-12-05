@@ -204,6 +204,7 @@ class Bridge:
         self.wlock = threading.Lock()
         self.threads = []
         self.frames_in = self.frames_out = self.bad = 0
+        self.beacons_in = self.beacons_out = 0
         self.relay_peer = False               # the other end speaks the PixelTether USB relay (net_usbrelay)
 
     # ---- state
@@ -214,6 +215,11 @@ class Bridge:
                     and self.clock() - self.peer_seen <= self.timeout)
 
     paired = alive
+
+    def stats(self):
+        """Record counters for the log (muOS peer detection): beacons and other frames each way."""
+        return {"beacons_in": self.beacons_in, "beacons_out": self.beacons_out, "frames_in": self.frames_in,
+                "frames_out": self.frames_out, "bad_records": self.bad, "peer_mac": self.peer_mac}
 
     def link_up(self):
         """The USB side still works. A silent peer (15 s without beacon) is only "waiting": the
@@ -253,8 +259,12 @@ class Bridge:
                         fresh = (self.peer_seen is None or self.clock() - self.peer_seen > self.timeout
                                  or peer != self.peer_mac)
                         self.peer_mac, self.peer_seen = peer, self.clock()
+                        self.beacons_in += 1
                     if fresh:                         # answer a new peer at once (no ping-pong: only when it was new)
+                        ptlog.log("mulink: beacon from %s (MUOSLINK v%d, %d bytes): answered" % (
+                            peer, BEACON_VERSION, len(frame)))
                         self._send(encode_record(make_beacon(self.mac)))
+                        self.beacons_out += 1
                 else:
                     self.tap_write(frame)
                     self.frames_in += 1
@@ -277,6 +287,7 @@ class Bridge:
         try:
             while not self.stopping.is_set():
                 self._send(encode_record(make_beacon(self.mac)))
+                self.beacons_out += 1
                 self.stopping.wait(self.periods[1] if self.alive() else self.periods[0])
         except Exception as e:
             self._fail(e)
@@ -453,6 +464,7 @@ def find_host_device():
             bus, dev = int(rd(n, "busnum")), int(rd(n, "devnum"))
         except ValueError:
             continue
+        n_ifaces = len([i for i in os.listdir(os.path.join(base, n)) if i.startswith(n + ":")])
         for i in sorted(os.listdir(os.path.join(base, n))):
             if not i.startswith(n + ":"):
                 continue
@@ -461,7 +473,7 @@ def find_host_device():
                                           and rd(n, i, "ep_%02x" % ep, "bmAttributes") in ("", "02")
                                           for ep in (EP_IN, EP_OUT)):       # both bulk endpoints present
                 ifno = int(rd(n, i, "bInterfaceNumber") or "0", 16)
-                return {"bus": bus, "dev": dev, "ifno": ifno}
+                return {"bus": bus, "dev": dev, "ifno": ifno, "n_ifaces": n_ifaces}
     return None
 
 
@@ -558,10 +570,11 @@ def owns_iface(iface):
 class Session:
     """A running link as setup() and linkd see it: own MAC, learned peer MAC, USB-level state."""
 
-    def __init__(self, tap, closers=(), bridge=None, mac=None):
+    def __init__(self, tap, closers=(), bridge=None, mac=None, n_ifaces=None):
         self.tap, self.closers, self.bridge = tap, list(closers), bridge
         self.mac = mac or (bridge.mac if bridge else None) or tap.hwaddr
         self._peer = None
+        self.n_ifaces = n_ifaces          # host side: interfaces of the peer's gadget (1 = stock Device Link)
 
     @property
     def peer_mac(self):
@@ -834,7 +847,10 @@ def start_host(ctx, found=None):
         os.close(fd)
         raise
     br = Bridge(io.read, io.write, tap.read, tap.write, tap.hwaddr).start()
-    return Session(tap, [io.release, lambda: os.close(fd)], bridge=br)
+    if found.get("n_ifaces") is not None:
+        ptlog.log("usb host (mulink): the peer gadget has %d interface(s)%s" % (
+            found["n_ifaces"], " (only Device Link: maybe stock muOS)" if found["n_ifaces"] == 1 else ""))
+    return Session(tap, [io.release, lambda: os.close(fd)], bridge=br, n_ifaces=found.get("n_ifaces"))
 
 
 # ================================================================== setup (called by net_usb.setup)
@@ -882,14 +898,15 @@ def setup(ctx, side, hotplug=False, tick=None):
                 raise PTError("msg.peer_not_found", "no muOS Device Link peer on USB")
             ctx.sleep(min(poll, 0.2) if sess is not None else poll)
         ctx.status(state="connecting", message="msg.connecting")
-        return finish_link(ctx, side, sess.mac, sess.peer_mac, sess.link_up, sess.close)
+        return finish_link(ctx, side, sess.mac, sess.peer_mac, sess.link_up, sess.close,
+                           bridge=sess.bridge, n_ifaces=sess.n_ifaces)
     except BaseException:
         if sess is not None:
             sess.close()
         raise
 
 
-def finish_link(ctx, side, mac, peer_mac, link_up, close):
+def finish_link(ctx, side, mac, peer_mac, link_up, close, bridge=None, n_ifaces=None):
     """usblink0 is bridged and the peer's MAC known: assign 169.254.N.x (journaled) and return the link."""
     import broker
     import ipaddress
@@ -906,6 +923,9 @@ def finish_link(ctx, side, mac, peer_mac, link_up, close):
     if local not in have:
         nc.assign_ip(ctx.journal, IFACE, local, network=ipaddress.IPv4Network(local + "/24", strict=False))
     ctx.log("mulink: %s side, peer %s, %s <-> %s" % (side, peer_mac, local, peer))
-    return {"transport": "usb", "role": "host" if local.endswith(".1") else "guest", "iface": IFACE,
+    link = {"transport": "usb", "role": "host" if local.endswith(".1") else "guest", "iface": IFACE,
             "local_ip": local, "peer_ip": peer, "peer_name": None, "usb_via": "mulink",
             "alive": link_up, "close": close, "guard": net_usb.both_powered}
+    if bridge is not None:            # linkd: a peer that only beacons (stock muOS Device Link) is recognised
+        link["muos_peer"] = {"beacons": bridge.alive, "stats": bridge.stats, "n_ifaces": n_ifaces}
+    return link

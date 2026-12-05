@@ -149,6 +149,30 @@ class InstallTests(Base):
         self.assertEqual(r["error"], "msg.core_exists_foreign")
         self.assertEqual(open(p).read(), "other")
 
+    def test_older_pixeltether_build_is_updated_not_foreign(self):
+        # field log: cores install refused /home/ark/.config/retroarch/cores/gambatte_pixeltether_libretro.so,
+        # an older PixelTether build the manifest did not know
+        os.makedirs(self.cdir(), exist_ok=True)
+        p = os.path.join(self.cdir(), "gpsp_pixeltether_libretro.so")
+        with open(p, "wb") as f:
+            f.write(b"\x7fELF" + b"\0" * 60 + b"old build: PixelTether link: ...")
+        rc, r = self.run_cmd("install", "gpsp")
+        self.assertEqual(rc, 0, r)
+        with open(os.path.join(self.app, "cores/aarch64/glibc2.28/gpsp_pixeltether_libretro.so"), "rb") as f:
+            want = f.read()
+        self.assertEqual(open(p, "rb").read(), want, "replaced by the packaged build")
+        rc, r = self.run_cmd("uninstall", "gpsp")
+        self.assertEqual(rc, 0, r)
+        self.assertFalse(os.path.exists(p), "recorded in the manifest: uninstall removes it")
+
+    def test_marker_alone_is_not_enough_for_a_core(self):
+        os.makedirs(self.cdir(), exist_ok=True)
+        p = os.path.join(self.cdir(), "gpsp_pixeltether_libretro.so")
+        open(p, "wb").write(b"not an ELF but says PixelTether")
+        rc, r = self.run_cmd("install", "gpsp")
+        self.assertEqual(r["error"], "msg.core_exists_foreign")
+        self.assertEqual(open(p, "rb").read(), b"not an ELF but says PixelTether")
+
     def test_low_space_refused(self):
         with mock.patch.object(cores, "_free_bytes", return_value=10):
             rc, r = self.run_cmd("install", "gpsp")

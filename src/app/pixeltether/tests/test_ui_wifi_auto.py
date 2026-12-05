@@ -173,45 +173,42 @@ class LeaveTearsDown(UITestCase):
     def test_b_on_cable_waiting_disconnects(self):
         app = self.make_app()
         self.goto(app, "usb")
-        app.screen.sel_id = "cable-otg"
-        self.press(app, A)
+        app.screen.sel_id = "cable-usb"
+        self.press(app, A, A)
         self.set_status(state="waiting_usb", transport="usb")
         app.refresh_status()
         self.press(app, B)
         self.assertEqual(type(app.screen).__name__, "MainMenu")
         self.assertEqual(self.calls()[-1], "disconnect")
 
-    def test_b_with_an_established_link_asks_first(self):
-        for answer, expect in ((B, False), (A, True)):
+    def test_b_with_an_established_link_disconnects_without_a_question(self):
+        for kind in ("usb", "wifi-direct"):
             app = self.make_app()
-            self.goto(app, "usb")
-            self.set_status(state="connected", transport="usb", peer_name="Other")
+            self.goto(app, kind)
+            self.set_status(state="connected", transport=kind, peer_name="Other")
             app.refresh_status()
             n = len(self.calls())
             app.handle(B)
-            self.assertEqual(app.dialog.text, "Disconnect the active link?")
-            app.handle(answer)
+            self.assertIsNone(app.dialog, "no question")
             self.pump(app)
             self.assertEqual(type(app.screen).__name__, "MainMenu")
-            self.assertEqual("disconnect" in self.calls()[n:], expect)
+            self.assertIn("disconnect", self.calls()[n:])
 
     def test_start_select_closes_an_attempt_then_quits(self):
         app = self.make_app()
         self.goto(app, "wifi-direct")
-        app.request_exit()
-        app.handle(A)                                        # Exit PixelTether? Yes
+        app.handle(inp.EXIT_COMBO)                           # no question
+        self.assertIsNone(app.dialog)
         self.assertEqual(app.exit_text, "Closing the link and restoring Wi-Fi...")
         self.pump(app)
         self.assertTrue(app.quit)
         self.assertIn("wifi-direct restore", self.calls())
 
-    def test_start_select_with_a_link_asks(self):
+    def test_start_select_with_a_link_disconnects_without_a_question(self):
         self.set_status(state="connected", transport="wifi-direct")
         app = self.make_app()
-        app.request_exit()
-        app.handle(A)
-        self.assertEqual(app.dialog.text, "Disconnect the active link?")
-        app.handle(A)
+        app.handle(inp.EXIT_COMBO)
+        self.assertIsNone(app.dialog)
         self.pump(app)
         self.assertTrue(app.quit)
         self.assertEqual(self.calls()[-1], "disconnect")

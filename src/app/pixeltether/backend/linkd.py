@@ -337,8 +337,14 @@ class Daemon:
                 with open(r["marker"], "w") as f:
                     f.write("x")
                 self.journal.add("rm", path=r["marker"])
-            return {"transport": "lan", "role": r.get("role", "host"), "iface": r.get("iface"),
+            link = {"transport": "lan", "role": r.get("role", "host"), "iface": r.get("iface"),
                     "local_ip": r["local"], "peer_ip": r["peer"], "peer_name": "test"}
+            if r.get("muos_beacons"):        # simulated Device Link: the peer "beacons" while this file exists
+                bf = r["muos_beacons"]
+                link.update(transport="usb", usb_via="mulink", peer_name=None, muos_peer={
+                    "beacons": lambda: os.path.exists(bf), "n_ifaces": 1,
+                    "stats": lambda: {"beacons_in": 1 if os.path.exists(bf) else 0, "simulated": True}})
+            return link
         raise PTError("msg.bad_args", "unknown transport")
 
     # ------------------------------------------------------------ main
@@ -414,7 +420,7 @@ class Daemon:
             self.status.set(state=final[0], message=final[1], transport=None, role=None, iface=None,
                             local_ip=None, peer_ip=None, peer_name=None, since=None, rtt_ms=None,
                             jitter_ms=None, loss_pct=None, daemon_pid=None, rom_share=True, usb_warning=None, usb_power=None, usb_via=None,
-                            paired=False, pair_code=None, profile="normal", qos=False,
+                            paired=False, pair_code=None, profile="normal", qos=False, peer_kind=None,
                             protection={"applied": False, "suspended": [], "refused": []},
                             pair=nc.blank_status()["pair"])
             if final[0] == "error" and fail_detail:
@@ -514,7 +520,7 @@ class Daemon:
         self.status.set(state="waiting_usb", message="msg.waiting_usb", role=None, iface=None, local_ip=None,
                         peer_ip=None, peer_name=None, since=None, rtt_ms=None, jitter_ms=None, loss_pct=None,
                         rom_share=True, paired=False, pair_code=None, profile="normal", qos=False,
-                        usb_via=None, usb_warning=None, protection={"applied": False, "suspended": [], "refused": []},
+                        usb_via=None, usb_warning=None, peer_kind=None, protection={"applied": False, "suspended": [], "refused": []},
                         pair=nc.blank_status()["pair"])
         self.status.flush(force=True)
 
@@ -676,6 +682,46 @@ class Daemon:
     next_hello = 0.0
     target = None
 
+    # ------------------------------------------------------------ stock muOS Device Link peer
+    # A muOS console with Device Link on and PixelTether NOT running bridges usblink0 and beacons
+    # (MUOSLINK, answered by net_mulink.Bridge) but never answers the PixelTether echo / pairing
+    # datagrams. After PT_MUOS_STOCK_WAIT seconds of beacons without any PixelTether datagram the peer is
+    # taken as stock muOS: no pairing (nobody to pair with), "connected" while its beacons keep coming,
+    # and the session key published for our cores is the one the muOS side's cores derive from the two
+    # link addresses (contract.muos_link_session, cores' pt_muos_link.h). A PixelTether datagram later
+    # (the app was opened on the muOS console) switches to the normal pairing.
+    def muos_stock_begin(self, link, why):
+        ids = contract.muos_link_session(link["local_ip"], link["peer_ip"])
+        if ids is None:
+            self.log("muos peer: cannot derive the Device Link session from %s / %s" % (link["local_ip"], link["peer_ip"]))
+            return False
+        mp = link["muos_peer"]
+        self.peer_kind = "muos"
+        self.pairing = None
+        self.paired = True
+        self.session_id, self.key_hex = ids
+        self.log("muos peer: %s; records %s; peer gadget interfaces %s -> stock muOS Device Link: no PixelTether "
+                 "pairing, linked through Device Link (cores use the address-derived Device Link session)"
+                 % (why, mp["stats"](), mp.get("n_ifaces") if mp.get("n_ifaces") is not None else "unknown"))
+        self.status.set(peer_kind="muos", peer_name=self.status.d.get("peer_name") or "muOS",
+                        pair_code=None, pair=nc.blank_status()["pair"])
+        return True
+
+    def muos_stock_end(self, link, why):
+        """PixelTether answered from the muOS console: pair the normal way."""
+        self.log("muos peer: %s: PixelTether runs there too, switching to PixelTether pairing" % why)
+        self.peer_kind = "pixeltether"
+        self.paired, self.session_id, self.key_hex = False, None, None
+        if self.session_written:
+            nc.remove_session()
+            self.session_written = False
+        if pair_required():
+            self.pairing = net_pair.Pairing(auto=True)
+        else:
+            self.paired = True
+            self.session_id, self.key_hex = secrets.token_hex(8), secrets.token_hex(32)
+        self.status.set(peer_kind="pixeltether", state="connecting", message="msg.connecting")
+
     def serve(self, link):
         st = self.status
         self.link = link
@@ -709,6 +755,13 @@ class Daemon:
         if link.get("peer_wait") and not (allow_test() and os.environ.get("PT_CONFIRM_TIMEOUT")):
             confirm_timeout = max(confirm_timeout, float(link["peer_wait"]))   # AP host waits for the guest to join
         giveup_after = _f("PT_PEER_GIVEUP", 600.0)
+        muos = link.get("muos_peer")
+        stock_wait = _f("PT_MUOS_STOCK_WAIT", 8.0)
+        self.peer_kind = None
+        pt_heard = False                         # any PixelTether datagram (echo reply / pairing) from the peer
+        if muos:
+            self.log("muos peer: Device Link (mulink) link; waiting up to %.0fs for PixelTether on the other "
+                     "console before treating it as stock muOS" % stock_wait)
         pair_timeout = _f("PT_PAIR_TIMEOUT", 120.0)
         version_wait = _f("PT_PAIR_VERSION_WAIT", 15.0)
         stats = Stats(int(_f("PT_STATS_WINDOW", 20)))
@@ -754,6 +807,9 @@ class Daemon:
                 next_probe = now + (self.probe_override or interval)
             for r in self.echo.serve(max(0.01, min(next_probe - now, 0.25))):
                 now = time.monotonic()
+                if self.peer_kind == "muos":
+                    self.muos_stock_end(link, "echo reply")
+                pt_heard = True
                 last_reply = now
                 if not confirmed:
                     confirmed = True
@@ -761,6 +817,26 @@ class Daemon:
                     stats.clear()
                 stats.add(r)
             now = time.monotonic()
+            # ---- muOS Device Link peer: PixelTether or stock?
+            if self.echo.ctrl:
+                if self.peer_kind == "muos":
+                    self.muos_stock_end(link, "pairing datagram")
+                pt_heard = True
+                if not self.pairing:
+                    del self.echo.ctrl[:]
+            if muos and self.peer_kind is None:
+                if pt_heard:
+                    self.peer_kind = "pixeltether"
+                    self.log("muos peer: PixelTether answers on the Device Link: normal pairing (records %s)"
+                             % (muos["stats"](),))
+                    st.set(peer_kind="pixeltether")
+                elif now - t0 >= stock_wait and muos["beacons"]():
+                    self.muos_stock_begin(link, "beacons for %.0fs and no PixelTether datagram" % (now - t0))
+            if self.peer_kind == "muos":
+                if muos["beacons"]():
+                    last_reply = now
+                    if not confirmed:
+                        confirmed, first_reach = True, now
             # ---- pairing
             if self.pairing:
                 self.pump_pairing(now)
@@ -805,6 +881,8 @@ class Daemon:
                 if confirmed:
                     stats.add(None)
             rtt, jit, loss = stats.values()
+            if self.peer_kind == "muos":
+                rtt = jit = loss = None          # no echo service on a stock muOS console
             if iface and not nc.iface_exists(iface) and st.d["state"] != "error":
                 st.set(state="error", message="msg.link_down", rtt_ms=None)
                 err_since = now

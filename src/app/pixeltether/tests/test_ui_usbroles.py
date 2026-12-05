@@ -1,4 +1,4 @@
-"""USB Direct, USB-C cable: wait as RECEIVES on entering, one "Give power" item, power indicator."""
+"""Cable > Advanced (diagnostics): the power role chosen by hand (Receive power / Give power), power indicator."""
 import unittest
 
 from test_ui_common import UITestCase
@@ -38,10 +38,10 @@ class UsbRoles(UITestCase):
         app = self.make_app(lang=lang)
         app.push(TransportScreen("usb"))
         self.pump(app)
-        app.screen.sel_id = "cable-cc"     # (the OTG cable is the default / first option)
-        app.settings.set_cc_experimental_ok()   # (the one-time experimental notice: test_ui_otg)
-        self.press(app, A)                 # step 1: "USB-C to USB-C cable": starts waiting at once
+        app.screen.sel_id = "usb-advanced"
+        self.press(app, A)                 # Advanced (diagnostics): the manual roles, nothing started yet
         self.pump(app)                     # first `usb power` poll
+        app.screen.sel_id = "usb-give"
         return app
 
     def rows(self, app):
@@ -50,25 +50,27 @@ class UsbRoles(UITestCase):
     def starts(self):
         return [c for c in self.calls() if c.startswith("usb start")]
 
-    def test_entering_waits_as_receives_and_shows_one_item(self):
-        for lang, steps, give in (
-                ("en", ("1. Open Cable on BOTH consoles.", "2. Plug the cable into the OTG ports.",
-                        "3. On ONE console only, press Give power."), "Give power (this console)"),
-                ("es", ("1. Abre Cable en AMBAS consolas.", "2. Conecta el cable en los puertos OTG.",
-                        "3. Solo en UNA consola, pulsa Dar energía."), "Dar energía (esta consola)")):
+    def test_advanced_shows_the_manual_roles_without_starting(self):
+        for lang, info, rx, give in (
+                ("en", "For diagnostics: choose this console's power role by hand. The other console must choose the opposite one.",
+                 "Receive power (this console)", "Give power (this console)"),
+                ("es", "Para diagnóstico: elige a mano el papel de energía de esta consola. La otra consola debe elegir el contrario.",
+                 "Recibir energía (esta consola)", "Dar energía (esta consola)")):
             self.scenario(sc(caps(), power(False)))
+            n = len(self.starts())
             app = self.open_usb(lang)
-            self.assertEqual(self.starts()[-1], "usb start --role receive")
+            self.assertEqual(len(self.starts()), n, "nothing starts before a role is chosen")
             self.assertIsNone(app.dialog)
-            self.assertTrue(app.screen.cc_active)
             rows = self.rows(app)
-            self.assertEqual(list(rows), ["usb-give"])
-            self.assertEqual(rows["usb-give"].text, give)
-            self.assertTrue(rows["usb-give"].selectable)
-            texts = [r.text for r in app.screen.rows(app) if r.kind == "text"]
-            for line in steps:
-                self.assertIn(line, texts)
-            self.assertEqual(app.screen.scene(app)["state"], "waiting")
+            self.assertEqual(list(rows), ["usb-receive", "usb-give"])
+            self.assertEqual((rows["usb-receive"].text, rows["usb-give"].text), (rx, give))
+            texts = [r.text for r in app.screen.rows(app)]
+            self.assertIn(info, texts)
+            self.assertFalse(any("xperimental" in t for t in texts if t), "not labelled experimental")
+            app.screen.sel_id = "usb-receive"
+            self.press(app, A)
+            self.assertEqual(self.starts()[-1], "usb start --role receive")
+            self.assertEqual(app.screen.mode, "progress")
 
     def test_indicator_states(self):
         for vbus, key, tone in ((True, "usb.power_on", "warn"), (False, "usb.power_off", "ok"),
@@ -93,14 +95,14 @@ class UsbRoles(UITestCase):
         self.pump(app)
         self.assertIsNone(app.screen.power_state())
         self.assertNotIn("badge", app.screen.scene(app))
-        self.assertEqual(list(self.rows(app)), ["usb-give"])
+        self.assertEqual(list(self.rows(app)), ["usb-receive", "usb-give"])
 
     def test_power_off_item_only_when_port_gives_power_and_no_session(self):
         self.scenario(sc(caps(), power(True)))
         app = self.make_app()
         app.push(TransportScreen("usb"))
         self.pump(app)
-        app.screen.usb_step = "cc"                 # (no session started from here)
+        app.screen.usb_step = "advanced"           # (no session started from here)
         self.pump(app)
         self.pump(app)
         self.assertEqual(app.screen.power_state(), "on")
@@ -142,8 +144,8 @@ class UsbRoles(UITestCase):
         self.assertEqual(app.screen.scene(app)["power"], "left")
 
     def test_give_power_asks_when_unreadable_and_recommends_receive_or_adapter(self):
-        for lang, line in (("en", "The power state cannot be read on this console: choose RECEIVES or use an OTG adapter."),
-                           ("es", "No se puede leer el estado de energía en esta consola: elige RECIBE o usa un adaptador OTG.")):
+        for lang, line in (("en", "The power state cannot be read on this console: choose Receive power here instead."),
+                           ("es", "No se puede leer el estado de energía en esta consola: elige Recibir energía aquí.")):
             for pw, unreadable in ((power(None), True), (power(False, None), False)):
                 self.scenario(sc(caps(), pw))
                 app = self.open_usb(lang)
@@ -155,6 +157,7 @@ class UsbRoles(UITestCase):
                     self.assertIn(line, app.dialog.text)
                 self.press(app, B)                              # No: nothing sent
                 self.assertEqual(self.starts(), before)
+                app.screen.sel_id = "usb-give"
                 self.press(app, A, A)
                 self.assertEqual(self.starts()[-1], "usb start --role transmit")
 
@@ -167,37 +170,27 @@ class UsbRoles(UITestCase):
             self.press(app, A)
             self.assertEqual(app.dialog.text, msg)
             self.assertEqual(app.screen.mode, "menu")
-            self.assertTrue(app.screen.cc_active)
 
-    def test_connected_switches_to_progress_and_back_stops_waiting(self):
+    def test_b_in_advanced_goes_back_to_the_cable_option(self):
         self.scenario(sc(caps(), power(False)))
         app = self.open_usb()
-        self.set_status(state="connected", transport="usb", role="receive", peer_name="Pocket")
-        app.refresh_status()
-        self.pump(app)
-        self.pump(app)
-        self.assertEqual(app.screen.mode, "progress")
-        self.assertFalse(app.screen.cc_active)
-        self.set_status(state="idle")
-        app = self.open_usb()
-        self.press(app, B)                                      # to the cable choice: waiting session stopped
-        self.assertEqual(self.calls()[-1], "disconnect")
-        self.assertFalse(app.screen.cc_active)
+        self.press(app, B)
+        self.assertEqual((app.screen.usb_step, app.screen.sel_id), ("choice", "usb-advanced"))
+        self.assertNotIn("disconnect", self.calls(), "nothing was running")
 
-    def test_leaving_screen_stops_waiting_and_polling(self):
+    def test_leaving_screen_stops_polling(self):
         self.scenario(sc(caps(), power(False)))
         app = self.open_usb()
         self.press(app, B, B)
         self.assertEqual(app.screen.__class__.__name__, "MainMenu")
-        self.assertEqual(self.calls().count("disconnect"), 1)
         n = len(self.calls(keep_info=True))
         for _ in range(5):
             self.pump(app)
         self.assertEqual(len(self.calls(keep_info=True)), n)    # nothing polled once the screen is left
 
     def test_usb_warning_dialog_shown_once(self):
-        for lang, msg in (("en", "Both consoles were giving power on USB. This console stopped. Unplug the cable and choose RECEIVES on one console."),
-                          ("es", "Ambas consolas daban energía por USB. Esta consola se detuvo. Desconecta el cable y elige RECIBE en una consola.")):
+        for lang, msg in (("en", "Both consoles were giving power on USB. This console stopped. Unplug the cable and check the ports: DC on one console, OTG on the other."),
+                          ("es", "Ambas consolas daban energía por USB. Esta consola se detuvo. Desconecta el cable y revisa los puertos: DC en una consola, OTG en la otra.")):
             self.set_status(state="idle", usb_warning="msg.usb_both_powered")
             app = self.make_app(lang=lang)
             app.refresh_status()
@@ -213,8 +206,8 @@ class UsbRoles(UITestCase):
         expect = {
             "msg.usb_power_present": ("Power is already coming in through the USB port",
                                       "Ya llega energía por el puerto USB"),
-            "msg.usb_cannot_transmit": ("This console cannot transmit over USB. Choose RECEIVES here.",
-                                        "Esta consola no puede transmitir por USB. Elige RECIBE aquí."),
+            "msg.usb_cannot_transmit": ("This console cannot transmit over USB. Choose Receive power here.",
+                                        "Esta consola no puede transmitir por USB. Elige Recibir energía aquí."),
             "msg.usb_role_failed": ("Could not change the USB port role. The port was restored.",
                                     "No se pudo cambiar el papel del puerto USB. Se dejó como estaba."),
             "msg.usb_vbus_stuck": ("This console keeps giving power on its USB port.",

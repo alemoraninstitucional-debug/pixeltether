@@ -105,6 +105,30 @@ def usb_link_addresses(local_mac, peer_mac_):
     return "169.254.%d.%d" % (n, mine), "169.254.%d.%d" % (n, theirs)
 
 
+def _ip_num(s):
+    try:
+        return int(ipaddress.IPv4Address(s))
+    except ValueError:
+        return None
+
+
+def muos_link_session(local_ip, peer_ip):
+    """(session_id_hex, session_key_hex) a stock muOS Device Link peer's cores compute from the two link
+    addresses alone (cores' pt_muos_link.h: no app session there, so the key is derived from the
+    addresses: integrity against noise, not secrecy). The same bytes as the C code, including its
+    prefix lengths (35 bytes each: the key prefix without the newline, the id prefix with it).
+    None when an address is unusable."""
+    import hashlib
+    a, p = _ip_num(local_ip), _ip_num(peer_ip)
+    if a is None or p is None or a == p:
+        return None
+    lo, hi = (local_ip, peer_ip) if a < p else (peer_ip, local_ip)
+    tail = lo.encode() + b"\n" + hi.encode()
+    key = hashlib.sha256(b"PixelTether muOS Device Link key v1\n"[:35] + tail).hexdigest()
+    sid = hashlib.sha256(b"PixelTether muOS Device Link id v1\n"[:35] + tail).hexdigest()[:16]
+    return sid, key
+
+
 def pair_for_role(role, transport=None):
     """(local, peer) addresses for a role: GO/host -> .1, client/guest -> .2.
 

@@ -52,12 +52,12 @@ class MainMenuV07(ScreenCase):
 
 class UsbWaiting(ScreenCase):
     def test_waiting_usb_message_both_languages(self):
-        for lang, msg in (("en", "Waiting for USB connection..."), ("es", "Esperando conexión USB...")):
+        for lang, msg in (("en", "Waiting for the other console..."), ("es", "Esperando a la otra consola...")):
             self.set_status(state="idle")
             app = self.make_app(lang=lang)
             self.open(app, "usb")
-            app.screen.sel_id = "cable-otg"
-            self.press(app, A)                                    # OTG adapter: the role is detected
+            app.screen.sel_id = "cable-usb"
+            self.press(app, A, A)                                 # USB cable (+ OTG warning): the role is detected
             self.assertEqual(self.calls()[-1], "usb start --role otg")
             self.set_status(state="waiting_usb", transport="usb")
             app.refresh_status()

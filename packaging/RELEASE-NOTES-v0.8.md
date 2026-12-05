@@ -21,17 +21,17 @@ without P2P, a new grid menu, and compatibility with muOS Device Link.
 You only need ONE app per console. The core zips are for manual installs.
 
 ### What's new
-- Cable (recommended): OTG adapter on one console plus a USB-A to C data cable to the other. Each console detects its role by itself, shows "Cable connected, negotiating..." and relinks on hot-plug.
+- Cable: one option, **USB cable**. Connect a USB-C cable from the OTG port of one console to the charging/DC port of the other (two-port consoles such as RG353V / RG35XX-H); if both consoles have a single port, use an OTG adapter on one of them. No role questions: the screen shows "Waiting for the other console…", then "Giving power" or "Receiving power", and relinks on hot-plug. A plain muOS Device Link (PixelTether not running on the muOS console) is recognised and linked without pairing.
 - Cores find the link through linkd's socket (fixes "No link yet" on dArkOS) and say why when there is none; always-on core logs in Diagnostics.
 - Wi-Fi: "fake Wi-Fi Direct" (access point + join) when P2P is missing; fixed IPs 192.168.77.1 / .2.
 - Permissions: root, PortMaster `$ESUDO` or `sudo -n`; exFAT/vfat fix for RG353V / dArkOS.
-- muOS Device Link: native on muOS, experimental clean-room implementation elsewhere; two muOS consoles only need the cable plus the cores.
+- muOS Device Link: native on muOS, independent clean-room implementation elsewhere (untested on hardware); two muOS consoles only need the cable plus the cores.
 - Cores installed per firmware; new grid menu; Y toggles the language; fun console names; real log (`pixeltether.log`).
 
 - Wi-Fi: open it on both consoles, pick "Found: <name>", the other console answers "wants to link. Accept?". B or Start+Select ends an attempt at once; leaving restores the Wi-Fi exactly as it was at launch; Wi-Fi and tethering switches in Status & diagnostics.
 
-### Experimental
-- USB-C to USB-C cable (experimental): still in development and may not work on all consoles. It switches the USB port role (power off on entry, "Give power" on ONE console only, both-powered guard); it asks for confirmation the first time, and disconnecting restores the port. The OTG adapter is recommended.
+- B on the Cable / Wi-Fi screen and Start+Select end the link or attempt at once, with no question.
+- Cores: an older PixelTether build is updated instead of refused; "Replace stock cores" asks once for all folders.
 
 ### How to test muOS Device Link
 On muOS, on BOTH consoles: **Configuration > Connectivity > Direct Link > "USB Cable"** = On. Install the PixelTether cores
@@ -68,17 +68,17 @@ para consolas sin P2P, un menú nuevo en cuadrícula y compatibilidad con muOS D
 Solo necesitas UNA app por consola. Los zips de cores son para instalar a mano.
 
 ### Novedades
-- Cable (recomendado): adaptador OTG en una consola y un cable de datos USB-A a C hasta la otra. Cada consola detecta su papel sola, muestra "Cable conectado, negociando..." y reconecta al enchufar.
+- Cable: una sola opción, **Cable USB**. Conecta un cable USB-C desde el puerto OTG de una consola al puerto de carga/DC de la otra (consolas de dos puertos como RG353V / RG35XX-H); si las dos tienen un solo puerto, usa un adaptador OTG en una de ellas. Sin preguntas de papeles: la pantalla muestra "Esperando a la otra consola…", luego "Dando energía" o "Recibiendo energía", y reconecta al enchufar. Un Device Link normal de muOS (sin PixelTether abierto en la consola muOS) se reconoce y enlaza sin emparejar.
 - Los cores encuentran el enlace por el socket de linkd (arregla "Aún no hay enlace" en dArkOS) y dicen por qué cuando no lo hay; registros de los cores siempre activos en el diagnóstico.
 - Wi-Fi: "falso Wi-Fi Direct" (punto de acceso + unirse) cuando falta P2P; IPs fijas 192.168.77.1 / .2.
 - Permisos: root, `$ESUDO` de PortMaster o `sudo -n`; arreglo exFAT/vfat para RG353V / dArkOS.
-- muOS Device Link: nativo en muOS, implementación independiente (clean-room) y experimental en el resto; dos muOS solo necesitan el cable y los cores.
+- muOS Device Link: nativo en muOS, implementación independiente (clean-room) en el resto (sin probar en hardware); dos muOS solo necesitan el cable y los cores.
 - Cores instalados según el firmware; menú nuevo en cuadrícula; Y cambia el idioma; nombres de consola divertidos; registro real (`pixeltether.log`).
 
 - Wi-Fi: ábrelo en las dos consolas, elige "Encontrada: <nombre>" y la otra consola responde "quiere enlazar. ¿Aceptar?". B o Start+Select terminan un intento en el acto; al salir el Wi-Fi vuelve exactamente a como estaba al abrir la app; interruptores de Wi-Fi y anclaje en Diagnóstico y estado.
 
-### Experimental
-- Cable USB-C a USB-C (experimental): todavía en desarrollo y puede no funcionar en todas las consolas. Cambia el modo del puerto USB (energía apagada al entrar, "Dar energía" en UNA sola consola, protección contra doble energía); pide confirmación la primera vez y desconectar restaura el puerto. Se recomienda el adaptador OTG.
+- B en la pantalla de Cable / Wi-Fi y Start+Select terminan el enlace o el intento en el acto, sin preguntar.
+- Cores: una versión anterior de PixelTether se actualiza en vez de rechazarse; "Reemplazar cores originales" pregunta una sola vez por todas las carpetas.
 
 ### Cómo probar muOS Device Link
 En muOS, en las DOS consolas: **Configuración > Conectividad > Direct Link > "USB Cable"** = Activado. Instala los cores de PixelTether

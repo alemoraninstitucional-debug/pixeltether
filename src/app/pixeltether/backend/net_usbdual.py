@@ -342,7 +342,8 @@ def setup(ctx, side="device", hotplug=False, tick=None):
             ctx.sleep(min(poll, 0.2))
         ctx.status(state="connecting", message="msg.connecting")
         if sess.kind == "mulink-tap":
-            link = ml.finish_link(ctx, "device", sess.tap_mac, sess.peer_mac, sess.link_up, sess.close)
+            link = ml.finish_link(ctx, "device", sess.tap_mac, sess.peer_mac, sess.link_up, sess.close,
+                                  bridge=getattr(sess, "engine", None))
         else:
             link = ur.link_dict("device", sess, net_usb.both_powered)
             lo, pe = sess.utun_addresses()

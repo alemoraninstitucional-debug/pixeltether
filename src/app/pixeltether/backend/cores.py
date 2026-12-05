@@ -65,9 +65,10 @@ class CoreError(Exception):
 
 
 class NeedsAuth(Exception):
-    def __init__(self, path):
+    def __init__(self, path, dirs=None):
         Exception.__init__(self, path)
         self.path = path
+        self.dirs = dirs          # cores replace: every folder that needs the user's yes (asked once)
 
 
 # ------------------------------------------------------------ injection points
@@ -643,6 +644,31 @@ def run_probe(ctx, so, key=None):
 
 
 # ------------------------------------------------------------------ install
+OUR_MARKER = b"PixelTether"
+
+
+def older_ours(path, kind):
+    """A file at our own core / info name that a PixelTether build wrote (an older version, installed
+    before the manifest knew it, e.g. by a previous package): the core is an ELF shared object and both
+    carry the "PixelTether" marker (core strings / info display name). Anything else stays foreign."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(4)
+            if kind == "core" and head != b"\x7fELF":
+                return False
+            f.seek(0)
+            tail = b""
+            while True:
+                chunk = f.read(1 << 20)
+                if not chunk:
+                    return False
+                if OUR_MARKER in tail + chunk:
+                    return True
+                tail = chunk[-len(OUR_MARKER):]
+    except OSError:
+        return False
+
+
 def cmd_install(ctx, name=None, update=False):
     recover(ctx)
     keys = [_spec(name)[0]] if name else sorted(CORES)
@@ -686,8 +712,15 @@ def cmd_install(ctx, name=None, update=False):
             if os.path.exists(dest):
                 ent = known.get(rel)
                 if ent is None or _sha256(dest) != ent["sha256"]:
-                    raise CoreError("msg.core_exists_foreign", rel)
-                if _sha256(dest) != _sha256(os.path.join(src, fn)):
+                    if _sha256(dest) == _sha256(os.path.join(src, fn)):
+                        ctx.log("cores install: %s is already this build (not in the manifest yet): recorded" % rel)
+                        same = False
+                    elif older_ours(dest, kind):
+                        ctx.log("cores install: %s is an older PixelTether build: updated" % rel)
+                        same = False
+                    else:
+                        raise CoreError("msg.core_exists_foreign", rel)
+                elif _sha256(dest) != _sha256(os.path.join(src, fn)):
                     same = False
             else:
                 same = False
@@ -2888,9 +2921,14 @@ def cmd_replace(ctx, core=None):
     refresh = [f for f in refresh if f["src"]]
     if already and not targets and not upgrades and not refresh:
         raise CoreError("msg.cores_already_installed", ", ".join(already))
-    for f in targets + upgrades + refresh:
-        if f.get("outside_app_partition") and f["path"] not in ctx.authorized:
-            raise NeedsAuth(f["path"])
+    # one authorization per folder, all asked at once (not one dialog per file)
+    need = [f["path"] for f in targets + upgrades + refresh if f.get("outside_app_partition")
+            and f["path"] not in ctx.authorized and os.path.dirname(f["path"]) not in ctx.authorized]
+    if need:
+        dirs = sorted({os.path.dirname(p) for p in need})
+        ctx.log("cores replace: %d file(s) in %d folder(s) need the user's authorization: %s"
+                % (len(need), len(dirs), ", ".join(dirs)))
+        raise NeedsAuth(need[0], dirs)
     res = {"replaced": [], "updated": [], "skipped": skipped, "already_ours": already, "unchanged": already,
            "truncated": scan["truncated"], "elapsed_s": scan["elapsed_s"], "warnings": [], "fallback": []}
     if not (targets or upgrades or refresh):
@@ -3159,7 +3197,10 @@ def main(argv, root=None, app_dir=None, arch=None, out=None):
         out.write(json.dumps(res, sort_keys=True) + "\n")
         return 0
     except NeedsAuth as e:
-        out.write(json.dumps({"needs_authorization": e.path}) + "\n")
+        d = {"needs_authorization": e.path}
+        if e.dirs:
+            d["authorize_dirs"] = e.dirs
+        out.write(json.dumps(d) + "\n")
         return 1
     except CoreError as e:
         out.write(json.dumps({"error": e.key, "detail": e.detail}) + "\n")

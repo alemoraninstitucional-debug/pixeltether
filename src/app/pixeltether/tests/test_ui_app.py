@@ -62,14 +62,15 @@ class MenuNavigation(UITestCase):
         self.assertIsNone(app.dialog)
         self.assertFalse(app.quit)
 
-    def test_select_start_combo_opens_exit_prompt_everywhere(self):
+    def test_select_start_combo_quits_at_once_everywhere(self):
         app = self.make_app()
         m = inp.InputMapper(swap_ab=False)
         self.press(app, DOWN, A)                               # USB screen
         for ev in (("cbutton", inp.C_BACK, True), ("cbutton", inp.C_START, True)):
             for act in m.feed(ev, 0):
                 app.handle(act)
-        self.assertEqual(app.dialog.text, "Exit PixelTether?")
+        self.assertIsNone(app.dialog, "Start+Select: no question")
+        self.assertTrue(app.quit)
 
     def test_disabled_items_not_selectable(self):
         self.scenario({"caps": {"reply": {"root": False, "sudo": False, "wifi_p2p": False,
@@ -112,9 +113,8 @@ class ExitBehaviour(UITestCase):
     def test_exit_connected_shows_notice_then_quits_and_never_disconnects(self):
         self.set_status(state="connected", transport="lan", role="host")
         app = self.make_app()
-        self.go_exit(app)
-        self.assertEqual(app.dialog.text, "Disconnect the active link?")   # in use for play: asked first
-        app.handle(inp.BACK)                                              # No: the link stays
+        self.go_exit(app)                                                 # main menu Exit: the link stays
+        self.assertIsNone(app.dialog, "no link question")
         self.assertFalse(app.quit)
         self.assertEqual(app.exit_text, "Connection will remain active.")
         self.clock.advance(1.0)
@@ -130,8 +130,7 @@ class ExitBehaviour(UITestCase):
         self.set_status(state="connected")
         app = self.make_app(lang="es")
         self.go_exit(app)
-        self.assertEqual(app.dialog.text, "¿Desconectar el enlace activo?")
-        app.handle(inp.BACK)
+        self.assertIsNone(app.dialog)
         self.assertEqual(app.exit_text, "La conexión seguirá activa.")
 
     def test_window_close_event_behaves_like_exit(self):
@@ -235,7 +234,7 @@ class TransportFlows(UITestCase):
     def test_error_state_shows_translated_backend_message(self):
         app = self.make_app(lang="es")
         self.open(app, 1)                                      # USB
-        self.press(app, A)                                     # USB-C cable: waits for the cable
+        self.press(app, A, A)                                  # USB cable (+ OTG warning): waits for the cable
         self.set_status(state="error", message="msg.peer_not_found")
         app.refresh_status()
         app.tick()
@@ -254,7 +253,7 @@ class TransportFlows(UITestCase):
         self.scenario({"usb start": {"exit": 1, "reply": {"error": "msg.usb_unsupported"}}})
         app = self.make_app()
         self.open(app, 1)
-        self.press(app, A)                                     # USB-C cable: starts waiting right away
+        self.press(app, A, A)                                  # USB cable (+ OTG warning): starts waiting
         self.assertIn("USB networking", app.dialog.text)
         self.assertEqual(app.screen.mode, "menu")
         self.assertEqual(app.screen.usb_step, "choice")

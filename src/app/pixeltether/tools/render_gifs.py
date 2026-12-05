@@ -187,25 +187,28 @@ def film_menu(f):
 
 
 def film_usb(f):
-    """Cable: the recommended OTG cable first, the experimental USB-C to USB-C cable second; the OTG
-    cable detects the role (no question), "cable connected, negotiating...", then linked."""
+    """Cable: one option, "USB cable"; the OTG to OTG warning (A continues); "Waiting for the other
+    console..." with the port rule; the detected role as plain information ("Giving power"); "cable
+    connected, negotiating..."; then linked."""
     from ui import screens as S
     f.app.screen.sel_id = "cable"
     f.shoot(1.0)
     f.app.push(S.TransportScreen("usb"))
     f.settle()
     sc = f.app.screen
-    sc.sel_id = "cable-otg"
-    f.shoot(1.6)                                        # step 1: OTG adapter cable (recommended)
-    sc.sel_id = "cable-cc"
-    f.shoot(1.2)                                        # USB-C to USB-C cable (experimental)
-    sc.sel_id = "cable-otg"
-    f.shoot(0.6)
-    sc.usb_cable, sc.usb_role = "otg", "otg"
+    sc.sel_id = "cable-usb"
+    f.shoot(1.8)                                        # one option: USB cable, the port rule below
+    f.app.ask(f.app.tr("tr.usb_otg_warning_dialog"), lambda: None, tone="warn",
+              hints=[("A", "hint.continue"), ("B", "hint.back")])
+    f.shoot(2.2)                                        # WARNING: never OTG to OTG (A continues)
+    f.app.dialog = None
+    sc.usb_role = "otg"
     sc.mode, sc.action_key = "progress", "tr.starting"
-    f.status(dict(rp.WAITING_USB, usb_detected="host", usb_attach="none"))
+    f.status(dict(rp.WAITING_USB, usb_attach="none"))
     sc.sel_id = "cancel"
-    f.shoot(2.4)                                        # detected: this console powers the cable
+    f.shoot(1.8)                                        # waiting for the other console
+    f.status(dict(rp.WAITING_USB, usb_detected="host", usb_attach="none"))
+    f.shoot(1.8)                                        # detected: giving power
     f.status(dict(rp.WAITING_USB, usb_detected="host", usb_attach="configured"))
     f.shoot(1.6)                                        # cable connected, negotiating...
     f.status(dict(rp.CONNECTED, transport="usb", iface="usb0", peer_name="RG35XXH"))

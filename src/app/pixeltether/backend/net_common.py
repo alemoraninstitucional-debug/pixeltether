@@ -864,9 +864,28 @@ def detect_caps():
     else:
         sudo = sudo_ok() if not os.environ.get("PT_NO_SUDO") else False
     import net_wfd  # local: avoid import cycle
+    import net_usb as _nu
+    try:
+        adapters = _nu.wifi_adapters()
+    except Exception:
+        ptlog.log_exc("wifi_adapters")
+        adapters = None
+    if adapters == []:
+        alt = net_wfd._wifi_iface()            # the Wi-Fi tools see one sysfs did not show (e.g. no wireless/ dir)
+        if alt:
+            adapters = [{"iface": alt, "driver": None, "usb_dev": None, "usb_id": None}]
+    if adapters:
+        ptlog.log("wifi adapters: %s" % ", ".join("%s (driver %s%s)" % (a["iface"], a["driver"] or "?",
+                  ", USB %s at %s" % (a["usb_id"], a["usb_dev"]) if a["usb_dev"] else "") for a in adapters))
+    if adapters == []:
+        notes.append("msg.no_wifi_adapter")    # R36S: no built-in Wi-Fi, a USB adapter goes in the OTG port
+    try:
+        otg_dongles = [d[0] for d in _nu.otg_wifi_dongles()]
+    except Exception:
+        otg_dongles = []
     wfd_mode = net_wfd.wifi_direct_mode()      # "p2p" or an access-point fallback keeps Wi-Fi Direct on offer
     p2p = wfd_mode != "none"
-    if not p2p:
+    if not p2p and adapters != []:           # (no adapter at all: msg.no_wifi_adapter says it)
         notes.append("msg.p2p_unsupported")
     softap = bool(which("iw") and (which("hostapd") or which("wpa_supplicant")))
     if wfd_mode == "join-only":                # every AP backend failed here: it can join, not create
@@ -888,7 +907,8 @@ def detect_caps():
     import net_name
     caps = {"device_name": net_name.device_name(), "root": root, "sudo": sudo, "wifi_p2p": p2p, "wifi_direct_mode": wfd_mode,
             "softap": softap, "usb_gadget": gadget,
-            "usb_host_net": hostnet, "usb_muos_link": muos_link, "lan": lan, "firmware": firmware_id(), "notes": notes}
+            "usb_host_net": hostnet, "usb_muos_link": muos_link, "lan": lan, "firmware": firmware_id(), "notes": notes,
+            "wifi_adapter": None if adapters is None else bool(adapters), "otg_wifi_dongle": otg_dongles}
     try:
         import net_usb
         caps["usb_roles"] = net_usb.usb_roles()
@@ -928,7 +948,7 @@ def blank_status():
             "jitter_ms": None, "loss_pct": None, "rom_share": True, "message": None,
             "daemon_pid": None, "updated": time.time(),
             # v0.7 (contract sections 2 and 3)
-            "usb_via": None, "usb_power": None, "usb_warning": None, "usb_attach": None, "usb_detected": None, "usb_detect_why": None, "paired": False, "pair_code": None, "profile": "normal", "qos": False,
+            "usb_via": None, "usb_power": None, "usb_warning": None, "usb_attach": None, "usb_detected": None, "usb_detect_why": None, "peer_kind": None, "paired": False, "pair_code": None, "profile": "normal", "qos": False,
             "protection": {"applied": False, "suspended": [], "refused": []},
             "pair": {"state": "none", "code": None, "local_confirmed": False, "authenticated": False,
                      "seconds_left": None, "error": None, "peer_confirmed": False}}

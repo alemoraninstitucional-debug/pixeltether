@@ -337,8 +337,11 @@ def draw(app, c, L):
         draw_dialog(c, L, app.exit_text, OK)
         draw_footer(app, c, L, [])
     elif app.dialog:
-        draw_dialog(c, L, app.dialog.text)
-        if app.dialog.kind == "confirm" and app.dialog.yes_no:
+        tone = getattr(app.dialog, "tone", None)
+        draw_dialog(c, L, app.dialog.text, BAD if tone == "warn" else TEXT)
+        if getattr(app.dialog, "hints", None):
+            draw_footer(app, c, L, app.dialog.hints)
+        elif app.dialog.kind == "confirm" and app.dialog.yes_no:
             draw_footer(app, c, L, [("A", "hint.yes"), ("B", "hint.no")])
         elif app.dialog.kind == "confirm":
             draw_footer(app, c, L, [("A", "hint.confirm"), ("B", "hint.cancel")])

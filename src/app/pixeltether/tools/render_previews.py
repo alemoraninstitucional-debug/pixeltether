@@ -142,7 +142,7 @@ def scenes():
         app.push(S.TransportScreen("usb"))
         app.worker.wait_idle()
         sc = app.screen
-        sc.mode, sc.action_key = "progress", "tr.starting"
+        sc.mode, sc.action_key, sc.usb_role = "progress", "tr.starting", "otg"
 
     def pair(app):
         app.push(S.PairScreen())
@@ -194,7 +194,7 @@ def scenes():
             app.push(S.TransportScreen("usb"))
             app.worker.wait_idle()
             sc = app.screen
-            sc.usb_step, sc.cc_active = "cc", True
+            sc.usb_step = "advanced"
             sc.power, sc._power_ok = {"vbus_out": vbus, "power_in": False, "role": "device"}, True
         return setup
 
@@ -205,7 +205,7 @@ def scenes():
     def usb_roles(app):
         app.push(S.TransportScreen("usb"))
         app.worker.wait_idle()
-        app.screen.usb_step, app.screen.cc_active = "cc", True
+        app.screen.usb_step = "advanced"
 
     def usb_choice(app):
         app.push(S.TransportScreen("usb"))
@@ -215,7 +215,6 @@ def scenes():
             app.push(S.TransportScreen("usb"))
             app.worker.wait_idle()
             sc = app.screen
-            sc.usb_cable, sc.usb_step = "otg", "otg"
             if role:
                 sc.mode, sc.action_key, sc.usb_role = "progress", "tr.starting", role
         return setup

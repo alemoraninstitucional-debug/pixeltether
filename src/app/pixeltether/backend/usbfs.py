@@ -267,7 +267,8 @@ def find_link(vid, pid, iface_class):
         for i in d["interfaces"]:
             if tuple(i["class"]) == tuple(iface_class) and i["ep_in"] is not None and i["ep_out"] is not None:
                 return {"bus": d["bus"], "dev": d["dev"], "devnode": d["devnode"], "sysname": d["sysname"],
-                        "ifno": i["ifno"], "ep_in": i["ep_in"], "ep_out": i["ep_out"], "mps": i["mps"]}
+                        "ifno": i["ifno"], "ep_in": i["ep_in"], "ep_out": i["ep_out"], "mps": i["mps"],
+                        "n_ifaces": len(d["interfaces"])}
     return None
 
 

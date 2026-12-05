@@ -281,6 +281,22 @@ class ApLanMenu(ListMenu):
         app.push(TransportScreen(row.id))
 
 
+def sys_net_dir():
+    """/sys/class/net (PT_UI_SYS_ROOT replaces /sys in the UI tests)."""
+    return os.path.join(os.environ.get("PT_UI_SYS_ROOT") or "/sys", "class", "net")
+
+
+def wifi_ifaces_now():
+    """Cheap Wi-Fi interface check (a sysfs listing only): names with wireless/ or phy80211."""
+    base = sys_net_dir()
+    try:
+        names = sorted(os.listdir(base))
+    except OSError:
+        return []
+    return [n for n in names if os.path.isdir(os.path.join(base, n, "wireless"))
+            or os.path.exists(os.path.join(base, n, "phy80211"))]
+
+
 def ptlog_info(m):
     log.info("%s", m)
 
@@ -496,8 +512,7 @@ class TransportScreen(Screen):
         self._power_fail = 0
         self._power_next = 0.0
         self.cc_active = False      # USB-C cable: a waiting `usb start --role receive` session runs from this screen
-        self.usb_step = "choice"    # USB Direct: choice (cable type) -> cc (waits for the cable) | otg (adapter side)
-        self.usb_cable = "cc"       # cable type picked in step 1
+        self.usb_step = "choice"    # USB cable: choice (one "USB cable" row) | advanced (manual roles, diagnostics)
         self._anim_state = None     # last state seen by scene(), for the plug-in animation
         self._anim_since = 0.0
         self._auto_init()
@@ -508,8 +523,7 @@ class TransportScreen(Screen):
     def on_enter(self, app):
         self.load_caps(app)
         if self.kind == "usb":
-            self.usb_cable = app.settings.usb_cable
-            self.sel_id = "cable-" + self.usb_cable      # preselect the last choice
+            self.sel_id = "cable-usb"
 
     def load_caps(self, app):
         def cb(res):
@@ -528,7 +542,9 @@ class TransportScreen(Screen):
         out = []
         if self.kind in ("wifi-direct", "usb", "hotspot") and c.get("root") is False and c.get("sudo") is False:
             out.append("msg.no_root")
-        if self.kind == "wifi-direct" and c.get("wifi_p2p") is False:
+        if self.kind == "wifi-direct" and c.get("wifi_adapter") is False:
+            out.append("msg.no_wifi_adapter")          # no Wi-Fi at all (R36S): a USB adapter in the OTG port
+        elif self.kind == "wifi-direct" and c.get("wifi_p2p") is False:
             out.append("msg.p2p_unsupported")
         if self.kind == "hotspot" and c.get("softap") is False:
             out.append("msg.softap_unsupported")
@@ -778,9 +794,8 @@ class TransportScreen(Screen):
 
     def leave(self, app):
         st = app.status.get("state") or "idle"
-        if st == "connected":
-            app.ask(app.tr("link.disconnect_active"), lambda: self._teardown_and_pop(app, ["disconnect"]),
-                    yes_no=True, on_no=lambda: self._pop_keep(app))
+        if st == "connected":                      # B tears the link down at once (no question)
+            self._teardown_and_pop(app, ["disconnect"])
             return
         if self.kind == "wifi-direct":
             args = ["wifi-direct", "restore"]      # attempt stopped + Wi-Fi exactly as at app start
@@ -805,7 +820,26 @@ class TransportScreen(Screen):
                 app.status = dict(app.status, state="idle")     # no lingering "in progress" indicator
         app.pop()
 
+    ADAPTER_POLL_S = 2.0
+
+    def _adapter_tick(self, app):
+        """No Wi-Fi adapter: look for one every 2 s (sysfs listing only); when it appears, read the
+        capabilities again and go on by itself."""
+        if self.kind != "wifi-direct" or (self.caps or {}).get("wifi_adapter") is not False or self.busy:
+            return
+        now = app.now()
+        if now < getattr(self, "_adapter_next", 0.0):
+            return
+        self._adapter_next = now + self.ADAPTER_POLL_S
+        found = wifi_ifaces_now()
+        if found:
+            ptlog_info("wifi: adapter plugged in: %s; reading the capabilities again" % ", ".join(found))
+            if not self.advanced:
+                self.mode = "auto"
+            self.load_caps(app)
+
     def on_tick(self, app):
+        self._adapter_tick(app)
         self.on_tick_cc(app)
         if self.auto_on():
             self._auto_tick(app)
@@ -847,28 +881,6 @@ class TransportScreen(Screen):
         if self.power_state() in (None, "unknown"):
             return True
         return self.power.get("power_in") is None
-
-    def _cc_enter(self, app):
-        """USB-C to USB-C: this console stops giving power and waits for the cable (hot-plug), no question asked."""
-        self.usb_role = "receive"
-
-        def cb(res):
-            if not res.ok:
-                self.usb_step, self.sel_id = "choice", "cable-" + self.usb_cable
-                if not self._conflict(app, res, lambda: self._cc_retry(app)):
-                    app.info(app.error_text(res))      # (msg.usb_unsupported carries the backend's precise detail)
-                return
-            if app.screen is not self:                   # left while the session was starting: stop it again
-                app.worker.submit(["disconnect"], lambda r: app.refresh_status(), 30.0)
-                return
-            self.cc_active, self.reply, self.started = True, res.data, app.now()
-            self._power_next = 0.0
-            app.refresh_status()
-        self.job(app, ["usb", "start", "--role", "receive"], "tr.starting", cb, 60.0)
-
-    def _cc_retry(self, app):
-        self.usb_step, self.sel_id = "cc", None
-        self._cc_enter(app)
 
     def _cc_stop(self, app):
         """Leaving the cable screen before it connected: stop the waiting session (the backend restores the role)."""
@@ -982,31 +994,23 @@ class TransportScreen(Screen):
                 rows.append(item("usb-muos", t("tr.muos_link_start"), ready and on))
                 rows.append(text(t("tr.usb_cable_data"), "warn"))
             elif self.usb_step == "choice":
-                # OTG adapter cable first (recommended: each console detects its role by itself), the
-                # USB-C to USB-C cable second (power roles chosen by hand; not every console can)
-                rows.append(text(t("tr.usb_connect_with")))
-                rows.append(item("cable-otg", t("tr.usb_cable_otg"), ready))
-                rows.append(item("cable-cc", t("tr.usb_cable_cc"), ready))
-                rows.append(text(t("tr.usb_otg_recommended"), "ok"))
+                # one option: the automatic mode (the ID pin / the peer decides who gives power)
+                rows.append(item("cable-usb", t("tr.usb_cable_auto"), ready))
+                rows.append(text(t("tr.usb_otg_warning"), "bad"))
+                if (self.caps or {}).get("otg_wifi_dongle"):
+                    rows.append(text(t("msg.otg_wifi_dongle"), "warn"))
+                rows.append(text(t("tr.usb_port_rule")))
+                rows.append(text(t("tr.usb_otg_note")))
                 rows.append(cable_warn)
-            elif self.usb_step == "otg":
-                can_host, can_rx = self.has_host_net(), self.can_receive()
-                rows.append(text(t("tr.usb_otg_info")))
-                rows.append(item("usb-otg-here", t("tr.usb_otg_here"), ready and can_host))
-                rows.append(item("usb-otg-other", t("tr.usb_otg_other"), ready and can_rx))
-                if not can_host and self.caps is not None:
-                    rows.append(text(t("tr.usb_otg_no_host"), "warn"))
-                if not can_rx and self.caps is not None:
-                    rows.append(text(t("tr.usb_otg_no_receive"), "warn"))
+                rows.append(item("usb-advanced", t("tr.usb_advanced")))
             else:
+                # Advanced (diagnostics): the power role chosen by hand
                 can_tx = self.can_transmit()
-                rows += [text(t("tr.usb_step1")), text(t("tr.usb_step2")), text(t("tr.usb_step3"))]
-                rows.append(item("usb-give", t("tr.usb_give_power"), ready and self.cc_active))
-                if self.no_contact(app):
-                    rows.append(text(t("tr.usb_no_contact"), "warn"))
+                rows.append(text(t("tr.usb_manual_info")))
+                rows.append(item("usb-receive", t("tr.usb_manual_receive"), ready))
+                rows.append(item("usb-give", t("tr.usb_manual_give"), ready))
                 if not can_tx and self.caps is not None:
                     rows.append(text(t("tr.usb_no_transmit"), "warn"))
-                rows.append(cable_warn)
             if (self.power_state() == "on" and not self.muos_link().get("available")
                     and (app.status.get("state") or "idle") in ("idle", "error")):
                 rows.append(item("usb-power-off", t("tr.usb_power_off")))
@@ -1052,10 +1056,6 @@ class TransportScreen(Screen):
                 role = {"host": "host", "device": "receive"}.get(det)
             if role in ("transmit", "host"):
                 sc["power"] = "left"            # this console (left in the drawing) gives power
-            if role == "host":
-                sc["adapter"] = "left"          # OTG adapter plugged into this console
-            elif role == "receive" and self.usb_cable == "otg" and self.usb_step in ("otg", "choice"):
-                sc["adapter"] = "right"         # the adapter is on the other console
         return sc
 
     def _scene_state(self, app, t):
@@ -1088,6 +1088,8 @@ class TransportScreen(Screen):
         if self.kind == "usb" and state == "waiting_usb" and app.status.get("usb_attach") == "configured":
             # the picture's caption too: on small screens the rows below may be scrolled away
             return {"kind": kind, "state": "waiting", "label": t("msg.usb_negotiating"), "tone": "ok"}
+        if self.kind == "usb":
+            return {"kind": kind, "state": "waiting", "label": t("tr.usb_waiting_other"), "tone": "warn"}
         return {"kind": kind, "state": "waiting", "label": t("tr.art_waiting"), "tone": "warn"}
 
     def _peer_rows(self, app):
@@ -1113,7 +1115,12 @@ class TransportScreen(Screen):
             rows.append(kv(t("tr.ssid"), ssid))
         if pw:
             rows.append(kv(t("tr.passphrase"), pw))
-        if state == "connected":
+        if state == "connected" and st.get("peer_kind") == "muos":
+            # stock muOS Device Link on the other console (no PixelTether there): no pairing
+            rows.append(text(t("link.muos_stock"), "ok"))
+            rows.append(text(t("cores.muos_peer_note")))
+            rows.append(item("open-status", t("menu.status")))
+        elif state == "connected":
             rows.append(text(t("msg.connected"), "ok"))
             if st.get("peer_name"):
                 rows.append(kv(t("status.peer_name"), st["peer_name"]))
@@ -1125,13 +1132,15 @@ class TransportScreen(Screen):
             if st.get("usb_attach") == "configured":
                 rows.append(text(t("msg.usb_negotiating"), "ok"))
             else:
-                rows.append(text(t("msg.waiting_usb"), "warn"))
-            det = st.get("usb_detected") if self.usb_role == "otg" else None
-            if det in ("host", "device"):
-                rows.append(text(t("usb.detected_" + det)))
+                rows.append(text(t("tr.usb_waiting_other"), "warn"))
+            role = self.power_role(app)
+            if role:                                     # plain info: the backend decided it
+                rows.append(text(t("usb.giving_power" if role == "give" else "usb.receiving_power"), "ok"))
+            rows.append(text(t("tr.usb_otg_warning"), "bad"))
+            rows.append(text(t("tr.usb_port_rule")))
+            rows.append(text(t("tr.usb_otg_note")))
             if self.no_contact(app):
-                rows.append(text(t("tr.usb_no_contact_otg" if self.usb_role == "otg" else "tr.usb_no_contact"),
-                                 "warn"))
+                rows.append(text(t("tr.usb_no_contact"), "warn"))
         elif state == "pairing":
             rows.append(text(t("pair.waiting")))
             rows.append(item("open-pair", t("pair.title")))
@@ -1141,6 +1150,14 @@ class TransportScreen(Screen):
         return rows
 
     NO_CONTACT_SECONDS = 15.0
+
+    def power_role(self, app):
+        """"give" / "receive" once known (automatic mode: detected by the backend), else None."""
+        if self.kind != "usb":
+            return None
+        if self.usb_role == "otg":
+            return {"host": "give", "device": "receive"}.get(app.status.get("usb_detected"))
+        return {"transmit": "give", "host": "give", "receive": "receive"}.get(self.usb_role)
 
     def no_contact(self, app):
         """15 s waiting for the cable with no USB contact at all (no enumeration, not configured)."""
@@ -1183,34 +1200,24 @@ class TransportScreen(Screen):
         elif i.startswith("peer:"):
             p = self.peers[int(i.split(":")[1])]
             self._start(app, ["wifi-direct", "connect", p.get("addr", "")], "tr.connecting")
-        elif i == "cable-cc" and not app.settings.cc_experimental_ok:
-            # experimental option: one-time confirmation (Yes goes on and is remembered, No stays here)
+        elif i == "cable-usb":                 # automatic: the ID pin / the peer decides (backend), no role question
             def go():
-                if not app.settings.set_cc_experimental_ok():
-                    app.info(app.tr("msg.settings_not_saved"))
-                self.on_accept(app, row)
-            app.ask(app.tr("tr.usb_cc_experimental"), go, yes_no=True)
-        elif i in ("cable-cc", "cable-otg"):
-            self.usb_cable = i[len("cable-"):]
-            self.usb_step = self.usb_cable
-            self.sel_id = None
-            if not app.settings.set_usb_cable(self.usb_cable):
-                app.info(app.tr("msg.settings_not_saved"))
-            if self.usb_cable == "cc":
-                self._cc_enter(app)
-            else:                              # OTG cable: no question, the ID pin decides (backend)
-                self.usb_step = "choice"
+                if (self.caps or {}).get("otg_wifi_dongle"):
+                    app.info(app.tr("msg.otg_wifi_dongle"))    # still starts: it links once the adapter is unplugged
                 self.usb_role = "otg"
                 self._start(app, ["usb", "start", "--role", "otg"], "tr.starting")
+            # every time (it covers the moment of plugging in): OTG to OTG may damage both ports.
+            # A continues at once, B goes back; no delay.
+            app.ask(app.tr("tr.usb_otg_warning_dialog"), go, tone="warn",
+                    hints=[("A", "hint.continue"), ("B", "hint.back")])
+        elif i == "usb-advanced":
+            self.usb_step, self.sel_id = "advanced", None
+        elif i == "usb-receive":
+            self.usb_role = "receive"
+            self._start(app, ["usb", "start", "--role", "receive"], "tr.starting")
         elif i == "usb-muos":
             self.usb_role = "muos-link"        # muOS decides who gives power: no confirm
             self._start(app, ["usb", "start", "--role", "muos-link"], "tr.starting")
-        elif i == "usb-otg-here":
-            self.usb_role = "host"            # the adapter decides who powers: no confirm, no power check
-            self._start(app, ["usb", "start", "--role", "host"], "tr.starting")
-        elif i == "usb-otg-other":
-            self.usb_role = "receive"
-            self._start(app, ["usb", "start", "--role", "receive"], "tr.starting")
         elif i == "usb-give":
             self._give_power(app)
         elif i == "usb-power-off":
@@ -1289,8 +1296,7 @@ class TransportScreen(Screen):
             self.advanced, self.mode, self.phase, self.sel_id = False, "auto", None, None
             return
         if self.kind == "usb" and self.mode == "menu" and self.usb_step != "choice":
-            self._cc_stop(app)
-            self.usb_step, self.sel_id = "choice", "cable-" + self.usb_cable
+            self.usb_step, self.sel_id = "choice", "usb-advanced"
             return
         if self.kind in self.TEARDOWN_KINDS:
             self.leave(app)      # an attempt ends at once; an established link asks first
@@ -2291,13 +2297,15 @@ class ReplaceCoresScreen(Screen):
 
         def cb(res):
             need = res.data.get("needs_authorization") if isinstance(res.data, dict) else None
-            if need and str(need) not in auth:
-                path = str(need)
-
+            dirs = [str(d) for d in as_list(res.data.get("authorize_dirs"))] if isinstance(res.data, dict) else []
+            ask = [d for d in dirs if d not in auth] or ([str(need)] if need and str(need) not in auth else [])
+            if need and ask:
                 def no():
                     self.log.append(("warn", "msg.cancelled"))
-                app.ask(app.tr("cores.authorize", path=path),
-                        lambda: self._replace(app, tuple(auth) + (path,)), yes_no=True, on_no=no)
+                # one question for every folder at once (not one dialog per file)
+                text = (app.tr("cores.authorize", path=ask[0]) if len(ask) == 1
+                        else app.tr("cores.authorize_many", paths=", ".join(ask)))
+                app.ask(text, lambda: self._replace(app, tuple(auth) + tuple(ask)), yes_no=True, on_no=no)
                 return
             if not res.ok:
                 self.log.append(("err", res.error or "msg.unknown_error", res.detail))

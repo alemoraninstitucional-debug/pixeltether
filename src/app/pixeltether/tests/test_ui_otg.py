@@ -1,6 +1,6 @@
-"""USB Direct: cable question (step 1) and the OTG adapter flow (step 2b)."""
-import json
-import os
+"""Cable screen: one option, "USB cable" (automatic: the ID pin / the peer decides who gives power), the port
+rule and the OTG adapter note, the detected role as plain information, the stock muOS peer, the Wi-Fi
+adapter occupying the OTG port. Manual roles only under Advanced (test_ui_usbroles)."""
 import unittest
 
 from test_ui_common import UITestCase
@@ -15,8 +15,15 @@ from ui.screens import StatusScreen, TransportScreen
 
 A, B, DOWN = inp.ACCEPT, inp.BACK, inp.DOWN
 
+RULE = {"en": "If one end goes into a console's DC (charging) port, the other end must go into the other console's OTG port.",
+        "es": "Si un extremo va al puerto DC (carga) de una consola, el otro debe ir al puerto OTG de la otra consola."}
+NOTE = {"en": "You can also use an OTG adapter with a USB-A to USB-C cable: the OTG adapter (USB-A side) goes in the "
+              "OTG port; the USB-C end of the cable goes in the other console's DC (charging) port.",
+        "es": "También puedes usar un adaptador OTG con un cable USB-A a USB-C: el adaptador OTG (lado USB-A) va en el "
+              "puerto OTG; el extremo USB-C del cable va en el puerto DC (carga) de la otra consola."}
 
-class Otg(UITestCase):
+
+class Cable(UITestCase):
     def open_usb(self, lang="en"):
         app = self.make_app(lang=lang)
         app.push(TransportScreen("usb"))
@@ -32,90 +39,113 @@ class Otg(UITestCase):
     def starts(self):
         return [c for c in self.calls() if c.startswith("usb start")]
 
-    def test_step_one_question_and_items(self):
-        for lang, q, otg, cc, rec in (
-                ("en", "What will you connect with?", "OTG adapter + USB-A to C data cable (recommended)",
-                 "USB-C to USB-C cable (experimental)",
-                 "Recommended: OTG adapter on one console plus a USB-A to C data cable to the other. "
-                 "Each console detects its role by itself."),
-                ("es", "¿Con qué vas a conectar?", "Adaptador OTG + cable de datos USB-A a C (recomendado)",
-                 "Cable USB-C a USB-C (experimental)",
-                 "Recomendado: adaptador OTG en una consola y un cable de datos USB-A a C hasta la otra. "
-                 "Cada consola detecta su papel sola.")):
-            self.scenario(caps())
-            app = self.open_usb(lang)
-            it = self.items(app)
-            self.assertEqual(list(it), ["cable-otg", "cable-cc"], "OTG first: the main option")
-            self.assertEqual((it["cable-otg"].text, it["cable-cc"].text), (otg, cc))
-            self.assertEqual(self.texts(app)[0], q)
-            self.assertIn(rec, self.texts(app))
-            self.assertTrue(any(t.startswith(app.tr("tr.usb_cable")[:20]) for t in self.texts(app)))
-            self.assertEqual(self.starts(), [])
-
-    def test_cc_flow_unchanged_and_b_returns_to_step_one(self):
-        self.scenario(caps())
-        app = self.open_usb()
-        app.screen.sel_id = "cable-cc"
-        app.settings.set_cc_experimental_ok()   # (the one-time experimental notice: test_ui_otg)
-        self.press(app, A)                                    # USB-C to USB-C
-        self.assertEqual(list(self.items(app)), ["usb-give"])
-        self.press(app, B)
-        self.assertEqual(self.calls()[-1], "disconnect")       # waiting session stopped
-        self.assertEqual(list(self.items(app)), ["cable-otg", "cable-cc"])
-        self.assertEqual(app.screen.__class__.__name__, "TransportScreen")
-        self.press(app, B)                                    # step one: leaves the screen
-        self.assertEqual(app.screen.__class__.__name__, "MainMenu")
-
-    def test_choice_is_saved_and_preselected_next_time(self):
-        self.scenario(caps())
-        app = self.open_usb()
-        self.assertEqual(app.screen.sel_id, "cable-otg")       # default: the recommended cable
-        self.press(app, DOWN, A)                               # USB-C to USB-C
-        self.press(app, A)                                     # experimental notice: Yes
-        with open(os.path.join(self.conf, "settings.json")) as f:
-            self.assertEqual(json.load(f)["usb_cable"], "cc")
-        self.press(app, B)
-        app2 = self.open_usb()
-        self.assertEqual(app2.screen.sel_id, "cable-cc")
-        self.assertEqual(app2.screen.usb_step, "choice")
-
-    def test_bad_saved_value_falls_back_to_otg(self):
-        os.makedirs(self.conf)
-        with open(os.path.join(self.conf, "settings.json"), "w") as f:
-            json.dump({"language": "en", "usb_cable": "zzz"}, f)
-        self.assertEqual(self.open_usb().screen.sel_id, "cable-otg")
-
-    def go_otg(self, lang="en"):
+    def go(self, lang="en"):
         app = self.open_usb(lang)
-        app.screen.sel_id = "cable-otg"
+        self.assertEqual(app.screen.sel_id, "cable-usb")
         self.press(app, A)
+        self.assertEqual(app.dialog.text, app.tr("tr.usb_otg_warning_dialog"))
+        self.press(app, A)                                     # Continue
         return app
 
-    def test_otg_starts_with_the_detected_role_no_question(self):
+    def test_otg_warning_dialog_every_time_a_continues_b_goes_back(self):
+        for lang, start in (("en", "WARNING: never connect OTG to OTG"), ("es", "ADVERTENCIA: nunca conectes OTG con OTG")):
+            self.scenario(caps())
+            app = self.open_usb(lang)
+            for attempt in range(2):                           # every selection, not only the first
+                n = len(self.starts())
+                self.press(app, A)
+                d = app.dialog
+                self.assertIsNotNone(d, attempt)
+                self.assertTrue(d.text.startswith(start), d.text)
+                self.assertIn("DC", d.text)
+                self.assertEqual(d.tone, "warn")
+                self.assertEqual(d.hints, [("A", "hint.continue"), ("B", "hint.back")])
+                self.press(app, B)                             # Back: nothing started
+                self.assertIsNone(app.dialog)
+                self.assertEqual(len(self.starts()), n)
+                self.assertEqual(app.screen.mode, "menu")
+            self.press(app, A, A)                              # Continue: starts at once
+            self.assertEqual(self.starts()[-1], "usb start --role otg")
+            self.press(app, B)
+            app.screen.mode, app.screen.sel_id = "menu", "cable-usb"
+            app = self.open_usb(lang)
+            self.press(app, A)
+            self.assertIsNotNone(app.dialog, "asked again on the next selection")
+            for w, h in RESOLUTIONS:
+                L = layout_for(app.i18n, w, h)
+                c = RecordCanvas(w, h)
+                view.draw(app, c, L)
+                check_canvas(self, c, L, "otg warning %s %dx%d" % (lang, w, h))
+
+    def test_warning_line_in_the_help_and_while_waiting(self):
+        for lang in ("en", "es"):
+            self.scenario(caps())
+            app = self.open_usb(lang)
+            warn = app.tr("tr.usb_otg_warning")
+            rows = [r for r in app.screen.rows(app) if r.kind == "text" and r.text == warn]
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0].tone, "bad", "highlighted")
+            self.press(app, A, A)
+            self.set_status(state="waiting_usb", transport="usb")
+            app.refresh_status()
+            self.assertIn(warn, self.texts(app))
+
+    def test_otg_to_otg_refusal_message(self):
+        for lang, msg in (("en", "Power is coming in from the other console: this looks like OTG to OTG. Unplug and connect OTG to DC."),
+                          ("es", "Llega energía desde la otra consola: parece una conexión OTG con OTG. Desconecta y conecta OTG a DC.")):
+            self.scenario(dict(caps(), **{"usb start": {"exit": 1, "reply": {"error": "msg.usb_otg_to_otg",
+                                                                             "detail": "power in: power_supply/usb"}}}))
+            app = self.go(lang)
+            self.assertTrue(app.dialog.text.startswith(msg), app.dialog.text)
+
+    def test_one_option_rule_and_note_no_experimental(self):
+        for lang, label, adv in (("en", "USB cable", "Advanced (diagnostics)"),
+                                 ("es", "Cable USB", "Avanzado (diagnóstico)")):
+            self.scenario(caps())
+            n = len(self.starts())
+            app = self.open_usb(lang)
+            it = self.items(app)
+            self.assertEqual(list(it), ["cable-usb", "usb-advanced"])
+            self.assertEqual((it["cable-usb"].text, it["usb-advanced"].text), (label, adv))
+            self.assertIn(RULE[lang], self.texts(app))
+            self.assertIn(NOTE[lang], self.texts(app))
+            self.assertFalse(any("xperimental" in t for t in self.texts(app)))
+            self.assertEqual(len(self.starts()), n, "nothing starts before USB cable is chosen")
+
+    def test_usb_cable_starts_automatic_mode_without_any_question(self):
         self.scenario(caps())
-        app = self.go_otg()
+        app = self.go()
         self.assertIsNone(app.dialog)
         self.assertEqual(self.starts(), ["usb start --role otg"])
         self.assertEqual(app.screen.mode, "progress")
-        for lang, det, line, adapter, power in (
-                ("en", "host", "This console is powering the cable (the OTG adapter is here).", "left", "left"),
-                ("en", "device", "This console is receiving (the other console powers the cable).", "right", None),
-                ("es", "host", "Esta consola alimenta el cable (el adaptador OTG está aquí).", "left", "left"),
-                ("es", "device", "Esta consola recibe (la otra consola alimenta el cable).", "right", None)):
+
+    def test_waiting_then_detected_role_as_plain_information(self):
+        for lang, wait, give, recv in (("en", "Waiting for the other console...", "Giving power", "Receiving power"),
+                                       ("es", "Esperando a la otra consola...", "Dando energía", "Recibiendo energía")):
             self.scenario(caps())
-            app = self.go_otg(lang)
-            self.set_status(state="waiting_usb", transport="usb", usb_detected=det)
+            app = self.go(lang)
+            self.set_status(state="waiting_usb", transport="usb")
             app.refresh_status()
-            self.assertIn(line, self.texts(app))
-            sc = app.screen.scene(app)
-            self.assertEqual(sc.get("adapter"), adapter)
-            self.assertEqual(sc.get("power"), power)
+            texts = self.texts(app)
+            self.assertIn(wait, texts)
+            self.assertIn(RULE[lang], texts, "the port rule under the waiting line")
+            self.assertIn(NOTE[lang], texts)
+            self.assertNotIn(give, texts)
+            self.assertEqual(app.screen.scene(app)["label"], wait)
+            for det, line, power in (("host", give, "left"), ("device", recv, None)):
+                self.set_status(state="waiting_usb", transport="usb", usb_detected=det)
+                app.refresh_status()
+                self.assertIn(line, self.texts(app))
+                sc = app.screen.scene(app)
+                self.assertEqual(sc.get("power"), power)
+                self.assertNotIn("adapter", sc, "the adapter is not required: not drawn")
+            self.assertEqual([i for i in self.items(app)], ["cancel"], "no role questions")
 
     def test_negotiating_and_no_contact_tip(self):
-        for lang, neg, tip in (("en", "Cable connected, negotiating...", "No USB contact detected. Check"),
-                               ("es", "Cable conectado, negociando...", "No se detecta contacto USB. Comprueba")):
+        for lang, neg, tip in (("en", "Cable connected, negotiating...", "No USB contact detected. Check the ports"),
+                               ("es", "Cable conectado, negociando...", "No se detecta contacto USB. Revisa los puertos")):
             self.scenario(caps())
-            app = self.go_otg(lang)
+            app = self.go(lang)
             self.set_status(state="waiting_usb", transport="usb", usb_detected="device", usb_attach="none")
             app.refresh_status()
             self.assertFalse(any(t.startswith(tip) for t in self.texts(app)), "not before 15 s")
@@ -127,81 +157,29 @@ class Otg(UITestCase):
             self.assertEqual(app.screen.scene(app).get("label"), neg, "the caption says it too")
             self.assertFalse(any(t.startswith(tip) for t in self.texts(app)), "contact: no tip")
 
-    def test_cc_no_contact_tip_after_15_s(self):
-        for lang, tip in (("en", "No USB contact detected. Try a USB OTG adapter on the console giving power plus "
-                                 "a normal USB-A to C data cable, or swap roles."),
-                          ("es", "No se detecta contacto USB. Prueba un adaptador OTG USB en la consola que da "
-                                 "corriente y un cable de datos USB-A a C normal, o intercambia los papeles.")):
+    def test_stock_muos_peer_is_shown_without_pairing(self):
+        for lang, line in (("en", "Linked with muOS (Device Link)"), ("es", "Enlazada con muOS (Device Link)")):
             self.scenario(caps())
-            app = self.open_usb(lang)
-            app.screen.sel_id = "cable-cc"
-            app.settings.set_cc_experimental_ok()
-            self.press(app, A)
-            self.pump(app)
-            self.set_status(state="waiting_usb", transport="usb", usb_attach="none")
+            app = self.go(lang)
+            self.set_status(state="connected", transport="usb", usb_via="mulink", peer_kind="muos", peer_name="muOS",
+                            paired=True)
             app.refresh_status()
-            self.assertNotIn(tip, self.texts(app))
-            app.screen.started = app.now() - 16
-            self.assertIn(tip, self.texts(app))
+            texts = self.texts(app)
+            self.assertIn(line, texts)
+            self.assertIn(app.tr("cores.muos_peer_note"), texts)
+            self.assertNotIn("open-pair", self.items(app))
 
-    def test_cc_experimental_label_and_one_time_dialog(self):
-        for lang, label, notice in (
-                ("en", "USB-C to USB-C cable (experimental)",
-                 "Experimental: still in development and may not work on all consoles. It switches the USB port "
-                 "role; if something fails, disconnect to restore it. The OTG adapter is recommended."),
-                ("es", "Cable USB-C a USB-C (experimental)",
-                 "Experimental: todavía en desarrollo y puede no funcionar en todas las consolas. Cambia el modo "
-                 "del puerto USB; si algo falla, desconecta para restaurarlo. Se recomienda el adaptador OTG.")):
-            import shutil
-            shutil.rmtree(self.conf, ignore_errors=True)
-            self.scenario(caps())
-            n0 = len(self.starts())
+    def test_wifi_dongle_in_the_otg_port_note(self):
+        for lang, note in (("en", "The OTG port is in use by a Wi-Fi adapter; unplug it to use the cable."),
+                           ("es", "El puerto OTG está ocupado por un adaptador Wi-Fi; desconéctalo para usar el cable.")):
+            c = caps()
+            c["caps"]["reply"] = dict(c["caps"]["reply"], otg_wifi_dongle=["1-1"])
+            self.scenario(c)
             app = self.open_usb(lang)
-            self.assertEqual(self.items(app)["cable-cc"].text, label)
-            app.screen.sel_id = "cable-cc"
-            self.press(app, A)
-            self.assertIsNotNone(app.dialog)
-            self.assertEqual(app.dialog.text, notice)
-            self.assertEqual(len(self.starts()), n0, "nothing starts before the confirmation")
-            self.press(app, B)                                 # No: stays on the choice, nothing started
-            self.assertIsNone(app.dialog)
-            self.assertEqual(app.screen.usb_step, "choice")
-            self.assertEqual(len(self.starts()), n0)
-            self.press(app, A)                                 # asked again (not confirmed yet)
-            self.assertEqual(app.dialog.text, notice)
-            self.press(app, A)                                 # Yes: the cable screen starts waiting
-            self.assertIsNone(app.dialog)
-            self.assertEqual(self.starts()[-1], "usb start --role receive")
-            self.assertEqual(app.screen.usb_step, "cc")
-            self.press(app, B)
-            app2 = self.open_usb(lang)                         # one-time: not shown again
-            app2.screen.sel_id = "cable-cc"
-            self.press(app2, A)
-            self.assertIsNone(app2.dialog)
-            self.assertEqual(app2.screen.usb_step, "cc")
-            self.press(app2, B)
-
-    def test_cc_argv_receive_and_transmit(self):
-        self.scenario(caps())
-        app = self.open_usb()
-        app.screen.sel_id = "cable-cc"
-        app.settings.set_cc_experimental_ok()   # (the one-time experimental notice: test_ui_otg)
-        self.press(app, A)                                    # entering the cable screen waits as RECEIVES
-        self.assertEqual(self.starts(), ["usb start --role receive"])
-        self.pump(app)
-        self.press(app, A)                                    # Give power: indicator says "no power": no dialog
-        self.assertIsNone(app.dialog)
-        self.assertEqual(self.starts()[-1], "usb start --role transmit")
-        self.scenario(dict(caps(), **{"usb power": {"reply": {"vbus_out": None, "power_in": None}}}))
-        app = self.open_usb()
-        app.screen.sel_id = "cable-cc"
-        app.settings.set_cc_experimental_ok()   # (the one-time experimental notice: test_ui_otg)
-        self.press(app, A)
-        self.pump(app)
-        self.press(app, A)                                    # state unreadable: asks first
-        self.assertIsNotNone(app.dialog)
-        self.press(app, A)
-        self.assertEqual(self.starts()[-1], "usb start --role transmit")
+            self.assertIn(note, self.texts(app))
+            self.press(app, A, A)                              # USB cable, OTG warning: continue
+            self.assertEqual(app.dialog.text, note)
+            self.assertEqual(self.starts()[-1], "usb start --role otg", "it still waits (unplug the adapter, plug the cable)")
 
     def test_status_label_for_host(self):
         for lang, host, rx in (("en", "Transmits (OTG adapter)", "Receives"), ("es", "Transmite (adaptador OTG)", "Recibe")):
@@ -218,23 +196,24 @@ class Otg(UITestCase):
     def test_layout_every_resolution_both_languages(self):
         for lang in ("en", "es"):
             for variant in (caps(), caps(transmit=False, receive=False), {}):
-                for step in ("choice", "cc", "otg"):
+                for step in ("choice", "advanced"):
                     self.scenario(variant)
                     app = self.open_usb(lang)
                     app.screen.usb_step = step
-                    for mode in ("menu", "host", "receive", "otg"):
+                    for mode, det, peer in (("menu", None, None), ("otg", "host", None), ("otg", "device", None),
+                                            ("otg", None, "muos"), ("receive", None, None)):
                         if mode != "menu":
-                            self.set_status(state="waiting_usb", transport="usb", role=mode,
-                                            usb_detected="host", usb_attach="configured")
+                            st = "connected" if peer else "waiting_usb"
+                            self.set_status(state=st, transport="usb", usb_detected=det, peer_kind=peer,
+                                            usb_attach="configured" if det == "host" else "none")
                             app.refresh_status()
                             app.screen.mode, app.screen.usb_role = "progress", mode
-                            app.screen.usb_cable = "otg"
                         for w, h in RESOLUTIONS:
                             L = layout_for(app.i18n, w, h)
                             c = RecordCanvas(w, h)
                             app.screen.scroll = 0
                             view.draw(app, c, L)
-                            check_canvas(self, c, L, "otg %s %s %s %dx%d" % (lang, step, mode, w, h))
+                            check_canvas(self, c, L, "cable %s %s %s %s %dx%d" % (lang, step, mode, det, w, h))
 
 
 if __name__ == "__main__":

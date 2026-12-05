@@ -73,6 +73,51 @@ class IdPin(SysMixin, CliBase):
         finally:
             net_usb.otg_owner_names = orig
 
+    def test_flip_field_case_is_the_device(self):
+        # Flip (Knulli) field log: extcon1 of the host-only phy fe8b0000 reads USB-HOST=1 forever and the
+        # built-in USB Wi-Fi 2-1 = 0bda:b733 sits on the host-only controller (removable not "fixed").
+        # Neither is the other console: this console must be the DEVICE.
+        self.put("devices/platform/fe8a0000.usb2-phy/otg_mode", "otg\n")
+        self.put("devices/platform/fe8b0000.usb2-phy/otg_mode", "UNKNOWN\n")
+        self.put("class/extcon/extcon1/name", "fe8b0000.usb2-phy\n")
+        self.put("class/extcon/extcon1/state", "USB-HOST=1\nUSB_VBUS_EN=1\n")
+        self.bus_device("2-1", removable="unknown", vp=("0bda", "b733"))
+        orig = net_usb.otg_owner_names
+        net_usb.otg_owner_names = lambda: {"fe8a0000.usb2-phy", "fcc00000.dwc3"}
+        try:
+            host, why = net_usb.id_pin_host()
+            self.assertFalse(host, why)
+            self.assertEqual(net_usb.peer_bus_devices(net_usb.usb_bus_summary()["devices"]), [],
+                             "attach detection uses the same filter")
+            self.bus_device("4-1")                                         # the 353V gadget shows up
+            self.assertTrue(net_usb.id_pin_host()[0], "a peer gadget id still counts")
+            self.assertEqual([d[0] for d in net_usb.peer_bus_devices(net_usb.usb_bus_summary()["devices"])], ["4-1"])
+        finally:
+            net_usb.otg_owner_names = orig
+
+    def test_wifi_dongle_on_the_otg_bus_is_not_a_peer(self):
+        # R36S: the only data port is OTG and a USB Wi-Fi adapter sits in it
+        self.bus_device("1-1", vp=("0bda", "8179"))
+        self.put("bus/usb/devices/1-1/1-1:1.0/bInterfaceClass", "ff\n")
+        os.makedirs(os.path.join(self.sys, "class/net/wlan0/wireless"))
+        os.symlink(os.path.join(self.sys, "bus/usb/devices/1-1/1-1:1.0"), os.path.join(self.sys, "class/net/wlan0/device"))
+        self.bus_device("1-2", vp=("0e8d", "7612"))                        # another one, class e0, no netdev yet
+        self.put("bus/usb/devices/1-2:1.0/bInterfaceClass", "e0\n")
+        orig = net_usb._on_otg_bus
+        net_usb._on_otg_bus = lambda name: name.startswith("1-")          # both behind the OTG controller
+        try:
+            self.assertEqual(net_usb.wireless_usb_devices(), {"1-1", "1-2"})
+            host, why = net_usb.id_pin_host()
+            self.assertFalse(host, why)
+            self.assertEqual(net_usb.peer_bus_devices(net_usb.usb_bus_summary()["devices"]), [])
+            self.assertEqual(sorted(d[0] for d in net_usb.otg_wifi_dongles()), ["1-1", "1-2"])
+            a = net_usb.wifi_adapters()
+            self.assertEqual([(x["iface"], x["usb_dev"], x["usb_id"]) for x in a], [("wlan0", "1-1", "0bda:8179")])
+            self.bus_device("1-3")                                         # the other console (1d6b:0110) still counts
+            self.assertTrue(net_usb.id_pin_host()[0])
+        finally:
+            net_usb._on_otg_bus = orig
+
 
 class OtgFlow(SysMixin, CliBase):
     def setUp(self):
@@ -141,6 +186,34 @@ class OtgFlow(SysMixin, CliBase):
         self.assertIn("switching sides", log)
         call("disconnect")
         self.assertEqual(self.read(role), "none")
+
+    def test_otg_to_otg_power_coming_in_never_stays_host(self):
+        role = self.role_file("host")                                      # ID pin says host ...
+        self.supply(1)                                                     # ... but power comes IN on the port
+        d, code = call("usb", "start", "--role", "otg")                     # refused before becoming host
+        self.assertEqual((code, d.get("error")), (1, "msg.usb_otg_to_otg"), d)
+        self.assertEqual(self.read(role), "host", "no role forced (the ID pin's own role)")
+        call("disconnect")
+
+    def test_otg_host_while_waiting_power_appears(self):
+        role = self.role_file("host")
+        self.supply(0)
+        self.start()
+        self.assertTrue(wait_for(lambda: self.st().get("usb_detected") == "host", 10))
+        self.assertTrue(wait_for(lambda: self.state() == "waiting_usb", 10))
+        self.supply(1)                                                     # the other OTG port starts sourcing
+        self.assertTrue(wait_for(lambda: call("status")[0].get("message") == "msg.usb_otg_to_otg", 15))
+        call("disconnect")
+        self.assertEqual(self.read(role), "host")
+
+    def test_dc_charger_does_not_block_the_host_side(self):
+        role = self.r36s(role="host", vbus=True, charger=1)               # R36S charging on its DC jack
+        self.start()
+        self.assertTrue(wait_for(lambda: self.state() == "waiting_usb", 10))
+        self.assertEqual(self.st().get("usb_detected"), "host")
+        self.assertNotEqual(self.st().get("message"), "msg.usb_otg_to_otg")
+        call("disconnect")
+        self.assertEqual(self.read(role), "host")
 
 
 if __name__ == "__main__":
