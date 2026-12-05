@@ -12,7 +12,7 @@ import re
 import ptlog
 
 CONFIG_RE = re.compile(r"^(# )?CONFIG_(USB_GADGET|USB_CONFIGFS|USB_F_|USB_LIBCOMPOSITE|USB_FUNCTIONFS|TUN\b|"
-                       r"USB_DWC3|USB_ROLE_SWITCH|CONFIGFS_FS|USB_MUSB|USB_CDC_COMPOSITE|USB_DUMMY_HCD)")
+                       r"USB_DWC3|USB_ROLE_SWITCH|CONFIGFS_FS|USB_MUSB|USB_CDC_COMPOSITE|USB_DUMMY_HCD|USB_NET_CDC|USB_USBNET)")
 MODULE_RE = re.compile(r"usb|gadget|composite|dwc|^tun$|configfs|_f_|rndis|ecm|ncm|cdc|musb|typec|role|extcon", re.I)
 
 
@@ -162,7 +162,8 @@ def log_probe(why="", d=None):
 
 
 # ------------------------------------------------------------------ summary + plain-text report (UI screen)
-ROLE_METHOD = {"usb_role": "usb_role", "rk_otg_mode": "otg_mode", "musb": "musb", "dwc_debugfs": "dwc3"}
+ROLE_METHOD = {"usb_role": "usb_role", "rk_otg_mode": "otg_mode", "musb": "musb", "dwc_debugfs": "dwc3",
+               "sunxi_otg_role": "otg_role"}
 NET_FUNCS = (("ecm", "ECM"), ("ncm", "NCM"), ("rndis", "RNDIS"), ("eem", "EEM"), ("fs", "FS"))
 
 
@@ -209,11 +210,28 @@ def summary(d=None):
     except Exception:
         mc = {"device": False, "host": False, "missing": ["error"]}
     can_mulink = bool(mc.get("device") or mc.get("host"))
+    try:
+        import net_usbrelay
+        rc = net_usbrelay.caps(probe=False)
+    except Exception:
+        rc = {"device": False, "host": False, "missing": ["error"]}
+    relay_rx = bool((roles.get("relay") or {}).get("device"))
+    relay_tx = bool(rc.get("host"))
+    nd = net_usb.net_gadget_detail()
+    try:
+        import net_muos
+        muos_native = bool(net_muos.is_muos())
+    except Exception:
+        muos_native = False
     reason = "ok"
-    if not net_usb.udcs():
+    if muos_native:
+        reason = "muos_native"                        # muOS Device Link does the cable, not this app
+    elif not net_usb.udcs():
         reason = net_usb.gadget_missing_detail() if sw is None else "no UDC listed (device role not set yet)"
     elif not net_usb.gadget_capable():
         reason = net_usb.gadget_missing_detail()
+    elif nd and not mc.get("device") and not relay_rx:
+        reason = nd                                   # controller fine, but no kernel network gadget at all
     elif configfs != "mounted":
         reason = "configfs not mounted (mounted at start)"
     elif not roles.get("transmit"):
@@ -224,7 +242,11 @@ def summary(d=None):
             "power_in": pw["power_in"], "power_source": pw["in_source"],
             "in_otg_specific": pw["in_otg_specific"], "can_receive": bool(roles.get("receive")),
             "can_transmit": bool(roles.get("transmit")), "can_mulink": can_mulink,
-            "mulink_missing": mc.get("missing", []), "reason": reason}
+            "mulink_missing": mc.get("missing", []), "reason": reason,
+            "relay": bool(relay_rx or relay_tx), "relay_receive": relay_rx, "relay_transmit": relay_tx,
+            "relay_missing": rc.get("missing", []),
+            "net_gadget_info": nd,                    # informational once the relay / Device Link can receive
+            "muos_native": muos_native}
 
 
 def _dmesg_usb(n=40):
@@ -272,6 +294,44 @@ def _control_files():
     return out
 
 
+def _sunxi_usbc():
+    """ls of every usbc0 directory an Allwinner BSP may expose, with the small text attributes' values
+    (read-only): tells the next field diag where the role control really is."""
+    out, seen = [], set()
+    for pat in ("/devices/platform/soc*/usbc0", "/devices/platform/soc*/*/usbc0", "/devices/platform/usbc0",
+                "/bus/platform/devices/*usbc0*"):
+        for d in sorted(glob.glob(_sys() + pat)):
+            real = os.path.realpath(d)
+            if real in seen or not os.path.isdir(d):
+                continue
+            seen.add(real)
+            out.append("%s:" % d)
+            for n in _names(d):
+                p = os.path.join(d, n)
+                if os.path.isfile(p) and n in ("otg_role", "usb_host", "usb_device", "usb_null", "role", "mode",
+                                               "otg_mode", "dr_mode", "driver_override"):
+                    out.append("  %s = %s" % (n, _rd(p, 60)))
+                else:
+                    out.append("  %s%s" % (n, "/" if os.path.isdir(p) else ""))
+    return out
+
+
+def _drivevbus_consumers():
+    """Regulators named *drivevbus*: state, users, consumer links (who switches VBUS on that PMIC)."""
+    out = []
+    base = _sys() + "/class/regulator"
+    for n in _names(base):
+        d = os.path.join(base, n)
+        nm = _rd(os.path.join(d, "name"), 60)
+        if "drivevbus" not in nm.lower():
+            continue
+        cons = [e for e in _names(d) if os.path.islink(os.path.join(d, e)) and e not in ("device", "subsystem", "supply")]
+        out.append("%s (%s) state=%s num_users=%s consumers=%s" % (
+            nm, n, _rd(os.path.join(d, "state"), 20), _rd(os.path.join(d, "num_users"), 10),
+            ", ".join("%s->%s" % (e, os.path.basename(os.path.realpath(os.path.join(d, e)))) for e in cons) or "-"))
+    return out
+
+
 def report_text(d=None, s=None):
     """The full plain-text report (system, model, udc, usb_role, configfs, dr_mode, otg_mode files, kernel
     config USB lines, modules, tun, regulators, power_supply, extcon, typec, net links, usb devices, usb
@@ -311,7 +371,19 @@ def report_text(d=None, s=None):
     except Exception:
         tun = False
     sec("tun", ["/dev/net/tun %s" % ("present" if tun else "missing")])
+    try:
+        import net_usbrelay
+        rcap = net_usbrelay.caps(probe=False)
+        sec("usb relay (no TUN / no network gadget needed)",
+            ["device=%s host=%s missing=%s" % (rcap["device"], rcap["host"], ",".join(rcap["missing"]) or "-"),
+             "loopback %s/%s: %s" % (net_usbrelay.LOCAL_ADDR, net_usbrelay.PEER_ADDR,
+                                     "ok" if net_usbrelay.loopback_ok() else "unavailable")])
+    except Exception as e:
+        sec("usb relay", ["error: %s" % e])
     sec("regulators", ["%s state=%s" % (r["name"], r["state"] or "") for r in d["regulators"]])
+    sec("sunxi usbc0 (role control discovery)", _sunxi_usbc())
+    sec("platform devices (usb)", [n for n in _names(_sys() + "/bus/platform/devices") if "usb" in n.lower()])
+    sec("drivevbus regulator consumers (read-only)", _drivevbus_consumers())
     sec("power_supply", ["%s type=%s online=%s" % (p["name"], p["type"], p["online"]) for p in d["power_supply"]])
     sec("extcon", ["%s: %s" % (e["name"], e["state"]) for e in d["extcon"]])
     sec("typec", _names(_sys() + "/class/typec"))

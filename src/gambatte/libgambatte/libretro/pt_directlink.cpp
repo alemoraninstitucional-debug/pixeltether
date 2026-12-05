@@ -101,6 +101,32 @@ static bool pt_valid_ipv4(const std::string &s)
 	return !s.empty() && inet_pton(AF_INET, s.c_str(), &a) == 1;
 }
 
+bool pt_relay_local_ip(std::string &ip)
+{
+	ip.clear();
+	const char *env = getenv("PIXELTETHER_STATUS");
+	FILE *f = NULL;
+	if (env && *env) {
+		f = fopen(env, "rb");
+	} else {
+		static const char *const cands[] = { "/tmp/pixeltether/status.json", "/run/pixeltether/status.json" };
+		for (unsigned i = 0; i < 2 && !f; i++)
+			f = fopen(cands[i], "rb");
+	}
+	if (!f)
+		return false;
+	char buf[4097];
+	size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+	fclose(f);
+	std::string doc(buf, n), via, local;
+	if (!pt_json_get(doc, "usb_via", via) || via != "relay")
+		return false;
+	if (!pt_json_get(doc, "local_ip", local) || !pt_valid_ipv4(local))
+		return false;
+	ip = local;
+	return true;
+}
+
 static bool pt_read_session(PtStatus &out)
 {
 	out.wipe();

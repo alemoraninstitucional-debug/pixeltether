@@ -12,6 +12,10 @@ d="$FAKE_NM"; mkdir -p "$d"
 case "$*" in
   "-t -f RUNNING general") [ -f "$d/stopped" ] && echo "not running" || echo running; exit 0;;
   "-t -f DEVICE,TYPE,STATE device") printf 'wlan0:wifi:connected\nlo:loopback:unmanaged\n'; exit 0;;
+  "radio wifi") [ -f "$d/radio_off" ] && echo disabled || echo enabled; exit 0;;
+  "radio wifi on") rm -f "$d/radio_off"; exit 0;;
+  "radio wifi off") : > "$d/radio_off"; exit 0;;
+  "device disconnect "*) echo "$3" >> "$d/dev_disconnected"; rm -f "$d/active"; exit 0;;
   "-t -f UUID,TYPE,DEVICE connection show --active") [ -f "$d/active" ] && cat "$d/active"; exit 0;;
   "-t -f SSID device wifi list "*) cat "$d/ssids" 2>/dev/null; exit 0;;
   "connection delete "*)
@@ -34,12 +38,14 @@ case "$*" in
     line=$(grep "^$3 " "$d/cons") || { echo "Error: unknown connection"; exit 10; }
     set -- $line
     echo "$2 $3" >> "$FAKE_IP_STATE"
+    [ "$4" = ap ] && [ -z "$FAKE_NO_AP" ] && echo "$2 $1 -" >> "$FAKE_AP"
     echo "ffffffff-0000-4000-8000-000000000001:802-11-wireless:$2" > "$d/active"
     exit 0;;
   "connection down "*)
     line=$(grep "^$3 " "$d/cons") || { echo "Error: unknown connection"; exit 10; }
     set -- $line
     grep -vx "$2 $3" "$FAKE_IP_STATE" > "$FAKE_IP_STATE.new" 2>/dev/null; mv "$FAKE_IP_STATE.new" "$FAKE_IP_STATE"
+    grep -v " $1 -$" "$FAKE_AP" > "$FAKE_AP.new" 2>/dev/null; mv "$FAKE_AP.new" "$FAKE_AP" 2>/dev/null
     rm -f "$d/active"; exit 0;;
 esac
 exit 0
@@ -52,8 +58,12 @@ echo "connmanctl $*" >> "$FAKE_LOG"
 d="$FAKE_CM"; mkdir -p "$d"
 hex() { printf %s "$1" | od -An -tx1 | tr -d ' \n'; }
 case "$1" in
-  technologies) printf '/net/connman/technology/wifi\n  Name = WiFi\n  Type = wifi\n  Powered = True\n  Connected = False\n  Tethering = False\n'; exit 0;;
-  enable) echo "Error wifi: Already enabled"; exit 1;;
+  technologies)
+    pw=True; [ -f "$d/off" ] && pw=False
+    th=False; [ -f "$d/tether" ] && th=True
+    printf '/net/connman/technology/wifi\n  Name = WiFi\n  Type = wifi\n  Powered = %s\n  Connected = False\n  Tethering = %s\n' "$pw" "$th"; exit 0;;
+  enable) if [ -f "$d/off" ]; then rm -f "$d/off"; exit 0; fi; echo "Error wifi: Already enabled"; exit 1;;
+  disable) if [ -f "$d/off" ]; then echo "Error wifi: Already disabled"; exit 1; fi; : > "$d/off"; rm -f "$d/tether"; exit 0;;
   scan) echo "Scan completed for wifi"; exit 0;;
   services)
     cat "$d/services" 2>/dev/null
@@ -64,7 +74,12 @@ case "$1" in
     done
     exit 0;;
   tether)
-    if [ "$3" = on ]; then echo "$4 $5" > "$d/tether"; mkdir -p "$FAKE_SYSFS/tether"; exit 0; fi
+    if [ "$3" = on ]; then
+      # real connmanctl exits 0 even when the driver cannot do it: the ERROR TEXT is the only signal
+      [ -n "$FAKE_CM_TETHER_ERR" ] && { echo "Error enabling wifi tethering: Not supported"; exit 0; }
+      [ -n "$FAKE_CM_TETHER_LIE" ] && exit 0          # claims success silently, no access point appears
+      echo "$4 $5" > "$d/tether"; mkdir -p "$FAKE_SYSFS/tether"; exit 0
+    fi
     if [ -f "$d/tether" ]; then rm -f "$d/tether"; rmdir "$FAKE_SYSFS/tether" 2>/dev/null; exit 0; fi
     echo "Error: not tethering"; exit 1;;
   connect)
@@ -95,8 +110,8 @@ case "$1" in
     fi
     [ "$3" = set-property ] && { echo "$5" > "$d/mode"; exit 0; };;
   ap)
-    [ "$3" = start ] && { echo "$4 $5" > "$d/ap"; exit 0; }
-    [ "$3" = stop ] && { rm -f "$d/ap"; exit 0; };;
+    [ "$3" = start ] && { echo "$4 $5" > "$d/ap"; [ -z "$FAKE_NO_AP" ] && echo "$2 $4 -" >> "$FAKE_AP"; exit 0; }
+    [ "$3" = stop ] && { rm -f "$d/ap"; grep -v "^$2 " "$FAKE_AP" > "$FAKE_AP.new" 2>/dev/null; mv "$FAKE_AP.new" "$FAKE_AP" 2>/dev/null; exit 0; };;
   station)
     case "$3" in
       show) [ -f "$d/cur" ] && printf '  Connected network      %s\n' "$(cat "$d/cur")"; exit 0;;

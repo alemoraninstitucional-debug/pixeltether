@@ -300,6 +300,21 @@ class Loopback(unittest.TestCase):
         self.dev = self.host = br           # for tearDown
         self.fds = []
 
+    def test_relay_frames_mark_a_relay_peer_and_never_reach_the_tap(self):
+        import struct
+        hello = bytes(6 * [255]) + bytes.fromhex(MAC_B.replace(":", "")) + struct.pack(">H", mu.RELAY_ETHERTYPE) + mu.RELAY_MAGIC + bytes([1, 1]) + bytes(40)
+        self.assertTrue(mu.is_relay_frame(hello))
+        self.assertFalse(mu.is_relay_frame(hello[:12] + struct.pack(">H", 0x88B5) + hello[14:]))
+        feed = [mu.encode_record(hello)]
+        tapped = []
+        br = mu.Bridge(lambda: feed.pop() if feed else b"", lambda d: None, lambda: b"", tapped.append, MAC_A,
+                       search_period=0.05).start()
+        self.assertTrue(wait_for(lambda: br.relay_peer, 3))
+        self.assertEqual(tapped, [])
+        br.stop()
+        self.dev = self.host = br           # for tearDown
+        self.fds = []
+
 
 # ---------------------------------------------------------------- host side: discovery and usbfs
 class HostSide(unittest.TestCase):
@@ -391,7 +406,7 @@ class Caps(unittest.TestCase):
             f.write(text)
 
     def test_empty_tree_reports_what_is_missing(self):
-        self.assertEqual(mu.caps(), {"device": False, "host": False, "missing": ["tun", "functionfs", "udc", "usbfs"]})
+        self.assertEqual(mu.caps(), {"device": False, "host": False, "missing": ["tun", "udc", "usbfs"]})
 
     def test_host_needs_tun_and_usbfs(self):
         self.touch("dev/net/tun")
@@ -399,7 +414,7 @@ class Caps(unittest.TestCase):
         os.makedirs(os.path.join(self.root, "sys/bus/usb/devices"))
         c = mu.caps()
         self.assertEqual((c["host"], c["device"]), (True, False))
-        self.assertEqual(c["missing"], ["functionfs", "udc"])
+        self.assertEqual(c["missing"], ["udc"])
 
     def test_device_needs_tun_functionfs_and_a_udc(self):
         self.touch("dev/net/tun")
@@ -676,12 +691,13 @@ class SetupFlow(unittest.TestCase):
 
     def test_usb_setup_prefers_mulink_then_falls_back_to_ecm(self):
         ctx = nc.Ctx(nc.Journal())
-        with mock.patch("net_mulink.usable", return_value=True), mock.patch("net_mulink.setup", return_value={"x": 1}) as s:
+        with mock.patch("net_mulink.usable", return_value=True), mock.patch("net_mulink.setup", return_value={"x": 1}) as s, \
+                mock.patch("net_usbrelay.ffs_device_present", return_value=True):     # the device is on the port
             self.assertEqual(net_usb.setup(ctx, "host"), {"x": 1})
             self.assertEqual(s.call_args[0][1], "host")
         with mock.patch("net_mulink.usable", return_value=True), mock.patch("net_mulink.setup", return_value={"x": 1}) as s:
             self.fe.fake_udc()
-            with mock.patch("net_usb.prepare_receive"):
+            with mock.patch("net_usb.prepare_receive"),                     mock.patch("net_usb.net_gadget_detail", return_value="no ecm"):     # ECM/NCM would come first
                 self.assertEqual(net_usb.setup(ctx, "receive"), {"x": 1})
             self.assertEqual(s.call_args[0][1], "device")
         with mock.patch("net_mulink.usable", return_value=False), mock.patch("net_mulink.setup") as s, \

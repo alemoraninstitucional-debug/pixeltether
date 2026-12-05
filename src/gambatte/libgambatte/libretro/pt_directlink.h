@@ -45,6 +45,11 @@
 #define PT_MAX_AUTH_FAILS 5      /* host: failed handshakes before giving up */
 #define PT_IP_TOS_EF 0xB8
 
+/* PixelTether USB relay (status.json "usb_via": "relay"): the userspace relay owns peer_ip on the
+ * loopback interface, so every listening socket of the core must be bound to local_ip, never to
+ * INADDR_ANY.  True and ip = local_ip when the status file says so; false otherwise (no change). */
+bool pt_relay_local_ip(std::string &ip);
+
 struct PtStatus
 {
 	bool connected;       /* state == "connected" and role/peer/credentials usable */

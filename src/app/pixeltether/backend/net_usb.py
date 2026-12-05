@@ -112,10 +112,14 @@ def host_net_capable():
     if os.environ.get("PT_ALLOW_TEST") == "1" and os.environ.get("PT_HOST_NET") in ("0", "1"):
         return os.environ["PT_HOST_NET"] == "1"          # test hook
     mods = ("cdc_ncm", "cdc_ether", "rndis_host")
-    if any(os.path.isdir("/sys/module/" + m) for m in mods):
+    if any(os.path.isdir(broker.sys_root() + "/module/" + m) for m in mods):
         return True
-    return bool(glob.glob("/lib/modules/*/kernel/drivers/net/usb/cdc_ncm.ko*")
-                or glob.glob("/lib/modules/*/kernel/drivers/net/usb/cdc_ether.ko*"))
+    import usbprobe                         # built in: no module directory, the kernel config says so
+    cfg = usbprobe.kernel_config()
+    if cfg and (usbprobe.kernel_has(cfg, "USB_NET_CDCETHER") or usbprobe.kernel_has(cfg, "USB_NET_CDC_NCM")):
+        return True
+    return bool(glob.glob(lib_modules() + "/*/kernel/drivers/net/usb/cdc_ncm.ko*")
+                or glob.glob(lib_modules() + "/*/kernel/drivers/net/usb/cdc_ether.ko*"))
 
 
 def libcomposite_available():
@@ -191,9 +195,74 @@ def configfs_mounted():
         return False
 
 
+NET_GADGET_SYMS = ("USB_CONFIGFS_ECM", "USB_CONFIGFS_NCM", "USB_CONFIGFS_RNDIS", "USB_CONFIGFS_EEM",
+                   "USB_CONFIGFS_ECM_SUBSET")
+
+
+def kernel_lacks_net_gadget():
+    """True only when /proc/config.gz is readable AND has none of ECM/NCM/RNDIS/EEM/ECM_SUBSET (y or m)."""
+    import usbprobe
+    cfg = usbprobe.kernel_config()
+    if cfg is None:
+        return False
+    if any(usbprobe.kernel_has(cfg, s) for s in NET_GADGET_SYMS):
+        return False
+    # the function drivers themselves (USB_F_ECM ...), a loaded usb_f_* module or a module file
+    return not [f for f in usbprobe.net_functions(cfg) if f != "fs"]
+
+
+def net_gadget_detail():
+    """None when the kernel has a network gadget function; else the exact detail the UI knows (with TUN
+    named when mulink's TAP is impossible too: then no cable link as a device exists at all)."""
+    if not kernel_lacks_net_gadget():
+        return None
+    import net_mulink
+    if net_mulink.tun_possible():
+        return "kernel lacks network gadget functions (ECM/NCM/RNDIS)"
+    return "kernel lacks network gadget functions (ECM/NCM/RNDIS) and TUN"
+
+
+def _mulink_device():
+    try:
+        import net_mulink
+        return bool(net_mulink.caps().get("device"))
+    except Exception:
+        return False
+
+
+def _relay_caps():
+    try:
+        import net_usbrelay
+        return net_usbrelay.caps()
+    except Exception:
+        ptlog.log_exc("usb relay caps")
+        return {"device": False, "host": False, "missing": ["error"]}
+
+
+def ffs_device_possible():
+    """A FunctionFS gadget of ours can carry the link: the TAP Device Link (needs TUN) or the relay."""
+    return _mulink_device() or bool(_relay_caps().get("device"))
+
+
+def ffs_host_possible():
+    """As USB host we can drive a FunctionFS peer through usbfs: TAP Device Link or the relay."""
+    try:
+        import net_mulink
+        m = bool(net_mulink.caps().get("host"))
+    except Exception:
+        m = False
+    return m or bool(_relay_caps().get("host"))
+
+
+def host_link_capable():
+    """TRANSMIT is possible at all: ECM/NCM host drivers, or usbfs (Device Link / relay)."""
+    return bool(host_net_capable() or ffs_host_possible())
+
+
 def gadget_missing_detail():
     """What is missing for gadget mode, as one of the exact details the UI knows:
-    "kernel lacks USB_CONFIGFS", "no configfs", "no libcomposite", "no UDC after device role"."""
+    "kernel lacks USB_CONFIGFS", "no configfs", "no libcomposite", "no UDC after device role",
+    "kernel lacks network gadget functions (ECM/NCM/RNDIS)[ and TUN]"."""
     if kernel_lacks_configfs():
         return "kernel lacks USB_CONFIGFS"
     if not (configfs_mounted() or os.path.isdir(gadget_root())):
@@ -202,14 +271,15 @@ def gadget_missing_detail():
         return "no libcomposite"
     if not udcs():
         return "no UDC after device role"
-    return "no configfs"                  # usb_gadget present but not writable
+    return net_gadget_detail() or "no configfs"     # usb_gadget present but not writable / no function to use
 
 
 def gadget_unavailable_detail():
     """Read-only. None when gadget mode works now OR can still be brought up by the runtime preparation
     of ensure_gadget_support (configfs mount, modprobe, device role); else the precise detail."""
     if gadget_capable():
-        return None
+        nd = net_gadget_detail()                # controller and configfs fine, but no network function at all
+        return nd if nd and not ffs_device_possible() else None
     if kernel_lacks_configfs():
         return "kernel lacks USB_CONFIGFS"
     if udcs() or broker.role_paths():     # a controller exists, or a role switch may make it appear
@@ -629,12 +699,16 @@ def power_state(after_switch=False):
             sources.append("power_supply/" + n)
     if usb_ps and not better and len(usb_ps) == 1 and re.search(r"usb|otg|vbus", usb_ps[0].lower()):
         specific = True        # exactly one USB connector and no better signal; a charger / dc_det supply is not this
+    axp = [n for n in usb_ps if re.match(r"axp\w*-usb$", n.lower())]
+    if not better and len(axp) == 1:
+        specific = True        # AXP PMIC usb supply = the single USB-C port when no extcon covers USB
     return {"readable": readable, "present": present, "sources": sources, "specific": specific,
             "vbus_out": vbus_out()}
 
 
 # ------------------------------------------------------------------ VBUS regulator (read-only)
-VBUS_RE = re.compile(r"otg[_-]?switch|otg[_-]?vbus|vbus[_-]?otg|usb[_-]?otg|vcc[0-9v_.]*otg|otg[_-]?vcc|otg5v",
+VBUS_RE = re.compile(r"otg[_-]?switch|otg[_-]?vbus|vbus[_-]?otg|usb[_-]?otg|vcc[0-9v_.]*otg|otg[_-]?vcc|otg5v"
+                     r"|^axp\w*[_-]drive[_-]?vbus$",       # Allwinner AXP PMIC: axp2202-drivevbus (READ only)
                      re.I)
 
 
@@ -719,7 +793,7 @@ def _role_name(cached=False):
         return "host", sw
     if v in ("device", "peripheral"):
         return "device", sw
-    if v in ("none",):
+    if v in ("none", "null"):
         return "none", sw
     return None, sw
 
@@ -763,7 +837,7 @@ def selection():
     return {
         "udc": udcs(), "udc_owner": sorted(udc_owner()),
         "role_switch": ({"kind": cands[0][0][0], "path": cands[0][0][1], "linked_to_udc": cands[0][1],
-                         "why": "first of kind order usb_role > otg_mode > musb > dwc3 debugfs; a linked control wins "
+                         "why": "first of kind order usb_role > otg_mode > musb > dwc3 debugfs > sunxi otg_role; a linked control wins "
                                 "inside its kind"} if cands else None),
         "role_candidates": [{"kind": c[0][0], "path": c[0][1], "linked_to_udc": c[1]} for c in cands],
         "otg_owner_names": sorted(otg_owner_names()), "host_only_phys": sorted(host_only_phys()),
@@ -773,7 +847,7 @@ def selection():
         "power_supply_usb": ps_names, "typec": os.path.isdir(_sys("class", "typec")),
         "power_in": {"present": p["present"], "sources": p["sources"], "readable": p["readable"],
                      "otg_specific": p["specific"]},
-        "gadget": {"capable": gadget_capable(), "missing": None if gadget_capable() else gadget_missing_detail(),
+        "gadget": {"capable": gadget_capable(), "net_gadget_missing": net_gadget_detail(), "missing": None if gadget_capable() else gadget_missing_detail(),
                    "usb_gadget_dir": os.path.isdir(gadget_root()), "configfs_mounted": configfs_mounted(),
                    "configfs_in_proc_filesystems": broker.fs_type_present("configfs"),
                    "gadget_modules_dir": gadget_modules_dir(), "libcomposite_possible": libcomposite_possible()},
@@ -822,9 +896,18 @@ def usb_roles():
         return {"receive": False, "transmit": False, "how": "muos-link", "vbus_out": None}
     sw = role_switch()
     ps = power_state()
-    return {"receive": bool(gadget_capable()),
-            "transmit": bool(sw and ps["readable"] and ps["specific"] and host_net_capable()),
-            "how": sw[0] if sw else "none", "vbus_out": vbus_out()}
+    nd = net_gadget_detail()
+    rc = _relay_caps()
+    gadget = bool(gadget_capable())
+    gadget_ok = gadget and (not nd or _mulink_device() or bool(rc.get("device")))
+    host_ok = bool(host_net_capable())
+    link_host = host_ok or ffs_host_possible()
+    return {"receive": gadget_ok,
+            "transmit": bool(sw and ps["readable"] and ps["specific"] and link_host),
+            "how": sw[0] if sw else "none", "vbus_out": vbus_out(),
+            "host": host_ok,                        # can be the USB host of an ECM/NCM gadget peer
+            "net_gadget": not nd, "missing": nd,    # info only once the relay / Device Link can do it
+            "relay": {"device": gadget and bool(rc.get("device")), "host": bool(rc.get("host"))}}
 
 
 def check_transmit():
@@ -909,8 +992,8 @@ def prepare_transmit(ctx):
     """TRANSMIT: refuse when power is present or cannot be read, switch to host, check again."""
     import net_muos
     net_muos.refuse_if_owned()
-    if not host_net_capable():
-        raise PTError("msg.usb_unsupported", "no usb ethernet host drivers")
+    if not host_link_capable():
+        raise PTError("msg.usb_unsupported", "no usb ethernet host drivers and no usbfs")
     sw = check_transmit()
     mark = len(ctx.journal.ops)
     _set_role(ctx, sw, sw[3])
@@ -1012,36 +1095,167 @@ def setup(ctx, role=None, hotplug=False):
         prepare_transmit(ctx)
         role = "host"
     side = {"receive": "device", "device": "device", "transmit": "host", "host": "host"}.get(orig)
-    mulink_failure = None
     if side and not net_muos.is_muos():
-        import net_mulink
-        if net_mulink.usable(side):      # 1st choice: the muOS Device Link protocol (talks to stock muOS)
+        if side == "device":
+            return _setup_device_chain(ctx, role, orig, hotplug, power_guard)
+        return _setup_host_any(ctx, role, orig, hotplug, power_guard)
+    return _setup_ecm(ctx, role, orig, hotplug, power_guard)
 
-            def tick():
-                power_guard()
-                if both_powered(ctx.journal):
-                    ctx.status(usb_warning="msg.usb_both_powered")
-            mmark = len(ctx.journal.ops)
-            try:
-                return net_mulink.setup(ctx, side, hotplug, tick)
-            except nc.Cancelled:
-                raise
-            except Exception as e:
-                key = e.key if isinstance(e, PTError) else "msg.usb_unsupported"
-                if key not in FALLBACK_KEYS:        # no cable yet / power refusals are not a mulink fault
-                    raise
-                detail = e.detail if isinstance(e, PTError) else "%s: %s" % (type(e).__name__, e)
-                mulink_failure = detail or key
-                ptlog.log("mulink start failed (%s %s): tearing it down, trying ECM/NCM" % (key, detail))
-                import usbprobe
-                usbprobe.log_probe("mulink start failed: %s %s" % (key, detail))
-                ctx.journal.undo_since(mmark)       # gadget / FunctionFS / TAP / address of the failed attempt
+
+# Transport order (both consoles must end up on the same one; the device decides what is on the cable):
+#   DEVICE: TAP Device Link (needs TUN; the only thing stock muOS speaks) -> our ECM/NCM gadget -> userspace relay.
+#   HOST:   waits for an ECM/NCM interface AND a 1d6b:0110 FunctionFS device at the same time; on the latter
+#           TAP Device Link when TUN exists, else the relay. A TAP bridge that sees relay frames gives up
+#           (net_usbrelay.RELAY_PEER_DETAIL) and the same side starts the relay instead.
+def _ffs_tick(ctx, power_guard):
+    def tick():
+        power_guard()
+        if both_powered(ctx.journal):
+            ctx.status(usb_warning="msg.usb_both_powered")
+    return tick
+
+
+def _try_ffs(ctx, kind, side, hotplug, tick, failures):
+    """Run the FunctionFS transport `kind` ("mulink" | "relay"). The link, "relay" when the TAP bridge
+    met a relay peer, or None after a fault (its journal entries rolled back, reason in `failures`)."""
+    import net_mulink
+    import net_usbrelay
+    mod = net_mulink if kind == "mulink" else net_usbrelay
+    mmark = len(ctx.journal.ops)
     try:
-        return _setup_ecm(ctx, role, orig, hotplug, power_guard)
-    except PTError as e:
-        if mulink_failure and e.key in FALLBACK_KEYS:
-            raise PTError(e.key, "mulink: %s; ecm: %s" % (mulink_failure, e.detail or e.key))
+        return mod.setup(ctx, side, hotplug, tick)
+    except nc.Cancelled:
         raise
+    except Exception as e:
+        key = e.key if isinstance(e, PTError) else "msg.usb_unsupported"
+        detail = e.detail if isinstance(e, PTError) else "%s: %s" % (type(e).__name__, e)
+        if kind == "mulink" and detail == net_usbrelay.RELAY_PEER_DETAIL:
+            ctx.journal.undo_since(mmark)
+            ptlog.log("usb: the peer speaks the USB relay: switching from the TAP Device Link")
+            return "relay"
+        if key not in FALLBACK_KEYS and not (failures and key == "msg.peer_not_found"):
+            raise                               # no cable yet / power refusals / TAP-only peer: not a fault
+                                                # (after an earlier fault, "no peer" is one more reason)
+        ctx.journal.undo_since(mmark)           # gadget / FunctionFS / TAP / address of the failed attempt
+        failures.append("%s: %s" % (kind, detail or key))
+        ptlog.log("%s start failed (%s %s)" % (kind, key, detail))
+        import usbprobe
+        usbprobe.log_probe("%s start failed: %s %s" % (kind, key, detail))
+        return None
+
+
+def _ffs_kinds(side):
+    import net_mulink
+    import net_usbrelay
+    out = []
+    try:
+        if net_mulink.usable(side):
+            out.append("mulink")
+    except Exception:
+        ptlog.log_exc("mulink usable")
+    try:
+        if net_usbrelay.usable(side, probe=True):
+            out.append("relay")
+    except Exception:
+        ptlog.log_exc("relay usable")
+    return out
+
+
+def _run_ffs(ctx, kinds, side, hotplug, tick, failures):
+    tried = set()
+    for kind in kinds:
+        if kind in tried:
+            continue
+        tried.add(kind)
+        got = _try_ffs(ctx, kind, side, hotplug, tick, failures)
+        if got == "relay":
+            tried.add("relay")
+            got = _try_ffs(ctx, "relay", side, hotplug, tick, failures)
+        if got:
+            return got
+    return None
+
+
+def _setup_device_chain(ctx, role, orig, hotplug, power_guard):
+    """DEVICE (RECEIVES): TAP Device Link (stock muOS hosts only speak it) -> ECM/NCM gadget -> userspace relay.
+    A PixelTether host watches for ECM and 1d6b:0110 at once, so trying the TAP link first costs it nothing."""
+    failures = []
+    kinds = _ffs_kinds("device")
+    tick = _ffs_tick(ctx, power_guard)
+    if "mulink" in kinds:
+        kinds.remove("mulink")
+        got = _try_ffs(ctx, "mulink", "device", hotplug, tick, failures)
+        if got == "relay":                     # the TAP bridge met a relay peer
+            if "relay" in kinds:
+                kinds.remove("relay")
+            got = _try_ffs(ctx, "relay", "device", hotplug, tick, failures)
+        if got:
+            return got
+    if gadget_capable() and not net_gadget_detail():
+        try:
+            return _setup_ecm(ctx, role, orig, hotplug, power_guard)
+        except PTError as e:
+            if e.key not in FALLBACK_KEYS:
+                raise
+            failures.append("ecm: %s" % (e.detail or e.key))
+            ptlog.log("ecm gadget failed (%s): trying the FunctionFS transports" % (e.detail or e.key))
+    got = _run_ffs(ctx, kinds, "device", hotplug, tick, failures)
+    if got:
+        return got
+    if not failures:
+        raise PTError("msg.usb_unsupported", net_gadget_detail() or gadget_missing_detail())
+    raise PTError("msg.usb_unsupported", "; ".join(failures))
+
+
+def _setup_host_any(ctx, role, orig, hotplug, power_guard):
+    """HOST (TRANSMITS): an ECM/NCM interface or a FunctionFS device, whichever shows up first."""
+    import net_usbrelay
+    kinds = _ffs_kinds("host")
+    ecm = host_net_capable()
+    if not kinds:
+        return _setup_ecm(ctx, role, orig, hotplug, power_guard)
+    limit = wait_limit(hotplug)
+    end = None if limit is None else time.monotonic() + limit
+    poll = float(os.environ.get("PT_USB_POLL", 1.0)) if os.environ.get("PT_ALLOW_TEST") == "1" else 1.0
+    tick = _ffs_tick(ctx, power_guard)
+    ctx.status(state="waiting_usb", message="msg.waiting_usb")
+    failures = []
+    while end is None or time.monotonic() < end:
+        ctx.check()
+        tick()
+        if not failures and _ffs_device_seen(kinds):
+            got = _run_ffs(ctx, kinds, "host", hotplug, tick, failures)
+            if got:
+                return got
+            failures = failures or ["usb device link failed"]
+            if not ecm:
+                raise PTError("msg.usb_unsupported", "; ".join(failures + ["ecm: no usb ethernet host drivers"]))
+        if ecm:
+            h = find_host_iface()
+            if h:
+                power_guard()
+                return _host_link(ctx, h)
+        ctx.sleep(poll)
+    if failures:
+        raise PTError("msg.usb_unsupported", "; ".join(failures))
+    raise PTError("msg.peer_not_found", "no USB peer (cable / OTG role?)")
+
+
+def _ffs_device_seen(kinds):
+    """A 1d6b:0110 FunctionFS device (TAP Device Link or relay, same descriptors) on a host port."""
+    import net_usbrelay
+    try:
+        if net_usbrelay.ffs_device_present():
+            return True
+    except Exception:
+        ptlog.log_exc("usbfs scan")
+    if "mulink" in kinds:
+        import net_mulink
+        try:
+            return bool(net_mulink.find_host_device())
+        except Exception:
+            ptlog.log_exc("mulink scan")
+    return False
 
 
 def _setup_ecm(ctx, role, orig, hotplug, power_guard):
@@ -1057,6 +1271,11 @@ def _setup_ecm(ctx, role, orig, hotplug, power_guard):
         if detail:
             raise PTError("msg.usb_unsupported", detail)
     can_gadget = gadget_capable()
+    nd = net_gadget_detail() if can_gadget else None
+    if nd:                                   # no ECM/NCM/RNDIS in the kernel: no gadget of ours, host role only
+        if role == "device" or (role == "auto" and not host_net_capable()):
+            raise PTError("msg.usb_unsupported", nd)
+        can_gadget = False
     if role == "device" and not can_gadget:
         raise PTError("msg.usb_unsupported", gadget_missing_detail())
     if role == "host" and not host_net_capable():

@@ -346,6 +346,9 @@ def ctrl_iface(path):
 
 
 # ---------------------------------------------------------------- journal (undo log)
+WIFI_PREP = "wifi_prep.json"
+
+
 class Journal:
     """Persistent list of undoable changes. undo_all() reverses them in LIFO order."""
 
@@ -533,6 +536,27 @@ def _undo_one_raw(op):
             rc, out = broker.usb_role_write(op["path"], op["prev"])
             if rc:
                 raise PTError("msg.restore_failed", "usb role: " + out[:80])
+    elif k == "wifi_radio":              # the radio was off when Wi-Fi was selected: off again
+        t = op.get("tool")
+        if t == "connman":
+            broker.cm_disable_wifi()
+        elif t == "nmcli":
+            broker.nm_radio(False)
+        elif t == "rfkill":
+            broker.rfkill_wifi(True)
+    elif k == "wifi_assoc":              # the network the console was on when Wi-Fi was selected: back on it
+        t = op.get("tool")
+        if t == "connman":
+            broker.cm_connect(op["ref"])
+        elif t == "nmcli":
+            broker.nm_conn("up", op["ref"])
+        elif t == "iwd":
+            broker.iwd_reconnect(op["iface"], op["ref"])
+        elif t == "wpa" and op.get("ctrl") and os.path.exists(op["ctrl"]):
+            with Ctrl(op["ctrl"]) as c:
+                c.cmd("RECONNECT")
+    elif k == "cm_wifi":                 # ConnMan's Wi-Fi was switched off for an exclusive access point: back on
+        broker.cm_enable_wifi()
     elif k == "configfs_mount":          # we mounted configfs ourselves: unmount it (not when a gadget is kept)
         broker.configfs_umount(op["path"])
     elif k == "mulink_ffs":              # our FunctionFS gadget of the muOS-protocol link
@@ -677,6 +701,9 @@ def detect_caps():
     if not p2p:
         notes.append("msg.p2p_unsupported")
     softap = bool(which("iw") and (which("hostapd") or which("wpa_supplicant")))
+    if wfd_mode == "join-only":                # every AP backend failed here: it can join, not create
+        softap = False
+        notes.append("msg.wifi_ap_unsupported")
     from net_usb import gadget_capable, host_net_capable  # local: avoid import cycle
     gadget, hostnet = gadget_capable(), host_net_capable()
     import net_muos
@@ -706,6 +733,12 @@ def detect_caps():
     except Exception:
         ptlog.log_exc("usb_mulink")
         caps["usb_mulink"] = {"device": False, "host": False, "missing": ["error"]}
+    try:
+        import net_usbrelay
+        caps["usb_relay"] = net_usbrelay.caps()
+    except Exception:
+        ptlog.log_exc("usb_relay")
+        caps["usb_relay"] = {"device": False, "host": False, "missing": ["error"]}
     try:
         caps["usb_power"] = net_usb.usb_power()
     except Exception:

@@ -446,5 +446,17 @@
   "usbdiag.save": "Guardar informe",
   "usbdiag.again": "Revisar de nuevo",
   "usbdiag.saved": "Informe guardado: {path}",
-  "usbdiag.save_fail": "No se pudo guardar el informe: {err}"
+  "usbdiag.save_fail": "No se pudo guardar el informe: {err}",
+  "msg.wifi_ap_unsupported": "Esta consola no puede crear una red Wi-Fi. Usa Buscar en esta consola (la otra crea la red), o usa LAN si las dos están en el mismo Wi-Fi.",
+  "usbdetail.no_netgadget_tun": "el sistema de esta consola no trae funciones de red por USB ni TUN",
+  "usbdetail.no_netgadget": "el sistema de esta consola no trae funciones de red por USB",
+  "msg.usb_peer_tap_only": "La otra consola solo ofrece el Device Link de muOS (sin el relé de PixelTether). Instala PixelTether allí o conecta por Wi-Fi.",
+  "status.usb_via": "Modo USB",
+  "usbvia.ecm": "Red USB (ECM/NCM)",
+  "usbvia.mulink": "PixelTether Device Link",
+  "usbvia.relay": "Relé USB (velocidad sin medir)",
+  "usbdiag.relay": "Relé USB",
+  "usbdiag.v_rl": "usar el relé USB",
+  "usbdiag.info_only": "no hace falta",
+  "usbdiag.v_muos": "El Device Link de muOS se encarga del cable (actívalo en los ajustes de red de muOS)."
 }

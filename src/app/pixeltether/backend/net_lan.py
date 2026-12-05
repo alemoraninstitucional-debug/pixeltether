@@ -110,7 +110,7 @@ def setup(ctx, peer_ip=None):
     return run(ctx, local, iface, peer_ip)
 
 
-def run(ctx, local, iface, peer_ip=None, target=None, accept=None, bind_ip=None, extra=None):
+def run(ctx, local, iface, peer_ip=None, target=None, accept=None, bind_ip=None, extra=None, timeout=None):
     """Beacon discovery + echo verification on one interface. `target` is the beacon destination
     (default: the limited broadcast), `accept(ip)` filters candidate peers (default: all), `bind_ip`
     is the address the echo sockets bind to (default: `local`), `extra` is merged into the link."""
@@ -118,7 +118,7 @@ def run(ctx, local, iface, peer_ip=None, target=None, accept=None, bind_ip=None,
     ctx.echo.open(bind_ip or local)
     nonce = secrets.token_hex(8)
     period = float(os.environ.get("PT_BEACON_PERIOD", 3))
-    end = time.monotonic() + float(os.environ.get("PT_LAN_TIMEOUT", 120))
+    end = time.monotonic() + (timeout if timeout is not None else float(os.environ.get("PT_LAN_TIMEOUT", 120)))
     s = _bsock(local, iface)
     tried = {}
     try:

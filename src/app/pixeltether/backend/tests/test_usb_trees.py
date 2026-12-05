@@ -253,6 +253,89 @@ class SupplyRules(unittest.TestCase):
         self.assertEqual((pw["power_in"], pw["in_source"]), (True, "extcon/extcon0"))
 
 
+
+class Rg35xxhSunxi(unittest.TestCase):
+    """Allwinner H700 BSP 4.9 (RG35XX-H): sunxi otg_role (ASSUMED path), AXP drivevbus read-only, AXP usb supply."""
+
+    def tree(self, **kw):
+        self.fe = FakeEnv().apply()
+        self.addCleanup(self.fe.cleanup)
+        env, self.exp = usb_trees.rg35xxh_sunxi(self.fe.root, **kw)
+        p = mock.patch.dict(os.environ, env)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_role_files_present(self):
+        self.tree()
+        e = self.exp
+        self.assertEqual(net_usb.udcs(), [e["udc"]])
+        sw = net_usb.role_switch()
+        self.assertEqual((sw[0], sw[2], sw[3]), ("sunxi_otg_role", "device", "host"))
+        self.assertTrue(sw[1].endswith("devices/platform/soc/usbc0/otg_role"), sw[1])   # the link is not a 2nd one
+        self.assertEqual(len([c for c in broker.role_paths() if c[0] == "sunxi_otg_role"]), 1)
+        self.assertEqual(broker.usb_role_read(sw[1]), "null")
+        self.assertEqual(net_usb.vbus_regulator()["name"], "axp2202-drivevbus")
+        pw = net_usb.usb_power()
+        self.assertEqual((pw["vbus_out"], pw["power_in"], pw["in_otg_specific"]), (False, False, True))
+        self.assertEqual(pw["in_source"], None)
+        r = net_usb.usb_roles()
+        self.assertEqual((r["receive"], r["transmit"]), (True, True))
+        s = usbprobe.summary()
+        self.assertEqual((s["role_method"], s["can_receive"], s["can_transmit"], s["reason"]), ("otg_role", True, True, "ok"))
+        self.assertFalse(s["muos_native"])
+
+    def test_role_writes_only_and_restore(self):
+        self.tree()
+        sw = net_usb.role_switch()
+        reg = os.path.join(os.environ["PT_SYS_ROOT"], "class/regulator/regulator.1/state")
+        ctx = nc.Ctx(nc.Journal())
+        net_usb.prepare_receive(ctx)
+        self.assertEqual(open(sw[1]).read().strip(), "device")
+        ctx.journal.undo_all()
+        self.assertEqual(open(sw[1]).read().strip(), "null")
+        self.assertEqual(open(reg).read().strip(), "disabled")             # the PMIC regulator is never written
+        with self.assertRaises(broker.BrokerError):
+            broker.usb_role_write(os.path.join(os.path.dirname(sw[1]), "usb_host"), "host")   # not a role control
+        with self.assertRaises(broker.BrokerError):
+            broker.usb_role_write(sw[1], "peripheral")                    # not an otg_role value
+
+    def test_usb_prefixed_values_are_read(self):
+        self.tree()
+        sw = net_usb.role_switch()
+        with open(sw[1], "w") as f:
+            f.write("usb_host\n")
+        self.assertEqual(broker.usb_role_read(sw[1]), "host")
+
+    def test_role_files_absent(self):
+        self.tree(role_files=False)
+        self.assertIsNone(net_usb.role_switch())
+        r = net_usb.usb_roles()
+        self.assertEqual((r["receive"], r["transmit"]), (True, False))   # TAP link / relay; no host role
+        s = usbprobe.summary()
+        self.assertEqual((s["can_receive"], s["can_transmit"], s["role_method"]), (True, False, None))
+        self.assertTrue(s["reason"].startswith("cannot transmit"))
+        self.assertEqual(s["vbus_out"], False)                            # read from axp2202-drivevbus
+
+    def test_report_has_the_discovery_sections(self):
+        for files in (True, False):
+            with self.subTest(role_files=files):
+                self.tree(role_files=files)
+                raw = usbprobe.report_text()
+                for title in ("sunxi usbc0 (role control discovery)", "platform devices (usb)",
+                              "drivevbus regulator consumers (read-only)"):
+                    self.assertIn("== %s ==" % title, raw)
+                self.assertIn("axp2202-drivevbus (regulator.1) state=disabled", raw)
+                if files:
+                    self.assertIn("otg_role = null", raw)
+                    self.assertIn("usb_host = 0", raw)
+
+    def test_muos_native(self):
+        self.tree()
+        with mock.patch.dict(os.environ, {"PT_FIRMWARE": "muos"}):
+            s = usbprobe.summary()
+        self.assertTrue(s["muos_native"])
+        self.assertEqual(s["reason"], "muos_native")
+
 class MulinkFallback(unittest.TestCase):
     """The muOS-protocol link fails at run time: logged with the probe, torn down through the journal, then
     the ECM/NCM gadget (device) or the usb-ethernet host path (host) is used in the same session."""
@@ -292,26 +375,69 @@ class MulinkFallback(unittest.TestCase):
         self.assertIn("usb probe udc:", log)                          # the probe went to the log with it
         ctx.journal.undo_all()
 
+    def test_device_side_tries_the_tap_link_before_ecm(self):
+        link = {"usb_via": "mulink"}
+        with mock.patch("net_mulink.setup", return_value=link) as ms, mock.patch("net_usb._setup_ecm") as ecm:
+            ctx, got = self.device_setup()
+        self.assertIs(got, link)
+        self.assertEqual(ms.call_args[0][1], "device")
+        ecm.assert_not_called()                                       # stock muOS hosts only speak the TAP link
+        ctx.journal.undo_all()
+
+    def test_device_side_mulink_then_ecm_failure_falls_to_the_relay(self):
+        relay_link = {"usb_via": "relay", "transport": "usb", "iface": None}
+        with mock.patch("net_usb.ensure_gadget", side_effect=nc.PTError("msg.usb_unsupported", "no ncm/ecm function: x")), \
+                mock.patch("broker.mulink_mount_ffs", side_effect=broker.BrokerError("msg.usb_unsupported", "no functionfs")), \
+                mock.patch("net_usbrelay.usable", return_value=True), \
+                mock.patch("net_usbrelay.setup", return_value=relay_link) as rs:
+            ctx, link = self.device_setup()
+        self.assertIs(link, relay_link)
+        self.assertEqual(rs.call_args[0][1], "device")
+        self.assertNotIn("mulink_ffs", [o["op"] for o in ctx.journal.ops])        # the TAP attempt was undone
+        log = self.log()
+        self.assertIn("ecm gadget failed", log)
+        self.assertIn("mulink start failed", log)
+        self.assertIn("usb probe udc:", log)                          # the probe went to the log with it
+        ctx.journal.undo_all()
+
+    def test_mulink_bridge_meeting_a_relay_peer_switches_to_the_relay(self):
+        import net_usbrelay
+        relay_link = {"usb_via": "relay"}
+        with mock.patch("net_usb.net_gadget_detail", return_value="kernel lacks network gadget functions (ECM/NCM/RNDIS)"), \
+                mock.patch("net_mulink.usable", return_value=True), mock.patch("net_usbrelay.usable", return_value=True), \
+                mock.patch("net_mulink.setup", side_effect=nc.PTError("msg.usb_unsupported", net_usbrelay.RELAY_PEER_DETAIL)), \
+                mock.patch("net_usbrelay.setup", return_value=relay_link) as rs:
+            ctx, link = self.device_setup()
+        self.assertIs(link, relay_link)
+        rs.assert_called_once()
+        self.assertIn("switching from the TAP Device Link", self.log())
+        ctx.journal.undo_all()
+
     def test_ep0_descriptor_bind_and_tap_errors_fall_back_too(self):
+        relay_link = {"usb_via": "relay"}
         for what in ("net_mulink.write_ffs_descriptors", "net_mulink.open_tap", "net_usb._bind"):
             with self.subTest(what):
                 err = nc.PTError("msg.usb_unsupported", "TAP: no /dev/net/tun") if what.endswith("open_tap")                     else OSError("boom")
                 real_bind = net_usb._bind
                 stack = contextlib.ExitStack()
+                stack.enter_context(mock.patch("net_usb.net_gadget_detail", return_value="no ecm"))   # TAP first
+                stack.enter_context(mock.patch("net_usbrelay.usable", return_value=True))
+                stack.enter_context(mock.patch("net_usbrelay.setup", return_value=relay_link))
                 stack.enter_context(mock.patch("broker.mulink_mount_ffs"))
                 stack.enter_context(mock.patch("broker.mulink_umount_ffs"))
                 if what != "net_mulink.write_ffs_descriptors":      # steps before the failing one succeed
                     stack.enter_context(mock.patch("net_mulink.write_ffs_descriptors", return_value=os.open(os.devnull, os.O_RDONLY)))
                 if what == "net_usb._bind":
                     stack.enter_context(mock.patch("net_mulink.open_tap", return_value=mock.Mock()))
-                m = stack.enter_context(mock.patch(what, side_effect=[err, None] if what == "net_usb._bind" else [err]))
+                m = stack.enter_context(mock.patch(what, side_effect=[err] if what != "net_usb._bind" else [err, None]))
                 with stack:
                     ctx, link = self.device_setup()
-                self.assertEqual(link["usb_via"], "ecm", what)
+                self.assertEqual(link["usb_via"], "relay", what)
                 self.assertNotIn("mulink_ffs", [o["op"] for o in ctx.journal.ops])
                 ctx.journal.undo_all()
                 net_usb.release_gadget()
-                self.assertEqual(os.listdir(net_usb.gadget_root()), [])
+                g = net_usb.gadget_root()
+                self.assertEqual(os.listdir(g) if os.path.isdir(g) else [], [])
 
     def test_device_side_both_fail_reports_both_reasons(self):
         with mock.patch("broker.mulink_mount_ffs", side_effect=broker.BrokerError("msg.usb_unsupported", "no functionfs")),                 mock.patch("net_usb.ensure_gadget", side_effect=nc.PTError("msg.usb_unsupported", "no ncm/ecm function: x")):

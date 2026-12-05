@@ -64,10 +64,17 @@ class App(object):
             return self.tr(key)
         return self.tr("msg.unknown", code=key or "?")
 
+    USB_DETAILS = {   # backend detail strings that have a translation
+        "kernel lacks network gadget functions (ECM/NCM/RNDIS) and TUN": "usbdetail.no_netgadget_tun",
+        "kernel lacks network gadget functions (ECM/NCM/RNDIS)": "usbdetail.no_netgadget",
+    }
+
     def error_text(self, res):
         text = self.msg(res.error or "msg.unknown_error")
         if res.detail:
-            text += " (" + str(res.detail).strip()[:120] + ")"
+            det = str(res.detail).strip()
+            key = self.USB_DETAILS.get(det)
+            text += " (" + (self.tr(key) if key else det[:120]) + ")"
         return text
 
     def push(self, screen):

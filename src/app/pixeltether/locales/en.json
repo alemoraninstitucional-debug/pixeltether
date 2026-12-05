@@ -446,5 +446,17 @@
   "usbdiag.save": "Save report",
   "usbdiag.again": "Run again",
   "usbdiag.saved": "Report saved: {path}",
-  "usbdiag.save_fail": "Could not save the report: {err}"
+  "usbdiag.save_fail": "Could not save the report: {err}",
+  "msg.wifi_ap_unsupported": "This console cannot create a Wi-Fi hotspot. Use Search on this console (the other one creates it), or use LAN if both are on the same Wi-Fi.",
+  "usbdetail.no_netgadget_tun": "this console's system has no USB network functions and no TUN",
+  "usbdetail.no_netgadget": "this console's system has no USB network functions",
+  "msg.usb_peer_tap_only": "The other console only offers the muOS Device Link (no PixelTether relay). Install PixelTether there, or link by Wi-Fi.",
+  "status.usb_via": "USB mode",
+  "usbvia.ecm": "USB network (ECM/NCM)",
+  "usbvia.mulink": "PixelTether Device Link",
+  "usbvia.relay": "USB relay (speed not yet measured)",
+  "usbdiag.relay": "USB relay",
+  "usbdiag.v_rl": "use the USB relay",
+  "usbdiag.info_only": "not needed",
+  "usbdiag.v_muos": "muOS Device Link handles the cable (enable it in muOS network settings)."
 }

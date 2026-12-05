@@ -59,13 +59,41 @@ def _write_private(path, text):
     nc._chown(path)
 
 
-def _start_ap(ctx, iface, ssid, pw, band):
-    """Try to start an AP process on iface; returns pid or None."""
+def ap_exists(ssid):
+    """`iw dev` shows an interface of type AP with our SSID."""
+    return any(a["ssid"] == ssid for a in broker.iw_aps())
+
+
+def verify_ap(ctx, ssid, tether=False, seconds=None):
+    """After ANY AP backend reported success: the access point must really exist (an interface of type AP
+    with our SSID in `iw dev`, or ConnMan's Tethering property True) within ~8 s; otherwise
+    msg.softap_unsupported and the caller undoes the attempt and tries the next backend. Without `iw`
+    (and no tether property) the AP cannot be verified and is accepted."""
+    have_iw = bool(nc.which("iw"))
+    if not have_iw and not tether:
+        return
+    end = time.monotonic() + (seconds if seconds is not None else float(os.environ.get("PT_AP_VERIFY_WAIT", 8)))
+    while True:
+        if tether and broker.cm_tethering():
+            return
+        if have_iw and ap_exists(ssid):
+            return
+        if time.monotonic() >= end:
+            raise PTError("msg.softap_unsupported", "no access point named %s appeared (iw dev shows none)" % ssid)
+        ctx.sleep(0.5)
+
+
+def _start_ap(ctx, iface, ssid, pw, band, prefer=None):
+    """Try to start an AP process on iface; returns pid or None. prefer: "hostapd" | "wpa_supplicant"
+    (default: hostapd when present, else wpa_supplicant)."""
     conf = nc.spath("ap.conf")
     pidf = nc.spath("ap.pid")
+    use_hostapd = bool(nc.which("hostapd")) and prefer != "wpa_supplicant"
+    if (prefer == "hostapd" and not use_hostapd) or (not use_hostapd and not nc.which("wpa_supplicant")):
+        return None
     ctx.journal.add("rm", path=conf)
     ctx.journal.add("rm", path=pidf)
-    if nc.which("hostapd"):
+    if use_hostapd:
         hw, chan = ("a", 36) if band == 5 else ("g", 6)
         _write_private(conf, "interface=%s\ndriver=nl80211\nssid=%s\nhw_mode=%s\nchannel=%d\n"
                        "wpa=2\nwpa_key_mgmt=WPA-PSK\nrsn_pairwise=CCMP\nwpa_passphrase=%s\n"
@@ -92,14 +120,26 @@ def _start_ap(ctx, iface, ssid, pw, band):
     return pid
 
 
-def _take_station_iface(ctx, base):
-    """No STA+AP concurrency: use the station interface itself for hostapd (opt-in, Wi-Fi Direct
-    fallback). The user's Wi-Fi is lost meanwhile; every step is journaled so disconnect restores it:
-    station networks re-enabled + RECONNECT, interface type back to managed, NetworkManager managing
-    it again. Needs hostapd (a second wpa_supplicant on the same interface would clash)."""
-    if not nc.which("hostapd"):
+def _take_station_iface(ctx, base, engine="hostapd"):
+    """No STA+AP concurrency: use the station interface itself (opt-in, Wi-Fi Direct fallback). The
+    user's Wi-Fi is lost meanwhile; every step is journaled so disconnect restores it: ConnMan's Wi-Fi
+    switched on again, station networks re-enabled + RECONNECT, interface type back to managed,
+    NetworkManager managing it again. engine "hostapd" needs the hostapd binary; "wpa_supplicant" needs
+    the binary and an AP entry in `iw list` "Supported interface modes"."""
+    if engine == "hostapd" and not nc.which("hostapd"):
         raise PTError("msg.softap_unsupported", "AP on the station interface needs hostapd")
-    ctrl = nc.find_sta_ctrl()
+    if engine == "wpa_supplicant":
+        if not nc.which("wpa_supplicant"):
+            raise PTError("msg.softap_unsupported", "wpa_supplicant not found")
+        if not broker.iw_supports_ap():
+            raise PTError("msg.softap_unsupported", "iw list: the driver lists no AP interface mode")
+    connman = broker.cm_wifi_present()
+    if connman:                       # ConnMan owns wlan0: switch its Wi-Fi off (journaled), back on at restore
+        ctx.journal.add("cm_wifi")
+        rc, out = broker.cm_disable_wifi()
+        if rc:
+            raise PTError("msg.softap_unsupported", "connmanctl disable wifi: " + out[:80])
+    ctrl = None if connman else nc.find_sta_ctrl()
     if ctrl:
         with Ctrl(ctrl) as c:
             enabled = []
@@ -117,7 +157,10 @@ def _take_station_iface(ctx, base):
     return base
 
 
-def setup_host(ctx, ssid, pw, allow_main=False):
+def setup_host(ctx, ssid, pw, allow_main=False, engine=None, virtual=True):
+    """engine: None (hostapd when present, else wpa_supplicant) | "hostapd" | "wpa_supplicant".
+    virtual=False skips the second interface and takes the station interface directly. 2.4 GHz channel 6
+    is tried first (every handheld radio has it), 5 GHz channel 36 second."""
     _check(ssid, pw)
     if not softap_possible():
         raise PTError("msg.softap_unsupported", "need iw + hostapd or wpa_supplicant")
@@ -129,17 +172,21 @@ def setup_host(ctx, ssid, pw, allow_main=False):
     ctx.journal.add("rm", path=creds)
     _write_private(creds, '{"ssid": "%s", "passphrase": "%s"}' % (ssid, pw))
     ap_if = AP_IFACE
-    ctx.journal.add("iw_del", iface=AP_IFACE)
-    rc, out = broker.iface_add_ap(base, AP_IFACE)
-    if rc:
-        if not allow_main:
-            raise PTError("msg.softap_unsupported", "no concurrent AP interface: " + out[:80])
-        ap_if = _take_station_iface(ctx, base)
+    if virtual:
+        ctx.journal.add("iw_del", iface=AP_IFACE)
+        rc, out = broker.iface_add_ap(base, AP_IFACE)
+        if rc:
+            if not allow_main:
+                raise PTError("msg.softap_unsupported", "no concurrent AP interface: " + out[:80])
+            ap_if = _take_station_iface(ctx, base, engine or "hostapd")
+        else:
+            nc.netmgr_pause(ctx.journal, AP_IFACE)
     else:
-        nc.netmgr_pause(ctx.journal, AP_IFACE)
-    pid = _start_ap(ctx, ap_if, ssid, pw, 5) or _start_ap(ctx, ap_if, ssid, pw, 2)
+        ap_if = _take_station_iface(ctx, base, engine or "hostapd")
+    pid = _start_ap(ctx, ap_if, ssid, pw, 2, engine) or _start_ap(ctx, ap_if, ssid, pw, 5, engine)
     if not pid:
         raise PTError("msg.softap_unsupported", "AP process did not start")
+    verify_ap(ctx, ssid)               # the AP must really exist before an address goes anywhere
     ctx.journal.add("link_down", iface=ap_if)
     nc.assign_ip(ctx.journal, ap_if, contract.HOST)
     return {"transport": "hotspot", "role": "host", "iface": ap_if, "local_ip": contract.HOST,

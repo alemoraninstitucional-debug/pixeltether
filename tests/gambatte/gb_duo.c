@@ -11,6 +11,7 @@
  *
  * usage: gb_duo <core.so> <romdir> <logdir> <tag> <scenario>
  *   scenarios: link link_guestfirst stall nopeer notconn default_off manual
+ *              relay relay_manual (need tools/t_relay_gambatte.sh: netns ptrelA/ptrelB + relays)
  *              auth badkey rawpeer protect throttle wire
  * exit status 0 only if every check passed.
  */
@@ -237,6 +238,8 @@ static int read_cmd(char *out, int timeout_ms)
 }
 
 static int g_sess_mode = 0600;       /* mode of session.json written by the next children */
+static const char *g_usb_via = NULL; /* "relay" for the relay scenarios */
+static const char *g_server_digits = "127000000001"; /* Network Client server address, 12 digits */
 
 typedef struct {
 	const char *core, *rom, *statuspath, *state, *role, *peer, *mode, *name, *window;
@@ -258,9 +261,11 @@ static void write_status(const Cfg *c)
 	        "  \"protection\": {\"applied\": true, \"suspended\": [\"rewind_enable\"], \"refused\": []},\n"
 	        "  \"iface\": null, \"local_ip\": \"%s\", \"peer_ip\": \"%s\", \"peer_name\": null,\n"
 	        "  \"since\": 1.0, \"rtt_ms\": null, \"jitter_ms\": null, \"loss_pct\": null,\n"
+	        "  \"usb_via\": %s%s%s,\n"
 	        "  \"rom_share\": false, \"message\": null, \"daemon_pid\": 1, \"updated\": 1.0 }\n",
 	        c->state, c->role ? "\"" : "", c->role ? c->role : "null", c->role ? "\"" : "",
-	        c->qos ? "true" : "false", c->local, c->peer);
+	        c->qos ? "true" : "false", c->local, c->peer,
+	        g_usb_via ? "\"" : "", g_usb_via ? g_usb_via : "null", g_usb_via ? "\"" : "");
 	fclose(f);
 	rename(tmp, c->statuspath);
 	/* credentials: session.json (mode 0600) in the same directory as status.json, never in status.json */
@@ -317,7 +322,7 @@ static void child_load(const Cfg *c)
 	if (c->port) {
 		char b[16]; snprintf(b, sizeof(b), "%d", c->port);
 		set_opt("gambatte_gb_link_network_port", b);
-		const char *digits = "127000000001"; /* 127.000.000.001 */
+		const char *digits = g_server_digits; /* default 127.000.000.001 */
 		for (int i = 0; i < 12; i++) {
 			char k[64], v[2] = { digits[i], 0 };
 			snprintf(k, sizeof(k), "gambatte_gb_link_network_server_ip_%d", i + 1);
@@ -737,7 +742,12 @@ int main(int argc, char **argv)
 		goto done;
 	}
 
-	int manual = !strcmp(sc, "manual");
+	int is_relay = !strncmp(sc, "relay", 5);
+	int manual = !strcmp(sc, "manual") || !strcmp(sc, "relay_manual");
+	if (is_relay) {
+		g_usb_via = "relay";
+		g_server_digits = "127077000002";      /* the peer through the relay: 127.77.0.2 */
+	}
 	const char *mode_a = manual ? "server" : "direct", *mode_b = manual ? "client" : "direct";
 	int port = manual ? 56410 : 0;
 
@@ -916,6 +926,13 @@ int main(int argc, char **argv)
 	          la, g_keyhex, g_sidhex, is_auth ? 1 : 0, RETRO_LANGUAGE_ENGLISH, port };
 	Cfg b = { core, srom, stB, "connected", "guest", la, mode_b, "B", is_badkey ? "5000" : NULL,
 	          lb, is_badkey ? g_key2hex : g_keyhex, g_sidhex, 0, RETRO_LANGUAGE_SPANISH, port };
+	if (is_relay) {
+		/* each console in its own network namespace, like two real consoles: local 127.77.0.1,
+		 * peer 127.77.0.2, everything else crosses the userspace relay */
+		a.local = b.local = "127.77.0.1";
+		a.peer = b.peer = "127.77.0.2";
+		a.netns = "ptrelA"; b.netns = "ptrelB";
+	}
 	int is_muos = !strncmp(sc, "muos", 4);
 	if (is_muos) {
 		/* no session.json at all, status.json says "idle" (stale): only the muOS link info is available */

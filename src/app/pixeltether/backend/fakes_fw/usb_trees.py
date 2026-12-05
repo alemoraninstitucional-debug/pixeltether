@@ -15,7 +15,8 @@ Each builder writes a complete tree under `root` and returns (env, expect):
 import gzip
 import os
 
-NAMES = ("miyoo_flip_knulli", "rk3566_mainline", "h700_musb", "configfs_mounted", "r36s_rk3326")
+NAMES = ("miyoo_flip_knulli", "rk3566_mainline", "h700_musb", "configfs_mounted", "r36s_rk3326", "rg353v_darkos",
+         "rg35xxh_sunxi")
 
 
 class _T:
@@ -102,7 +103,7 @@ def _flip_like(t, mounted):
     t.w("class/power_supply/ac/type", "Mains\n")
     t.w("class/power_supply/ac/online", "0\n")
     t.config(*BSP_CONFIG)
-    t.filesystems("sysfs", "configfs", "functionfs")
+    t.filesystems("sysfs", "configfs")
     t.w("model", "Powkiddy RGB30\0", base=os.path.join(t.proc, "device-tree"))
     if mounted:
         os.makedirs(os.path.join(t.cfs, "usb_gadget"))
@@ -142,7 +143,7 @@ def rk3566_mainline(root):
     os.symlink(os.path.join(t.sys, "devices/platform/usbdrd3_0/fcc00000.usb"),
                os.path.join(t.sys, "class/regulator/regulator.2/fcc00000.usb-vbus"))
     t.w("device-tree/usbdrd3_0/usb@fcc00000/dr_mode", "otg\0", base=t.proc)       # NUL-terminated like the real ones
-    t.filesystems("sysfs", "configfs", "functionfs")
+    t.filesystems("sysfs", "configfs")
     rel = os.path.join(t.mods, "5.10.209", "kernel/drivers/usb/gadget")
     for f in ("libcomposite.ko", "function/usb_f_ecm.ko", "function/usb_f_ncm.ko", "function/usb_f_rndis.ko",
               "function/usb_f_fs.ko"):
@@ -165,7 +166,7 @@ def h700_musb(root):
     t.w("class/power_supply/axp717-ac/type", "Mains\n")
     t.w("class/power_supply/axp717-ac/online", "0\n")
     t.reg(1, "vcc-usb0", "enabled")              # not an OTG vbus name: never counts
-    t.filesystems("sysfs", "configfs", "functionfs")
+    t.filesystems("sysfs", "configfs")
     rel = os.path.join(t.mods, "5.10.209", "kernel/drivers/usb/gadget")
     for f in ("libcomposite.ko", "function/usb_f_ecm.ko", "function/usb_f_ncm.ko", "function/usb_f_rndis.ko",
               "function/usb_f_fs.ko"):
@@ -188,7 +189,7 @@ def r36s_rk3326(root):
     t.w("class/power_supply/usb/type", "USB\n")
     t.w("class/power_supply/usb/online", "0\n")
     t.config(*BSP_CONFIG)
-    t.filesystems("sysfs", "configfs", "functionfs")
+    t.filesystems("sysfs", "configfs")
     t.mulink_root()
     return t.env(), {"udc": "ff300000.usb", "role_kind": "rk_otg_mode",
                      "role_tail": "ff2c0000.syscon:usb2-phy@100/otg_mode", "receive_value": "peripheral",
@@ -197,5 +198,81 @@ def r36s_rk3326(root):
                      "net_functions": ["ecm", "ncm", "rndis", "fs"], "regulator": "otg-vbus"}
 
 
+RG353V_CONFIG = ("CONFIG_USB_GADGET=y", "CONFIG_USB_LIBCOMPOSITE=y", "CONFIG_USB_CONFIGFS=y",
+                 "CONFIG_USB_CONFIGFS_F_FS=y", "CONFIG_USB_F_FS=y", "CONFIG_USB_F_ACM=y", "CONFIG_USB_F_MASS_STORAGE=y",
+                 "CONFIG_USB_F_UVC=y", "# CONFIG_USB_CONFIGFS_ECM is not set", "# CONFIG_USB_CONFIGFS_NCM is not set",
+                 "# CONFIG_USB_CONFIGFS_RNDIS is not set", "# CONFIG_USB_CONFIGFS_EEM is not set",
+                 "# CONFIG_USB_CONFIGFS_ECM_SUBSET is not set", "# CONFIG_TUN is not set",
+                 "CONFIG_USB_NET_CDCETHER=y", "CONFIG_USB_NET_CDC_NCM=y", "CONFIG_USB_USBNET=y", "CONFIG_USB_DWC3=y")
+
+
+def rg353v_darkos(root, host_drivers=True):
+    """RG353V on dArkOS (kernel 5.10.226): configfs mounted with usb_gadget, UDC fcc00000.dwc3, otg_mode role
+    control, an otg_switch regulator; NO TUN, NO ECM/NCM/RNDIS/EEM gadget function (only F_FS, ACM, mass
+    storage, UVC); functionfs absent from /proc/filesystems (registered lazily); the cdc_ether/cdc_ncm host
+    drivers are built in (no /sys/module entry)."""
+    t = _T(root)
+    exp = _flip_like(t, mounted=True)
+    cfg = [c for c in RG353V_CONFIG if host_drivers or ("NET_CDC" not in c and "USBNET" not in c)]
+    t.config(*cfg)
+    os.unlink(os.path.join(t.mu, "dev/net/tun"))           # CONFIG_TUN is not set: no /dev/net/tun
+    env = t.env(PT_KERNEL_RELEASE="5.10.226")
+    env.pop("PT_HOST_NET")                                 # decided from the kernel config, not by a test hook
+    exp.update(net_functions=["fs"], gadget_net=False, host=host_drivers, can_receive=True,    # via the relay
+               can_transmit=True,                   # relay host over usbfs (and the ECM host drivers if built)
+               detail="kernel lacks network gadget functions (ECM/NCM/RNDIS) and TUN")
+    return env, exp
+
+
+SUNXI_CONFIG = ("CONFIG_USB_GADGET=y", "CONFIG_USB_LIBCOMPOSITE=y", "CONFIG_USB_CONFIGFS=y",
+                "CONFIG_USB_CONFIGFS_F_FS=y", "CONFIG_USB_F_FS=y", "# CONFIG_USB_CONFIGFS_ECM is not set",
+                "# CONFIG_USB_CONFIGFS_NCM is not set", "# CONFIG_USB_CONFIGFS_RNDIS is not set",
+                "# CONFIG_USB_CONFIGFS_EEM is not set", "CONFIG_TUN=y", "CONFIG_USB_SUNXI_USB=y",
+                "CONFIG_USB_SUNXI_HCI=y", "CONFIG_USB_SUNXI_UDC0=y")
+
+
+def rg35xxh_sunxi(root, role_files=True):
+    """RG35XX-H (Allwinner H700 / sun50iw9, BSP kernel 4.9.170), from the field diag: UDC
+    5100000.udc-controller, no dwc3 / musb / usb_role / otg_mode; configfs mounted with usb_gadget; F_FS and TUN
+    built in, no ECM/NCM/RNDIS/EEM; regulator axp2202-drivevbus (disabled) = VBUS drive; power_supply
+    axp2202-usb (USB, online=0); extcon only HEADPHONE and HDMI; sunxi-ehci/ohci hosts at 5200000/5310000/5311000.
+    ASSUMED (not in the diag): the BSP usb manager's usbc0/otg_role (+ usb_host / usb_device attributes) under
+    /sys/devices/platform/soc/usbc0 and its /sys/bus/platform/devices/usbc0 link (role_files=False: absent)."""
+    t = _T(root)
+    t.udc_at("5100000.udc-controller", "devices/platform/soc/5100000.udc-controller")
+    for h in ("5200000.ehci0-controller", "5310000.ehci-controller", "5311000.ohci-controller"):
+        t.w("devices/platform/soc/%s/uevent" % h, "DRIVER=sunxi-%s\n" % ("ohci" if "ohci" in h else "ehci"))
+    if role_files:                                           # ASSUMED layout
+        t.w("devices/platform/soc/usbc0/otg_role", "null\n")
+        t.w("devices/platform/soc/usbc0/usb_host", "0\n")
+        t.w("devices/platform/soc/usbc0/usb_device", "0\n")
+        t.link("bus/platform/devices/usbc0", os.path.join(t.sys, "devices/platform/soc/usbc0"))
+    t.reg(1, "axp2202-drivevbus", "disabled")
+    t.reg(2, "axp2202-dcdc1", "enabled")
+    t.w("class/power_supply/axp2202-usb/type", "USB\n")
+    t.w("class/power_supply/axp2202-usb/online", "0\n")
+    t.w("class/power_supply/axp2202-battery/type", "Battery\n")
+    t.w("class/power_supply/axp2202-battery/online", "1\n")
+    t.w("class/extcon/extcon0/name", "sunxi-codec\n")
+    t.w("class/extcon/extcon0/state", "HEADPHONE=0\n")
+    t.w("class/extcon/extcon1/name", "sunxi-hdmi\n")
+    t.w("class/extcon/extcon1/state", "HDMI=0\n")
+    t.config(*SUNXI_CONFIG)
+    t.filesystems("sysfs", "configfs", "functionfs")
+    t.w("model", "sun50iw9\0", base=os.path.join(t.proc, "device-tree"))
+    os.makedirs(os.path.join(t.cfs, "usb_gadget"))
+    with open(t.mountinfo, "w") as f:
+        f.write("30 25 0:17 / %s rw,relatime - configfs none rw\n" % t.cfs)
+    t.mulink_root()
+    env = t.env(PT_KERNEL_RELEASE="4.9.170")
+    env.pop("PT_HOST_NET")
+    return env, {"udc": "5100000.udc-controller", "role_kind": "sunxi_otg_role" if role_files else None,
+                 "role_tail": "usbc0/otg_role", "receive_value": "device", "initial": "null", "vbus_out": False,
+                 "power_in": False, "specific": True, "role_method": "otg_role" if role_files else None,
+                 "mounted": True, "net_functions": ["fs"], "regulator": "axp2202-drivevbus",
+                 "can_receive": True, "can_transmit": role_files}
+
+
 BUILDERS = {"miyoo_flip_knulli": miyoo_flip_knulli, "rk3566_mainline": rk3566_mainline, "h700_musb": h700_musb,
-            "configfs_mounted": configfs_mounted, "r36s_rk3326": r36s_rk3326}
+            "configfs_mounted": configfs_mounted, "r36s_rk3326": r36s_rk3326, "rg353v_darkos": rg353v_darkos,
+            "rg35xxh_sunxi": rg35xxh_sunxi}

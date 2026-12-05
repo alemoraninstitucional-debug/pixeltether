@@ -1,4 +1,5 @@
 #include "net_serial.h"
+#include "pt_directlink.h"
 #include "libretro.h"
 #include "gambatte_log.h"
 #include <stdlib.h>
@@ -13,6 +14,7 @@
 #include <sys/socket.h>
 #include <sys/ioctl.h>
 #include <netinet/in.h>
+#include <arpa/inet.h>
 #include <netdb.h>
 #endif
 
@@ -97,6 +99,14 @@ bool NetSerial::startServerSocket()
 		server_addr.sin_family = AF_INET;
 		server_addr.sin_port = htons(port_);
 		server_addr.sin_addr.s_addr = INADDR_ANY;
+#ifdef PT_DIRECTLINK
+		{
+			/* PixelTether USB relay: it owns peer_ip on lo, so listen on local_ip only */
+			std::string rip;
+			if (pt_relay_local_ip(rip) && inet_pton(AF_INET, rip.c_str(), &server_addr.sin_addr) == 1)
+				gambatte_log(RETRO_LOG_INFO, "GameLink network server: PixelTether relay, listening on %s\n", rip.c_str());
+		}
+#endif
 
 		int fd = socket(AF_INET, SOCK_STREAM, 0);
 		if (fd < 0) {
@@ -175,6 +185,18 @@ bool NetSerial::startClientSocket()
 		}
 
 		memmove((char*)&server_addr.sin_addr.s_addr, (char*)server_hostname->h_addr, server_hostname->h_length);
+#ifdef PT_DIRECTLINK
+		{
+			/* PixelTether USB relay: connect from local_ip (the address the peer's relay answers) */
+			std::string rip;
+			struct sockaddr_in me;
+			memset(&me, 0, sizeof(me));
+			me.sin_family = AF_INET;
+			if (pt_relay_local_ip(rip) && inet_pton(AF_INET, rip.c_str(), &me.sin_addr) == 1 &&
+			    bind(fd, (struct sockaddr *)&me, sizeof(me)) < 0)
+				gambatte_log(RETRO_LOG_WARN, "GameLink network client: bind to %s failed: %s\n", rip.c_str(), strerror(errno));
+		}
+#endif
 		if (connect(fd, (struct sockaddr*)&server_addr, sizeof(server_addr)) < 0) {
 			gambatte_log(RETRO_LOG_ERROR, "Error connecting to server: %s\n", strerror(errno));
 			close(fd);

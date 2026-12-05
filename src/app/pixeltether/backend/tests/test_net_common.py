@@ -122,7 +122,7 @@ class CommonTests(unittest.TestCase):
     def test_caps(self):
         os.environ["PT_WFD_BACKENDS"] = ""          # no AP fallback either: Wi-Fi Direct really unavailable
         c = nc.detect_caps()
-        self.assertEqual(set(c), {"device_name", "root", "sudo", "wifi_p2p", "wifi_direct_mode", "usb_roles", "usb_muos_link", "usb_mulink", "usb_power", "softap", "usb_gadget", "usb_host_net", "lan",
+        self.assertEqual(set(c), {"device_name", "root", "sudo", "wifi_p2p", "wifi_direct_mode", "usb_roles", "usb_muos_link", "usb_mulink", "usb_relay", "usb_power", "softap", "usb_gadget", "usb_host_net", "lan",
                                   "firmware", "notes"})
         self.assertFalse(c["wifi_p2p"])
         self.assertEqual(c["wifi_direct_mode"], "none")

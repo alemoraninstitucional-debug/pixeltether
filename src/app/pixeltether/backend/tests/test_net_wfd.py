@@ -290,7 +290,7 @@ class NmcliTests(WfdBase):
                 net_wfd.setup_listen(ctx)
         finally:
             os.environ.pop("FAKE_NM_UP_RC")
-        self.assertEqual(cm.exception.key, "msg.p2p_unsupported")
+        self.assertEqual(cm.exception.key, "msg.wifi_ap_unsupported")      # no AP possible, no P2P to fall back on
         self.assertEqual(self.fe.read_state("nm", "cons").strip(), "")     # AP profile removed again
         self.assertEqual(j.ops, [])
 

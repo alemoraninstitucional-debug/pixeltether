@@ -79,7 +79,8 @@ class ValidatorTests(unittest.TestCase):
             "cm_wifi_present", "cm_enable_wifi", "cm_services", "cm_scan", "cm_tether", "cm_connect",
             "cm_disconnect", "cm_provision", "cm_unprovision", "iwd_devices", "iwd_ap_start", "iwd_ap_stop",
             "iwd_join", "iwd_connected", "iwd_disconnect", "iwd_forget", "iwd_reconnect", "iwd_scan",
-            "iface_set_managed", "iw_scan_ssids",
+            "iface_set_managed", "iw_scan_ssids", "cm_powered", "rfkill_wifi_blocked", "rfkill_wifi", "nm_radio_state",
+            "nm_radio", "nm_dev_disconnect", "cm_disable_wifi", "cm_tethering", "iw_aps", "iw_supports_ap",
             "usb_role_read", "usb_role_write", "proc_signal", "usb_udc_write",
             "mulink_modprobe", "mulink_mount_ffs", "mulink_umount_ffs", "usb_devnode",
             "usb_modprobe", "configfs_mount", "configfs_umount", "configfs_mounted"})

@@ -272,6 +272,7 @@ class Daemon:
         if t == "wifi-direct":
             import net_p2p
             import net_wfd
+            net_wfd.prepare_wifi(ctx.journal, ctx.log)      # radio on, network left; restored on disconnect
             # Real P2P is preferred; without it (or for an "ap:<ssid>" peer found by the scan) the
             # same commands fall back to an access-point link with identical result shapes.
             if a == "listen":
@@ -310,6 +311,17 @@ class Daemon:
         signal.signal(signal.SIGUSR1, self._sig)
         # a previous session may have left things behind (crash): undo first
         self.journal.undo_all(self.log)
+        # Wi-Fi prepared by the search (radio on, network left): a Wi-Fi session adopts it so its own
+        # disconnect restores it; any other transport restores it right now
+        prep = nc.Journal(nc.spath(nc.WIFI_PREP))
+        if prep.ops:
+            if self.req.get("transport") == "wifi-direct":
+                self.journal.ops.extend(prep.ops)
+                self.journal._save()
+                prep.ops = []
+                prep._save()
+            else:
+                prep.undo_all(self.log)
         protection_restore(self.log)
         nc.remove_session()
         nc.set_rom_share(True)

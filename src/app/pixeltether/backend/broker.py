@@ -456,6 +456,31 @@ def _exec(argv, timeout=8, root=True, input=None):
     return _plain_run(full, timeout=timeout, input=input)
 
 
+# Tools that answer rc 0 on failure and only print the error: connmanctl ("Error enabling wifi tethering: Not
+# supported"), iwctl ("Operation failed", ...), nmcli ("Error: ...") and wpa_cli ("FAIL"). The output decides.
+TOOL_ERROR_RE = {
+    "connmanctl": re.compile(r"\berror\b", re.I),
+    "nmcli": re.compile(r"\berror\b", re.I),
+    "iwctl": re.compile(r"\b(error|failed|not supported|not found|invalid|no such|aborted|not available)\b", re.I),
+    "wpa_cli": re.compile(r"^FAIL", re.M),
+}
+
+
+def tool_error(tool, out):
+    """True when `out` of `tool` reports an error although the exit status was 0."""
+    rx = TOOL_ERROR_RE.get(os.path.basename(tool))
+    return bool(rx and rx.search(ANSI_RE.sub("", out or "")))
+
+
+def _checked(argv, timeout=8, root=True, input=None):
+    """_exec for ACTION commands of the tools above: an error text in the output is a failure (rc 1) even
+    when the tool exited 0. The text stays as the detail."""
+    rc, out = _exec(argv, timeout, root, input)
+    if rc == 0 and tool_error(argv[0], out):
+        rc = 1
+    return rc, out
+
+
 def _ok(argv, key, timeout=8, root=True):
     rc, out = _exec(argv, timeout, root)
     if rc:
@@ -831,9 +856,15 @@ ROLE_KINDS = (
     ("musb", ("/devices/platform/*/musb-hdrc*/mode", "/devices/platform/*/*/musb-hdrc*/mode"),
      "peripheral", "host"),
     ("dwc_debugfs", ("/kernel/debug/usb/*/mode",), "device", "host"),
+    # Allwinner BSP usb manager (sunxi_usb): usbc0/otg_role = null|host|device. ASSUMED from the BSP layout;
+    # not seen on hardware yet (the RG35XX-H diag will show the real path). Only the role is written: the
+    # manager switches the AXP drivevbus regulator itself, we never touch it.
+    ("sunxi_otg_role", ("/devices/platform/soc*/usbc0/otg_role", "/devices/platform/soc*/*/usbc0/otg_role",
+                        "/devices/platform/usbc0/otg_role", "/bus/platform/devices/*usbc0*/otg_role"),
+     "device", "host"),
 )
 ROLE_VALUES = {"role": ("host", "device", "none"), "otg_mode": ("otg", "peripheral", "host"),
-               "mode": ("host", "peripheral", "device", "otg")}
+               "mode": ("host", "peripheral", "device", "otg"), "otg_role": ("null", "host", "device")}
 ROLE_DENY_RE = re.compile(r"regulator|gpio", re.I)
 PAUSABLE_PROCS = ("usb_gadgetd",)
 UDC_NAME_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
@@ -842,13 +873,15 @@ UDC_NAME_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
 def role_paths():
     """[(kind, path, receive_value, transmit_value)] of the role switches that exist on this console."""
     import glob as _glob
-    out = []
+    out, seen = [], set()
     for kind, suffixes, rx, tx in ROLE_KINDS:
         for suf in suffixes:
             for p in sorted(_glob.glob(sys_root() + suf)):
                 if kind == "rk_otg_mode" and usb_role_read(p) is None:
                     continue         # the host-only phy of a Rockchip BSP kernel reads UNKNOWN: never ours
-                if os.path.isfile(p) and (kind, p, rx, tx) not in out:
+                real = os.path.realpath(p)
+                if os.path.isfile(p) and real not in seen:   # /sys/bus/platform/devices/* are links: once
+                    seen.add(real)
                     out.append((kind, p, rx, tx))
     return out
 
@@ -880,7 +913,10 @@ def usb_role_read(path):
         return None
     m = re.search(r"\[(\w+)\]", txt)            # "[otg] peripheral host" style
     val = m[1] if m else (txt.split() or [""])[0]
-    return val if val in ROLE_VALUES[os.path.basename(os.path.realpath(path))] else None
+    attr = os.path.basename(os.path.realpath(path))
+    if attr == "otg_role" and val.startswith("usb_"):
+        val = val[4:]                            # some sunxi BSPs print usb_null / usb_host / usb_device
+    return val if val in ROLE_VALUES[attr] else None
 
 
 def usb_role_write(path, value):
@@ -1105,10 +1141,10 @@ def _nm_add(iface, ssid, psk, cidr, ap):
     argv += ["802-11-wireless-security.key-mgmt", "wpa-psk", "802-11-wireless-security.psk", psk,
              "ipv4.method", "manual", "ipv4.addresses", cidr, "ipv6.method", "ignore",
              "connection.autoconnect", "no"]
-    rc, out = _exec(argv, timeout=20)
+    rc, out = _checked(argv, timeout=20)
     if rc:
         return rc, out
-    return _exec(["nmcli", "-w", "60", "connection", "up", ssid, "ifname", iface], timeout=75)
+    return _checked(["nmcli", "-w", "60", "connection", "up", ssid, "ifname", iface], timeout=75)
 
 
 def nm_ap_up(iface, ssid, psk):
@@ -1124,17 +1160,17 @@ def nm_wifi_join(iface, ssid, psk):
 def nm_conn(action, ref):
     """action: down|delete on one of OUR connections (ref = ssid); up on a previous one (ref = uuid)."""
     if action == "up":
-        return _exec(["nmcli", "-w", "30", "connection", "up", "uuid", v_uuid(ref)], timeout=45)
+        return _checked(["nmcli", "-w", "30", "connection", "up", "uuid", v_uuid(ref)], timeout=45)
     if action in ("down", "delete"):
-        return _exec(["nmcli", "connection", action, v_ssid(ref)], timeout=20)
+        return _checked(["nmcli", "connection", action, v_ssid(ref)], timeout=20)
     raise BrokerError("msg.bad_args", "nmcli action")
 
 
 def nm_list_ssids(iface):
     """SSIDs (PixelTether ones only) in range. Triggers a rescan, hence privileged."""
     v_iface(iface)
-    rc, out = _exec(["nmcli", "-t", "-f", "SSID", "device", "wifi", "list", "ifname", iface, "--rescan", "yes"],
-                    timeout=30)
+    rc, out = _checked(["nmcli", "-t", "-f", "SSID", "device", "wifi", "list", "ifname", iface, "--rescan", "yes"],
+                       timeout=30)
     if rc:
         return []
     return sorted({l.strip() for l in out.splitlines()
@@ -1151,8 +1187,91 @@ def cm_wifi_present():
 
 
 def cm_enable_wifi():
-    rc, out = _exec(["connmanctl", "enable", "wifi"])
+    rc, out = _checked(["connmanctl", "enable", "wifi"])
     return rc == 0 or "already" in out.lower()
+
+
+def cm_disable_wifi():
+    """`connmanctl disable wifi` (the radio is released for hostapd). (rc, out); "already" counts as done."""
+    rc, out = _checked(["connmanctl", "disable", "wifi"])
+    return (0, out) if rc and "already" in out.lower() else (rc, out)
+
+
+def cm_powered():
+    """True when ConnMan's wifi technology is Powered. Read-only."""
+    rc, out = _exec(["connmanctl", "technologies"], root=False)
+    if rc:
+        return False
+    for block in re.split(r"\n(?=/net/connman/technology/)", out):
+        if re.search(r"Type\s*=\s*wifi", block):
+            return re.search(r"Powered\s*=\s*True", block) is not None
+    return False
+
+
+def rfkill_wifi_blocked():
+    """True/False: soft block state of the wifi radio (`rfkill list wifi`); None without rfkill. Read-only."""
+    if not which("rfkill"):
+        return None
+    rc, out = _exec(["rfkill", "list", "wifi"], root=False)
+    if rc or "soft blocked" not in out.lower():
+        return None
+    return re.search(r"soft blocked:\s*yes", out, re.I) is not None
+
+
+def rfkill_wifi(block):
+    """`rfkill block|unblock wifi`. (rc, out)."""
+    return _exec(["rfkill", "block" if block else "unblock", "wifi"])
+
+
+def nm_radio_state():
+    """True/False: `nmcli radio wifi` enabled/disabled; None when NetworkManager is not usable. Read-only."""
+    if not which("nmcli"):
+        return None
+    rc, out = _exec(["nmcli", "radio", "wifi"], root=False)
+    if rc or _clean(out).strip() not in ("enabled", "disabled"):
+        return None
+    return _clean(out).strip() == "enabled"
+
+
+def nm_radio(on):
+    return _checked(["nmcli", "radio", "wifi", "on" if on else "off"], timeout=15)
+
+
+def nm_dev_disconnect(iface):
+    return _checked(["nmcli", "device", "disconnect", v_iface(iface)], timeout=20)
+
+
+def cm_tethering():
+    """True when ConnMan's wifi technology reports Tethering = True. Read-only."""
+    rc, out = _exec(["connmanctl", "technologies"], root=False)
+    return rc == 0 and re.search(r"Tethering\s*=\s*True", out) is not None
+
+
+def iw_aps():
+    """[{"name","ssid"}] of the interfaces `iw dev` shows with type AP. Read-only."""
+    rc, out = _exec(["iw", "dev"], root=False)
+    res, cur = [], None
+    if rc:
+        return res
+    for line in out.splitlines():
+        s = line.strip()
+        if s.startswith("Interface "):
+            cur = {"name": s.split(None, 1)[1], "ssid": None, "type": None}
+            res.append(cur)
+        elif cur is not None and s.startswith("ssid "):
+            cur["ssid"] = s[5:].strip()
+        elif cur is not None and s.startswith("type "):
+            cur["type"] = s[5:].strip()
+    return [{"name": x["name"], "ssid": x["ssid"]} for x in res if x["type"] == "AP"]
+
+
+def iw_supports_ap():
+    """True when `iw list` lists AP under "Supported interface modes". Read-only."""
+    rc, out = _exec(["iw", "list"], root=False)
+    if rc:
+        return False
+    m = re.search(r"Supported interface modes:\s*\n((?:\s+\*.*\n?)+)", out)
+    return bool(m and re.search(r"\*\s*AP\b(?!/)", m[1]))
 
 
 def cm_services():
@@ -1171,22 +1290,22 @@ def cm_services():
 
 
 def cm_scan():
-    return _exec(["connmanctl", "scan", "wifi"], timeout=25)[0] == 0
+    return _checked(["connmanctl", "scan", "wifi"], timeout=25)[0] == 0
 
 
 def cm_tether(on, ssid=None, psk=None):
     """`connmanctl tether wifi on <ssid> <psk>` / `off`. (rc, out)."""
     if on:
-        return _exec(["connmanctl", "tether", "wifi", "on", v_ssid(ssid), v_psk(psk)], timeout=25)
-    return _exec(["connmanctl", "tether", "wifi", "off"], timeout=15)
+        return _checked(["connmanctl", "tether", "wifi", "on", v_ssid(ssid), v_psk(psk)], timeout=25)
+    return _checked(["connmanctl", "tether", "wifi", "off"], timeout=15)
 
 
 def cm_connect(service):
-    return _exec(["connmanctl", "connect", v_cm_service(service)], timeout=45)
+    return _checked(["connmanctl", "connect", v_cm_service(service)], timeout=45)
 
 
 def cm_disconnect(service):
-    return _exec(["connmanctl", "disconnect", v_cm_service(service)], timeout=20)
+    return _checked(["connmanctl", "disconnect", v_cm_service(service)], timeout=20)
 
 
 def connman_dir():
@@ -1247,21 +1366,21 @@ def iwd_ap_start(iface, ssid, psk):
     v_iface(iface)
     v_ssid(ssid)
     v_psk(psk)
-    rc, out = _exec(["iwctl", "device", iface, "set-property", "Mode", "ap"], timeout=15)
+    rc, out = _checked(["iwctl", "device", iface, "set-property", "Mode", "ap"], timeout=15)
     if rc:
         return rc, out
-    return _exec(["iwctl", "ap", iface, "start", ssid, psk], timeout=25)
+    return _checked(["iwctl", "ap", iface, "start", ssid, psk], timeout=25)
 
 
 def iwd_ap_stop(iface):
     v_iface(iface)
     _exec(["iwctl", "ap", iface, "stop"], timeout=15)
-    return _exec(["iwctl", "device", iface, "set-property", "Mode", "station"], timeout=15)
+    return _checked(["iwctl", "device", iface, "set-property", "Mode", "station"], timeout=15)
 
 
 def iwd_join(iface, ssid, psk):
     v_iface(iface)
-    return _exec(["iwctl", "--passphrase", v_psk(psk), "station", iface, "connect", v_ssid(ssid)], timeout=60)
+    return _checked(["iwctl", "--passphrase", v_psk(psk), "station", iface, "connect", v_ssid(ssid)], timeout=60)
 
 
 def iwd_connected(iface):
@@ -1277,16 +1396,16 @@ def iwd_connected(iface):
 
 
 def iwd_disconnect(iface):
-    return _exec(["iwctl", "station", v_iface(iface), "disconnect"], timeout=15)
+    return _checked(["iwctl", "station", v_iface(iface), "disconnect"], timeout=15)
 
 
 def iwd_forget(ssid):
     """iwd stores a passphrase profile for every network joined with --passphrase: drop ours."""
-    return _exec(["iwctl", "known-networks", v_ssid(ssid), "forget"], timeout=15)
+    return _checked(["iwctl", "known-networks", v_ssid(ssid), "forget"], timeout=15)
 
 
 def iwd_reconnect(iface, name):
-    return _exec(["iwctl", "station", v_iface(iface), "connect", v_known_ssid(name)], timeout=45)
+    return _checked(["iwctl", "station", v_iface(iface), "connect", v_known_ssid(name)], timeout=45)
 
 
 def iwd_scan(iface):
@@ -1320,9 +1439,14 @@ def iw_scan_ssids(iface):
 
 # ---- journal restore / disconnect
 def restore(journal=None, log=None):
-    """Undo every journaled change. Returns (undone, errors)."""
+    """Undo every journaled change. Returns (undone, errors). The Wi-Fi preparation of a search that
+    never became a session (radio switched on, network left) is restored too."""
     import net_common as nc
-    return (journal or nc.Journal()).undo_all(log)
+    undone, errors = (journal or nc.Journal()).undo_all(log)
+    if journal is None:
+        u2, e2 = nc.Journal(nc.spath(nc.WIFI_PREP)).undo_all(log)
+        undone, errors = list(undone) + list(u2), list(errors) + list(e2)
+    return undone, errors
 
 
 def disconnect(wait=15.0):
@@ -1372,6 +1496,9 @@ OPS = {
     "iwd_join": iwd_join, "iwd_connected": iwd_connected, "iwd_disconnect": iwd_disconnect,
     "iwd_forget": iwd_forget, "iwd_reconnect": iwd_reconnect, "iwd_scan": iwd_scan,
     "iface_set_managed": iface_set_managed, "iw_scan_ssids": iw_scan_ssids,
+    "cm_powered": cm_powered, "rfkill_wifi_blocked": rfkill_wifi_blocked, "rfkill_wifi": rfkill_wifi,
+    "nm_radio_state": nm_radio_state, "nm_radio": nm_radio, "nm_dev_disconnect": nm_dev_disconnect,
+    "cm_disable_wifi": cm_disable_wifi, "cm_tethering": cm_tethering, "iw_aps": iw_aps, "iw_supports_ap": iw_supports_ap,
     # USB role choice
     "usb_role_read": usb_role_read, "usb_role_write": usb_role_write, "proc_signal": proc_signal,
     "usb_udc_write": usb_udc_write,

@@ -674,7 +674,8 @@ class TransportScreen(Screen):
             rows.append(item("retry", t("common.retry")))
             return rows
         if self.kind == "wifi-direct":
-            rows += [item("search", t("tr.search"), ready), item("listen", t("tr.listen"), ready)]
+            join_only = (self.caps or {}).get("wifi_direct_mode") == "join-only"   # no hotspot possible here
+            rows += [item("search", t("tr.search"), ready), item("listen", t("tr.listen"), ready and not join_only)]
         elif self.kind == "usb":
             # Step 1: which cable; step 2: the role (cc) or which console has the OTG adapter (otg).
             # When the console already reports "USB not available" the cable text just points to Wi-Fi.
@@ -1075,6 +1076,7 @@ class StatusScreen(Screen):
         prot = st.get("protection") if isinstance(st.get("protection"), dict) else {}
         sid = st.get("session_id")
         muos = tr_ == "usb" and st.get("usb_via") == "muos-link"
+        via = st.get("usb_via") if tr_ == "usb" else None
         rows = device_rows(app) + [
             kv(t("status.state"), t("state." + state) if app.i18n.has("state." + state) else state),
             kv(t("status.transport"), t("transport." + tr_) if tr_ else t("common.none")),
@@ -1082,6 +1084,10 @@ class StatusScreen(Screen):
             kv(t("status.usb_role" if usb_role_of(st) else "status.role"),
                (t("role.usb_host" if usb_role_of(st) == "host" else "role." + role)
                 if app.i18n.has("role." + role) else role) if role else t("common.none")),
+        ]
+        if via and not muos:
+            rows.append(kv(t("status.usb_via"), t("usbvia." + via) if app.i18n.has("usbvia." + str(via)) else str(via)))
+        rows += [
             kv(t("status.local_ip"), st.get("local_ip") or "-"),
             kv(t("status.peer_ip"), st.get("peer_ip") or "-"),
             kv(t("status.peer_name"), short_name(st.get("peer_name"), 0) if st.get("peer_name") else "-"),
@@ -1270,13 +1276,19 @@ class UsbDiagScreen(Screen):
         else:
             add(None, "usbdiag.config", t("usbdiag.unknown"))
         nf = s.get("net_functions")
+        alt = bool(s.get("relay") or s.get("can_mulink") or s.get("mulink") is True)
         if isinstance(nf, list):
-            add(bool(nf), "usbdiag.net", ", ".join(str(x) for x in nf) if nf else t("usbdiag.missing"))
+            add(True if nf else (None if alt else False), "usbdiag.net",
+                ", ".join(str(x) for x in nf) if nf else t("usbdiag.missing") + (" (%s)" % t("usbdiag.info_only") if alt else ""))
         else:
             add(None, "usbdiag.net", t("usbdiag.unknown"))
         ml = s.get("mulink")
-        add(ml if isinstance(ml, bool) else None, "usbdiag.mulink",
+        add(ml if isinstance(ml, bool) and (ml or not s.get("relay")) else None, "usbdiag.mulink",   # relay covers it
             t("usbdiag.yes") if ml is True else t("usbdiag.no") if ml is False else t("usbdiag.unknown"))
+        if "relay" in s:
+            parts = [t("usbdiag.v_rx")] if s.get("relay_receive") else []
+            parts += [t("usbdiag.v_tx")] if s.get("relay_transmit") else []
+            add(bool(s.get("relay")), "usbdiag.relay", ", ".join(parts) if parts else t("usbdiag.no"))
         rm = s.get("role_method")
         if rm:
             add(rm != "none", "usbdiag.otg", rm if rm == "none" else ("%s %s" % (rm, s.get("role_path") or "")).strip())
@@ -1294,6 +1306,8 @@ class UsbDiagScreen(Screen):
 
     def verdict(self, app):
         t, s = app.tr, self.summary()
+        if s.get("muos_native"):                  # no Cable tile on muOS: its Device Link does the cable
+            return t("usbdiag.v_muos"), "ok"
         what = []
         if s.get("can_receive"):
             what.append(t("usbdiag.v_rx"))
@@ -1301,6 +1315,8 @@ class UsbDiagScreen(Screen):
             what.append(t("usbdiag.v_tx"))
         if s.get("can_mulink"):
             what.append(t("usbdiag.v_ml"))
+        if what and s.get("relay"):
+            what.append(t("usbdiag.v_rl"))
         if what:
             return t("usbdiag.verdict", what=", ".join(what)), "ok"
         reason = s.get("reason")
@@ -1325,7 +1341,7 @@ class UsbDiagScreen(Screen):
         if d:
             return d
         parent = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-        for cand in (parent, ptlog.log_dir()):
+        for cand in (ptlog.paths.APP_DIR, parent, ptlog.log_dir()):   # the pixeltether folder first, then ports
             if cand and ptlog._writable_dir(cand):
                 return cand
         return None

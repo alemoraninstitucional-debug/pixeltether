@@ -43,6 +43,7 @@ AP_PREFIX = "ap:"
 PSK_KEY = b"PixelTether/wifi-direct-ap/v1"
 SSID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,32}$")
 ORDER = ("nmcli-ap", "connman-ap", "iwd-ap", "hostapd")
+AP_FLAG = "ap_unsupported.json"
 
 
 def _f(name, default):
@@ -164,11 +165,39 @@ def p2p_available():
     return nc.find_p2p_ctrl() is not None
 
 
+def ap_unsupported():
+    """The reason (str) when this console already proved it cannot create an access point (all backends
+    failed in the last PT_AP_FLAG_TTL seconds, 15 min), else None."""
+    d = nc.read_json(nc.spath(AP_FLAG))
+    if isinstance(d, dict) and time.time() - d.get("t", 0) < _f("PT_AP_FLAG_TTL", 900):
+        return str(d.get("reason") or "no access point backend worked")
+    return None
+
+
+def mark_ap_unsupported(reason):
+    try:
+        nc.ensure_state_dir()
+        nc.write_json_atomic(nc.spath(AP_FLAG), {"t": time.time(), "reason": reason[:300]}, 0o644)
+    except OSError:
+        pass
+
+
+def clear_ap_unsupported():
+    try:
+        os.unlink(nc.spath(AP_FLAG))
+    except OSError:
+        pass
+
+
 def wifi_direct_mode():
-    """"p2p" | "nmcli-ap" | "connman-ap" | "iwd-ap" | "hostapd" | "none" (what Wi-Fi Direct will use)."""
+    """"p2p" | "nmcli-ap" | "connman-ap" | "iwd-ap" | "hostapd" | "join-only" | "none" (what Wi-Fi Direct
+    will use). "join-only": no P2P and every access-point backend failed on this console (it can still
+    join the other console's access point, but not create one)."""
     if p2p_available():
         return "p2p"
     found = detect_backends()
+    if found and ap_unsupported():
+        return "join-only"
     return found[0][0] if found else "none"
 
 
@@ -205,6 +234,7 @@ def _host_nmcli(ctx, iface, ssid, psk):
     rc, out = broker.nm_ap_up(iface, ssid, psk)
     if rc:
         raise _fail("nmcli", out)
+    net_hotspot.verify_ap(ctx, ssid)
     _ensure_ip(ctx, iface, contract.HOST, contract.GUEST, False)
     return iface
 
@@ -220,8 +250,9 @@ def _host_connman(ctx, iface, ssid, psk):
     broker.cm_enable_wifi()
     ctx.journal.add("cm_tether", prev=_cm_current())
     rc, out = broker.cm_tether(True, ssid, psk)
-    if rc:
+    if rc:                 # connmanctl exits 0 on "Error enabling wifi tethering: Not supported": rc is 1 here
         raise _fail("connmanctl tether", out)
+    net_hotspot.verify_ap(ctx, ssid, tether=True)
     # ConnMan puts the access point on its own bridge ("tether") when it has created one.
     end = time.monotonic() + 6
     while not nc.iface_exists("tether") and time.monotonic() < end:
@@ -236,13 +267,20 @@ def _host_iwd(ctx, iface, ssid, psk):
     rc, out = broker.iwd_ap_start(iface, ssid, psk)
     if rc:
         raise _fail("iwctl", out)
+    net_hotspot.verify_ap(ctx, ssid)
     _ensure_ip(ctx, iface, contract.HOST, contract.GUEST, True)
     return iface
 
 
 def _host_hostapd(ctx, iface, ssid, psk):
-    link = net_hotspot.setup_host(ctx, ssid, psk, allow_main=True)
+    """hostapd on the station interface itself (ConnMan's Wi-Fi switched off first when it owns it)."""
+    link = net_hotspot.setup_host(ctx, ssid, psk, allow_main=True, engine="hostapd" if nc.which("hostapd") else None)
     return link["iface"]
+
+
+def _host_wpa_ap(ctx, iface, ssid, psk):
+    """wpa_supplicant mode=2 with our own config on the station interface (only when `iw list` says AP)."""
+    return net_hotspot.setup_host(ctx, ssid, psk, allow_main=True, engine="wpa_supplicant", virtual=False)["iface"]
 
 
 def _host_hostapd_virtual(ctx, iface, ssid, psk):
@@ -251,7 +289,7 @@ def _host_hostapd_virtual(ctx, iface, ssid, psk):
 
 
 HOSTERS = {"nmcli-ap": _host_nmcli, "connman-ap": _host_connman, "iwd-ap": _host_iwd, "hostapd": _host_hostapd,
-           "hostapd-virtual": _host_hostapd_virtual}
+           "hostapd-virtual": _host_hostapd_virtual, "wpa-ap": _host_wpa_ap}
 
 
 def host_attempts(backends):
@@ -260,12 +298,80 @@ def host_attempts(backends):
     hp = [i for m, i in backends if m == "hostapd"]
     att = [("hostapd-virtual", hp[0])] if hp else []
     att += [(m, i) for m, i in backends if m != "hostapd"]
-    return att + ([("hostapd", hp[0])] if hp else [])
+    att += [("hostapd", hp[0])] if hp else []
+    base = hp[0] if hp else (backends[0][1] if backends else None)
+    if base and nc.which("wpa_supplicant") and _wpa_ap_possible():      # last: wpa_supplicant AP (mode=2)
+        att.append(("wpa-ap", base))
+    return att
+
+
+def _wpa_ap_possible():
+    try:
+        return broker.iw_supports_ap()
+    except broker.BrokerError:
+        return False
+
+
+def prepare_wifi(journal, log=None):
+    """The user chose Wi-Fi: the radio is switched on when it was off and the console leaves whatever
+    network it is on (firmware tools only: connmanctl / nmcli / iwctl / the supplicant socket, rfkill;
+    no password is written, no saved network is touched). Everything is journaled so leaving Wi-Fi
+    restores it: the previous network reconnected, the radio off again when it was off. Idempotent."""
+    if any(o["op"] in ("wifi_radio", "wifi_assoc") for o in journal.ops):
+        return
+    log = log or (lambda m: None)
+    connman = broker.cm_wifi_present()
+    nm = None if connman else broker.nm_wifi_device()
+    if broker.rfkill_wifi_blocked():
+        journal.add("wifi_radio", tool="rfkill")
+        broker.rfkill_wifi(False)
+    try:
+        if connman:
+            if not broker.cm_powered():
+                journal.add("wifi_radio", tool="connman")
+                broker.cm_enable_wifi()
+        elif broker.nm_radio_state() is False:
+            journal.add("wifi_radio", tool="nmcli")
+            rc, out = broker.nm_radio(True)
+            if rc:
+                log("nmcli radio wifi on: %s" % out[:80])
+        # leave the current network
+        iface = _wifi_iface() or "wlan0"
+        if connman:
+            cur = _cm_current(skip_prefix=False)
+            if cur:
+                journal.add("wifi_assoc", tool="connman", ref=cur)
+                broker.cm_disconnect(cur)
+        elif nm:
+            prev = broker.nm_active_wifi(nm)
+            if prev:
+                journal.add("wifi_assoc", tool="nmcli", ref=prev)
+                broker.nm_dev_disconnect(nm)
+        elif broker.iwd_devices():
+            dev = broker.iwd_devices()[0]
+            prev = broker.iwd_connected(dev)
+            if prev:
+                journal.add("wifi_assoc", tool="iwd", iface=dev, ref=prev)
+                broker.iwd_disconnect(dev)
+        else:
+            ctrl = nc.find_sta_ctrl()
+            if ctrl:
+                with nc.Ctrl(ctrl) as c:
+                    if "wpa_state=COMPLETED" in c.cmd("STATUS"):
+                        journal.add("wifi_assoc", tool="wpa", ctrl=ctrl, iface=iface)
+                        c.cmd("DISCONNECT")
+    except (broker.BrokerError, OSError) as e:
+        log("wifi prepare: %s" % e)
 
 
 def listen(ctx):
-    """Host entry point (linkd): an access point whenever ANY AP backend works, because an AP is
-    visible to P2P and non-P2P guests alike; real P2P listen only when no AP backend works."""
+    """Host entry point (linkd, which prepared Wi-Fi first: radio on, network left)."""
+    return _listen_ap(ctx)
+
+
+def _listen_ap(ctx):
+    """An access point whenever ANY AP backend works, because an AP is visible to P2P and non-P2P
+    guests alike; real P2P listen only when no AP backend works."""
     import net_p2p
     if detect_backends():
         try:
@@ -305,10 +411,13 @@ def setup_listen(ctx):
             ctx.journal.undo_since(mark)
             continue
         ctx.status(state="connecting", message="msg.connecting")
+        clear_ap_unsupported()
         return {"transport": "wifi-direct", "role": "host", "iface": link_if, "local_ip": contract.HOST,
                 "peer_ip": contract.GUEST, "peer_name": None, "peer_wait": _f("PT_LISTEN_TIMEOUT", 180),
                 "extra": {"ssid": ssid, "mode": "hostapd" if mode.startswith("hostapd") else mode}}
-    raise PTError("msg.p2p_unsupported", "; ".join(errors)[:200])
+    reason = "; ".join(errors)[:300]
+    mark_ap_unsupported(reason)
+    raise PTError("msg.wifi_ap_unsupported", reason)
 
 
 # ================================================================== guest side

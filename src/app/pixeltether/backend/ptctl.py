@@ -451,16 +451,26 @@ def cmd_wifi_direct(args):
         if r:
             return r
     # Wi-Fi Direct = real P2P when the supplicant has it, otherwise an access-point link (net_wfd).
-    if sub in ("scan", "connect", "listen") and net_wfd.wifi_direct_mode() == "none":
+    mode = net_wfd.wifi_direct_mode() if sub in ("scan", "connect", "listen") else None
+    if mode == "none":
         return err("msg.p2p_unsupported")
+    if sub == "listen" and mode == "join-only":
+        # proven earlier: no access point can be created here; the UI shows msg.wifi_ap_unsupported
+        return err("msg.wifi_ap_unsupported", net_wfd.ap_unsupported() or "")
     if sub == "scan":
+        # Wi-Fi selected: radio on + leave the current network (kept in wifi_prep.json: the session that
+        # follows adopts it, a disconnect or the next non-Wi-Fi start restores it)
+        net_wfd.prepare_wifi(nc.Journal(nc.spath(nc.WIFI_PREP)), ptlog.log)
         return {"peers": net_wfd.scan()}, 0
     if sub == "connect":
         peer = args[0] if net_wfd.ssid_of_addr(args[0]) else args[0].lower()
         return start_daemon({"transport": "wifi-direct", "action": "connect", "peer": peer})
     if sub == "listen":
         return start_daemon({"transport": "wifi-direct", "action": "listen"})
-    raise Usage("wifi-direct scan|connect <addr>|listen")
+    if sub == "restore":                # leaving Wi-Fi without a session: network back, radio as it was
+        _u, errors = nc.Journal(nc.spath(nc.WIFI_PREP)).undo_all(ptlog.log)
+        return ({"restored": True}, 0) if not errors else err("msg.restore_failed", "; ".join(errors))
+    raise Usage("wifi-direct scan|connect <addr>|listen|restore")
 
 
 def cmd_usb(args):
@@ -523,11 +533,11 @@ def _cmd_usb(args):
         # None = gadget mode works or can still be brought up by the preparation the daemon runs
         # (configfs mount, modprobe, device role); else exactly what is missing
         gadget_detail = net_usb.gadget_unavailable_detail()
-        if gadget_detail and not net_usb.host_net_capable():
+        if gadget_detail and not net_usb.host_link_capable():
             return err("msg.usb_unsupported", gadget_detail)
     if role == "transmit":             # refuse BEFORE starting anything when power is present / unknown
-        if not net_usb.host_net_capable():
-            return err("msg.usb_unsupported", "no usb ethernet host drivers")
+        if not net_usb.host_link_capable():
+            return err("msg.usb_unsupported", "no usb ethernet host drivers and no usbfs")
         net_usb.check_transmit()
     if role in ("receive", "device") and gadget_detail:
         return err("msg.usb_unsupported", gadget_detail)

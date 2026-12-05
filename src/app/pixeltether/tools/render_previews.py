@@ -74,6 +74,14 @@ USB_MUOS_LINK = {"caps": {"reply": dict(
     usb_muos_link={"available": True, "enabled": True, "cable": "disconnected", "iface": "usb0"},
     usb_roles={"receive": False, "transmit": False, "how": "muos-link"})}}
 CORES = ["gpsp_pixeltether_libretro.so", "gambatte_pixeltether_libretro.so"]
+USB_RELAY_PROBE = {"usb probe": {"reply": {"summary": {
+    "udc": "fcc00000.dwc3", "configfs": "mounted", "net_functions": [], "mulink": False, "role_method": "otg_mode",
+    "role_path": "fe8a0000.usb2-phy", "vbus_out": False, "vbus_source": "otg_switch", "power_in": False,
+    "power_source": "extcon fe8a0000.usb2-phy", "can_receive": True, "can_transmit": True, "can_mulink": False,
+    "reason": "ok", "relay": True, "relay_receive": True, "relay_transmit": True, "relay_missing": [],
+    "net_gadget_info": "kernel lacks network gadget functions (ECM/NCM/RNDIS) and TUN"}, "raw": "udc: fcc00000.dwc3"}}}
+USB_RELAY_STATUS = dict(CONNECTED, transport="usb", role="guest", iface=None, usb_via="relay",
+                        local_ip="127.77.0.1", peer_ip="127.77.0.2")
 
 
 def scenes():
@@ -269,6 +277,8 @@ def scenes():
             ("usb_power_off", usb_power(False), USB_ROLES_OK, None),
             ("usb_power_unknown", usb_power(None), USB_ROLES_OK, None),
             ("usb_diag", usb_diag, None, None),
+            ("usb_diag_relay", usb_diag, USB_RELAY_PROBE, None),
+            ("status_usb_relay", status, None, USB_RELAY_STATUS),
             ("usb_roles", usb_roles, USB_ROLES_OK, None),
             ("usb_roles_no_transmit", usb_roles, USB_ROLES_NO_TX, None),
             ("usb_roles_transmitting", usb_transmitting, USB_ROLES_OK,

@@ -59,18 +59,53 @@ case "$*" in
     [ "${FAKE_IW_ADD_RC:-0}" != "0" ] && { echo "command failed: Operation not supported (-95)"; exit ${FAKE_IW_ADD_RC}; }
     mkdir -p "$FAKE_SYSFS/$5"; exit 0;;
   *" del"*) rmdir "$FAKE_SYSFS/$2" 2>/dev/null; exit 0;;
-  "dev") printf 'phy#0\n\tInterface wlan0\n\t\ttype managed\n'; exit 0;;
+  "dev")
+    printf 'phy#0\n\tInterface wlan0\n\t\ttype managed\n'
+    # access points that exist: "iface ssid pid" lines of $FAKE_AP (pid "-" = permanent, else must be alive)
+    [ -f "$FAKE_AP" ] && while read -r i s p; do
+      if [ "$p" = "-" ] || kill -0 "$p" 2>/dev/null; then
+        printf '\tInterface %s\n\t\tssid %s\n\t\ttype AP\n' "$i" "$s"
+      fi
+    done < "$FAKE_AP"
+    exit 0;;
+  "list")
+    # `iw list` stays empty unless a test opts in with FAKE_IW_AP=1 (the driver lists the AP mode)
+    if [ -n "$FAKE_IW_AP" ]; then
+      printf 'Wiphy phy0\n\tSupported interface modes:\n\t\t * IBSS\n\t\t * managed\n\t\t * AP\n\t\t * monitor\n'
+    fi
+    exit 0;;
 esac
 exit 0
 '''
 
 AP_SCRIPT = r'''#!/bin/bash
-# fake hostapd / wpa_supplicant -B -P PIDFILE ...: starts a long sleeper named like us
+# fake hostapd / wpa_supplicant -B -P PIDFILE ...: starts a long sleeper named like us and (unless
+# FAKE_NO_AP is set: the radio cannot really do it) registers the AP it would create in $FAKE_AP
 echo "$(basename $0) $*" >> "$FAKE_LOG"
-pidf=""
-while [ $# -gt 0 ]; do [ "$1" = "-P" ] && pidf="$2"; shift; done
+pidf=""; iface=""; conf=""
+while [ $# -gt 0 ]; do
+  case "$1" in -P) pidf="$2";; -i) iface="$2";; esac
+  [ -f "$1" ] && grep -q 'ssid=' "$1" 2>/dev/null && conf="$1"
+  shift
+done
 ( exec -a "$(basename $0)" sleep 300 ) >/dev/null 2>&1 &
 echo $! > "$pidf"
+if [ -z "$FAKE_NO_AP" ] && [ -n "$conf" ] && [ -n "$FAKE_AP" ]; then
+  ssid=$(sed -n 's/^[[:space:]]*ssid=//p' "$conf" | head -1 | tr -d '"')
+  ci=$(sed -n 's/^interface=//p' "$conf" | head -1)
+  echo "${ci:-${iface:-wlan0}} $ssid $(cat "$pidf")" >> "$FAKE_AP"
+fi
+exit 0
+'''
+
+RFKILL_SCRIPT = r'''#!/bin/bash
+# fake rfkill: the soft block of the Wi-Fi radio is the file $FAKE_RFKILL
+echo "rfkill $*" >> "$FAKE_LOG"
+case "$1" in
+  list) printf '0: phy0: Wireless LAN\n\tSoft blocked: %s\n\tHard blocked: no\n' "$([ -f "$FAKE_RFKILL" ] && echo yes || echo no)"; exit 0;;
+  block) : > "$FAKE_RFKILL"; exit 0;;
+  unblock) rm -f "$FAKE_RFKILL"; exit 0;;
+esac
 exit 0
 '''
 
@@ -275,7 +310,8 @@ class FakeEnv:
         self.routes, self.survey = j("routes"), j("survey")
         for p in (self.log, self.ip_state):
             open(p, "w").close()
-        for name, text in (("ip", IP_SCRIPT), ("iw", IW_SCRIPT), ("hostapd", AP_SCRIPT), ("wpa_supplicant", AP_SCRIPT)):
+        for name, text in (("ip", IP_SCRIPT), ("iw", IW_SCRIPT), ("hostapd", AP_SCRIPT), ("wpa_supplicant", AP_SCRIPT),
+                           ("rfkill", RFKILL_SCRIPT)):
             p = os.path.join(self.bin, name)
             with open(p, "w") as f:
                 f.write(text)
@@ -298,6 +334,7 @@ class FakeEnv:
             "PT_STATE_DIR": self.state, "PT_WPA_DIRS": self.wpa, "PT_SYSFS_NET": self.sysfs,
             "PT_CONFIGFS": self.configfs, "PT_UDC_DIR": self.udc, "PT_NO_SUDO": "1",
             "FAKE_LOG": self.log, "FAKE_CMDS": self.cmds, "FAKE_IP_STATE": self.ip_state, "FAKE_ROUTES": self.routes,
+            "FAKE_AP": j("ap.state"), "FAKE_RFKILL": j("rfkill.state"),
             "FAKE_SURVEY": self.survey, "FAKE_SYSFS": self.sysfs, "FAKE_PS": j("ps"), "FAKE_LINK": j("link"),
             "PATH": self.bin + os.pathsep + os.environ.get("PATH", ""),
             "PT_ALLOW_TEST": "1", "PT_NO_PAIR": "1", "PT_SCAN_SECONDS": "2", "PT_P2P_TIMEOUT": "5",

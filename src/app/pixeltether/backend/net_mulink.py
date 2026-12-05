@@ -117,6 +117,14 @@ def parse_beacon(frame, own_mac=None):
     return mac
 
 
+RELAY_ETHERTYPE, RELAY_MAGIC = 0x88B6, b"PTRL"
+
+
+def is_relay_frame(frame):
+    """A frame of the PixelTether USB relay (net_usbrelay: EtherType 0x88B6, payload "PTRL"...)."""
+    return len(frame) >= 20 and struct.unpack(">H", frame[12:14])[0] == RELAY_ETHERTYPE and frame[14:18] == RELAY_MAGIC
+
+
 # ================================================================== FunctionFS descriptors (v2)
 FUNCTIONFS_DESCRIPTORS_MAGIC_V2 = 3
 FUNCTIONFS_STRINGS_MAGIC = 2
@@ -195,6 +203,7 @@ class Bridge:
         self.wlock = threading.Lock()
         self.threads = []
         self.frames_in = self.frames_out = self.bad = 0
+        self.relay_peer = False               # the other end speaks the PixelTether USB relay (net_usbrelay)
 
     # ---- state
     def alive(self):
@@ -235,6 +244,9 @@ class Bridge:
                     self.bad += 1
                     continue
                 peer = parse_beacon(frame, self.mac)
+                if peer is None and is_relay_frame(frame):
+                    self.relay_peer = True            # PixelTether USB relay on the other end: setup switches
+                    continue
                 if peer is not None:
                     with self.lock:
                         fresh = (self.peer_seen is None or self.clock() - self.peer_seen > self.timeout
@@ -445,15 +457,60 @@ def find_host_device():
 
 # ================================================================== capabilities
 def _functionfs():
+    """FunctionFS support WITHOUT /proc/filesystems: f_fs registers the "functionfs" filesystem lazily,
+    when the first ffs function instance is created, so a kernel with it built in correctly lists
+    nothing there until functions/ffs.<x> exists. Decided by a usb_f_fs module, the kernel config
+    (CONFIG_USB_F_FS / CONFIG_USB_CONFIGFS_F_FS, y or m) or, without a readable config, by creating
+    functions/ffs.<x> in a scratch gadget and removing it; unknown (not root / no configfs yet) counts
+    as possible: a wrong "possible" fails with a clear message at start, a wrong "no" hides the feature."""
+    import glob
+    if (os.path.isdir(_p("/sys/module/usb_f_fs"))
+            or glob.glob(_p("/lib/modules/*/kernel/drivers/usb/gadget/function/usb_f_fs.ko*"))):
+        return True
+    # Built in without CONFIG_USB_FUNCTIONFS (Rockchip BSP kernels): the "functionfs" filesystem type only
+    # shows in /proc/filesystems once an ffs function instance exists (create_gadget makes it before the
+    # mount), so the F_FS function drivers in the kernel config count (y or m).
+    import usbprobe
+    cfg = usbprobe.kernel_config()
+    if cfg is not None:
+        return bool(usbprobe.kernel_has(cfg, "USB_F_FS") or usbprobe.kernel_has(cfg, "USB_CONFIGFS_F_FS"))
+    return _ffs_scratch_probe()
+
+
+def _ffs_scratch_probe():
+    import net_usb
+    root = net_usb.gadget_root()
+    if not (os.path.isdir(root) and os.access(root, os.W_OK)):
+        return True                                       # cannot try: unknown counts as possible
+    g = os.path.join(root, "ptprobe")
     try:
-        with open(_p("/proc/filesystems")) as f:
-            if any(l.split()[-1:] == ["functionfs"] for l in f):
-                return True
+        os.mkdir(g)
+    except OSError:
+        return True
+    ok = False
+    fdir = os.path.join(g, "functions")
+    try:
+        os.makedirs(fdir, exist_ok=True)               # real configfs creates it with the gadget
+        os.mkdir(os.path.join(fdir, "ffs.ptprobe"))
+        ok = True
+        os.rmdir(os.path.join(fdir, "ffs.ptprobe"))
     except OSError:
         pass
-    import glob
-    return bool(os.path.isdir(_p("/sys/module/usb_f_fs"))
-                or glob.glob(_p("/lib/modules/*/kernel/drivers/usb/gadget/function/usb_f_fs.ko*")))
+    for d in (fdir, g):                                # real configfs removes its default groups itself
+        try:
+            os.rmdir(d)
+        except OSError:
+            pass
+    return ok
+
+
+def tun_possible():
+    """/dev/net/tun exists or the kernel config has TUN (y or m: modprobe tun creates the node)."""
+    if os.path.exists(_p("/dev/net/tun")):
+        return True
+    import usbprobe
+    cfg = usbprobe.kernel_config()
+    return cfg is None or usbprobe.kernel_has(cfg, "TUN")
 
 
 def caps():
@@ -773,6 +830,9 @@ def setup(ctx, side, hotplug=False, tick=None):
                     sess = None
                 if sess is None:
                     sess = start_host(ctx)                      # None until the device shows up (scan every poll)
+            if sess is not None and getattr(getattr(sess, "bridge", None), "relay_peer", False):
+                import net_usbrelay                     # the peer runs the userspace relay: net_usb switches
+                raise PTError("msg.usb_unsupported", net_usbrelay.RELAY_PEER_DETAIL)
             if sess is not None and sess.peer_mac:
                 break
             if end is not None and time.monotonic() >= end:

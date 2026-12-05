@@ -60,6 +60,12 @@ No real console has run it yet, so please treat it as a pre-release and tell us 
 - USB: mounts configfs when the firmware has not (cause of "gadget mode unavailable"); generic OTG port,
   VBUS-regulator and incoming-power detection for every console (usb_role, Rockchip otg_mode, musb, dwc3).
 - A leftover, never-connected session no longer blocks Wi-Fi/Cable ("connection already active").
+- USB relay transport (pure userspace: functionfs device side, usbfs host side, loopback tunnel for the cores)
+  for kernels without ECM/NCM/RNDIS or TUN (RG353V dArkOS). Device order: mulink (TAP) -> ECM/NCM -> relay.
+- Allwinner sunxi (RG35XX-H/H700) role control and AXP drivevbus/power-in detection (read-only regulators).
+- Wi-Fi: radio on + leave current network on entry (journaled, restored); AP verified before use; join-only mode with
+  msg.wifi_ap_unsupported; tool errors printed with exit 0 now fail.
+- USB diag: report saved into the app folder; muOS native verdict; functionfs detected without /proc/filesystems.
 - New in-app "USB diagnostics" screen (checklist + "Save report" to pixeltether-usb-diag.txt).
 - Cable falls back to plain USB networking if the muOS-compatible mode fails to start.
 - muOS app: no Cable tile (muOS has its own Device Link); USB diagnostics kept.

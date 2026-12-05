@@ -65,7 +65,7 @@ class BasicTests(CliBase):
     def test_caps_json(self):
         d, code = call("caps")
         self.assertEqual(code, 0)
-        self.assertEqual(set(d), {"device_name", "root", "sudo", "wifi_p2p", "wifi_direct_mode", "usb_roles", "usb_muos_link", "usb_mulink", "usb_power", "softap", "usb_gadget", "usb_host_net", "lan",
+        self.assertEqual(set(d), {"device_name", "root", "sudo", "wifi_p2p", "wifi_direct_mode", "usb_roles", "usb_muos_link", "usb_mulink", "usb_relay", "usb_power", "softap", "usb_gadget", "usb_host_net", "lan",
                                   "firmware", "notes"})
         self.assertTrue(all(isinstance(d[k], bool) for k in ("root", "sudo", "wifi_p2p", "softap", "usb_gadget", "usb_host_net", "lan")))
 
