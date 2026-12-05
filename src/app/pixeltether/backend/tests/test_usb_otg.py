@@ -47,9 +47,31 @@ class IdPin(SysMixin, CliBase):
         self.bus_device("1-2", cls="09", vp=("05e3", "0610"))              # a hub
         self.assertFalse(net_usb.id_pin_host()[0])
         self.bus_device("4-1")                                             # the 353V case: role None
-        host, why = net_usb.id_pin_host()
-        self.assertTrue(host)
-        self.assertIn("4-1=1d6b:0110", why)
+        self.assertTrue(net_usb.id_pin_host()[0], "a 1d6b:0110 peer counts on any port")
+        self.put("bus/usb/devices/4-1/idProduct", "9999\n")
+        self.assertFalse(net_usb.id_pin_host()[0], "other devices NOT behind the OTG controller never count")
+        self.put("bus/usb/devices/4-1/idProduct", "0110\n")
+        orig = net_usb._on_otg_bus
+        net_usb._on_otg_bus = lambda name: name.startswith("4-")          # 4-x = behind the OTG controller
+        try:
+            host, why = net_usb.id_pin_host()
+            self.assertTrue(host)
+            self.assertIn("4-1=1d6b:0110", why)
+        finally:
+            net_usb._on_otg_bus = orig
+
+    def test_host_only_port_extcon_is_not_the_id_pin(self):
+        # Flip / 353V field bug: extcon1 belongs to the host-only phy and always reads USB-HOST=1
+        self.put("devices/platform/fe8a0000.usb2-phy/otg_mode", "otg\n")
+        self.put("devices/platform/fe8b0000.usb2-phy/otg_mode", "UNKNOWN\n")
+        self.put("class/extcon/extcon1/name", "fe8b0000.usb2-phy\n")
+        self.put("class/extcon/extcon1/state", "USB-HOST=1\nUSB_VBUS_EN=1\n")
+        orig = net_usb.otg_owner_names
+        net_usb.otg_owner_names = lambda: {"fe8a0000.usb2-phy", "fcc00000.dwc3"}
+        try:
+            self.assertFalse(net_usb.id_pin_host()[0])
+        finally:
+            net_usb.otg_owner_names = orig
 
 
 class OtgFlow(SysMixin, CliBase):

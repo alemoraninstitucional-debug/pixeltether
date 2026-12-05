@@ -631,6 +631,20 @@ def _own_bus_device(name):
     return _rd(os.path.join(base, "removable")) == "fixed" or _rd(os.path.join(base, "bDeviceClass")) == "09"
 
 
+PEER_USB_IDS = ("1d6b:0110", "1d6b:0104")   # Device Link / relay gadget, our ECM/NCM gadget
+
+
+def _on_otg_bus(name):
+    """Is bus device `name` behind the OTG controller? Its sysfs path must go through the OTG
+    controller / phy (otg_owner_names). A device behind another controller (the Flip's built-in USB
+    Wi-Fi on the host-only port) never counts as "the other console". Unknown path: False."""
+    try:
+        real = os.path.realpath(os.path.join(broker.sys_root(), "bus", "usb", "devices", name))
+    except OSError:
+        return False
+    return bool(set(real.split(os.sep)) & otg_owner_names())
+
+
 def usb_bus_summary():
     """What a host port sees now (sysfs only): {"devices": [(name, "vid:pid")], "ffs": [...],
     "cdc_net": [...], "dev_nodes": int|None}."""
@@ -1395,14 +1409,17 @@ def id_pin_host():
         names = sorted(os.listdir(_sys("class", "extcon")))
     except OSError:
         names = []
-    for n in names:
+    used, ignored, _mine = extcon_choice(names)   # only the OTG port extcon: a host-only port reads USB-HOST=1 forever
+    for n in [u["name"] for u in used]:
         if _extcon_state(n).get("USB-HOST") == "1":
             return True, "extcon %s USB-HOST=1 (ID pin)" % n
+    if ignored:
+        ptlog.log("usb otg: extcon ignored for the ID pin: %s" % ", ".join("%s (%s)" % (i["name"], i["why"]) for i in ignored))
     for p in sorted(_g.glob(os.path.join(_sys("class", "typec"), "port*", "data_role"))):
         if "[host]" in _rd(p):
             return True, "typec %s data_role [host]" % os.path.basename(os.path.dirname(p))
     try:
-        foreign = [d for d in usb_bus_summary()["devices"] if not _own_bus_device(d[0])]
+        foreign = [d for d in usb_bus_summary()["devices"] if not _own_bus_device(d[0]) and (_on_otg_bus(d[0]) or d[1] in PEER_USB_IDS)]   # a PixelTether / muOS peer counts on any port (RG35XX-H: its OTG-labelled port is a host-only controller)
     except Exception:
         foreign = []
     if foreign:
