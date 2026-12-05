@@ -691,9 +691,18 @@ class Daemon:
     # link addresses (contract.muos_link_session, cores' pt_muos_link.h). A PixelTether datagram later
     # (the app was opened on the muOS console) switches to the normal pairing.
     def muos_stock_begin(self, link, why):
-        ids = contract.muos_link_session(link["local_ip"], link["peer_ip"])
+        mp0 = link.get("muos_peer") or {}
+        lo, pe = link["local_ip"], link["peer_ip"]
+        if mp0.get("wire"):                       # utun: programs use loopback, muOS derives from the wire
+            try:
+                w = mp0["wire"]()
+                if w and w[0] and w[1]:
+                    lo, pe = w
+            except Exception:
+                pass
+        ids = contract.muos_link_session(lo, pe)
         if ids is None:
-            self.log("muos peer: cannot derive the Device Link session from %s / %s" % (link["local_ip"], link["peer_ip"]))
+            self.log("muos peer: cannot derive the Device Link session from %s / %s" % (lo, pe))
             return False
         mp = link["muos_peer"]
         self.peer_kind = "muos"

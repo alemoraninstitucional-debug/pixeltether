@@ -1263,10 +1263,23 @@ def link_dict(side, sess, guard=None):
     """The programs always see the loopback tunnel ("usb_via": "relay"), also over utun; "usb_stack"
     tells which far side runs: "relay" (a PixelTether relay) or "utun" (a TAP Device Link peer)."""
     kind = sess.peer_kind() if hasattr(sess, "peer_kind") else None
-    return {"transport": "usb", "role": "host" if side == "host" else "guest", "iface": None,
+    link = {"transport": "usb", "role": "host" if side == "host" else "guest", "iface": None,
             "local_ip": LOCAL_ADDR, "peer_ip": PEER_ADDR, "peer_name": None, "usb_via": "relay",
             "usb_stack": "utun" if kind == "utun" else "relay",
             "alive": sess.link_up, "close": sess.close, "guard": guard}
+    if kind == "utun":
+        # The far side is a TAP Device Link (stock muOS, or PixelTether on a TUN console): linkd waits for
+        # PixelTether there and otherwise treats it as stock muOS. Its beacons keep paired() true; the
+        # Device Link session is derived from the WIRE addresses (what the muOS side's cores see).
+        def _stats():
+            try:
+                lo, pe = sess.utun_addresses()
+            except Exception:
+                lo, pe = None, None
+            return {"utun": True, "peer_mac": getattr(sess, "peer_mac", None), "wire": [lo, pe]}
+        link["muos_peer"] = {"beacons": sess.paired, "stats": _stats, "n_ifaces": None,
+                             "wire": sess.utun_addresses}
+    return link
 
 
 def setup(ctx, side, hotplug=False, tick=None, utun="auto", iface_class=None):
