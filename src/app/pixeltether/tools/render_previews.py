@@ -237,6 +237,20 @@ def scenes():
     def dialog(app):
         app.ask(app.tr("disc.confirm"), lambda: None)
 
+    def main_risky(app):                         # v0.8.1: caution badge on the Cable tile (RK3326 legacy port)
+        app.board = {"r36s": False, "rk3326_legacy": True, "family": "Anbernic RG351", "port": "legacy"}
+        app.screen.sel_id = "cable"
+
+    def cable_popup(key, prefix=None):           # the scared-Pixelthe cable warning popup
+        def setup(app):
+            text = app.tr(key) + ("\n" + app.tr(prefix) if prefix else "")
+            app.ask(text, lambda: None, tone="warn", hints=[("A", "hint.continue"), ("B", "hint.back")],
+                    art={"kind": "scared", "t0": 99.8})
+        return setup
+
+    def status_idle(app):                        # no link: Pixelthe says hello
+        app.push(S.StatusScreen())
+
     def exit_connected(app):
         app.exit_text = app.tr("exit.remains")
         app.exit_at = app.now() + 99
@@ -283,6 +297,11 @@ def scenes():
             ("usb_roles_transmitting", usb_transmitting, USB_ROLES_OK,
              dict(WAITING_USB, role="transmit")),
             ("controls_back", controls_back, None, None),
+            ("main_risky", main_risky, None, None),
+            ("cable_popup_rk3326", cable_popup("tr.rk3326_cable_popup"), None, None),
+            ("cable_popup_r36s", cable_popup("tr.r36s_cable_popup", "tr.usb_host_only_confirm"), None, None),
+            ("cable_popup_otg", cable_popup("tr.usb_otg_warning_dialog"), None, None),
+            ("status_idle", status_idle, None, None),
             ("confirm_disconnect", dialog, None, None), ("exit_connected", exit_connected, None, CONNECTED)]
 
 

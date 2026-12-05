@@ -1,4 +1,4 @@
-# PixelTether changes to Gambatte (v0.8)
+# PixelTether changes to Gambatte (v0.8.1)
 
 Base: libretro/gambatte-libretro (GPLv2), copied pristine in the first commit of
 this repository. Everything below is on top of it. The core is built as
@@ -14,7 +14,21 @@ described in the main repository's `docs/PROTOCOL.md` and `docs/CABLE-LINK-PROTE
 * Log: `<ROM folder>/pixeltether-logs/core-gambatte.log` (truncated at game load, ~512 KB cap, silently
   skipped when the folder is not writable) with build, game name / sha256 / size and save memory
   size / hash, plus the copy in `/tmp/pixeltether/`.
-* No R2 shortcut (gpSP only): Direct Link has no wait/pause model.
+
+## v0.8.1
+* **L2** = link button (descriptor "Link: start / cancel / end"), edge-triggered in `retro_run`: idle -> sets
+  `gambatte_gb_link_mode` to Direct Link Auto through `RETRO_ENVIRONMENT_SET_VARIABLE` (when needed), starts the link and
+  pauses the game while waiting (`video_cb(NULL)` dupe, the emulation is not run); waiting -> cancel; linked ->
+  `endLink("ended with L2 on this console")`. The previous link mode is restored. R2 is never read or swallowed.
+* Close reasons: every `stop()` / `endLink()` / drop carries a reason, logged as `closed: <why>; bad_frames=..
+  bad_bytes=.. tx rx, up X.Y s, transfers, unanswered, bytes`; a stats line every 30 s (`PIXELTETHER_LINK_STATS_MS`
+  overrides it for tests); link options (`gb_hwmode`, `gb_bootloader`, `gb_link_mode`) at start.
+* Identity side channel, TCP 56401 (`PT_ID_PORT`), separate from the serial socket so the 56400 protocol is unchanged:
+  the host listens on `local_ip` and accepts only the link peer; the guest retries. Message
+  `"PTID" | role | u16 len | text | HMAC-SHA256(key, "PTID" | role | session_id | text)`, 6 s deadline, joined from
+  the main thread. Logs the other console's core / game / size / sha256, "same game on both consoles" or a WARNING
+  plus the on-screen notice "The other console is running a different game: <name>" (EN/ES). A v0.8.0 peer never
+  answers: "identity of the other console not received". Tested both ways against the released v0.8.0 cores.
 
 ## What changed
 

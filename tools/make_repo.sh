@@ -30,6 +30,7 @@ G
 cat > "$R/.gitattributes" <<'G'
 * text=auto eol=lf
 *.png binary
+*.gif binary
 *.psf binary
 G
 cd "$R"

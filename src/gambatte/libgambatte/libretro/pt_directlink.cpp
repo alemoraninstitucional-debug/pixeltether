@@ -38,6 +38,16 @@ static void pt_glog(enum retro_log_level level, const char *fmt, ...)
 	pt_li_filef("%s", line);
 }
 
+void pt_link_note(const char *fmt, ...)
+{
+	char line[520];
+	va_list ap;
+	va_start(ap, fmt);
+	vsnprintf(line, sizeof(line), fmt, ap);
+	va_end(ap);
+	pt_glog(RETRO_LOG_INFO, "PixelTether link: %s\n", line);
+}
+
 static void pt_li_gambatte_hook(const char *line)
 {
 	gambatte_log(RETRO_LOG_INFO, "PixelTether link: %s\n", line);
@@ -63,6 +73,21 @@ int pt_link_reason()
 /* Core log next to the game (<rom dir>/pixeltether-logs/core-gambatte.log,
  * truncated here; silently off when the ROM folder is not writable) and the
  * identity lines that let two consoles' logs be compared. */
+/* identity of the loaded content (v0.8.1 identity exchange) */
+static std::string g_id_rom, g_id_sha, g_id_version;
+static size_t g_id_size;
+
+/* printable, one line, bounded: names come from file names and the other console */
+static std::string pt_clean(const std::string &s, size_t max)
+{
+	std::string o;
+	for (size_t i = 0; i < s.size() && o.size() < max; i++) {
+		unsigned char ch = (unsigned char)s[i];
+		o += (ch < 0x20 || ch == 0x7f) ? '?' : (char)ch;
+	}
+	return o;
+}
+
 void pt_log_content(const char *rom_path, const void *rom, size_t rom_size, const char *version)
 {
 	pt_sha256 s;
@@ -78,6 +103,10 @@ void pt_log_content(const char *rom_path, const void *rom, size_t rom_size, cons
 		snprintf(hex + 2 * i, 3, "%02x", d[i]);
 	pt_li_filef("identity: core gambatte %s, rom=%s size=%zu sha256=%s", version ? version : "",
 	            base ? base + 1 : (rom_path ? rom_path : "?"), rom_size, hex);
+	g_id_rom = pt_clean(base ? base + 1 : (rom_path ? rom_path : "?"), 120);
+	g_id_sha = hex;
+	g_id_size = rom_size;
+	g_id_version = pt_clean(version ? version : "", 40);
 }
 
 void pt_log_save_memory(const char *when, const void *p, size_t n)
@@ -274,7 +303,10 @@ PtLink::PtLink()
 , rxlen_(0), tx_seq_(0), rx_seq_(0), bad_frames_(0), bad_bytes_(0), bad_run_(0), garbage_run_(0)
 , in_garbage_(false)
 , thread_running_(false), quit_(false), in_run_(false), last_exit_ms_(0), stalled_(false)
+, linked_at_ms_(0), last_stats_ms_(0), stats_ms_(PT_STATS_MS), transfers_(0), unanswered_(0)
+, id_running_(false), id_quit_(false), id_state_(0), id_peer_addr_(0), other_game_new_(false)
 {
+	memset(id_key_, 0, sizeof(id_key_));
 	memset(key_, 0, sizeof(key_));
 	memset(sid_, 0, sizeof(sid_));
 	memset(nonce_own_, 0, sizeof(nonce_own_));
@@ -308,7 +340,7 @@ void PtLink::closeSock()
 	pthread_mutex_unlock(&lock_);
 }
 
-void PtLink::stop()
+void PtLink::stop(const char *why)
 {
 	if (thread_running_) {
 		quit_ = true;
@@ -316,7 +348,8 @@ void PtLink::stop()
 		thread_running_ = false;
 	}
 	if (state_ == ST_LINKED)
-		logStats("stopped");
+		logClose(why);
+	idJoin();
 	closeSock();
 	if (listen_fd_ >= 0) { close(listen_fd_); listen_fd_ = -1; }
 	if (connecting_fd_ >= 0) { close(connecting_fd_); connecting_fd_ = -1; }
@@ -327,10 +360,21 @@ void PtLink::stop()
 	wipeSecrets();
 }
 
-void PtLink::logStats(const char *why)
+/* Totals when a connected link ends: why it ended first (a voluntary close reads as one). */
+void PtLink::logClose(const char *why)
 {
-	pt_glog(RETRO_LOG_INFO, "PixelTether link: %s, bad_frames=%u bad_bytes=%u tx=%u rx=%u\n",
-	             why, bad_frames_, bad_bytes_, (unsigned)tx_seq_, (unsigned)rx_seq_);
+	unsigned long long up = linked_at_ms_ ? pt_now_ms() - linked_at_ms_ : 0;
+	pt_glog(RETRO_LOG_INFO, "PixelTether link: closed: %s; bad_frames=%u bad_bytes=%u tx=%u rx=%u, "
+	        "up %llu.%llu s, transfers=%u unanswered=%u, bytes tx=%u rx=%u\n",
+	        why, bad_frames_, bad_bytes_, (unsigned)tx_seq_, (unsigned)rx_seq_, up / 1000, (up % 1000) / 100,
+	        transfers_, unanswered_, (unsigned)tx_seq_ * PT_FRAME_LEN, (unsigned)rx_seq_ * PT_FRAME_LEN);
+}
+
+void PtLink::logStats()
+{
+	unsigned long long up = pt_now_ms() - linked_at_ms_;
+	pt_glog(RETRO_LOG_INFO, "PixelTether link: stats: up %llu s, transfers=%u unanswered=%u tx=%u rx=%u bad_frames=%u\n",
+	        up / 1000, transfers_, unanswered_, (unsigned)tx_seq_, (unsigned)rx_seq_, bad_frames_);
 }
 
 bool PtLink::bindLocal(int fd, unsigned port)
@@ -384,6 +428,13 @@ bool PtLink::start(const PtStatus &st)
 	auth_fails_ = 0;
 	auth_failed_shown_ = false;
 	bad_frames_ = bad_bytes_ = 0;
+	transfers_ = unanswered_ = 0;
+	linked_at_ms_ = 0;
+	other_game_new_ = false;
+	stats_ms_ = PT_STATS_MS;
+	const char *sm = getenv("PIXELTETHER_LINK_STATS_MS"); /* test hook */
+	if (sm && atoi(sm) > 0)
+		stats_ms_ = (unsigned)atoi(sm);
 	if (is_server_) {
 		int fd = socket(AF_INET, SOCK_STREAM, 0);
 		if (fd < 0) {
@@ -457,7 +508,7 @@ void PtLink::runBegin()
 	pthread_mutex_unlock(&lock_);
 	if (state_ == ST_LINKED && (stalled_ || late)) {
 		pt_glog(RETRO_LOG_INFO, "PixelTether link: frontend stalled; closing link\n");
-		dropLink(EV_DROPPED);
+		dropLink(EV_DROPPED, "this console's frontend stopped running the game > 400 ms (menu or pause)");
 	}
 }
 
@@ -469,10 +520,11 @@ void PtLink::runEnd()
 	pthread_mutex_unlock(&lock_);
 }
 
-void PtLink::dropLink(Event ev)
+void PtLink::dropLink(Event ev, const char *why)
 {
 	if (state_ == ST_LINKED)
-		logStats("closed");
+		logClose(why);
+	id_quit_ = true;   /* the identity thread ends by itself; joined by poll()/stop() */
 	closeSock();
 	if (listen_fd_ >= 0) { close(listen_fd_); listen_fd_ = -1; }
 	if (connecting_fd_ >= 0) { close(connecting_fd_); connecting_fd_ = -1; }
@@ -483,10 +535,219 @@ void PtLink::dropLink(Event ev)
 	/* watchdog thread is joined later by stop(); it is harmless while idle */
 }
 
-void PtLink::endLink()
+void PtLink::endLink(const char *why)
 {
 	if (state_ == ST_LINKED)
-		dropLink(EV_DROPPED);
+		dropLink(EV_DROPPED, why);
+}
+
+bool PtLink::takeOtherGame(std::string &name)
+{
+	if (!other_game_new_)
+		return false;
+	other_game_new_ = false;
+	name = other_game_;
+	return true;
+}
+
+/* ---- identity side connection (v0.8.1, TCP PT_ID_PORT) ----
+ * message = "PTID" | role | u16 length (big endian) | text | HMAC-SHA256(key, "PTID" | role | sid | text)
+ * text = key=value lines: core, version, rom, size, sha256, opts.  Runs on its own thread for at most
+ * PT_ID_DEADLINE_MS after the link is up; the main thread only reads the result (poll). */
+static bool pt_id_wait(int fd, short ev, int ms)
+{
+	struct pollfd p;
+	p.fd = fd; p.events = ev; p.revents = 0;
+	return ::poll(&p, 1, ms) > 0 && (p.revents & ev);
+}
+
+static void pt_id_tag(const uint8_t key[32], uint8_t role, const uint8_t sid[8], const std::string &text, uint8_t out[32])
+{
+	std::string m("PTID");
+	m += (char)role;
+	m.append((const char *)sid, 8);
+	m += text;
+	pt_hmac_sha256(key, 32, (const uint8_t *)m.data(), m.size(), out);
+}
+
+void *PtLink::idMain(void *arg)
+{
+	static_cast<PtLink *>(arg)->idRun();
+	return NULL;
+}
+
+bool PtLink::idExchange(int fd, unsigned long long end, std::string &peer, int &result)
+{
+	std::string msg("PTID");
+	msg += (char)role_;
+	msg += (char)((id_own_.size() >> 8) & 0xFF);
+	msg += (char)(id_own_.size() & 0xFF);
+	msg += id_own_;
+	uint8_t tag[32];
+	pt_id_tag(id_key_, role_, sid_, id_own_, tag);
+	msg.append((const char *)tag, 32);
+	size_t off = 0;
+	while (off < msg.size()) {
+		if (id_quit_ || pt_now_ms() >= end)
+			return false;
+		if (!pt_id_wait(fd, POLLOUT, 100))
+			continue;
+		ssize_t n = ::send(fd, msg.data() + off, msg.size() - off, MSG_NOSIGNAL);
+		if (n <= 0 && errno != EAGAIN && errno != EINTR) return false;
+		if (n > 0) off += (size_t)n;
+	}
+	std::string in;
+	size_t want = 7;
+	while (in.size() < want) {
+		if (id_quit_ || pt_now_ms() >= end) return false;
+		if (!pt_id_wait(fd, POLLIN, 100)) continue;
+		char b[512];
+		size_t room = want - in.size() < sizeof(b) ? want - in.size() : sizeof(b);
+		ssize_t n = recv(fd, b, room, 0);
+		if (n == 0) return false;
+		if (n < 0) { if (errno == EAGAIN || errno == EINTR) continue; return false; }
+		in.append(b, (size_t)n);
+		if (in.size() == 7 && want == 7) {
+			const uint8_t peer_role = role_ == 'H' ? 'G' : 'H';
+			size_t len = ((size_t)(uint8_t)in[5] << 8) | (uint8_t)in[6];
+			if (in.compare(0, 4, "PTID") || (uint8_t)in[4] != peer_role || len > PT_ID_MAX_TEXT) {
+				result = 3;
+				return false;
+			}
+			want = 7 + len + 32;
+		}
+	}
+	std::string text = in.substr(7, want - 7 - 32);
+	uint8_t exp[32];
+	pt_id_tag(id_key_, (uint8_t)in[4], sid_, text, exp);
+	bool ok = pt_ct_eq(exp, (const uint8_t *)in.data() + want - 32, 32);
+	pt_wipe(exp, sizeof(exp));
+	if (!ok) { result = 3; return false; }
+	peer = text;
+	result = 1;
+	return true;
+}
+
+void PtLink::idRun()
+{
+	unsigned long long end = pt_now_ms() + PT_ID_DEADLINE_MS;
+	int fd = -1, lfd = -1, result = 2;
+	std::string peer;
+	if (is_server_) {
+		lfd = socket(AF_INET, SOCK_STREAM, 0);
+		int one = 1;
+		if (lfd >= 0)
+			setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+		if (lfd >= 0 && bindLocal(lfd, PT_ID_PORT) && listen(lfd, 1) == 0) {
+			fcntl(lfd, F_SETFL, fcntl(lfd, F_GETFL, 0) | O_NONBLOCK);
+			while (!id_quit_ && pt_now_ms() < end && fd < 0) {
+				if (!pt_id_wait(lfd, POLLIN, 100))
+					continue;
+				struct sockaddr_in ca;
+				socklen_t cl = sizeof(ca);
+				int cfd = accept(lfd, (struct sockaddr *)&ca, &cl);
+				if (cfd < 0)
+					continue;
+				if (ca.sin_addr.s_addr != id_peer_addr_) { close(cfd); continue; } /* the link peer only */
+				fd = cfd;
+			}
+		}
+	} else {
+		while (!id_quit_ && pt_now_ms() < end && fd < 0) {
+			int cfd = socket(AF_INET, SOCK_STREAM, 0);
+			if (cfd < 0)
+				break;
+			fcntl(cfd, F_SETFL, fcntl(cfd, F_GETFL, 0) | O_NONBLOCK);
+			struct sockaddr_in a;
+			memset(&a, 0, sizeof(a));
+			a.sin_family = AF_INET;
+			a.sin_port = htons(PT_ID_PORT);
+			a.sin_addr.s_addr = id_peer_addr_;
+			bool up = false;
+			if (bindLocal(cfd, 0)) {
+				int r = connect(cfd, (struct sockaddr *)&a, sizeof(a));
+				if (r == 0)
+					up = true;
+				else if (errno == EINPROGRESS && pt_id_wait(cfd, POLLOUT, 300)) {
+					int err = 0; socklen_t el = sizeof(err);
+					getsockopt(cfd, SOL_SOCKET, SO_ERROR, &err, &el);
+					up = err == 0;
+				}
+			}
+			if (up) { fd = cfd; break; }
+			close(cfd);
+			for (int i = 0; i < 4 && !id_quit_; i++)
+				usleep(50000);   /* the host may not listen yet (or is a v0.8.0 core) */
+		}
+	}
+	if (fd >= 0) {
+		fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+		idExchange(fd, end, peer, result);
+		close(fd);
+	}
+	if (lfd >= 0)
+		close(lfd);
+	pt_wipe(id_key_, sizeof(id_key_));
+	pthread_mutex_lock(&lock_);
+	id_peer_ = peer;
+	id_state_ = result;
+	pthread_mutex_unlock(&lock_);
+}
+
+void PtLink::idJoin()
+{
+	if (!id_running_)
+		return;
+	id_quit_ = true;
+	pthread_join(id_thread_, NULL);
+	id_running_ = false;
+	pt_wipe(id_key_, sizeof(id_key_));
+}
+
+static std::string pt_id_field(const std::string &text, const char *key)
+{
+	std::string k = std::string(key) + "=";
+	size_t p = 0;
+	while (p < text.size()) {
+		size_t e = text.find('\n', p);
+		if (e == std::string::npos) e = text.size();
+		if (!text.compare(p, k.size(), k))
+			return pt_clean(text.substr(p + k.size(), e - p - k.size()), 160);
+		p = e + 1;
+	}
+	return "";
+}
+
+/* main thread: log what the identity thread found */
+void PtLink::idReport()
+{
+	pthread_mutex_lock(&lock_);
+	int st = id_state_;
+	std::string peer = id_peer_;
+	pthread_mutex_unlock(&lock_);
+	if (st == 1) {
+		std::string rom = pt_id_field(peer, "rom"), sha = pt_id_field(peer, "sha256");
+		pt_link_note("identity, other console: core=%s rom=%s size=%s sha256=%s",
+		             pt_id_field(peer, "core").c_str(), rom.c_str(), pt_id_field(peer, "size").c_str(), sha.c_str());
+		pt_link_note("options, other console: %s", pt_id_field(peer, "opts").c_str());
+		if (!sha.empty() && sha == g_id_sha)
+			pt_link_note("same game on both consoles (sha256 match)");
+		else {
+			pt_glog(RETRO_LOG_WARN, "PixelTether link: WARNING: the other console is running a different game: %s "
+			        "(sha256 %.16s..., this console %s %.16s...). Paired versions of one game can trade; "
+			        "otherwise the link may not work.\n", rom.c_str(), sha.c_str(), g_id_rom.c_str(), g_id_sha.c_str());
+			if (state_ == ST_LINKED) {
+				other_game_ = rom.empty() ? std::string("?") : rom;
+				other_game_new_ = true;
+			}
+		}
+	} else if (st == 3) {
+		pt_glog(RETRO_LOG_WARN, "PixelTether link: identity of the other console rejected (bad tag or format)\n");
+	} else {
+		pt_link_note("identity of the other console not received (its core is v0.8.0 or older, "
+		             "or TCP %d is not carried); the link itself is not affected", PT_ID_PORT);
+	}
+	peer.assign(peer.size(), '\0');
 }
 
 /* Starts the pt7 handshake on a connected TCP socket.  On failure the socket is
@@ -618,8 +879,11 @@ void PtLink::becomeLinked()
 		getsockopt(sock_, IPPROTO_IP, IP_TOS, &tos, &l2);
 		if (getsockname(sock_, (struct sockaddr *)&la, &ll) == 0)
 			inet_ntop(AF_INET, &la.sin_addr, lb, sizeof(lb));
-		if (getpeername(sock_, (struct sockaddr *)&pa, &pl) == 0)
+		id_peer_addr_ = 0;
+		if (getpeername(sock_, (struct sockaddr *)&pa, &pl) == 0) {
 			inet_ntop(AF_INET, &pa.sin_addr, pb, sizeof(pb));
+			id_peer_addr_ = pa.sin_addr.s_addr;
+		}
 		pt_glog(RETRO_LOG_INFO, "PixelTether link: authenticated (pt%d), local=%s peer=%s nodelay=%d tos=0x%02x qos=%d\n",
 		             PT_PROTO_VERSION, lb, pb, nd ? 1 : 0, tos & 0xFF, qos_ ? 1 : 0);
 	}
@@ -629,7 +893,31 @@ void PtLink::becomeLinked()
 	pthread_mutex_unlock(&lock_);
 	event_ = EV_CONNECTED;
 	outstanding_ = 0;
+	linked_at_ms_ = last_stats_ms_ = pt_now_ms();
+	transfers_ = unanswered_ = 0;
 	pt_glog(RETRO_LOG_INFO, "PixelTether link: connected\n");
+	pt_link_note("identity, this console: core=gambatte-pt%s rom=%s size=%zu sha256=%s",
+	             PT_GB_APP_VERSION, g_id_rom.c_str(), g_id_size, g_id_sha.c_str());
+	pt_link_note("options, this console: %s", opts_.empty() ? "?" : opts_.c_str());
+	/* identity exchange on its own thread (never blocks retro_run) */
+	idJoin();
+	char szb[24];
+	snprintf(szb, sizeof(szb), "%llu", (unsigned long long)g_id_size);
+	id_own_ = std::string("core=gambatte-pt") + PT_GB_APP_VERSION + "\nversion=" + g_id_version +
+	          "\nrom=" + g_id_rom + "\nsize=" + szb +
+	          "\nsha256=" + g_id_sha + "\nopts=" + pt_clean(opts_, 300) + "\n";
+	if (id_own_.size() > PT_ID_MAX_TEXT)
+		id_own_.resize(PT_ID_MAX_TEXT);
+	memcpy(id_key_, key_, sizeof(id_key_));
+	id_quit_ = false;
+	id_state_ = 0;
+	id_peer_.clear();
+	if (id_peer_addr_ && pthread_create(&id_thread_, NULL, &PtLink::idMain, this) == 0)
+		id_running_ = true;
+	else {
+		pt_wipe(id_key_, sizeof(id_key_));
+		pt_link_note("identity exchange not started");
+	}
 }
 
 void PtLink::pollPending()
@@ -743,7 +1031,19 @@ PtLink::Event PtLink::poll()
 	if (state_ == ST_HANDSHAKE)
 		pollHandshake();
 	else if (state_ == ST_LINKED && peerClosed())
-		dropLink(EV_DROPPED);
+		dropLink(EV_DROPPED, "the other console closed the link");
+	if (id_running_ && id_state_ != 0) {
+		pthread_join(id_thread_, NULL);
+		id_running_ = false;
+		idReport();
+	}
+	if (state_ == ST_LINKED) {
+		unsigned long long now = pt_now_ms();
+		if (now - last_stats_ms_ >= stats_ms_) {
+			last_stats_ms_ = now;
+			logStats();
+		}
+	}
 	Event e = event_;
 	event_ = EV_NONE;
 	return e;
@@ -811,7 +1111,7 @@ bool PtLink::extractFrame(unsigned char *payload)
 			rxConsume(1);
 			if (garbage_run_ > PT_MAX_GARBAGE) {
 				pt_glog(RETRO_LOG_WARN, "PixelTether link: too much garbage; closing link\n");
-				dropLink(EV_DROPPED);
+				dropLink(EV_DROPPED, "error: too much invalid data on the link");
 				return false;
 			}
 		} else {
@@ -824,7 +1124,7 @@ bool PtLink::extractFrame(unsigned char *payload)
 			rxConsume(PT_FRAME_LEN);
 			if (++bad_run_ > PT_MAX_BAD_FRAMES) {
 				pt_glog(RETRO_LOG_WARN, "PixelTether link: too many bad frames; closing link\n");
-				dropLink(EV_DROPPED);
+				dropLink(EV_DROPPED, "error: too many bad frames");
 				return false;
 			}
 		}
@@ -877,8 +1177,9 @@ unsigned char PtLink::send(unsigned char data, bool fastCgb)
 {
 	if (state_ != ST_LINKED)
 		return 0xFF;
+	transfers_++;
 	if (!sendFrame(data, fastCgb ? 1 : 0)) {
-		dropLink(EV_DROPPED);
+		dropLink(EV_DROPPED, "error: send failed (connection lost)");
 		return 0xFF;
 	}
 	for (;;) {
@@ -890,12 +1191,13 @@ unsigned char PtLink::send(unsigned char data, bool fastCgb)
 			if (timedOut) {
 				/* Peer not answering (slave not armed yet): complete like an
 				 * unanswered transfer. Its eventual reply is discarded. */
+				unanswered_++;
 				if (++outstanding_ > 8) {
-					dropLink(EV_DROPPED);
+					dropLink(EV_DROPPED, "timeout: the other console stopped answering (more than 8 transfers unanswered)");
 				}
 				return 0xFF;
 			}
-			dropLink(EV_DROPPED); /* EOF / error mid-transfer: cable pulled */
+			dropLink(EV_DROPPED, "the other console closed the link (during a transfer)"); /* EOF / error mid-transfer: cable pulled */
 			return 0xFF;
 		}
 		if (outstanding_ > 0) { outstanding_--; continue; } /* stale reply */
@@ -911,13 +1213,13 @@ bool PtLink::check(unsigned char out, unsigned char &in, bool &fastCgb)
 	bool timedOut = false;
 	if (!readPayload(pl, 0, timedOut)) {
 		if (!timedOut && state_ == ST_LINKED)
-			dropLink(EV_DROPPED);
+			dropLink(EV_DROPPED, "the other console closed the link");
 		return false;
 	}
 	in = pl[0];
 	fastCgb = pl[1] != 0;
 	if (!sendFrame(out, 128)) {
-		dropLink(EV_DROPPED);
+		dropLink(EV_DROPPED, "error: send failed (connection lost)");
 		return false;
 	}
 	return true;

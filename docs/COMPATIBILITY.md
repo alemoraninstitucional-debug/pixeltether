@@ -1,4 +1,9 @@
-# PixelTether v0.8 - firmware compatibility, core install and packaging
+# PixelTether v0.8.1 - firmware compatibility, core install and packaging
+
+v0.8.1 adds read-only board facts (`backend/board.py`, `ptctl board`): the OTG port type (`usb-c` / `legacy` /
+`unknown`) and the RK3326 legacy-port family (R36S family, RG351, ODROID-GO Advance / Super, RGB10 / RGB20 /
+RK2020, K36, MagicX XU10). They drive the Cable warnings only; install paths are unchanged. The README has an
+install guide per firmware built from the paths below.
 
 **Status: implemented and tested ONLY on fake firmware trees (`backend/fakes_fw`), fake mount tables,
 and the host x86_64 build of the load probe. No claim is made about any physical device or real firmware
@@ -99,8 +104,8 @@ behaviour but was **not tested against a real RetroArch**.
 
 ## 5. Packaging
 
-- `packaging/build_package.py` (via `scripts/package_all.sh`) produces, in `dist/v0.8/`: `pixeltether.zip` (PortMaster),
-  `PixelTether-v0.8-Universal.muxapp`, `SHA256SUMS`, `BUILD-NOTES.txt`, and in `dist/v0.8/release/` the five release
+- `packaging/build_package.py` (via `scripts/package_all.sh`) produces, in `dist/v0.8.1/`: `pixeltether.zip` (PortMaster),
+  `PixelTether-v0.8.1-Universal.muxapp`, `SHA256SUMS`, `BUILD-NOTES.txt`, and in `dist/v0.8.1/release/` the five release
   assets (both apps, the two core zips, the Source zip). Reproducible (fixed mtimes, sorted entries).
 - Layout per section 1. The default variant is taken from `build/<core>-<arm64|armhf>/`; other variants from
   `build/<core>-<arch>-<variant>/`. `bin/<arch>/pt_probe` is taken from `build/probe/<arch>/pt_probe` (or

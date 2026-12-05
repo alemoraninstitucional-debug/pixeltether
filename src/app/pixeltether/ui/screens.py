@@ -18,6 +18,7 @@ class Row(object):
     def __init__(self, kind, text="", id=None, enabled=True, label=None, tone=None, icon=None):
         self.kind = kind
         self.icon = icon        # item: name of a 7x7 pixel icon (ui/art.py ICONS), drawn left of the text
+        self.badge = None       # grid tile: "caution" draws a yellow warning triangle on its icon
         self.in_scene = False   # also shown by the screen's illustration: hidden when it is drawn
         self.text = text
         self.id = id
@@ -206,7 +207,12 @@ class MainMenu(Screen):
         return [(i, k) for i, k in self.TILES if not (i == "cable" and app.is_muos)]
 
     def rows(self, app):
-        return [item(i, app.tr(k), icon=self.ICON[i]) for i, k in self.tiles(app)]
+        out = [item(i, app.tr(k), icon=self.ICON[i]) for i, k in self.tiles(app)]
+        if app.risky_board:                    # R36S / RK3326 legacy port: caution badge on the Cable tile
+            for r in out:
+                if r.id == "cable":
+                    r.badge = "caution"
+        return out
 
     STOPPABLE = ("waiting_usb", "searching")
 
@@ -615,6 +621,8 @@ class TransportScreen(Screen):
                     app.caps_device_name = str(res.data["device_name"])
                 if isinstance(res.data, dict) and res.data.get("firmware"):
                     app.caps_firmware = str(res.data["firmware"])
+                if isinstance(res.data, dict) and isinstance(res.data.get("board"), dict):
+                    app.board = res.data["board"]
             else:
                 self.caps, self.caps_err = None, res
         self.job(app, ["caps"], "tr.checking", cb, 20.0)
@@ -626,6 +634,8 @@ class TransportScreen(Screen):
             out.append("msg.no_root")
         if self.kind == "wifi-direct" and c.get("wifi_adapter") is False:
             out.append("msg.no_wifi_adapter")          # no Wi-Fi at all (R36S): a USB adapter in the OTG port
+            if self.r36s():
+                out.append("msg.r36s_wifi")            # the only way to link two R36S; the OTG port is then taken
         elif self.kind == "wifi-direct" and c.get("wifi_p2p") is False:
             out.append("msg.p2p_unsupported")
         if self.kind == "hotspot" and c.get("softap") is False:
@@ -636,6 +646,30 @@ class TransportScreen(Screen):
         if self.kind == "lan" and c.get("lan") is False:
             out.append("msg.lan_unavailable")
         return out
+
+    def r36s(self):
+        """caps.board.r36s: an R36S-family console (DC port charges only, no Wi-Fi, no role negotiation)."""
+        b = (self.caps or {}).get("board")
+        return isinstance(b, dict) and b.get("r36s") is True
+
+    def rk3326_legacy(self):
+        """caps.board.rk3326_legacy: an RK3326 handheld with a legacy-wired port (R36S, RG351, ODROID-GO, ...)."""
+        b = (self.caps or {}).get("board")
+        return isinstance(b, dict) and b.get("rk3326_legacy") is True
+
+    def host_only(self):
+        """This console can only give power by cable: an R36S, or an OTG port with no role detection
+        (caps.usb_roles.host_only). The cable option then becomes "this console gives power" (forced host)."""
+        roles = (self.caps or {}).get("usb_roles")
+        return self.r36s() or (isinstance(roles, dict) and roles.get("host_only") is True)
+
+    def host_only_dialog(self, app):
+        """One dialog before the forced-host flow: the R36S facts (or the OTG to OTG warning) and the
+        explicit "this console gives power" confirmation."""
+        t = app.tr
+        first = t("tr.r36s_cable_popup") if self.r36s() else \
+            t("tr.rk3326_cable_popup") if self.rk3326_legacy() else t("tr.usb_otg_warning_dialog")
+        return first + "\n" + t("tr.usb_host_only_confirm")
 
     def can_transmit(self):
         """caps.usb_roles.transmit; an old backend without usb_roles keeps both roles enabled."""
@@ -979,7 +1013,7 @@ class TransportScreen(Screen):
         if self.mode == "menu":
             self._cc_stop(app)
 
-    def _give_power(self, app):
+    def _give_power(self, app, confirmed=False):
         def go():
             def cb(res):
                 if not res.ok:
@@ -996,7 +1030,9 @@ class TransportScreen(Screen):
                 self.mode, self.started, self.sel_id = "progress", app.now(), None
                 app.refresh_status()
             self.job(app, ["usb", "start", "--role", "transmit"], "tr.starting", cb, 60.0)
-        if self.needs_power_confirm():
+        if confirmed:
+            go()
+        elif self.needs_power_confirm():
             app.ask(self.transmit_confirm_text(app), go, yes_no=True)
         else:
             go()
@@ -1079,9 +1115,22 @@ class TransportScreen(Screen):
                     rows.append(text(t("tr.muos_link_off"), "warn"))
                 rows.append(item("usb-muos", t("tr.muos_link_start"), ready and on))
                 rows.append(text(t("tr.usb_cable_data"), "warn"))
+            elif self.usb_step == "choice" and self.host_only():
+                # R36S / no role detection: this console can only give power (forced host, confirmed)
+                rows.append(item("cable-usb", t("tr.usb_cable_give"), ready))
+                if self.r36s():
+                    rows.append(text(t("tr.r36s_cable_short"), "warn"))
+                elif self.rk3326_legacy():
+                    rows.append(text(t("tr.rk3326_cable_short"), "warn"))
+                rows.append(text(t("tr.usb_otg_warning"), "bad"))
+                rows.append(text(t("tr.usb_port_rule")))
+                rows.append(cable_warn)
+                rows.append(item("usb-advanced", t("tr.usb_advanced")))
             elif self.usb_step == "choice":
                 # one option: the automatic mode (the ID pin / the peer decides who gives power)
                 rows.append(item("cable-usb", t("tr.usb_cable_auto"), ready))
+                if self.rk3326_legacy():
+                    rows.append(text(t("tr.rk3326_cable_short"), "warn"))
                 rows.append(text(t("tr.usb_otg_warning"), "bad"))
                 if (self.caps or {}).get("otg_wifi_dongle"):
                     rows.append(text(t("msg.otg_wifi_dongle"), "warn"))
@@ -1093,7 +1142,7 @@ class TransportScreen(Screen):
                 # Advanced (diagnostics): the power role chosen by hand
                 can_tx = self.can_transmit()
                 rows.append(text(t("tr.usb_manual_info")))
-                rows.append(item("usb-receive", t("tr.usb_manual_receive"), ready))
+                rows.append(item("usb-receive", t("tr.usb_manual_receive"), ready and not self.host_only()))
                 rows.append(item("usb-give", t("tr.usb_manual_give"), ready))
                 if not can_tx and self.caps is not None:
                     rows.append(text(t("tr.usb_no_transmit"), "warn"))
@@ -1195,6 +1244,8 @@ class TransportScreen(Screen):
         st = app.status
         state = st.get("state") or "idle"
         rows = device_rows(app) + [kv(t("status.state"), t("state." + state) if app.i18n.has("state." + state) else state)]
+        if self.kind == "usb" and st.get("usb_hint"):
+            rows.append(text(app.msg(st["usb_hint"]), "warn"))     # e.g. the cable keeps dropping: swap it
         ssid = self.reply.get("ssid")
         pw = self.reply.get("passphrase") or self.reply.get("psk") or self.reply.get("password")
         if ssid:
@@ -1288,6 +1339,12 @@ class TransportScreen(Screen):
         elif i.startswith("peer:"):
             p = self.peers[int(i.split(":")[1])]
             self._start(app, ["wifi-direct", "connect", p.get("addr", "")], "tr.connecting")
+        elif i == "cable-usb" and self.host_only():
+            def give():
+                self.usb_role = "transmit"
+                self._give_power(app, confirmed=True)
+            app.ask(self.host_only_dialog(app), give, tone="warn", hints=[("A", "hint.continue"), ("B", "hint.back")],
+                    art={"kind": "scared", "t0": app.now()})
         elif i == "cable-usb":                 # automatic: the ID pin / the peer decides (backend), no role question
             def go():
                 if (self.caps or {}).get("otg_wifi_dongle"):
@@ -1296,8 +1353,10 @@ class TransportScreen(Screen):
                 self._start(app, ["usb", "start", "--role", "otg"], "tr.starting")
             # every time (it covers the moment of plugging in): OTG to OTG may damage both ports.
             # A continues at once, B goes back; no delay.
-            app.ask(app.tr("tr.usb_otg_warning_dialog"), go, tone="warn",
-                    hints=[("A", "hint.continue"), ("B", "hint.back")])
+            # RK3326 legacy port: the short popup text also covers the OTG to OTG risk (it must fit the popup)
+            msg = app.tr("tr.rk3326_cable_popup" if self.rk3326_legacy() else "tr.usb_otg_warning_dialog")
+            app.ask(msg, go, tone="warn", hints=[("A", "hint.continue"), ("B", "hint.back")],
+                    art={"kind": "scared", "t0": app.now()})     # same scared-Pixelthe popup on every console
         elif i == "usb-advanced":
             self.usb_step, self.sel_id = "advanced", None
         elif i == "usb-receive":
@@ -1574,6 +1633,9 @@ class StatusScreen(Screen):
 
     def scene(self, app):
         st = app.status
+        if (st.get("state") or "idle") == "idle" and not st.get("transport"):
+            # no link: Pixelthe, the mascot, says hello (drawn only while this screen is on top)
+            return {"kind": "buddy", "mode": "happy", "t0": 0.0, "label": app.tr("status.pixelthe"), "tone": "ok"}
         return {"kind": "status", "link": "cable" if st.get("transport") == "usb" else "wifi",
                 "connected": (st.get("state") or "idle") == "connected"}
 
@@ -1780,6 +1842,14 @@ class UsbDiagScreen(Screen):
         psrc = s.get("power_source")
         ptxt = t("usbdiag.yes") if pi is True else t("usbdiag.no") if pi is False else t("usbdiag.unknown")
         add(None if pi is None else True, "usbdiag.pin", ptxt + (" (%s)" % psrc if psrc else ""))
+        if "port_type" in s:                     # v0.8.1 backend: hardware facts (board.legacy_port)
+            pt = s.get("port_type")
+            if pt == "usb-c":
+                out.append(("OK", "ok", "%s: %s" % (t("usbdiag.port"), t("usbdiag.port_usbc"))))
+            elif pt == "legacy":
+                out.append(("!", "warn", "%s: %s" % (t("usbdiag.port"), t("usbdiag.port_legacy"))))
+            else:
+                add(None, "usbdiag.port", t("usbdiag.unknown"))
         return out
 
     def verdict(self, app):

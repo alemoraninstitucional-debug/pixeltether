@@ -910,6 +910,12 @@ def detect_caps():
             "usb_host_net": hostnet, "usb_muos_link": muos_link, "lan": lan, "firmware": firmware_id(), "notes": notes,
             "wifi_adapter": None if adapters is None else bool(adapters), "otg_wifi_dongle": otg_dongles}
     try:
+        import board
+        caps["board"] = board.info()            # R36S family: cable / Wi-Fi advice
+    except Exception:
+        ptlog.log_exc("board")
+        caps["board"] = {"r36s": False, "why": "error"}
+    try:
         import net_usb
         caps["usb_roles"] = net_usb.usb_roles()
     except Exception:
@@ -948,7 +954,7 @@ def blank_status():
             "jitter_ms": None, "loss_pct": None, "rom_share": True, "message": None,
             "daemon_pid": None, "updated": time.time(),
             # v0.7 (contract sections 2 and 3)
-            "usb_via": None, "usb_power": None, "usb_warning": None, "usb_attach": None, "usb_detected": None, "usb_detect_why": None, "peer_kind": None, "paired": False, "pair_code": None, "profile": "normal", "qos": False,
+            "usb_via": None, "usb_power": None, "usb_warning": None, "usb_hint": None, "usb_attach": None, "usb_detected": None, "usb_detect_why": None, "peer_kind": None, "paired": False, "pair_code": None, "profile": "normal", "qos": False,
             "protection": {"applied": False, "suspended": [], "refused": []},
             "pair": {"state": "none", "code": None, "local_confirmed": False, "authenticated": False,
                      "seconds_left": None, "error": None, "peer_confirmed": False}}

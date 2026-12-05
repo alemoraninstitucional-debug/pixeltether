@@ -28,7 +28,8 @@
   hidden copy uses them. The RTC is pinned to a deterministic clock for the session.
 - Divergence: on the first hash mismatch both consoles dump both GBAs (failing frame and previous check) to
   `<ROM folder>/pixeltether-logs/divergence/` before ending the link; `tools/pt_divdiff.py` compares two dumps.
-- R2 in the visible core toggles the link (start + wait / cancel / END_REQ); it is never game input.
+- L2 in the visible core toggles the link (start + wait / cancel / END_REQ; v0.8.1). R2 is never intercepted:
+  it reaches the frontend unchanged (upstream fast-forward override).
 - End: END_REQ/ACK/COMMIT on both sides. Quick menu (core not run for > 400 ms) or any
   game-altering frontend function (save/load state, FF, rewind, slow motion, frame advance, cheats,
   reset) ends the link on both consoles; no silent reconnect.
@@ -42,7 +43,15 @@ types and oversize frames are rejected; packets from other addresses are dropped
 
 ## Gambatte Direct Link Auto (`src/gambatte/PIXELTETHER.md`)
 Real-time serial link over TCP with mutual HMAC-SHA256 authentication and framed traffic; the same
-session.json key; the same protection rules (game-altering functions end the link).
+session.json key; the same protection rules (game-altering functions end the link). v0.8.1: L2 starts (setting
+*Direct Link Auto*), cancels or ends the link and the game pauses while waiting; every close is logged with its reason,
+plus 30 s stats; an identity side channel (TCP 56401, HMAC, 6 s deadline) compares the two games without changing
+the serial protocol (v0.8.0 cores still link).
+
+## Board facts (`backend/board.py`, v0.8.1)
+`legacy_port()` classifies the OTG port as `usb-c` / `legacy` / `unknown` from read-only sysfs and device-tree facts;
+`rk3326_legacy()` names the RK3326 legacy-port family. `ptctl board` serves both to the UI (caution badge on the Cable
+tile, warning popup with a scared Pixelthe) and the USB diagnostics (*Port type*). Nothing is ever written.
 
 ## App (`src/app/pixeltether`)
 - `ui/`: SDL2 via ctypes, English/Spanish (persisted), layout adapts to the screen size.

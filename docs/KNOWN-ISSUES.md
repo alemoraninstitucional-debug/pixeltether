@@ -1,10 +1,10 @@
-# PixelTether v0.8 — Known issues
+# PixelTether v0.8.1 — Known issues
 
 Evidence labels used in this repository: **local** (x86_64 PC), **QEMU** (ARM user-mode emulation),
 **loopback** (two consoles simulated on one machine with real sockets), **fake firmware tree**, **physical**
-(a real console). v0.8 is a pre-release: field reports from three consoles (RG353V / dArkOS,
-Miyoo Flip / Knulli, RG35XX-H / muOS) are coming in, but no item below is confirmed fixed on a physical
-console unless it says so.
+(a real console). v0.8.1 is a pre-release: field reports from three consoles (RG353V / dArkOS,
+Miyoo Flip / Knulli, RG35XX-H / muOS) are coming in (all with v0.8.0), but no item below is confirmed fixed on a
+physical console unless it says so. Nothing new in v0.8.1 has run on a physical console yet.
 
 ## Hardware coverage
 - Being tested on RG353V (dArkOS), Miyoo Flip (Knulli) and RG35XX-H (muOS). Every other device is untested.
@@ -34,12 +34,28 @@ console unless it says so.
   second mapped cache near the second copy; the mmap path on real kernels is unverified.
 - Mixed ARM32 / ARM64 pairs: the protocol and state hashes are architecture-independent by design, but a mixed pair
   has only been run as x86_64 ↔ QEMU.
-- R2 is reserved for the link in the PixelTether gpSP core. The GBA has no R2 button, so games are not affected,
-  but the core's fast-forward on R2 is gone.
+- L2 is the link button (v0.8.1). It is not a GBA button; a user who bound a RetroArch hotkey to L2 gets both the
+  hotkey and the link action. R2 is never touched by the core (local test: `pt_duo SCENARIO=l2`; not yet physical).
+- While L2 waits for the other console, RetroArch fast-forward cancels the wait (the existing rule: game-altering
+  functions end the link first).
 
 ## Gambatte
 - Direct Link is a real-time TCP link, not lockstep: timing-sensitive games may desync over slow links.
-- No R2 shortcut (Gambatte has no wait/pause link model).
+- L2 (v0.8.1) pauses the game while it waits: the core keeps showing the last frame and does not run the emulation
+  until the link is up or L2 cancels. Evidence: local and QEMU harness (`gb_duo` scenario `l2`), not physical.
+- The identity exchange (TCP 56401 next to the serial link) needs that port to be reachable between the consoles.
+  If it is blocked, the link still works and the log says the other console's identity was not received.
+- The utun relay carries the identity port: in the PC relay test (`tools/t_utun.sh`, scenario `relay`) both consoles
+  received the other's identity; in the `relay_manual` scenario one side logged "identity of the other console not
+  received" (the link itself passed). Local only.
+
+## Risky cable ports (R36S family, RK3326 legacy ports)
+- The port type comes from read-only facts (Type-C class, bound TCPC drivers, enabled device-tree nodes, OTG
+  controller, ID-pin extcon). A board with a USB-C controller whose driver is not bound and whose device-tree node is
+  missing is reported as *legacy*; a board with no readable facts is *unknown* (no badge unless its device-tree name is
+  an R36S). Checked with simulated sysfs / device trees only.
+- The RK3326 family names come from device-tree compatibles and models; a clone that runs an image built for another
+  board shows that board's family.
 
 ## Cable / USB
 - Port power control (OTG regulators, role switches) is the riskiest part. The app refuses to give power where it
@@ -50,6 +66,17 @@ console unless it says so.
   it is not a secret.
 - Reports from other projects describe H700 freezes after repeated USB gadget create/destroy cycles. PixelTether
   creates the gadget once and keeps it; unverified on H700.
+
+- One cable direction can keep dropping (field, v0.8.0: RG353V OTG giving power into an RG35XX-H DC port; the
+  opposite direction was stable). Suspected, not measured: the receiving console charges from VBUS and the OTG 5 V
+  browns out or hits its current limit. The app cannot limit the charge current (it never writes charger,
+  regulator or GPIO files); it detects the pattern and tells the user to swap the direction.
+- Two RK3326 consoles with legacy-wired ports connected port to port may both push 5 V; the app warns (badge, popup,
+  Cable screen) but cannot stop someone from plugging the cable. Not reproduced on hardware on purpose.
+- R36S (and other OTG ports without role detection on a DWC2 controller): only the host role is supported, behind a
+  confirmation; the gadget role is never forced (switching a DWC2 to peripheral on the fly can time out). R36S
+  detection uses device-tree names; a clone running an image made for another board (e.g. an RG351MP device tree)
+  is not recognised. Untested on R36S hardware.
 
 ## Wi-Fi
 - "Fake Wi-Fi Direct" (one console starts an access point, the other joins) depends on the firmware's network tools

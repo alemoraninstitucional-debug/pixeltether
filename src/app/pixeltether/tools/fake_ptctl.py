@@ -36,6 +36,8 @@ DEFAULT = {
              "usb_host_net": False, "lan": True, "firmware": "muos", "notes": []},
     "wifi-direct scan": {"peers": [{"addr": "aa:bb:cc:00:11:22", "name": "Console-Blue"},
                                    {"addr": "aa:bb:cc:33:44:55", "name": "Console-Red"}]},
+    "board": {"board": {"r36s": False, "why": "fake", "port": "usb-c", "port_why": "fake", "rk3326_legacy": False,
+                        "family": "", "family_why": "fake"}},
     "wifi-direct connect": {"started": True},
     "wifi-direct listen": {"started": True},
     "wifi-direct stop": {"stopped": True},

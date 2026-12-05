@@ -6,7 +6,7 @@ environment (PT_PORT_DIAG ...) ONLY for tests; production never sets them.
 import ipaddress
 import os
 
-APP_VERSION = "0.8.0"      # semantic version; must match packaging/build_package.py VERSION
+APP_VERSION = "0.8.1"      # semantic version; must match packaging/build_package.py VERSION
 PROTO = "pt7"           # pairing handshake protocol id (contract section 3)
 APP_NAME = "PixelTether"
 
@@ -43,6 +43,7 @@ def link_networks(iface, link_iface=MUOS_LINK_IFACE):
 # Defaults, see docs/PROTOCOL.md
 DIAG_PORT = 47771       # UDP echo / heartbeat
 GAMBATTE_PORT = 56400   # TCP
+GAMBATTE_ID_PORT = 56401   # TCP, v0.8.1 identity side connection of the Gambatte core
 BEACON_PORT = 47772     # UDP gpSP discovery + LAN beacons
 SESSION_PORT = 47773    # TCP gpSP session
 INPUT_PORT = 47774      # UDP gpSP inputs
@@ -147,6 +148,7 @@ PORT_TABLE = (
     ("DIAG", "UDP", DIAG_PORT, "linkd: control/pairing (PTC7), echo/probe (PT1, PTD1) -- peer only"),
     ("DIAG", "TCP", DIAG_PORT, "linkd: bulk diagnostic sink (rom/savestate pattern), peer only, after pairing"),
     ("GAMBATTE", "TCP", GAMBATTE_PORT, "Gambatte core Direct Link session"),
+    ("GAMBATTE_ID", "TCP", GAMBATTE_ID_PORT, "Gambatte core identity exchange (v0.8.1, log only)"),
     ("BEACON", "UDP", BEACON_PORT, "gpSP discovery / LAN beacons"),
     ("SESSION", "TCP", SESSION_PORT, "gpSP core session"),
     ("INPUT", "UDP", INPUT_PORT, "gpSP core inputs"),

@@ -161,6 +161,16 @@ def bolt(c, x, y, u, phase=0.0):
     blit(c, x, y, u, BOLT, {"X": mix(INK, AMBER, k)})
 
 
+CAUTION_YELLOW = (255, 221, 0)      # brighter than AMBER: stays visible on a selected (amber) icon
+CAUTION = ["....K....", "...KYK...", "...KYK...", "..KYDYK..", "..KYDYK..", ".KYYDYYK.", ".KYYYYYK.",
+           "KYYYDYYYK", "KKKKKKKKK"]
+
+
+def caution(c, x, y, u):
+    """Yellow caution triangle (9x9 units) with an ink "!": badge for consoles whose cable port is risky."""
+    blit(c, x, y, u, CAUTION, {"K": INK, "Y": CAUTION_YELLOW, "D": INK})
+
+
 OTG = ["MMMM", "XDDX", "XXXX"]
 
 

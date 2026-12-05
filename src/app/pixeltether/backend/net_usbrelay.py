@@ -114,7 +114,7 @@ def utun_ports():
     """(tcp, udp) ports the utun endpoint listens / binds on the peer address for the local programs
     (there is no PORTS announcement from a TAP peer): linkd, gpSP and Gambatte, ours and the peer's.
     Tests add ports with PT_UTUN_TCP / PT_UTUN_UDP (comma lists, PT_ALLOW_TEST=1 only)."""
-    names_tcp, names_udp = ("DIAG", "SESSION", "GAMBATTE"), ("DIAG", "BEACON", "INPUT")
+    names_tcp, names_udp = ("DIAG", "SESSION", "GAMBATTE", "GAMBATTE_ID"), ("DIAG", "BEACON", "INPUT")
     tcp = {contract.port(n) for n in names_tcp} | {contract.peer_port(n) for n in names_tcp}
     udp = {contract.port(n) for n in names_udp} | {contract.peer_port(n) for n in names_udp}
     if os.environ.get("PT_ALLOW_TEST") == "1":
@@ -127,7 +127,7 @@ def utun_ports():
 
 def wild_ports():
     """Ports whose INADDR_ANY sockets are mirrored too (the PixelTether port table)."""
-    return {contract.port(n) for n in ("DIAG", "BEACON", "SESSION", "INPUT", "GAMBATTE")}
+    return {contract.port(n) for n in ("DIAG", "BEACON", "SESSION", "INPUT", "GAMBATTE", "GAMBATTE_ID")}
 
 
 # ================================================================== records (same as net_mulink)

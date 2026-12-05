@@ -12,7 +12,9 @@ T=$ROOT/tests/gambatte
 W=$ROOT/tmp/gambatte-test-$ARCH$SUF
 LOGS=$ROOT/logs
 CORE=$ROOT/build/gambatte-$ARCH$SUF/gambatte_pixeltether_libretro.so
-SCEN="${*:-link link_guestfirst stall nopeer notconn default_off manual auth badkey rawpeer protect throttle wire nosession}"
+[ -n "${GB_CORE_A:-}" ] && CORE=$GB_CORE_A   # mixed versions (tools/t_mixver_gambatte.sh)
+LT="${GB_LOGTAG:-}"
+SCEN="${*:-link link_guestfirst stall nopeer notconn default_off manual auth badkey rawpeer protect throttle wire nosession l2 sameid}"
 CHROOT=/opt/pt-buster
 INC="-I$ROOT/src/gambatte/libgambatte/libretro-common/include -I$ROOT/src/gambatte/libgambatte/libretro"
 case "$ARCH" in
@@ -37,10 +39,10 @@ else
   ${PFX}gcc -std=gnu99 -O1 -Wall $INC -o "$W/gb_duo" "$T/gb_duo.c" -ldl 2> "$HLOG" || { cat "$HLOG"; echo "HARNESS BUILD FAILED"; exit 2; }
 fi
 rc=0; tp=0; tf=0
-SUMLOG=$LOGS/gambatte-v07-tests-$ARCH$SUF.log
+SUMLOG=$LOGS/gambatte-v07-tests-$ARCH$SUF$LT.log
 : > "$SUMLOG"
 for s in $SCEN; do
-  out=$LOGS/gambatte-v07-$s-$ARCH$SUF.log
+  out=$LOGS/gambatte-v07-$s-$ARCH$SUF$LT.log
   $RUN "$W/gb_duo" "$CORE" "$W/roms" "$LOGS" "v07-$ARCH$SUF" "$s" > "$out" 2>&1
   r=$?
   line=$(grep '^== .*passed' "$out" | tail -1)

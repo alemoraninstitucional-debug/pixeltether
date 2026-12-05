@@ -21,6 +21,16 @@
  *    unplugged cable (0xFF) and the link is dropped;
  *  - a watchdog thread closes the link when the frontend stops calling
  *    retro_run for more than 400 ms (RetroArch menu), so the peer sees it.
+ *
+ * v0.8.1 logging (core-gambatte.log, same size cap):
+ *  - every close names its reason ("closed: <why>") with totals;
+ *  - a stats line every 30 s while linked;
+ *  - identity exchange on a side connection (TCP PT_ID_PORT = 56401, bound to
+ *    local_ip, peer address of the link socket only, HMAC-SHA256 with the
+ *    session key both ways): core build, ROM name, size, sha256 and the link
+ *    options of the other console, plus a warning when the games differ.
+ *    The 56400 link protocol is unchanged: a v0.8.0 core simply never answers
+ *    and the link works as before ("identity not received").
  */
 #ifndef PT_DIRECTLINK_H
 #define PT_DIRECTLINK_H
@@ -44,6 +54,11 @@
 #define PT_MAX_BAD_FRAMES 64     /* consecutive well-formed-but-bad frames tolerated */
 #define PT_MAX_AUTH_FAILS 5      /* host: failed handshakes before giving up */
 #define PT_IP_TOS_EF 0xB8
+#define PT_ID_PORT (PT_LINK_PORT + 1)   /* identity side connection (v0.8.1) */
+#define PT_ID_DEADLINE_MS 6000
+#define PT_ID_MAX_TEXT 768
+#define PT_STATS_MS 30000
+#define PT_GB_APP_VERSION "0.8.1"       /* PixelTether release of this core (checked by build_package.py) */
 
 /* PixelTether USB relay (status.json "usb_via": "relay"): the userspace relay owns peer_ip on the
  * loopback interface, so every listening socket of the core must be bound to local_ip, never to
@@ -80,6 +95,8 @@ int pt_link_reason();
 /* <rom dir>/pixeltether-logs/core-gambatte.log + identity lines (pt_linkinfo.h). */
 void pt_log_content(const char *rom_path, const void *rom, size_t rom_size, const char *version);
 void pt_log_save_memory(const char *when, const void *p, size_t n);
+/* One line in the frontend log and core-gambatte.log ("PixelTether link: " is added). */
+void pt_link_note(const char *fmt, ...);
 
 class PtLink : public gambatte::SerialIO
 {
@@ -92,7 +109,8 @@ class PtLink : public gambatte::SerialIO
 		/* Begin linking (server listens / client connects without blocking).
 		 * Returns false when nothing could be started. */
 		bool start(const PtStatus &st);
-		void stop();
+		/* why: logged with the totals when a connected link is closed by it */
+		void stop(const char *why = "stopped");
 		bool active() const { return state_ != ST_IDLE; }
 		bool linked() const { return state_ == ST_LINKED; }
 
@@ -103,7 +121,14 @@ class PtLink : public gambatte::SerialIO
 
 		/* End a connected link right now (cable link session protection).
 		 * The peer sees EOF; reported as EV_DROPPED by poll(). */
-		void endLink();
+		void endLink(const char *why = "ended by this console");
+
+		/* Link-relevant core options of this console ("hwmode=..., ..."), logged and
+		 * sent with the identity; set before start(). */
+		void setOptions(const std::string &opts) { opts_ = opts; }
+		/* true once when the other console's identity says it runs another game;
+		 * name = its ROM file name */
+		bool takeOtherGame(std::string &name);
 
 		unsigned badFrames() const { return bad_frames_; }
 		unsigned badBytes() const { return bad_bytes_; }
@@ -121,7 +146,7 @@ class PtLink : public gambatte::SerialIO
 		bool beginHandshake(int fd);
 		void handshakeFailed(Event ev);
 		void becomeLinked();
-		void dropLink(Event ev);
+		void dropLink(Event ev, const char *why = "closed");
 		void closeSock();
 		void wipeSecrets();
 		bool configureSocket(int fd);
@@ -132,7 +157,13 @@ class PtLink : public gambatte::SerialIO
 		bool extractFrame(unsigned char *payload);
 		bool readPayload(unsigned char *payload, int timeout_ms, bool &timedOut);
 		bool sendFrame(unsigned char data, unsigned char flag);
-		void logStats(const char *why);
+		void logClose(const char *why);
+		void logStats();
+		static void *idMain(void *arg);
+		void idRun();
+		void idJoin();
+		void idReport();
+		bool idExchange(int fd, unsigned long long end, std::string &peer, int &result);
 
 		volatile State state_;
 		bool is_server_;
@@ -176,6 +207,26 @@ class PtLink : public gambatte::SerialIO
 		bool in_run_;
 		unsigned long long last_exit_ms_;
 		volatile bool stalled_;
+
+		/* v0.8.1 statistics */
+		unsigned long long linked_at_ms_;
+		unsigned long long last_stats_ms_;
+		unsigned long long stats_ms_;
+		unsigned transfers_;
+		unsigned unanswered_;
+
+		/* v0.8.1 identity side connection */
+		std::string opts_;
+		pthread_t id_thread_;
+		bool id_running_;
+		volatile bool id_quit_;
+		volatile int id_state_;   /* 0 running, 1 received, 2 not received, 3 rejected */
+		std::string id_own_;
+		std::string id_peer_;
+		uint8_t id_key_[32];
+		uint32_t id_peer_addr_;   /* network order, the link socket's peer */
+		std::string other_game_;
+		bool other_game_new_;
 };
 
 #else

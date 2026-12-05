@@ -40,7 +40,11 @@ bash scripts/test_all.sh quick    # without the gpSP battery
   protection scenarios, 100 link/unlink cycles; ARM under `qemu-aarch64`/`qemu-arm` with the buster sysroot.
 - gpSP between two different consoles: `tools/t_asym.sh [x86_64|arm64]` (one factor differs at a time: save
   memory, BIOS, options, sound rate, RTC...), `tools/t_divdump.sh [x86_64|arm64]` (core log next to the ROM,
-  first-divergence dump, `tools/pt_divdiff.py`, read-only ROM folder) and `SCENARIO=r2` of `pt_duo` (R2 toggle).
+  first-divergence dump, `tools/pt_divdiff.py`, read-only ROM folder) and `SCENARIO=l2` of `pt_duo` (L2 toggle; R2 reaches the frontend unchanged).
+- Gambatte L2 / identity: `tools/t_gambatte.sh` scenarios `l2` and `sameid`; mixed versions against the released
+  v0.8.0 cores: `tools/t_mixver.sh` (gpSP) and `tools/t_mixver_gambatte.sh [x86_64|arm64]`.
+- README pictures: `python3 tools/render_gifs.py --verify` (Pixelthe logo and GIFs in `assets/`, each < 300 KB);
+  app previews: `src/app/pixeltether/tools/render_previews.py`.
 - ARM memory, guest-only: `tools/t_arm_guestmem.sh` (see BENCHMARK-MEMORY.md).
 Logs go to `logs/`.
 
@@ -48,12 +52,14 @@ Logs go to `logs/`.
 ```
 bash scripts/package_all.sh
 ```
-Writes `dist/v0.8/`: `pixeltether.zip` (PortMaster), `PixelTether-v0.8-Universal.muxapp` (muOS) and `SHA256SUMS`;
-`dist/v0.8/release/` holds the five release assets: `pixeltether.zip`, `PixelTether-v0.8.muxapp`,
-`PixelTether-v0.8-gpSP-core.zip`, `PixelTether-v0.8-Gambatte-core.zip` and `PixelTether-v0.8-Source.zip`. Every
+Writes `dist/v0.8.1/`: `pixeltether.zip` (PortMaster), `PixelTether-v0.8.1-Universal.muxapp` (muOS) and `SHA256SUMS`;
+`dist/v0.8.1/release/` holds the five release assets: `pixeltether.zip`, `PixelTether-v0.8.1.muxapp`,
+`PixelTether-v0.8.1-gpSP-core.zip`, `PixelTether-v0.8.1-Gambatte-core.zip` and `PixelTether-v0.8.1-Source.zip`. Every
 archive is re-extracted and checked for forbidden content (games, BIOS,
 `session.json`). The packager refuses a core that needs a newer glibc than its variant (`packaging/variants.json`).
 
 ## 5. Patched cores as patches
 `src/gpsp` and `src/gambatte` are git repositories whose first commit is the upstream snapshot.
 `git format-patch <upstream-commit>..HEAD` regenerates the PixelTether patch series (also stored in `patches/`).
+Note: the v0.8 and v0.8.1 changes are not committed in those repositories yet, so `patches/` stops at v0.7;
+the full sources are in `src/`.

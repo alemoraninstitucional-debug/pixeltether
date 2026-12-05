@@ -15,6 +15,8 @@
  *              tools/t_utun.sh overrides per console: GB_NETNS_A/B, GB_LOCAL_A/B, GB_PEER_A/B,
  *              GB_VIA_A/B (status.json usb_via) and GB_SERVER_DIGITS)
  *              auth badkey rawpeer protect throttle wire
+ *              l2 (L2 link toggle, R2 = frontend fast forward), sameid (identity, same game)
+ *   GB_CORE_B=<core.so>: console B runs another core build (mixed versions, e.g. the v0.8.0 core)
  * exit status 0 only if every check passed.
  */
 #define _GNU_SOURCE
@@ -54,6 +56,8 @@ static unsigned char *g_ram;
 static char g_role = '?';
 static unsigned g_throttle;          /* mode reported by GET_THROTTLE_STATE */
 static int g_ff_inhibit_calls, g_ff_release_calls, g_ff_last_inhibit = -1, g_ff_last_ff = -1;
+static unsigned g_btn;                /* buttons held (bit = RETRO_DEVICE_ID_JOYPAD_*) */
+static int g_setvar_ok, g_nsetvar;    /* answer SET_VARIABLE (GB_SETVAR=1), calls seen */
 static void *g_blob;
 static size_t g_bloblen;
 
@@ -121,7 +125,7 @@ static void log_cb(enum retro_log_level lvl, const char *fmt, ...)
 	if (strstr(b, "PixelTether link:")) {
 		size_t n = strlen(b);
 		while (n && (b[n - 1] == '\n' || b[n - 1] == '\r')) b[--n] = 0;
-		emit("L %.200s", b);
+		emit("L %.300s", b);
 	}
 }
 
@@ -139,6 +143,15 @@ static bool env_cb(unsigned cmd, void *data)
 		*(bool *)data = g_dirty ? true : false;
 		g_dirty = 0;
 		return true;
+	case RETRO_ENVIRONMENT_SET_VARIABLE: {
+		const struct retro_variable *v = data;
+		if (!g_setvar_ok) return false;
+		if (!v) return true;                 /* capability query */
+		if (!v->key || !v->value) return false;
+		set_opt(v->key, v->value);           /* a real frontend echoes it as an option update */
+		g_nsetvar++;
+		return true;
+	}
 	case RETRO_ENVIRONMENT_SET_MESSAGE:
 		emit("M %s", ((struct retro_message *)data)->msg);
 		return true;
@@ -183,7 +196,12 @@ static void video_cb(const void *d, unsigned w, unsigned h, size_t p) { (void)d;
 static void as_cb(int16_t l, int16_t r) { (void)l; (void)r; }
 static size_t asb_cb(const int16_t *d, size_t f) { (void)d; return f; }
 static void poll_cb(void) {}
-static int16_t st_cb(unsigned a, unsigned b, unsigned c, unsigned d) { (void)a; (void)b; (void)c; (void)d; return 0; }
+static int16_t st_cb(unsigned port, unsigned dev, unsigned idx, unsigned id)
+{
+	if (port || dev != RETRO_DEVICE_JOYPAD || idx) return 0;
+	if (id == RETRO_DEVICE_ID_JOYPAD_MASK) return (int16_t)g_btn;
+	return id < 16 ? (g_btn >> id) & 1 : 0;
+}
 
 static unsigned expected(char role, unsigned n)
 {
@@ -368,6 +386,7 @@ static void child_load(const Cfg *c)
 static void child_main(const Cfg *c, int in_fd, int out_fd)
 {
 	g_in = in_fd; g_out = out_fd;
+	g_setvar_ok = getenv("GB_SETVAR") && !strcmp(getenv("GB_SETVAR"), "1");
 	snprintf(g_dir, sizeof(g_dir), "%s.d", c->statuspath);
 	mkdir(g_dir, 0700);
 	char cmd[256];
@@ -449,6 +468,13 @@ static void child_main(const Cfg *c, int in_fd, int out_fd)
 			emit("R sram size=%zu v=%u", n, d && n >= 2 ? (unsigned)(d[0] | d[1] << 8) : 0xFFFFu);
 		} else if (!strcmp(cmd, "DUMP")) {
 			dump("dump");
+		} else if (sscanf(cmd, "BTN %u", &a) == 1) {   /* hold these buttons from now on */
+			g_btn = a;
+			emit("R btn %u", a);
+		} else if (!strcmp(cmd, "OPT")) {
+			const char *lm = "?";
+			for (int i = 0; i < g_nopts; i++) if (!strcmp(g_opts[i].key, "gambatte_gb_link_mode")) lm = g_opts[i].val;
+			emit("R opt sets=%d mode=%s", g_nsetvar, lm);
 		}
 	}
 }
@@ -457,9 +483,9 @@ static void child_main(const Cfg *c, int in_fd, int out_fd)
 /* parent side                                                         */
 /* ------------------------------------------------------------------ */
 typedef struct {
-	pid_t pid; int to, from; char lbuf[2048]; int llen;
-	char msgs[64][160]; int nmsgs;
-	char logs[128][208]; int nlogs;
+	pid_t pid; int to, from; char lbuf[4096]; int llen;
+	char msgs[96][200]; int nmsgs;
+	char logs[192][320]; int nlogs;
 	char rline[400];
 } Child;
 
@@ -508,13 +534,13 @@ static int wait_R(Child *k, int timeout_ms)
 		char *nl = memchr(k->lbuf, '\n', k->llen);
 		if (nl) {
 			*nl = 0;
-			char line[420]; snprintf(line, sizeof(line), "%s", k->lbuf);
+			char line[600]; snprintf(line, sizeof(line), "%s", k->lbuf);
 			memmove(k->lbuf, nl + 1, k->llen - (nl - k->lbuf) - 1);
 			k->llen -= (nl - k->lbuf) + 1;
 			if (line[0] == 'M' && line[1] == ' ') {
-				if (k->nmsgs < 64) snprintf(k->msgs[k->nmsgs++], 160, "%s", line + 2);
+				if (k->nmsgs < 96) snprintf(k->msgs[k->nmsgs++], 200, "%s", line + 2);
 			} else if (line[0] == 'L' && line[1] == ' ') {
-				if (k->nlogs < 128) snprintf(k->logs[k->nlogs++], 208, "%s", line + 2);
+				if (k->nlogs < 192) snprintf(k->logs[k->nlogs++], 320, "%s", line + 2);
 			} else if (line[0] == 'R' && line[1] == ' ') {
 				snprintf(k->rline, sizeof(k->rline), "%s", line + 2);
 				return 1;
@@ -948,7 +974,11 @@ int main(int argc, char **argv)
 	const char *la = is_auth ? "127.0.0.2" : "127.0.0.1", *lb = is_auth ? "127.0.0.3" : "127.0.0.1";
 	Cfg a = { core, mrom, stA, "connected", "host", lb, mode_a, "A", is_badkey ? "5000" : NULL,
 	          la, g_keyhex, g_sidhex, is_auth ? 1 : 0, RETRO_LANGUAGE_ENGLISH, port };
-	Cfg b = { core, srom, stB, "connected", "guest", la, mode_b, "B", is_badkey ? "5000" : NULL,
+	const char *core_b = getenv("GB_CORE_B") ? getenv("GB_CORE_B") : core;
+	int is_l2 = !strcmp(sc, "l2"), is_sameid = !strcmp(sc, "sameid");
+	if (is_l2) setenv("GB_SETVAR", "1", 1);
+	if (!strcmp(sc, "link")) setenv("PIXELTETHER_LINK_STATS_MS", "1000", 1);
+	Cfg b = { core_b, is_sameid ? mrom : srom, stB, "connected", "guest", la, mode_b, "B", is_badkey ? "5000" : NULL,
 	          lb, is_badkey ? g_key2hex : g_keyhex, g_sidhex, 0, RETRO_LANGUAGE_SPANISH, port };
 	if (is_relay) {
 		/* each console in its own network namespace, like two real consoles: local 127.77.0.1,
@@ -982,8 +1012,109 @@ int main(int argc, char **argv)
 		}
 		if (!strcmp(sc, "muos_late")) a.window = "1500";
 	}
-	if (!strcmp(sc, "stall") || !strcmp(sc, "protect") || is_badkey) b.lang = RETRO_LANGUAGE_SPANISH; else b.lang = RETRO_LANGUAGE_ENGLISH;
+	if (!strcmp(sc, "stall") || !strcmp(sc, "protect") || is_badkey || is_l2) b.lang = RETRO_LANGUAGE_SPANISH; else b.lang = RETRO_LANGUAGE_ENGLISH;
+	if (is_l2) a.mode = b.mode = "off";
 	Child *A = spawn(&a, logp), *B = spawn(&b, logp);
+
+	if (is_sameid) {
+		/* both consoles run the same ROM: identity received, no different-game warning */
+		send_cmd(A, "GO"); check(wait_R(A, 20000), "A loaded");
+		send_cmd(B, "GO"); check(wait_R(B, 20000), "B loaded (same ROM as A)");
+		send_cmd(A, "RUN_MS 4000"); send_cmd(B, "RUN_MS 4000");
+		check(wait_R(A, 30000) && wait_R(B, 30000), "both ran 4 s");
+		check(count_msg(A, "Cable Link connected.") == 1, "linked");
+		check(count_log(A, "identity, other console: core=gambatte-pt0.8.1 rom=link_master.gb") == 1 &&
+		      count_log(B, "identity, other console: core=gambatte-pt0.8.1 rom=link_master.gb") == 1,
+		      "each console logged the other's identity (core build, ROM)");
+		check(count_log(A, "same game on both consoles (sha256 match)") == 1 && count_log(B, "same game on both consoles") == 1,
+		      "sha256 match logged on both");
+		check(count_msg(A, "different game") == 0 && count_msg(B, "different game") == 0 && count_log(A, "WARNING") == 0,
+		      "no different-game warning");
+		check(count_log(A, "options, other console: gb_hwmode=") + count_log(A, "options, other console: gb_link_mode=") == 1,
+		      "the other console's link options were logged");
+		dump_logs("A", A);
+		quit_child(A); usleep(300000); quit_child(B);
+		check(count_log(A, "closed: content unloaded") == 1, "A: close reason 'content unloaded'");
+		check(count_log(B, "closed: the other console closed the link") == 1, "B: close reason 'the other console closed the link'");
+		goto done;
+	}
+
+	if (is_l2) {
+		/* both start with Link mode "Not Connected"; A English host, B Spanish guest */
+		const unsigned L2 = 1u << RETRO_DEVICE_ID_JOYPAD_L2, R2 = 1u << RETRO_DEVICE_ID_JOYPAD_R2;
+		char bc[32];
+#define HOLD(k, mask) do { snprintf(bc, sizeof(bc), "BTN %u", (unsigned)(mask)); cmd_R(k, bc, 5000); } while (0)
+#define TAP(k, mask) do { HOLD(k, mask); cmd_R(k, "RUN_MS 250", 10000); HOLD(k, 0); cmd_R(k, "RUN_MS 250", 10000); } while (0)
+		const char *wait_en = "Waiting for the other console... Press L2 on the other console too. L2 = cancel.";
+		const char *wait_es = "Esperando a la otra consola... Pulsa L2 tambi\xc3\xa9n en la otra consola. L2 = cancelar.";
+		send_cmd(A, "GO"); check(wait_R(A, 20000), "A loaded (link mode Not Connected)");
+		send_cmd(B, "GO"); check(wait_R(B, 20000), "B loaded (link mode Not Connected)");
+		cmd_R(A, "RUN_MS 300", 10000);
+		/* R2: the frontend's fast forward, untouched, never a link action */
+		HOLD(A, R2); cmd_R(A, "RUN_MS 300", 10000); cmd_R(A, "FF", 5000);
+		check(kv(A, "set") == 1 && kv(A, "last_ff") == 1, "R2 held: fast-forward override on, as upstream (set=%ld last_ff=%ld)", kv(A, "set"), kv(A, "last_ff"));
+		HOLD(A, 0); cmd_R(A, "RUN_MS 300", 10000); cmd_R(A, "FF", 5000);
+		check(kv(A, "rel") == 1 && kv(A, "last_ff") == 0, "R2 released: fast forward off (rel=%ld)", kv(A, "rel"));
+		cmd_R(A, "OPT", 5000);
+		check(kv(A, "sets") == 0 && count_msg(A, "Waiting") == 0, "R2 changed no option and started no link");
+		/* L2: start + pause */
+		TAP(A, L2);
+		check(count_msg(A, wait_en) >= 1, "L2 starts the link: '%s'", wait_en);
+		cmd_R(A, "OPT", 5000);
+		check(strstr(A->rline, "mode=Direct Link Auto") && kv(A, "sets") == 1, "core option set to Direct Link Auto (%s)", A->rline);
+		snap(A, "A"); long fr0 = kv(A, "fr");
+		cmd_R(A, "RUN_MS 1000", 10000);
+		check(kv(A, "fr") == fr0, "game paused while waiting (fr %ld -> %ld)", fr0, kv(A, "fr"));
+		cmd_R(A, "FF", 5000);
+		check(kv(A, "set") == 1, "L2 never touches fast forward (set=%ld)", kv(A, "set"));
+		/* second press: cancel */
+		TAP(A, L2);
+		check(count_msg(A, "Link cancelled.") == 1, "second L2 press cancels: 'Link cancelled.'");
+		cmd_R(A, "OPT", 5000);
+		check(strstr(A->rline, "mode=Not Connected") && kv(A, "sets") == 2, "option given back (%s)", A->rline);
+		snap(A, "A"); fr0 = kv(A, "fr");
+		cmd_R(A, "RUN_MS 500", 10000);
+		check(kv(A, "fr") > fr0, "game resumed after cancel (fr %ld -> %ld)", fr0, kv(A, "fr"));
+		/* held: one action only */
+		int w0 = count_msg(A, wait_en);
+		HOLD(A, L2); cmd_R(A, "RUN_MS 1500", 10000);
+		check(count_msg(A, wait_en) == w0 + 1 && count_msg(A, "Link cancelled.") == 1, "L2 held 1.5 s acts once (waiting %d -> %d)", w0, count_msg(A, wait_en));
+		HOLD(A, 0); cmd_R(A, "RUN_MS 200", 10000);
+		/* B presses L2 too: both linked */
+		TAP(B, L2);
+		check(count_msg(B, wait_es) >= 1 || count_msg(B, "Cable Link conectado.") >= 1, "B (Spanish): L2 starts the link");
+		snap(A, "A"); snap(B, "B");
+		snprintf(bc, sizeof(bc), "RUN_OK %ld 30000", kv(A, "ok") + 60); send_cmd(A, bc);
+		snprintf(bc, sizeof(bc), "RUN_OK %ld 30000", kv(B, "ok") + 60); send_cmd(B, bc);
+		check(wait_R(A, 40000) && !strncmp(A->rline, "reached", 7) && wait_R(B, 40000) && !strncmp(B->rline, "reached", 7),
+		      "L2 on both consoles: linked and exchanging (+60 transfers)");
+		check(count_msg(A, "Cable Link connected.") == 1 && count_msg(B, "Cable Link conectado.") == 1, "connected notice once on each");
+		cmd_R(B, "OPT", 5000);
+		check(strstr(B->rline, "mode=Direct Link Auto") != NULL, "B option in sync (%s)", B->rline);
+		/* L2 while linked: the session ends on both */
+		TAP(A, L2);
+		send_cmd(B, "RUN_MS 800"); wait_R(B, 10000);
+		cmd_R(A, "RUN_MS 300", 10000);
+		check(count_msg(A, "Cable Link disconnected. Normal controls restored.") == 1, "A: L2 ended the session (notice)");
+		check(count_msg(B, "Cable Link desconectado. Funciones normales restauradas.") == 1, "B: the session ended there too (Spanish notice)");
+		check(count_log(A, "closed: ended with L2 on this console") == 1, "A log: close reason 'ended with L2 on this console'");
+		check(count_log(B, "closed: the other console closed the link") == 1, "B log: close reason 'the other console closed the link'");
+		cmd_R(A, "OPT", 5000);
+		check(strstr(A->rline, "mode=Not Connected") != NULL, "A: option given back after the session (%s)", A->rline);
+		cmd_R(B, "OPT", 5000);
+		check(strstr(B->rline, "mode=Not Connected") != NULL, "B: option given back after the session (%s)", B->rline);
+		/* no relink by itself */
+		send_cmd(A, "RUN_MS 2500"); send_cmd(B, "RUN_MS 2500"); wait_R(A, 20000); wait_R(B, 20000);
+		check(count_msg(A, "Cable Link connected.") == 1 && count_msg(B, "Cable Link conectado.") == 1, "no silent reconnect");
+		/* R2 after the session: still fast forward only */
+		int wa = count_msg(A, "Waiting");
+		HOLD(A, R2); cmd_R(A, "RUN_MS 300", 10000); HOLD(A, 0); cmd_R(A, "RUN_MS 300", 10000); cmd_R(A, "FF", 5000);
+		check(kv(A, "set") == 2 && kv(A, "rel") == 2 && count_msg(A, "Waiting") == wa, "R2 again: fast forward on/off, no link action (set=%ld rel=%ld)", kv(A, "set"), kv(A, "rel"));
+		check(count_msg(A, "R2") == 0 && count_msg(B, "R2") == 0, "no message mentions R2");
+		dump_msgs("A", A); dump_msgs("B", B);
+		quit_child(A); quit_child(B);
+		goto done;
+	}
 
 	if (is_badkey) {
 		send_cmd(A, "GO"); check(wait_R(A, 20000), "A (host, key 1) loaded");
@@ -1143,6 +1274,8 @@ int main(int argc, char **argv)
 			long okE = kv(A, "ok");
 			send_cmd(B, "RUN_MS 500"); wait_R(B, 10000);
 			check(count_msg(A, aend) == i + 1 && count_msg(B, aend) == i + 1, "%s: link ended on both consoles with the restored-controls notice (A=%d B=%d)", modes[i].name, count_msg(A, aend), count_msg(B, aend));
+			{ char why[80]; snprintf(why, sizeof(why), "closed: %s on this console", modes[i].name);
+			  check(count_log(A, why) == 1, "%s: A log names the close reason ('%s')", modes[i].name, why); }
 			check(cmd_R(A, "FF", 5000) && kv(A, "rel") == 0 && kv(A, "set") == 0, "%s: no FF override involved (set=%ld rel=%ld)", modes[i].name, kv(A, "set"), kv(A, "rel"));
 			cmd_R(A, "THROTTLE 0", 5000);
 			/* idle > 3 s: no relink by itself; also lets the 3 s notice rate limit expire */
@@ -1175,6 +1308,8 @@ int main(int argc, char **argv)
 		long fB = kv(B, "fr");
 		check(count_msg(A, aend) == 1, "A (English) '%s' x1 (%d)", aend, count_msg(A, aend));
 		check(count_msg(B, bend) == 1, "B (Spanish) '%s' x1 (%d)", bend, count_msg(B, bend));
+		check(count_log(B, "closed: this console's frontend stopped running the game") == 1, "B log: close reason 'frontend stopped running the game > 400 ms (menu or pause)'");
+		check(count_log(A, "closed: the other console closed the link") == 1, "A log: close reason 'the other console closed the link'");
 		check(cmd_R(A, "FF", 5000) && kv(A, "set") == 0 && kv(A, "rel") == 0, "A: no FF override calls");
 		/* no automatic reconnect: counters frozen */
 		send_cmd(A, "RUN_MS 1500"); wait_R(A, 20000);
@@ -1207,10 +1342,42 @@ int main(int argc, char **argv)
 		check(count_log(A, "authenticated (pt7)") == 2, "the re-selected link authenticated again with the same session credentials");
 	}
 	(void)t_link; (void)bunav;
+	if (!strcmp(sc, "link")) {
+		/* GB_OLD=A|B: that console runs a v0.8.0 core (GB_CORE_B, or the core argument for A) */
+		const char *old = getenv("GB_OLD") ? getenv("GB_OLD") : "";
+		Child *N = !strcmp(old, "A") ? B : A;               /* a v0.8.1 console */
+		const char *nrom = N == A ? "link_master.gb" : "link_slave.gb";
+		char want[120];
+		/* identity exchange finishes within 6 s; stats every 1 s in this scenario */
+		send_cmd(A, *old ? "RUN_MS 7000" : "RUN_MS 2500"); send_cmd(B, *old ? "RUN_MS 7000" : "RUN_MS 2500");
+		wait_R(A, 30000); wait_R(B, 30000);
+		snprintf(want, sizeof(want), "identity, this console: core=gambatte-pt0.8.1 rom=%s", nrom);
+		check(count_log(N, want) == 1, "%s logged its own identity at connect", N == A ? "A" : "B");
+		check(count_log(N, "stats: up ") >= 1, "periodic stats line while linked (%d)", count_log(N, "stats: up "));
+		check(count_log(N, "options, this console: ") == 1, "link options logged");
+		if (*old) {
+			check(count_log(N, "identity of the other console not received") == 1, "v0.8.1 console next to a v0.8.0 core (%s): identity 'not received', link unaffected", old);
+			check(count_msg(N, "different game") == 0, "no different-game notice without an identity");
+		} else {
+			check(count_log(A, "identity, other console: core=gambatte-pt0.8.1 rom=link_slave.gb") == 1 &&
+			      count_log(B, "identity, other console: core=gambatte-pt0.8.1 rom=link_master.gb") == 1, "both consoles logged the other's identity");
+			check(count_log(A, "WARNING: the other console is running a different game: link_slave.gb") == 1, "A log: different-game warning");
+			check(count_msg(A, "The other console is running a different game: link_slave.gb") == 1 &&
+			      count_msg(B, "The other console is running a different game: link_master.gb") == 1, "on-screen notice on both: 'The other console is running a different game: <name>'");
+		}
+	}
 	snap(A, "A"); snap(B, "B");
 	check(labs(kv(A, "ok") - kv(B, "ok")) <= 3, "transfer counts agree on both consoles (A=%ld B=%ld)", kv(A, "ok"), kv(B, "ok"));
 	dump_msgs("A", A); dump_msgs("B", B);
-	quit_child(A); quit_child(B);
+	quit_child(A); usleep(300000); quit_child(B);
+	if (!strcmp(sc, "link")) {
+		const char *old = getenv("GB_OLD") ? getenv("GB_OLD") : "";
+		if (strcmp(old, "A"))
+			check(count_log(A, "closed: content unloaded (game closed on this console)") == 1, "A log: close reason 'content unloaded'");
+		if (strcmp(old, "B"))
+			check(count_log(B, "closed: the other console closed the link") == 1, "B log: close reason 'the other console closed the link'");
+		dump_logs("A", A); dump_logs("B", B);
+	}
 done:
 	printf("== %s (%s): %d passed, %d failed\n", sc, tag, g_pass, g_fail);
 	return g_fail ? 1 : 0;

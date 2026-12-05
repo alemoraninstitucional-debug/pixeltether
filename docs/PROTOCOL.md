@@ -26,6 +26,7 @@ its own address. The gadget is created once and kept (H700 reports describe free
 | 47773 | TCP | gpSP | session |
 | 47774 | UDP | gpSP | inputs |
 | 56400 | TCP | Gambatte | Direct Link session |
+| 56401 | TCP | Gambatte | identity exchange (v0.8.1, log only): core build, ROM name/size/sha256, link options; HMAC-SHA256 with the session key both ways; a v0.8.0 core never answers and the link is unaffected |
 Linkd sockets are bound to the session `local_ip` and SO_BINDTODEVICE(iface) where available.
 
 ### Pairing (contract section 3), protocol id `pt7`

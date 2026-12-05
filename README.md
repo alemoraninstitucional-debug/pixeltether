@@ -1,3 +1,7 @@
+<p align="center"><img src="assets/pixelthe-logo.png" alt="Pixelthe, the PixelTether mascot, with a USB cable curling out of its port" width="180"></p>
+
+<h1 align="center">PixelTether</h1>
+
 <p align="center"><img src="assets/banner.svg" alt="PixelTether — Plug &amp; Play &amp; Transfer" width="100%"></p>
 
 <p align="center">
@@ -8,13 +12,56 @@
 
 <p align="center"><b><a href="#english">English</a></b> · <b><a href="#español">Español</a></b></p>
 
-> **Status / Estado: v0.8 pre-release, AI-generated, now being tested on real consoles. / pre-release v0.8, generado con IA, en pruebas en consolas reales.**
+> **Status / Estado: v0.8.1 pre-release, AI-generated, now being tested on real consoles. / pre-release v0.8.1, generado con IA, en pruebas en consolas reales.**
 > Everything was verified on PC builds, ARM builds under QEMU emulation, loopback networking and simulated firmware.
 > Todo se verificó con compilaciones de PC, compilaciones ARM bajo emulación QEMU, red local simulada y firmwares simulados.
 
 ---
 
 ## English
+
+**Contents:** [⚠️ WARNING: R36S USERS](#r36s-warning) · [What is PixelTether?](#what-is-pixeltether) ·
+[Meet Pixelthe](#meet-pixelthe) · [Download](#download) · [Install by firmware](#install-by-firmware) ·
+[Help make PixelTether work on more consoles](#help-make-pixeltether-work-on-more-consoles) · [The app](#the-app) ·
+[How to use it](#how-to-use-it) · [Cable usage](#cable-usage) · [How to use the link cores](#how-to-use-the-link-cores) ·
+[Rules of use](#rules-of-use) · [When does the link disconnect?](#when-does-the-link-disconnect) ·
+[Troubleshooting: core logs](#troubleshooting-core-logs) · [How it was built](#how-it-was-built) ·
+[Build from source](#build-from-source) · [License](#license)
+
+<a id="r36s-warning"></a>
+### ⚠️ WARNING: R36S USERS
+
+<img align="right" src="assets/pixelthe-scared.gif" width="96" alt="Pixelthe, scared, with a sweat drop">
+
+Read this before you plug a cable into an R36S (or a clone):
+
+- **The R36S DC port only charges.** It carries no USB data and does no power negotiation.
+- **Never connect two R36S by cable.** Both could only give power. To link two R36S use **Wi-Fi with a USB Wi-Fi
+  adapter in each one**.
+- **By cable, only with the R36S giving power:** an OTG adapter in the R36S OTG port + a USB-A to USB-C cable into
+  the other console's DC (charging) port. **This chain is untested on a real R36S.**
+- **The OTG port holds either the cable or the Wi-Fi adapter, not both at once.**
+- **Other RK3326 consoles with a legacy-wired port** (RG351 family, ODROID-GO Advance / Super, RGB10 / RGB20 / RK2020,
+  K36, MagicX XU10 and similar clones): connecting two of them port to port **may possibly burn the ports**. Treat them
+  like the R36S.
+- **The app warns you too:** on these consoles the **Cable** tile carries a yellow ⚠ badge, and the cable warning
+  opens as a popup with a scared Pixelthe (**A** = continue, **B** = back). The popup appears on every console
+  (never OTG to OTG); the badge only on risky ones.
+- **Please send a USB diagnostics report** if you own one: *Status & diagnostics > Diagnostics > Save full report*
+  (`pixeltether-diag.txt`, anonymised; its checklist includes the detected *Port type*) and post it in the
+  [compatibility thread](https://github.com/alemoraninstitucional-debug/pixeltether/issues/1).
+<br clear="right">
+
+<p align="center">
+  <img src="assets/cable-otg-adapter.gif" width="420" alt="OTG adapter plus USB-A to USB-C cable: the R36S gives power to the other console's DC port">
+</p>
+<p align="center">
+  <img src="docs/screenshots/v081/640x480_en_main_risky.png" width="300" alt="Main menu: caution badge on the Cable tile">
+  <img src="docs/screenshots/v081/640x480_en_cable_popup_rk3326.png" width="300" alt="Cable warning popup with a scared Pixelthe">
+</p>
+<p align="center"><i>Rendered by the app's real interface code with a simulated console (not photos of a real R36S).</i></p>
+
+More details: [Cable usage](#cable-usage) · [KNOWN-ISSUES](docs/KNOWN-ISSUES.md).
 
 ### What is PixelTether?
 Remember linking two handhelds with a link cable to trade, battle or play co-op? **PixelTether brings
@@ -29,6 +76,17 @@ It has three parts:
 | **PixelTether app** (PortMaster / muOS) | A simple menu (English or Spanish) that connects the two consoles, shows latency and signal, installs the link cores and checks RetroArch settings. |
 | **gpSP PixelTether core** (GBA) | *Two local GBAs* link mode: each console runs **both** GBAs (yours, plus a hidden copy of your friend's) in perfect sync. Only button presses travel over the connection, so the link is exact and the fast recompiler (DRC) stays on. |
 | **Gambatte PixelTether core** (GB/GBC) | *Direct Link Auto*: the classic serial link over an authenticated connection. |
+
+### Meet Pixelthe
+
+<img align="left" src="assets/pixelthe.gif" width="88" alt="Pixelthe bouncing">
+
+**Pixelthe** is PixelTether's mascot: the happy purple handheld that bounces above the update dialog. It greets
+you on the *Connection status* screen when nothing is linked, jumps when an update is ready, and gets scared
+(wide eyes, sweat drop) when a cable could hurt your ports. Every Pixelthe picture in this README is drawn by the
+app's own code ([`ui/buddy.py`](src/app/pixeltether/ui/buddy.py)) through
+[`tools/render_gifs.py`](tools/render_gifs.py).
+<br clear="left">
 
 ### Designed for handhelds like these
 <p>
@@ -50,10 +108,10 @@ Get the files from **[Releases](../../releases)**:
 | File | For |
 |---|---|
 | `pixeltether.zip` | PortMaster app (most firmwares). Includes both cores. |
-| `PixelTether-v0.8.muxapp` | muOS app. Includes both cores. |
-| `PixelTether-v0.8-gpSP-core.zip` | the gpSP link core alone (aarch64 + armhf), for manual install |
-| `PixelTether-v0.8-Gambatte-core.zip` | the Gambatte link core alone (aarch64 + armhf), for manual install |
-| `PixelTether-v0.8-Source.zip` | source code snapshot |
+| `PixelTether-v0.8.1.muxapp` | muOS app. Includes both cores. |
+| `PixelTether-v0.8.1-gpSP-core.zip` | the gpSP link core alone (aarch64 + armhf), for manual install |
+| `PixelTether-v0.8.1-Gambatte-core.zip` | the Gambatte link core alone (aarch64 + armhf), for manual install |
+| `PixelTether-v0.8.1-Source.zip` | source code snapshot |
 
 Checksums are listed in the release notes.
 
@@ -71,9 +129,30 @@ release stays available.
 
 No games, BIOS images or RetroArch are included. Use your own legally obtained games.
 
+### Install by firmware
+The app finds the firmware by itself and installs the link cores where that firmware's RetroArch loads them
+(**Cores > Install / update cores**). The paths below are the ones the app uses
+([`backend/firmware.py`](src/app/pixeltether/backend/firmware.py)). *Field report* = someone ran it on that firmware;
+*untested* = written from the firmware's sources and simulated trees only.
+
+| Firmware | Install the app | Where the link cores go | Status |
+|---|---|---|---|
+| **muOS** | Copy `PixelTether-v0.8.1.muxapp` to the SD card (`ARCHIVE` folder), then *Applications > Archive Manager* and install it. | `/opt/muos/share/core`, plus a muOS core manifest so the core appears in the core list | field report (RG35XX-H) |
+| **ArkOS** | PortMaster: copy `pixeltether.zip` to `/roms/ports/PortMaster/autoinstall/` (or `/roms2/...` on two-card setups) and open PortMaster; or unzip it into `/roms/ports/`. | `/home/ark/.config/retroarch/cores` (`retroarch32` on 32-bit setups) | untested |
+| **dArkOS** | as ArkOS | as ArkOS | field report (RG353V) |
+| **ROCKNIX** | PortMaster: `pixeltether.zip` to `/storage/roms/ports/PortMaster/autoinstall/`, or unzip into `/storage/roms/ports/`. | `/storage/cores` (RetroArch loads them through the `/tmp/cores` overlay) | untested |
+| **Knulli** | PortMaster (enable it in the device settings): `pixeltether.zip` to `/userdata/roms/ports/PortMaster/autoinstall/`, or unzip into `/userdata/roms/ports/`. | `/userdata/system/pixeltether/cores`, mounted over the read-only core folder at boot (marked, removable block) | field report (Miyoo Flip) |
+| **AmberELEC** | as ROCKNIX (`/storage/roms/ports/`) | `/storage/cores` (via `/tmp/cores`) | untested |
+| **UnofficialOS** | as ROCKNIX (`/storage/roms/ports/`) | `/storage/cores` (via `/tmp/cores`); its emulator names are unverified | untested |
+| **Other firmware with PortMaster / manual** | Unzip `pixeltether.zip` into the ports folder (it holds `PixelTether.sh` and `pixeltether/`) and start *PixelTether* from Ports. | If the app cannot find the core folder, use the core zips: copy `aarch64/` (64-bit RetroArch) or `armhf/` (32-bit) `*_pixeltether_libretro.so` and the `.info` file into RetroArch's core folder. | untested |
+
+After installing the cores, pick them in RetroArch (*Load Core* or *Set Core Association*) for your GBA / GB / GBC
+games. **Cores > Replace system cores** is the alternative that swaps the system gpSP / Gambatte cores (with a backup
+you can restore). Checking the console's permissions: *Status & diagnostics > Permissions and compatibility*.
+
 ### Help make PixelTether work on more consoles
-PixelTether has not been tested on real hardware yet, so reports from real consoles are the most useful help
-there is. **Post a comment in the [Compatibility reports thread](https://github.com/alemoraninstitucional-debug/pixeltether/issues/1)** (pinned). If you prefer a
+PixelTether is being tested on only three real consoles so far, so reports from real consoles are the most useful
+help there is. **Post a comment in the [Compatibility reports thread](https://github.com/alemoraninstitucional-debug/pixeltether/issues/1)** (pinned). If you prefer a
 separate issue, [open a compatibility report](../../issues/new?template=compatibility-report.md). All reports carry the
 [compatibility](../../issues?q=label%3Acompatibility) label.
 
@@ -148,6 +227,8 @@ gpSP/Gambatte cores on any partition and replaces them, keeping a backup you can
 | **SoftAP** (local hotspot) | no Wi-Fi Direct | Console 1: **Start SoftAP (host)**. Console 2: **Join the other console's SoftAP**. |
 | **LAN** | same home Wi-Fi | **Start LAN connection** on both. |
 
+R36S: it has no built-in Wi-Fi. Wi-Fi links need a USB Wi-Fi adapter in its OTG port (see *R36S* below).
+
 <p align="center">
   <img src="docs/screenshots/en_wifi_peers.png" width="260" alt="Consoles found">
   <img src="docs/screenshots/en_pairing.png" width="260" alt="Pairing code">
@@ -161,7 +242,9 @@ gpSP/Gambatte cores on any partition and replaces them, keeping a backup you can
 > **Do not connect an OTG port to another OTG port.** Both consoles may supply power at the same time and this can
 > damage both ports. Always connect OTG → DC (charging) port, or use an OTG adapter on one side only.
 
-<p align="center"><img src="assets/link-usbc.svg" alt="USB-C cable link" height="60"></p>
+<p align="center">
+  <img src="assets/cable-otg-dc.gif" width="420" alt="Two Pixelthes: OTG gives power into DC; OTG to OTG crossed out">
+</p>
 
 Connect a USB-C cable from the OTG port of one console to the charging/DC port of the other (two-port consoles such
 as RG353V / RG35XX-H). If both consoles have a single port, use an OTG adapter on one of them.
@@ -170,8 +253,8 @@ as RG353V / RG35XX-H). If both consoles have a single port, use an OTG adapter o
 You can also use an OTG adapter with a USB-A → USB-C cable: the OTG adapter (USB-A side) goes in the OTG port; the
 USB-C end of the cable goes in the other console's DC (charging) port.
 
-1. On both consoles open **Cable → USB cable**. A short warning (never OTG to OTG) appears every time: press **A** to
-   continue or **B** to go back. There is no question about roles: the screen says
+1. On both consoles open **Cable → USB cable**. A short warning popup with a scared Pixelthe (never OTG to OTG)
+   appears every time: press **A** to continue or **B** to go back. There is no question about roles: the screen says
    *"Waiting for the other console…"* and, once the consoles see each other, shows this console's role as plain
    information (*Giving power* or *Receiving power*). The console whose OTG port holds the cable (or the adapter)
    gives power.
@@ -182,6 +265,10 @@ If nothing is detected after 15 s the screen gives a hint (ports, data cable, no
 **Never use a USB-A to USB-A cable.** Charge-only cables do not work. *Advanced (diagnostics)* in the Cable screen
 lets you choose the power role by hand; you do not need it for normal use.
 
+**If the cable keeps dropping** (it links, drops a few seconds later, and again), swap the direction: plug this
+console's DC port into the other console's OTG port, so the other console gives power. Some consoles cannot power
+another console while it charges its battery. PixelTether notices this pattern and says so on the Cable screen.
+
 | Console | Ports (as far as we know) |
 |---|---|
 | RG353V / RG353VS | OTG port gives or receives data; DC port charges only. Cable from the other console's OTG port goes into the RG353V's OTG port, or the RG353V's OTG port gives power to the other console's DC port. |
@@ -191,12 +278,40 @@ lets you choose the power role by hand; you do not need it for normal use.
 | R36S (and clones) | Use only its OTG port. It works when it gives power (OTG → the other console's data/charging port). Its DC port can't be used for a link (it only charges, no USB data). Port labels and left/right position vary by batch: check the marking. |
 | Single-port consoles (RG35XX Plus / 2024 / SP, RG28XX, RG40XX, ...) | Only one USB-C port: use an OTG adapter on one console (two single-port consoles), or connect its port to a two-port console's OTG port. |
 
-Two R36S: OTG ↔ OTG is **not recommended: risk of damage** (both OTG ports may give power). If PixelTether sees power
-coming in on its OTG port while it would give power, it stops and says so. Port details for muOS devices come from
-the muOS Device Link documentation.
+If PixelTether sees power coming in on its OTG port while it would give power, it stops and says so. Port details
+for muOS devices come from the muOS Device Link documentation.
 
-The R36S has no built-in Wi-Fi: for Wi-Fi links plug a USB Wi-Fi adapter into its OTG port (the Wi-Fi screen says
-so and picks the adapter up as soon as it is plugged in). While the adapter uses the OTG port, the cable cannot.
+> [!WARNING]
+> **R36S.** Its DC port only charges, its OTG port carries data, and it has no Type-C controller, so it cannot
+> negotiate who gives power. By cable the **R36S must give power**: R36S OTG port → the other console's DC port.
+> Recommended: an OTG adapter + a USB-A to USB-C cable (that cable carries the standard pull-up the other console's
+> Type-C chip expects). This chain is **not yet tested on a real R36S**. **R36S ↔ R36S by cable is not possible**
+> (both could only give power; OTG ↔ OTG can damage the ports). The R36S has no built-in Wi-Fi: Wi-Fi needs a USB
+> Wi-Fi adapter in the OTG port. That is the only way to link two R36S (one adapter each). The OTG port holds
+> either the link cable or the Wi-Fi adapter, not both at once. On an R36S the app shows this before the cable starts,
+> and the Cable option becomes *USB cable (this console gives power)*. Summary: [⚠️ WARNING: R36S USERS](#r36s-warning).
+
+> [!WARNING]
+> **RK3326 consoles with a legacy-wired port** (R36S type, RG351 family, ODROID-GO Advance / Super, RGB10 / RGB20 /
+> RK2020, K36, MagicX XU10 and clones). These ports have no USB-C negotiation (no CC controller): two of them connected
+> port to port may both push 5 V, which **could possibly burn the ports**. Between two of them use Wi-Fi (a USB adapter
+> in each if needed). By cable, only toward a console with a proper DC / USB-C input, with the RK3326 console giving
+> power. PixelTether detects this family from read-only hardware facts (device tree, USB controller, Type-C / TCPC
+> drivers): the Cable tile then shows a ⚠ badge, the Cable screen and popup warn, and *Diagnostics* shows
+> **Port type: legacy wiring (no CC controller)** (or *USB-C with negotiation*). A console whose port is detected
+> as USB-C with negotiation is never flagged.
+
+<p align="center">
+  <img src="docs/screenshots/v081/320x240_en_cable_popup_r36s.png" width="320" alt="R36S cable popup at 320x240">
+  <img src="docs/screenshots/v081/640x480_en_cable_popup_otg.png" width="320" alt="OTG to OTG warning popup at 640x480">
+</p>
+
+| R36S | |
+|---|---|
+| Cable to another console | Yes: the R36S gives power (its OTG → the other's DC). Untested on a real R36S. |
+| R36S ↔ R36S by cable | No (both would give power; risk of damage). |
+| Wi-Fi with a USB adapter | Yes, adapter in the OTG port (no cable at the same time). |
+| R36S ↔ R36S by Wi-Fi | Yes, one USB Wi-Fi adapter in each. |
 
 > **Safety: never connect two ports that are giving power.** If both are powered the app warns you and switches back
 > to receiving. Plugging and unplugging again relinks by itself (hot-plug).
@@ -254,7 +369,8 @@ Press **Y** to switch the language between English and Spanish. Your console get
 with no first-run question (calibration is optional). The app writes a real log, `pixeltether.log`.
 
 **4. Check the link (optional).** **Connection status** shows the link type, the other console's name,
-latency and signal, and that *Cable Link protection* is on.
+latency and signal, and that *Cable Link protection* is on. While nothing is linked, Pixelthe says hello there
+(*"Hi, I'm Pixelthe! No link yet."*).
 
 **5. Leave the app without cutting the link:** **Exit keeping connection** (last item of the main menu), then
 start your game in RetroArch with the PixelTether core.
@@ -308,15 +424,23 @@ Then start the game in RetroArch with the PixelTether core on **both** consoles.
 7. To cancel while waiting, change **Start Link Connection** again (*Link cancelled*). Switching **Link Cable Mode** away
    from *Two local GBAs*, resetting or loading a state also cancels the wait, and the game resumes at once.
 
-**Shortcut: R2.** With the PixelTether gpSP core, **R2** is the link button and is never passed to the game (it no longer
-fast-forwards):
-- **R2 while not linked** does steps 2-3 for you: it sets *Two local GBAs* if needed, starts the link connection and the
-  console waits (*Waiting for the other console... R2 = cancel.*). Press R2 (or choose Start Link Connection) on the other
-  console too.
-- **R2 while waiting** cancels the wait; the game resumes at once.
-- **R2 while linked** ends the link cleanly on **both** consoles (*Cable Link disconnected. Normal controls restored.*).
-  If R2 had set *Two local GBAs*, the previous Link Cable Mode comes back.
-One press is one action (holding R2 does nothing more). Gambatte has no R2 shortcut.
+**Shortcut: L2 (both cores).** In the PixelTether gpSP and Gambatte cores, **L2** is the link button (*Link: start /
+cancel / end* in RetroArch's controls list). L2 is not a GBA / GB button, so the game never needed it.
+- **L2 while not linked** does steps 2-3 for you: it sets *Two local GBAs* (gpSP) or *Direct Link Auto* (Gambatte) if
+  needed, starts the link connection and the game pauses while it waits (*Waiting for the other console... L2 =
+  cancel.*). Press L2 on the other console too.
+- **L2 while waiting** cancels the wait (*Link cancelled*); the game resumes at once.
+- **L2 while linked** ends the link cleanly on **both** consoles (*Cable Link disconnected. Normal controls restored.*).
+  If L2 had set the link mode, the previous value comes back.
+One press is one action (holding L2 does nothing more).
+
+**R2 is never touched by the cores.** Up to v0.8.0 the gpSP core used R2 as its link button and swallowed it. Since
+v0.8.1 R2 goes to RetroArch unchanged, so a fast-forward binding on R2 works again. As always, fast-forward while
+linked ends the link on both consoles first (see *When does the link disconnect?*).
+
+<p align="center">
+  <img src="assets/l2-ingame.gif" width="420" alt="Two Pixelthes in game: L2 on both, waiting, then linked">
+</p>
 
 Optional: **Cable Link Input Buffer** (0-3 or *Automatic*, default 2). Lower is more responsive but needs a better network.
 
@@ -333,25 +457,38 @@ Optional: **Cable Link Input Buffer** (0-3 or *Automatic*, default 2). Lower is 
 1. Open **Quick Menu > Core Options** and set **Show Game Link Settings** to *enabled*, then **reopen the Quick Menu**.
 2. Set **Game Link Mode** to **Direct Link Auto**. It connects when you choose it, or when the game loads if it is
    already set.
-3. Each console needs **its own copy of the game**.
+3. Each console needs **its own copy of the game**. When both consoles run v0.8.1 cores they compare their games
+   (SHA-256): if they differ, both show *The other console is running a different game: &lt;name&gt;* (the link is not
+   cut, some games still trade with a sibling version). A v0.8.0 Gambatte core on the other side still links; it only
+   skips this check.
 4. If the other console does not answer within about 20 s with a PixelTether connection, switch the mode away and back to
-   retry. On muOS Device Link it retries by itself every 2 s.
+   retry (or press **L2**: while L2 waits it keeps retrying until the other console answers or you press L2 again).
+   On muOS Device Link it retries by itself every 2 s.
 
 **Messages you may see (gpSP)**
 
 | Message | What it means |
 |---|---|
-| Waiting for the other console... R2 = cancel. | This console is frozen until the other one chooses *Start Link Connection* (or presses R2) too. Press R2 or change the option again to cancel. |
+| Waiting for the other console... Choose Start Link Connection or press L2 on the other console too. L2 = cancel. | This console is frozen until the other one chooses *Start Link Connection* (or presses L2) too. Press L2 or change the option again to cancel. |
 | No link yet: connect both consoles in PixelTether first. Waiting... | Still waiting, but there is no PixelTether connection (or muOS Device Link) yet. Connect both consoles in the PixelTether app; the wait continues by itself. |
 | Cable Link could not start. Trying again... | A start attempt failed (for example a timeout); the console keeps waiting and tries again. |
 | The other game is not available on this console. | The other console's game is not here and ROM sharing is off. The wait ends and the game resumes. |
 | Receiving game from the other console... NN% | The other console did not have the game; it is being sent to RAM only. |
-| Link cancelled | You pressed R2 or changed the option again while waiting. |
+| Link cancelled | You pressed L2 or changed the option again while waiting. |
 | Set Link Cable Mode to Two local GBAs first | *Link Cable Mode* is not *Two local GBAs*. |
 | Already linked | The link is already running. |
 
+**Messages you may see (Gambatte)**
+
+| Message | What it means |
+|---|---|
+| Waiting for the other console... Press L2 on the other console too. L2 = cancel. | You pressed L2: the game is paused until the other console links. L2 again cancels. |
+| Link cancelled. | You pressed L2 again while waiting. |
+| The other console is running a different game: &lt;name&gt; | Both cores are v0.8.1 and the two games' SHA-256 differ. The link stays up. |
+
 **Session rules.** While linked, **fast-forward, pause and save states end the session** (like opening the RetroArch
-menu). Both consoles must use the same PixelTether version and core.
+menu). Both consoles should use the same PixelTether version. Mixed v0.8.0 / v0.8.1 cores still link (tested with
+the v0.8.0 release cores on PC and under QEMU), but only v0.8.1 has the L2 button and the extra checks.
 
 ### Rules of use
 - Both consoles must run the **same PixelTether version** and the same core.
@@ -391,6 +528,12 @@ The link cores write a log **next to your game**, in a `pixeltether-logs` folder
   The log starts empty each time you load a game and is capped at about 512 KB. It records the session identity
   (core build, recompiler or interpreter, BIOS official or built-in with its checksum, game checksum, the options of both
   consoles, size and checksum of the save memory) and every link event. A copy also goes to `/tmp/pixeltether/`.
+- Gambatte (v0.8.1) also logs both consoles' identity (core version, game name, size, SHA-256: *same game on both
+  consoles* or a *WARNING* when they differ), its link options, a stats line every 30 s (time up, transfers,
+  unanswered transfers, bytes, bad frames) and **why the link closed**, for example *closed: ended with L2 on this
+  console*, *the other console closed the link*, *frontend function on this console (save/load state, cheat or
+  reset)*, *this console's frontend stopped running the game > 400 ms (menu or pause)* or *timeout: the other
+  console stopped answering*. A link you close yourself is logged as such, not as an error.
 - If the two copies of a game diverge (*the two copies of a game diverge* above), gpSP also writes
   `<ROM folder>/pixeltether-logs/divergence/`: both GBAs at the frame that failed and at the previous check, plus
   `info.txt`. Comparing the folders of the two consoles with `python3 tools/pt_divdiff.py <folder 1> <folder 2>` shows
@@ -404,8 +547,9 @@ compatibility report. They contain file names and checksums of your game and BIO
 
 ### How it was built
 - **Starting point:** the open-source libretro cores [gpSP](https://github.com/libretro/gpsp) and
-  [Gambatte](https://github.com/libretro/gambatte-libretro) (GPL-2.0). Every change is kept as a patch
-  series in [`patches/`](patches) on top of the upstream snapshot.
+  [Gambatte](https://github.com/libretro/gambatte-libretro) (GPL-2.0). The modified sources are in
+  [`src/gpsp`](src/gpsp) and [`src/gambatte`](src/gambatte). `patches/` holds the changes as a patch series on top of
+  the upstream snapshot, but only up to v0.7: the v0.8 / v0.8.1 changes are in `src/` only (not yet split into patches).
 - **gpSP link:** a second, hidden copy of the core is loaded with `dlmopen` in its own linker namespace,
   wired to the visible one by a deterministic in-process serial link. Over the network only inputs and
   periodic state hashes are exchanged (UDP with TCP fallback), with an input buffer to hide latency.
@@ -418,11 +562,14 @@ compatibility report. They contain file names and checksums of your game and BIO
 - **Toolchain:** ARM builds are compiled in a Debian 10 chroot (glibc 2.28, GCC 8.3) so they load on
   older firmwares; the packager refuses any core needing a newer glibc.
 - **Testing:** harnesses that run two consoles (four GBAs) on one PC with real sockets, on x86_64 and
-  under QEMU for arm64/armhf; fake firmware trees and fake network tools for the app (≈480 tests).
+  under QEMU for arm64/armhf, including v0.8.1 ↔ v0.8.0 mixed-version links; fake firmware trees, fake sysfs / device
+  trees and fake network tools for the app (about 1,320 app tests: 1,007 backend + 314 UI).
 - **AI-assisted:** designed and developed with Claude (Anthropic) via Claude Code, with every result
   recorded at its real evidence level ([KNOWN-ISSUES](docs/KNOWN-ISSUES.md)).
 - **Art:** generated by [`tools/make_art.py`](tools/make_art.py); the app draws its pixel-art consoles, icons and
   animations itself ([`ui/art.py`](src/app/pixeltether/ui/art.py), [`ui/scenes.py`](src/app/pixeltether/ui/scenes.py)); pixel text uses Terminus Font (OFL 1.1).
+  Pixelthe, its logo and the README GIFs come from [`tools/render_gifs.py`](tools/render_gifs.py) (standard library
+  only; it draws with the app's [`ui/buddy.py`](src/app/pixeltether/ui/buddy.py) and `ui/art.py`).
 
 ### Build from source
 ```bash
@@ -446,6 +593,49 @@ Game console and format names are used only to say which games the cores accept.
 
 ## Español
 
+**Contenido:** [⚠️ ADVERTENCIA: USUARIOS DE R36S](#advertencia-r36s) · [¿Qué es PixelTether?](#qué-es-pixeltether) ·
+[Conoce a Pixelthe](#conoce-a-pixelthe) · [Descarga](#descarga) · [Instalación por firmware](#instalación-por-firmware) ·
+[Ayuda a que PixelTether funcione en más consolas](#ayuda-a-que-pixeltether-funcione-en-más-consolas) · [La app](#la-app) ·
+[Cómo se usa](#cómo-se-usa) · [Uso del cable](#uso-del-cable) · [Cómo usar los cores de enlace](#cómo-usar-los-cores-de-enlace) ·
+[Reglas de uso](#reglas-de-uso) · [¿Cuándo se desconecta el enlace?](#cuándo-se-desconecta-el-enlace) ·
+[Solución de problemas: registros de los cores](#solución-de-problemas-registros-de-los-cores) · [Cómo se hizo](#cómo-se-hizo) ·
+[Compilar desde el código](#compilar-desde-el-código) · [Licencia](#licencia)
+
+<a id="advertencia-r36s"></a>
+### ⚠️ ADVERTENCIA: USUARIOS DE R36S
+
+<img align="right" src="assets/pixelthe-scared.gif" width="96" alt="Pixelthe asustado, con una gota de sudor">
+
+Lee esto antes de enchufar un cable a una R36S (o a un clon):
+
+- **El puerto DC de la R36S solo carga.** No lleva datos USB ni negocia la energía.
+- **Nunca conectes dos R36S por cable.** Las dos solo podrían dar energía. Para enlazar dos R36S usa **Wi-Fi con un
+  adaptador Wi-Fi USB en cada una**.
+- **Por cable, solo con la R36S dando energía:** un adaptador OTG en el puerto OTG de la R36S + un cable USB-A a USB-C
+  al puerto DC (carga) de la otra consola. **Esta cadena no se ha probado en una R36S real.**
+- **El puerto OTG lleva el cable o el adaptador Wi-Fi, no los dos a la vez.**
+- **Otras consolas RK3326 con puerto de cableado heredado** (familia RG351, ODROID-GO Advance / Super, RGB10 / RGB20 /
+  RK2020, K36, MagicX XU10 y clones parecidos): conectar dos de ellas puerto a puerto **posiblemente queme los
+  puertos**. Trátalas como a la R36S.
+- **La app también avisa:** en estas consolas el icono **Cable** lleva una insignia amarilla ⚠, y el aviso del cable se
+  abre como ventana con un Pixelthe asustado (**A** = continuar, **B** = atrás). La ventana sale en todas las consolas
+  (nunca OTG con OTG); la insignia solo en las de riesgo.
+- **Envía un informe de diagnóstico USB** si tienes una: *Diagnóstico y estado > Diagnóstico > Guardar informe completo*
+  (`pixeltether-diag.txt`, anonimizado; su lista incluye el *Tipo de puerto* detectado) y publícalo en el
+  [hilo de compatibilidad](https://github.com/alemoraninstitucional-debug/pixeltether/issues/1).
+<br clear="right">
+
+<p align="center">
+  <img src="assets/cable-otg-adapter.gif" width="420" alt="Adaptador OTG más cable USB-A a USB-C: la R36S da energía al puerto DC de la otra consola">
+</p>
+<p align="center">
+  <img src="docs/screenshots/v081/640x480_es_main_risky.png" width="300" alt="Menú principal: insignia de precaución en Cable">
+  <img src="docs/screenshots/v081/640x480_es_cable_popup_rk3326.png" width="300" alt="Ventana de aviso del cable con un Pixelthe asustado">
+</p>
+<p align="center"><i>Dibujado por el código real de la interfaz con una consola simulada (no son fotos de una R36S real).</i></p>
+
+Más detalles: [Uso del cable](#uso-del-cable) · [KNOWN-ISSUES](docs/KNOWN-ISSUES.md).
+
 ### ¿Qué es PixelTether?
 ¿Recuerdas conectar dos portátiles con un cable link para intercambiar, combatir o jugar en cooperativo?
 **PixelTether trae eso a las portátiles retro con Linux**: dos consolas con RetroArch se conectan con un
@@ -459,6 +649,17 @@ Tiene tres partes:
 | **App PixelTether** (PortMaster / muOS) | Un menú sencillo (inglés o español) que conecta las dos consolas, muestra latencia y señal, instala los cores de enlace y revisa los ajustes de RetroArch. |
 | **Core gpSP PixelTether** (GBA) | Modo *Two local GBAs*: cada consola ejecuta **las dos** GBA (la tuya y una copia oculta de la de tu amigo) perfectamente sincronizadas. Por la conexión solo viajan los botones, así que el enlace es exacto y el recompilador rápido (DRC) sigue activo. |
 | **Core Gambatte PixelTether** (GB/GBC) | *Direct Link Auto*: el enlace serie clásico sobre una conexión autenticada. |
+
+### Conoce a Pixelthe
+
+<img align="left" src="assets/pixelthe.gif" width="88" alt="Pixelthe saltando">
+
+**Pixelthe** es la mascota de PixelTether: la consolita morada y contenta que salta encima del aviso de
+actualización. Te saluda en la pantalla *Estado de la conexión* cuando no hay enlace, salta cuando hay una
+actualización y se asusta (ojos abiertos, gota de sudor) cuando un cable podría dañar tus puertos. Todos los dibujos
+de Pixelthe de este README los hace el propio código de la app ([`ui/buddy.py`](src/app/pixeltether/ui/buddy.py)) con
+[`tools/render_gifs.py`](tools/render_gifs.py).
+<br clear="left">
 
 ### Pensado para portátiles como estas
 <p>
@@ -480,10 +681,10 @@ Los archivos están en **[Releases](../../releases)**:
 | Archivo | Para |
 |---|---|
 | `pixeltether.zip` | app para PortMaster (la mayoría de firmwares). Incluye los dos cores. |
-| `PixelTether-v0.8.muxapp` | app para muOS. Incluye los dos cores. |
-| `PixelTether-v0.8-gpSP-core.zip` | solo el core de enlace gpSP (aarch64 + armhf), para instalar a mano |
-| `PixelTether-v0.8-Gambatte-core.zip` | solo el core de enlace Gambatte (aarch64 + armhf), para instalar a mano |
-| `PixelTether-v0.8-Source.zip` | copia del código fuente |
+| `PixelTether-v0.8.1.muxapp` | app para muOS. Incluye los dos cores. |
+| `PixelTether-v0.8.1-gpSP-core.zip` | solo el core de enlace gpSP (aarch64 + armhf), para instalar a mano |
+| `PixelTether-v0.8.1-Gambatte-core.zip` | solo el core de enlace Gambatte (aarch64 + armhf), para instalar a mano |
+| `PixelTether-v0.8.1-Source.zip` | copia del código fuente |
 
 Las sumas de verificación están en las notas de la versión.
 
@@ -501,9 +702,31 @@ versiones se numeran `0.8.0`, `0.8.1`... y todas siguen disponibles.
 
 No incluye juegos, BIOS ni RetroArch. Usa tus propios juegos obtenidos legalmente.
 
+### Instalación por firmware
+La app detecta sola el firmware e instala los cores de enlace donde los carga el RetroArch de ese firmware
+(**Cores > Instalar / actualizar cores**). Las rutas de abajo son las que usa la app
+([`backend/firmware.py`](src/app/pixeltether/backend/firmware.py)). *Informe de campo* = alguien la usó en ese firmware;
+*sin probar* = escrito a partir del código del firmware y de árboles simulados.
+
+| Firmware | Instalar la app | Dónde van los cores de enlace | Estado |
+|---|---|---|---|
+| **muOS** | Copia `PixelTether-v0.8.1.muxapp` a la SD (carpeta `ARCHIVE`) y después *Aplicaciones > Archive Manager* para instalarlo. | `/opt/muos/share/core`, más un manifiesto de cores de muOS para que el core salga en la lista | informe de campo (RG35XX-H) |
+| **ArkOS** | PortMaster: copia `pixeltether.zip` a `/roms/ports/PortMaster/autoinstall/` (o `/roms2/...` con dos tarjetas) y abre PortMaster; o descomprímelo en `/roms/ports/`. | `/home/ark/.config/retroarch/cores` (`retroarch32` en sistemas de 32 bits) | sin probar |
+| **dArkOS** | como ArkOS | como ArkOS | informe de campo (RG353V) |
+| **ROCKNIX** | PortMaster: `pixeltether.zip` a `/storage/roms/ports/PortMaster/autoinstall/`, o descomprímelo en `/storage/roms/ports/`. | `/storage/cores` (RetroArch los carga por la superposición `/tmp/cores`) | sin probar |
+| **Knulli** | PortMaster (actívalo en los ajustes del equipo): `pixeltether.zip` a `/userdata/roms/ports/PortMaster/autoinstall/`, o descomprímelo en `/userdata/roms/ports/`. | `/userdata/system/pixeltether/cores`, montados sobre la carpeta de cores de solo lectura al arrancar (bloque marcado y desmontable) | informe de campo (Miyoo Flip) |
+| **AmberELEC** | como ROCKNIX (`/storage/roms/ports/`) | `/storage/cores` (por `/tmp/cores`) | sin probar |
+| **UnofficialOS** | como ROCKNIX (`/storage/roms/ports/`) | `/storage/cores` (por `/tmp/cores`); sus nombres de emulador no están verificados | sin probar |
+| **Otro firmware con PortMaster / a mano** | Descomprime `pixeltether.zip` en la carpeta de ports (contiene `PixelTether.sh` y `pixeltether/`) y abre *PixelTether* desde Ports. | Si la app no encuentra la carpeta de cores, usa los zip de cores: copia `aarch64/` (RetroArch de 64 bits) o `armhf/` (32 bits) `*_pixeltether_libretro.so` y el archivo `.info` a la carpeta de cores de RetroArch. | sin probar |
+
+Después de instalar los cores, elígelos en RetroArch (*Cargar núcleo* o *Asociar núcleo*) para tus juegos de GBA / GB
+/ GBC. **Cores > Reemplazar cores del sistema** es la alternativa que cambia los cores gpSP / Gambatte del sistema (con
+una copia que puedes restaurar). Para revisar los permisos de la consola: *Diagnóstico y estado > Permisos y
+compatibilidad*.
+
 ### Ayuda a que PixelTether funcione en más consolas
-PixelTether todavía no se ha probado en consolas reales, así que los informes desde consolas reales son la mejor
-ayuda posible. **Deja un comentario en el [hilo de informes de compatibilidad](https://github.com/alemoraninstitucional-debug/pixeltether/issues/1)** (fijado). Si
+Por ahora PixelTether solo se está probando en tres consolas reales, así que los informes desde consolas reales son
+la mejor ayuda posible. **Deja un comentario en el [hilo de informes de compatibilidad](https://github.com/alemoraninstitucional-debug/pixeltether/issues/1)** (fijado). Si
 prefieres un issue aparte, [abre un informe de compatibilidad](../../issues/new?template=compatibility-report.md). Todos los informes llevan la
 etiqueta [compatibility](../../issues?q=label%3Acompatibility).
 
@@ -578,6 +801,8 @@ quieras con **Restaurar cores del sistema**. Si ya son los nuestros responde *"C
 | **SoftAP** (punto de acceso local) | sin Wi-Fi Direct | Consola 1: **Iniciar SoftAP (anfitrión)**. Consola 2: **Unirse al SoftAP de la otra consola**. |
 | **LAN** | misma Wi-Fi de casa | **Iniciar conexión LAN** en las dos. |
 
+R36S: no tiene Wi-Fi integrado. Para enlazar por Wi-Fi necesita un adaptador Wi-Fi USB en su puerto OTG (ver *R36S* más abajo).
+
 <p align="center">
   <img src="docs/screenshots/es_wifi_peers.png" width="260" alt="Consolas encontradas">
   <img src="docs/screenshots/es_pairing.png" width="260" alt="Código de emparejamiento">
@@ -591,7 +816,9 @@ quieras con **Restaurar cores del sistema**. Si ya son los nuestros responde *"C
 > **ADVERTENCIA: no conectes un puerto OTG con otro puerto OTG.** Ambas consolas pueden dar energía a la vez y esto
 > puede dañar los dos puertos. Conecta siempre OTG → puerto DC (carga), o usa un adaptador OTG solo en un lado.
 
-<p align="center"><img src="assets/link-usbc.svg" alt="Enlace por cable USB-C" height="60"></p>
+<p align="center">
+  <img src="assets/cable-otg-dc.gif" width="420" alt="Dos Pixelthe: el OTG da energía al DC; OTG con OTG tachado">
+</p>
 
 Conecta un cable USB-C desde el puerto OTG de una consola al puerto de carga/DC de la otra (consolas de dos puertos
 como RG353V / RG35XX-H). Si las dos consolas tienen un solo puerto, usa un adaptador OTG en una de ellas.
@@ -600,8 +827,8 @@ como RG353V / RG35XX-H). Si las dos consolas tienen un solo puerto, usa un adapt
 También puedes usar un adaptador OTG con un cable USB-A a USB-C: el adaptador OTG (lado USB-A) va en el puerto OTG; el
 extremo USB-C del cable va en el puerto DC (carga) de la otra consola.
 
-1. En las dos consolas abre **Cable → Cable USB**. Cada vez aparece un aviso corto (nunca OTG con OTG): pulsa **A**
-   para seguir o **B** para volver. No hay preguntas sobre papeles: la pantalla dice
+1. En las dos consolas abre **Cable → Cable USB**. Cada vez aparece una ventana de aviso corta con un Pixelthe
+   asustado (nunca OTG con OTG): pulsa **A** para seguir o **B** para volver. No hay preguntas sobre papeles: la pantalla dice
    *"Esperando a la otra consola…"* y, cuando las consolas se ven, muestra el papel de esta consola como simple
    información (*Dando energía* o *Recibiendo energía*). La consola con el cable (o el adaptador) en su puerto OTG da
    la energía.
@@ -612,6 +839,11 @@ Si no se detecta nada en 15 s la pantalla da una pista (puertos, cable de datos,
 **Nunca uses un cable USB-A a USB-A.** Los cables solo de carga no sirven. *Avanzado (diagnóstico)* en la pantalla de
 Cable permite elegir a mano el papel de energía; no hace falta para el uso normal.
 
+**Si el cable se corta una y otra vez** (enlaza, se corta a los pocos segundos y vuelve a pasar), invierte el
+sentido: conecta el puerto DC de esta consola al puerto OTG de la otra, para que la otra dé la energía. Algunas
+consolas no pueden alimentar a otra mientras esta carga su batería. PixelTether detecta este patrón y lo avisa en la
+pantalla de Cable.
+
 | Consola | Puertos (hasta donde sabemos) |
 |---|---|
 | RG353V / RG353VS | El puerto OTG da o recibe datos; el DC solo carga. El cable desde el OTG de la otra consola va al OTG de la RG353V, o el OTG de la RG353V da energía al DC de la otra. |
@@ -621,13 +853,41 @@ Cable permite elegir a mano el papel de energía; no hace falta para el uso norm
 | R36S (y clones) | Usa solo su puerto OTG. Funciona cuando da energía (OTG → puerto de datos/carga de la otra consola). Su puerto DC no sirve para enlazar (solo carga, sin datos USB). Las etiquetas y la posición izquierda/derecha cambian según el lote: revisa la marca. |
 | Consolas de un solo puerto (RG35XX Plus / 2024 / SP, RG28XX, RG40XX, ...) | Un solo puerto USB-C: usa un adaptador OTG en una consola (dos consolas de un solo puerto), o conecta su puerto al OTG de una consola de dos puertos. |
 
-Dos R36S: OTG ↔ OTG **no se recomienda: riesgo de daño** (los dos puertos OTG pueden dar energía). Si PixelTether ve
-que entra energía por su puerto OTG cuando iba a darla, se detiene y lo indica. Los datos de puertos de los equipos
-muOS vienen de la documentación de Device Link de muOS.
+Si PixelTether ve que entra energía por su puerto OTG cuando iba a darla, se detiene y lo indica. Los datos de
+puertos de los equipos muOS vienen de la documentación de Device Link de muOS.
 
-La R36S no tiene Wi-Fi integrado: para enlazar por Wi-Fi conecta un adaptador Wi-Fi USB en su puerto OTG (la pantalla
-de Wi-Fi lo indica y detecta el adaptador en cuanto se conecta). Mientras el adaptador ocupa el puerto OTG, el cable
-no se puede usar.
+> [!WARNING]
+> **R36S.** Su puerto DC solo carga, su puerto OTG lleva los datos y no tiene controlador Type-C, así que no puede
+> negociar quién da energía. Por cable **la R36S debe dar energía**: puerto OTG de la R36S → puerto DC de la otra
+> consola. Recomendado: un adaptador OTG + un cable USB-A a USB-C (ese cable lleva el pull-up estándar que espera el
+> chip Type-C de la otra consola). Esta cadena **aún no se ha probado en una R36S real**. **R36S ↔ R36S por cable no
+> es posible** (las dos solo podrían dar energía; OTG ↔ OTG puede dañar los puertos). La R36S no tiene Wi-Fi
+> integrado: el Wi-Fi necesita un adaptador Wi-Fi USB en el puerto OTG. Es la única forma de enlazar dos R36S (un
+> adaptador cada una). El puerto OTG lleva el cable de enlace o el adaptador Wi-Fi, no los dos a la vez. En una R36S
+> la app lo muestra antes de empezar por cable, y la opción de Cable pasa a ser *Cable USB (esta consola da energía)*.
+> Resumen: [⚠️ ADVERTENCIA: USUARIOS DE R36S](#advertencia-r36s).
+
+> [!WARNING]
+> **Consolas RK3326 con puerto de cableado heredado** (tipo R36S, familia RG351, ODROID-GO Advance / Super, RGB10 /
+> RGB20 / RK2020, K36, MagicX XU10 y clones). Estos puertos no negocian USB-C (no tienen controlador CC): dos de ellas
+> conectadas puerto a puerto pueden dar 5 V las dos, lo que **posiblemente queme los puertos**. Entre dos de ellas usa
+> Wi-Fi (un adaptador USB en cada una si hace falta). Por cable, solo hacia una consola con entrada DC / USB-C propia,
+> dando energía la consola RK3326. PixelTether reconoce esta familia con datos de hardware de solo lectura (device tree,
+> controlador USB, drivers Type-C / TCPC): el icono Cable muestra entonces una insignia ⚠, la pantalla y la ventana de
+> Cable avisan, y *Diagnóstico* muestra **Tipo de puerto: cableado heredado (sin controlador CC)** (o *USB-C con
+> negociación*). Una consola cuyo puerto se detecta como USB-C con negociación nunca se marca.
+
+<p align="center">
+  <img src="docs/screenshots/v081/320x240_es_cable_popup_r36s.png" width="320" alt="Ventana del cable de la R36S a 320x240">
+  <img src="docs/screenshots/v081/640x480_es_cable_popup_otg.png" width="320" alt="Aviso OTG con OTG a 640x480">
+</p>
+
+| R36S | |
+|---|---|
+| Cable a otra consola | Sí: la R36S da energía (su OTG → el DC de la otra). Sin probar en una R36S real. |
+| R36S ↔ R36S por cable | No (las dos darían energía; riesgo de daño). |
+| Wi-Fi con adaptador USB | Sí, adaptador en el puerto OTG (sin cable a la vez). |
+| R36S ↔ R36S por Wi-Fi | Sí, un adaptador Wi-Fi USB en cada una. |
 
 > **Seguridad: nunca conectes dos puertos que estén dando energía.** Si los dos la dan, la app avisa y vuelve a modo
 > receptor. Desenchufar y volver a enchufar reconecta solo (hot-plug).
@@ -686,7 +946,8 @@ Pulsa **Y** para cambiar el idioma entre inglés y español. Tu consola recibe u
 sin pregunta en el primer uso (la calibración es opcional). La app escribe un registro real, `pixeltether.log`.
 
 **4. Revisa el enlace (opcional).** **Estado de la conexión** muestra el tipo de enlace, el nombre de la otra
-consola, la latencia y la señal, y que la *Protección Cable Link* está activada.
+consola, la latencia y la señal, y que la *Protección Cable Link* está activada. Mientras no hay enlace, Pixelthe
+te saluda ahí (*"¡Hola, soy Pixelthe! Aún sin enlace."*).
 
 **5. Sal de la app sin cortar el enlace:** **Salir manteniendo la conexión** (última opción del menú principal) y
 abre tu juego en RetroArch con el core PixelTether.
@@ -742,14 +1003,25 @@ Después inicia el juego en RetroArch con el core de PixelTether en **ambas** co
    Mode** a otro valor distinto de *Two local GBAs*, reiniciar o cargar un estado también cancela la espera, y el juego
    continúa al instante.
 
-**Atajo: R2.** Con el core gpSP de PixelTether, **R2** es el botón del enlace y nunca llega al juego (ya no hace avance
-rápido):
-- **R2 sin enlace** hace por ti los pasos 2-3: pone *Two local GBAs* si hace falta, inicia la conexión y la consola espera
-  (*Esperando a la otra consola... R2 = cancelar.*). Pulsa R2 (o elige Start Link Connection) también en la otra consola.
-- **R2 mientras esperas** cancela la espera; el juego continúa al instante.
-- **R2 con el enlace activo** lo cierra limpiamente en **las dos** consolas (*Cable Link desconectado. Funciones normales
-  restauradas.*). Si fue R2 quien puso *Two local GBAs*, vuelve el valor anterior de Link Cable Mode.
-Cada pulsación es una sola acción (mantener R2 no hace nada más). Gambatte no tiene atajo R2.
+**Atajo: L2 (los dos cores).** En los cores gpSP y Gambatte de PixelTether, **L2** es el botón del enlace (*Link:
+start / cancel / end* en la lista de controles de RetroArch). L2 no es un botón de GBA / GB, así que el juego nunca lo
+necesitó.
+- **L2 sin enlace** hace por ti los pasos 2-3: pone *Two local GBAs* (gpSP) o *Direct Link Auto* (Gambatte) si hace
+  falta, inicia la conexión y el juego se pausa mientras espera (*Esperando a la otra consola... L2 = cancelar.*).
+  Pulsa L2 también en la otra consola.
+- **L2 mientras esperas** cancela la espera (*Enlace cancelado*); el juego continúa al instante.
+- **L2 con el enlace activo** lo cierra limpiamente en **las dos** consolas (*Cable Link desconectado. Funciones normales
+  restauradas.*). Si fue L2 quien cambió el modo de enlace, vuelve el valor anterior.
+Cada pulsación es una sola acción (mantener L2 no hace nada más).
+
+**Los cores nunca tocan R2.** Hasta la v0.8.0 el core gpSP usaba R2 como botón del enlace y se lo quedaba. Desde la
+v0.8.1 R2 llega a RetroArch sin cambios, así que un avance rápido asignado a R2 vuelve a funcionar. Como siempre, el
+avance rápido con el enlace activo primero cierra el enlace en las dos consolas (ver *¿Cuándo se desconecta el
+enlace?*).
+
+<p align="center">
+  <img src="assets/l2-ingame.gif" width="420" alt="Dos Pixelthe en el juego: L2 en las dos, espera y enlace">
+</p>
 
 Opcional: **Cable Link Input Buffer** (0-3 o *Automatic*, por defecto 2). Menos es más reactivo pero necesita una mejor red.
 
@@ -766,25 +1038,39 @@ Opcional: **Cable Link Input Buffer** (0-3 o *Automatic*, por defecto 2). Menos 
 1. Abre **Menú rápido > Opciones del core** y pon **Show Game Link Settings** en *enabled*; después **vuelve a abrir el
    Menú rápido**.
 2. Pon **Game Link Mode** en **Direct Link Auto**. Conecta al elegirlo, o al cargar el juego si ya estaba puesto.
-3. Cada consola necesita **su propia copia del juego**.
+3. Cada consola necesita **su propia copia del juego**. Cuando las dos consolas usan cores v0.8.1 comparan sus juegos
+   (SHA-256): si son distintos, las dos muestran *La otra consola está ejecutando otro juego: &lt;nombre&gt;* (el enlace no
+   se corta: algunos juegos intercambian con su versión hermana). Un core Gambatte v0.8.0 al otro lado sigue
+   enlazando; solo se salta esta comprobación.
 4. Si la otra consola no responde en unos 20 s con una conexión de PixelTether, cambia el modo a otro valor y vuelve a
-   ponerlo para reintentar. Con muOS Device Link reintenta solo cada 2 s.
+   ponerlo para reintentar (o pulsa **L2**: mientras L2 espera sigue reintentando hasta que la otra consola responda o
+   pulses L2 otra vez). Con muOS Device Link reintenta solo cada 2 s.
 
 **Mensajes que puedes ver (gpSP)**
 
 | Mensaje (en inglés si RetroArch está en inglés) | Qué significa |
 |---|---|
-| Esperando a la otra consola... R2 = cancelar. *(Waiting for the other console... R2 = cancel.)* | Esta consola está congelada hasta que la otra elija también *Start Link Connection* (o pulse R2). Pulsa R2 o cambia la opción otra vez para cancelar. |
+| Esperando a la otra consola... Elige Start Link Connection o pulsa L2 también en la otra consola. L2 = cancelar. *(Waiting for the other console... L2 = cancel.)* | Esta consola está congelada hasta que la otra elija también *Start Link Connection* (o pulse L2). Pulsa L2 o cambia la opción otra vez para cancelar. |
 | Aún no hay enlace: conecta primero ambas consolas en PixelTether. Esperando... *(No link yet: connect both consoles in PixelTether first.)* | Sigue esperando, pero aún no hay conexión de PixelTether (ni muOS Device Link). Conecta ambas consolas en la app PixelTether; la espera continúa sola. |
 | No se pudo iniciar Cable Link. Reintentando... *(Cable Link could not start. Trying again...)* | Falló un intento de inicio (por ejemplo, un tiempo de espera); la consola sigue esperando y lo vuelve a intentar. |
 | El juego de la otra consola no está disponible en esta. *(The other game is not available on this console.)* | El juego de la otra consola no está aquí y compartir la ROM está desactivado. La espera termina y el juego continúa. |
 | Recibiendo juego de la otra consola... NN% *(Receiving game...)* | La otra consola no tenía el juego; se le envía solo a la RAM. |
-| Enlace cancelado *(Link cancelled)* | Pulsaste R2 o cambiaste la opción otra vez mientras esperabas. |
+| Enlace cancelado *(Link cancelled)* | Pulsaste L2 o cambiaste la opción otra vez mientras esperabas. |
 | Primero pon Link Cable Mode en Two local GBAs *(Set Link Cable Mode to Two local GBAs first)* | *Link Cable Mode* no está en *Two local GBAs*. |
 | Ya conectado *(Already linked)* | El enlace ya está en marcha. |
 
+**Mensajes que puedes ver (Gambatte)**
+
+| Mensaje (en inglés si RetroArch está en inglés) | Qué significa |
+|---|---|
+| Esperando a la otra consola... Pulsa L2 también en la otra consola. L2 = cancelar. | Pulsaste L2: el juego está en pausa hasta que la otra consola enlace. L2 otra vez cancela. |
+| Enlace cancelado. | Pulsaste L2 otra vez mientras esperabas. |
+| La otra consola está ejecutando otro juego: &lt;nombre&gt; | Los dos cores son v0.8.1 y el SHA-256 de los dos juegos es distinto. El enlace sigue. |
+
 **Reglas de la sesión.** Mientras estás enlazado, **avance rápido, pausa y guardados de estado terminan la sesión** (como
-abrir el menú de RetroArch). Ambas consolas deben usar la misma versión de PixelTether y el mismo core.
+abrir el menú de RetroArch). Las dos consolas deberían usar la misma versión de PixelTether. Cores v0.8.0 y v0.8.1
+mezclados siguen enlazando (probado con los cores de la versión v0.8.0 en PC y bajo QEMU), pero solo la v0.8.1 tiene
+el botón L2 y las comprobaciones nuevas.
 
 ### Reglas de uso
 - Las dos consolas deben tener **la misma versión de PixelTether** y el mismo core.
@@ -824,6 +1110,13 @@ Los cores de enlace escriben un registro **junto a tu juego**, en una carpeta `p
   la sesión (versión del core, recompilador o intérprete, BIOS oficial o integrada con su suma de control, suma de control
   del juego, las opciones de las dos consolas, tamaño y suma de control de la memoria de guardado) y cada evento del
   enlace. También se escribe una copia en `/tmp/pixeltether/`.
+- Gambatte (v0.8.1) registra además la identidad de las dos consolas (versión del core, nombre del juego, tamaño,
+  SHA-256: *same game on both consoles* o un *WARNING* si son distintos), sus opciones de enlace, una línea de
+  estadísticas cada 30 s (tiempo activo, transferencias, transferencias sin respuesta, bytes, tramas erróneas) y **por
+  qué se cerró el enlace**, por ejemplo *closed: ended with L2 on this console*, *the other console closed the link*,
+  *frontend function on this console (save/load state, cheat or reset)*, *this console's frontend stopped running the
+  game > 400 ms (menu or pause)* o *timeout: the other console stopped answering*. Un enlace que cierras tú queda
+  registrado como tal, no como un error.
 - Si las dos copias de un juego divergen (*las dos copias del juego divergen*, arriba), gpSP escribe además
   `<carpeta de ROMs>/pixeltether-logs/divergence/`: las dos GBA en el fotograma que falló y en la comprobación anterior,
   más `info.txt`. Comparar las carpetas de las dos consolas con `python3 tools/pt_divdiff.py <carpeta 1> <carpeta 2>`
@@ -837,8 +1130,9 @@ de compatibilidad. Contienen nombres de archivo y sumas de control de tu juego y
 
 ### Cómo se hizo
 - **Punto de partida:** los cores libretro de código abierto [gpSP](https://github.com/libretro/gpsp) y
-  [Gambatte](https://github.com/libretro/gambatte-libretro) (GPL-2.0). Cada cambio está en una serie de parches en
-  [`patches/`](patches) sobre la copia original.
+  [Gambatte](https://github.com/libretro/gambatte-libretro) (GPL-2.0). El código modificado está en
+  [`src/gpsp`](src/gpsp) y [`src/gambatte`](src/gambatte). `patches/` guarda los cambios como serie de parches sobre la
+  copia original, pero solo hasta la v0.7: los cambios de v0.8 / v0.8.1 están solo en `src/` (aún sin separar en parches).
 - **Enlace gpSP:** una segunda copia oculta del core se carga con `dlmopen` en su propio espacio de enlazado y se une
   a la visible con un enlace serie determinista dentro del proceso. Por la red solo viajan las entradas y hashes
   periódicos del estado (UDP con respaldo TCP), con un búfer de entrada que oculta la latencia. Entre sesiones la copia
@@ -851,11 +1145,14 @@ de compatibilidad. Contienen nombres de archivo y sumas de control de tu juego y
 - **Compilación:** los binarios ARM se compilan en un chroot de Debian 10 (glibc 2.28, GCC 8.3) para que carguen en
   firmwares antiguos; el empaquetador rechaza cualquier core que pida una glibc más nueva.
 - **Pruebas:** arneses que ejecutan dos consolas (cuatro GBA) en un PC con sockets reales, en x86_64 y bajo QEMU para
-  arm64/armhf; firmwares y herramientas de red simuladas para la app (≈480 pruebas).
+  arm64/armhf, incluidos enlaces mezclando versiones v0.8.1 ↔ v0.8.0; firmwares, sysfs / device trees y herramientas
+  de red simulados para la app (unas 1.320 pruebas de la app: 1.007 del backend + 314 de la interfaz).
 - **Con ayuda de IA:** diseñado y desarrollado con Claude (Anthropic) mediante Claude Code, registrando cada resultado
   con su nivel real de evidencia ([KNOWN-ISSUES](docs/KNOWN-ISSUES.md)).
 - **Arte:** generado por [`tools/make_art.py`](tools/make_art.py); la app dibuja ella misma sus consolas pixel art, iconos y
   animaciones ([`ui/art.py`](src/app/pixeltether/ui/art.py), [`ui/scenes.py`](src/app/pixeltether/ui/scenes.py)); el texto pixelado usa Terminus Font (OFL 1.1).
+  Pixelthe, su logo y los GIF del README salen de [`tools/render_gifs.py`](tools/render_gifs.py) (solo biblioteca
+  estándar; dibuja con [`ui/buddy.py`](src/app/pixeltether/ui/buddy.py) y `ui/art.py` de la app).
 
 ### Compilar desde el código
 ```bash

@@ -11,6 +11,7 @@ Each builder writes a complete tree under `root` and returns (env, expect):
   h700_musb          Allwinner H700: musb mode file, one USB power_supply as the only power signal
   configfs_mounted   BSP tree like the Flip, but configfs is already mounted with usb_gadget present
   r36s_rk3326        RK3326: otg_mode on the usb2-phy syscon child, otg-vbus regulator, one USB supply
+  r36s_dwc2          the same with the DWC2 driver bound and no role detection: a host-only OTG port (v0.8.1)
 """
 import gzip
 import os
@@ -199,6 +200,18 @@ def r36s_rk3326(root):
                      "net_functions": ["ecm", "ncm", "rndis", "fs"], "regulator": "otg-vbus"}
 
 
+def r36s_dwc2(root):
+    """R36S as its RK3326 BSP shows it: the r36s_rk3326 tree plus the DWC2 driver bound to the OTG
+    controller and no role detection (no usb_role / typec / extcon): a host-only OTG port."""
+    env, exp = r36s_rk3326(root)
+    t = _T.__new__(_T)
+    t.sys = env["PT_SYS_ROOT"]
+    os.makedirs(os.path.join(t.sys, "bus/platform/drivers/dwc2"), exist_ok=True)
+    os.symlink(os.path.join(t.sys, "devices/platform/ff300000.usb"),
+               os.path.join(t.sys, "bus/platform/drivers/dwc2/ff300000.usb"))
+    return env, dict(exp, host_only=True)
+
+
 RG353V_CONFIG = ("CONFIG_USB_GADGET=y", "CONFIG_USB_LIBCOMPOSITE=y", "CONFIG_USB_CONFIGFS=y",
                  "CONFIG_USB_CONFIGFS_F_FS=y", "CONFIG_USB_F_FS=y", "CONFIG_USB_F_ACM=y", "CONFIG_USB_F_MASS_STORAGE=y",
                  "CONFIG_USB_F_UVC=y", "# CONFIG_USB_CONFIGFS_ECM is not set", "# CONFIG_USB_CONFIGFS_NCM is not set",
@@ -297,4 +310,4 @@ def rg35xxh_sunxi(root, role_files=True):
 
 BUILDERS = {"miyoo_flip_knulli": miyoo_flip_knulli, "rk3566_mainline": rk3566_mainline, "h700_musb": h700_musb,
             "configfs_mounted": configfs_mounted, "r36s_rk3326": r36s_rk3326, "rg353v_darkos": rg353v_darkos,
-            "rg35xxh_sunxi": rg35xxh_sunxi}
+            "rg35xxh_sunxi": rg35xxh_sunxi, "r36s_dwc2": r36s_dwc2}

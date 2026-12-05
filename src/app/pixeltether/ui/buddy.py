@@ -1,8 +1,10 @@
-"""The update buddy: a small happy handheld that bounces (squash and stretch, shadow, sparkles).
+"""Pixelthe, the PixelTether mascot: a small happy handheld that bounces (squash and stretch, shadow,
+sparkles). Named "Pixelthe" in the texts; also drawn by tools/render_gifs.py for the README.
 
 Shown above "New version X.Y.Z available. Update?" (mode happy), during the download/install with a
 progress bar (mode working: a small hop and a focused face) and after a successful install (mode success:
-an extra-high jump with more sparkles). Pixel art in the palette of art.py, drawn with Canvas.rect only.
+an extra-high jump with more sparkles). Mode scared (cable warnings): wide eyes, a small "o" mouth, a sweat
+drop sliding down and a slight shiver, no jump. Pixel art in the palette of art.py, drawn with Canvas.rect only.
 Everything is time-based (seconds since t0), so the speed does not depend on the frame rate. Sprite runs
 are precomputed at import: a frame only does arithmetic and rect calls.
 """
@@ -59,6 +61,16 @@ FACES = {
         "....XX....",
         "..........",
     ],
+    "scared": [
+        "..........",
+        ".XXX..XXX.",
+        ".X.X..X.X.",
+        ".XXX..XXX.",
+        "..........",
+        "....XX....",
+        "...X..X...",
+        "....XX....",
+    ],
     "success": [
         "..........",
         "..X....X..",
@@ -83,7 +95,8 @@ BAR_FG = art.WIFI
 BAR_EDGE = art.mix(art.BG1, art.WHITE, 0.3)
 
 # motion per mode: (period s, jump height in units, sparkles)
-MOTION = {"happy": (1.25, 9.0, 3), "working": (0.8, 2.5, 0), "success": (0.9, 18.0, 4)}
+MOTION = {"happy": (1.25, 9.0, 3), "working": (0.8, 2.5, 0), "success": (0.9, 18.0, 4), "scared": (0.9, 0.0, 0)}
+DROP = art.mix(art.WIFI, art.WHITE, 0.45)      # sweat drop (scared)
 GAP_BAR = 3            # units between the shadow and the progress bar
 BAR_UNITS = 3
 
@@ -168,11 +181,13 @@ def draw(c, cx, top, gh, u, t, mode="happy", progress=None, has_bar=False, w=Non
     room = gh // u - H - 3 - (GAP_BAR + BAR_UNITS if has_bar else 0)
     jump = max(0.0, min(jump, float(room)))
     ground = top + gh - bar_h - 2 * u                 # feet line (the shadow sits just below it)
-    h, sx, sy = motion(t, mode)
+    h, sx, sy = (0.0, 1.0, 1.0) if mode == "scared" else motion(t, mode)
     lift = int(h * jump * u)
     cw, chh = u * sx, u * sy
     bw, bh = W * cw, H * chh
     x0 = int(cx - bw / 2)
+    if mode == "scared":                              # slight shiver: one step left / right, 14 times a second
+        x0 += (1 if int(t * 14) % 2 else -1) * max(1, u // 2)
     y0 = int(ground - bh) - lift
     # shadow: shrinks while in the air
     sw = int(W * u * (0.85 - 0.45 * h))
@@ -182,6 +197,11 @@ def draw(c, cx, top, gh, u, t, mode="happy", progress=None, has_bar=False, w=Non
     fx = x0 + int(LCD_AT[0] * cw)
     fy = y0 + int(LCD_AT[1] * chh)
     _blit(c, FACE_RUNS.get(mode, FACE_RUNS["happy"]), fx, fy, cw, chh, COLORS)
+    if mode == "scared":                              # sweat drop sliding down beside the head
+        p = (t % MOTION["scared"][0]) / MOTION["scared"][0]
+        dx_, dy_ = x0 + int(bw) + u // 2, y0 + 2 * u + int(p * 5 * u)
+        c.rect(dx_ + u // 2, dy_, u, u, DROP)
+        c.rect(dx_, dy_ + u, 2 * u, 2 * u, DROP)
     # sparkles popping around it
     for i in range(nspark):
         ph = (t * 0.9 + i * 0.37) % 1.0

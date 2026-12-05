@@ -300,6 +300,14 @@ def cmd_status(args):
     return st, 0
 
 
+def cmd_board(args):
+    """board: R36S / RK3326 legacy-port facts and the port type (read-only, fast; used by the main menu)."""
+    if args:
+        raise Usage("board")
+    import board
+    return {"board": board.info()}, 0
+
+
 def cmd_caps(args):
     """Cached for 60 s (start / disconnect / name new drop the cache); --refresh forces a fresh probe."""
     return caps_cached(force="--refresh" in args), 0
@@ -733,7 +741,7 @@ def cmd_update(args):
     return updater.main(list(args))
 
 
-COMMANDS = {"status": cmd_status, "caps": cmd_caps, "diag": cmd_diag, "pair": cmd_pair, "profile": cmd_profile,
+COMMANDS = {"status": cmd_status, "caps": cmd_caps, "board": cmd_board, "diag": cmd_diag, "pair": cmd_pair, "profile": cmd_profile,
             "perms": cmd_perms, "protection": cmd_protection, "disconnect": cmd_disconnect,
             "rom-share": cmd_rom_share, "name": cmd_name, "wifi-direct": cmd_wifi_direct, "wifi": cmd_wifi, "usb": cmd_usb,
             "hotspot": cmd_hotspot, "lan": cmd_lan, "cores": cmd_cores, "update": cmd_update, "_test-loopback": cmd_test_loopback}

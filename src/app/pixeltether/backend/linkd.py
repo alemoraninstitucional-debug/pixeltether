@@ -419,7 +419,7 @@ class Daemon:
             nc.set_rom_share(True)
             self.status.set(state=final[0], message=final[1], transport=None, role=None, iface=None,
                             local_ip=None, peer_ip=None, peer_name=None, since=None, rtt_ms=None,
-                            jitter_ms=None, loss_pct=None, daemon_pid=None, rom_share=True, usb_warning=None, usb_power=None, usb_via=None,
+                            jitter_ms=None, loss_pct=None, daemon_pid=None, rom_share=True, usb_warning=None, usb_hint=None, usb_power=None, usb_via=None,
                             paired=False, pair_code=None, profile="normal", qos=False, peer_kind=None,
                             protection={"applied": False, "suspended": [], "refused": []},
                             pair=nc.blank_status()["pair"])
@@ -436,6 +436,7 @@ class Daemon:
     giveup = False
     unplugged = False
     pending_role = None
+    _link_up_at = None
 
     def _cancel_or_role_change(self):
         """Ctx.cancelled: stop, or a `usb start --role ...` arrived for the running USB session (the
@@ -451,6 +452,31 @@ class Daemon:
         return self.pending_role is not None
 
     otg_host_lost = 0
+    host_gone_at = None          # monotonic time of the last "usb link gone" while this side was the host
+    drop_hint = None             # "msg.usb_cable_drops" once the enumerate-and-vanish pattern was seen
+    _drops = None
+    REENUM_SECONDS = 5.0         # after a link gone as host: wait this long for the peer to come back
+    LOST_POLLS = 3               # ~1 poll/s with no host signal before presenting our gadget again
+    LOST_POLLS_AFTER_GONE = 5    # ... and right after a link gone as host (debounce: no side flapping)
+
+    @property
+    def drops(self):
+        if self._drops is None:
+            import net_usb
+            self._drops = net_usb.DropWatch()
+        return self._drops
+
+    def note_drop(self, now, where):
+        """The peer vanished while this side was the host: count it; at the pattern, show the hint."""
+        if self.drops.gone(now):
+            n = self.drops.count(now)
+            self.drop_hint = "msg.usb_cable_drops"
+            self.log("usb: power-drop suspicion (hypothesis, not measured): the other console enumerated and "
+                     "vanished within %.0f s %d times in %.0f s while this console was the host giving power (%s); "
+                     "hint shown: swap the cable direction so the other console gives power"
+                     % (self.drops.QUICK, n, self.drops.WINDOW, where))
+            self.status.set(usb_hint=self.drop_hint)
+            self.status.flush(force=True)
 
     def otg_watch(self):
         st = self.status.d
@@ -460,17 +486,42 @@ class Daemon:
         import net_usb
         host, why = net_usb.id_pin_host()
         side = st.get("usb_detected")
+        now = time.monotonic()
+        if host:
+            self.drops.up(now)
         if side == "device" and host:
             self.log("usb otg: the ID pin now makes this console the host (%s): switching sides" % why)
             self.pending_role = "otg"
         elif side == "host" and not host:
             self.otg_host_lost += 1
-            if self.otg_host_lost >= 3:                  # ~3 s with no host signal: present the gadget again
-                self.log("usb otg: no host signal for 3 s (%s): presenting our gadget again" % why)
+            recent = self.host_gone_at is not None and now - self.host_gone_at < 30.0
+            need = self.LOST_POLLS_AFTER_GONE if recent else self.LOST_POLLS
+            if self.otg_host_lost >= need:               # no host signal for ~need s: present the gadget again
+                self.log("usb otg: no host signal for %d s (%s): presenting our gadget again" % (need, why))
+                self.note_drop(now, "vanished before the link came up")
                 self.pending_role = "otg"
                 self.otg_host_lost = 0
         else:
             self.otg_host_lost = 0
+
+    def wait_reenumerate(self):
+        """After a "usb link gone" while host (OTG cable): give the peer REENUM_SECONDS to come back on the
+        bus before this side tears down and presents its own gadget (no flapping between the sides)."""
+        import net_usb
+        secs = _f("PT_USB_REENUM_S", self.REENUM_SECONDS)
+        t0 = time.monotonic()
+        while not self.stop and self.pending_role is None:
+            host, why = net_usb.id_pin_host()
+            if host:
+                self.log("usb otg: the other console is back on the bus after %.1f s (%s): staying host"
+                         % (time.monotonic() - t0, why))
+                return True
+            if time.monotonic() - t0 >= secs:
+                break
+            self.poll_rpc()
+            time.sleep(0.5)
+        self.log("usb otg: the other console did not come back within %.0f s after the link was lost" % secs)
+        return False
 
     def run_usb(self, ctx):
         """USB hot-plug: once the user picked an option keep waiting for the cable (waiting_usb), link
@@ -488,11 +539,18 @@ class Daemon:
                     raise
             if link is not None:
                 self.unplugged = False
+                host_round = link.get("role") == "host"
+                if host_round:
+                    self.drops.up(time.monotonic(), restart=True)
                 self.serve(link)
                 if self.stop or self.fail_key or self.giveup:
                     return
                 if self.pending_role is None and not self.unplugged:
                     return
+                if self.unplugged and host_round:
+                    now = time.monotonic()
+                    self.host_gone_at = now
+                    self.note_drop(now, "link lost %.0f s after it came up" % (now - (self._link_up_at or now)))
             if self.pending_role is not None:        # `usb start --role X` on the running session
                 role, self.pending_role = self.pending_role, None
                 self.log("usb: switching this session to %s" % role)
@@ -504,6 +562,9 @@ class Daemon:
                 continue
             self.log("usb cable unplugged: waiting for it again")
             self.reset_after_unplug(mark)
+            if (self.req.get("role") == "otg" and self.host_gone_at is not None
+                    and time.monotonic() - self.host_gone_at < 2.0):
+                self.wait_reenumerate()          # debounce: the setup below decides the side again
 
     def reset_after_unplug(self, mark):
         self.shutdown_session()
@@ -520,7 +581,7 @@ class Daemon:
         self.status.set(state="waiting_usb", message="msg.waiting_usb", role=None, iface=None, local_ip=None,
                         peer_ip=None, peer_name=None, since=None, rtt_ms=None, jitter_ms=None, loss_pct=None,
                         rom_share=True, paired=False, pair_code=None, profile="normal", qos=False,
-                        usb_via=None, usb_warning=None, peer_kind=None, protection={"applied": False, "suspended": [], "refused": []},
+                        usb_via=None, usb_warning=None, usb_hint=self.drop_hint, peer_kind=None, protection={"applied": False, "suspended": [], "refused": []},
                         pair=nc.blank_status()["pair"])
         self.status.flush(force=True)
 
@@ -787,6 +848,8 @@ class Daemon:
         next_guard = 0.0
         grace = _f("PT_USB_UNPLUG_GRACE", 1.0)
         down_since = None
+        self._link_up_at = t0
+        hint_clear = _f("PT_USB_HINT_CLEAR_S", 60.0)
         while not self.stop:
             now = time.monotonic()
             if alive is not None:            # usb: the cable going away ends this round (hot-plug loop)
@@ -883,6 +946,12 @@ class Daemon:
                     self.start_session_services(bind, target, iface)
                 st.set(state="connected", message="msg.connected")
                 err_since = None
+            if (self.drop_hint and st.d["state"] == "connected" and first_reach is not None
+                    and now - first_reach >= hint_clear):
+                self.log("usb: the link held for %.0f s: cable-drop hint cleared" % hint_clear)
+                self.drop_hint = None
+                self.drops.clear()
+                st.set(usb_hint=None)
             elif self.pairing and not self.paired and self.pairing.state == "pending" and st.d["state"] in ("connecting", "pairing"):
                 st.set(state="pairing", message="msg.connecting")
             now = time.monotonic()

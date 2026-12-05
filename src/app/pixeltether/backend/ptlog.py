@@ -123,6 +123,19 @@ def log(msg):
         _guard.busy = False
 
 
+_changed = {}
+
+
+def log_changed(key, msg):
+    """Log `msg` only when it differs from the last line logged under `key` in this process (one linkd
+    process = one session): for lines a poll loop would otherwise repeat every second. True when logged."""
+    if _changed.get(key) == msg:
+        return False
+    _changed[key] = msg
+    log(msg)
+    return True
+
+
 def log_exec(argv, rc, seconds, out):
     head = redact_text(out or "").replace("\n", " | ").replace("\r", "")[:HEAD]
     log("exec %s rc=%s %dms%s" % (redact_argv(argv), rc, int(seconds * 1000), (" out=" + head) if head else ""))

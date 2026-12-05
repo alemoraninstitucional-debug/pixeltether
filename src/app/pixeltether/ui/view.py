@@ -205,6 +205,9 @@ def draw_grid(app, c, L):
             ix = x + (tw - 7 * u) // 2 + dx
             iy = y + L.pad + (ah - 7 * u) // 2 + dy
             art.icon(c, r.icon, ix, iy, u, AMBER if sel else ACCENT)
+            if getattr(r, "badge", None) == "caution":    # risky cable port (R36S / RK3326 legacy family)
+                bu = max(1, min(u * 4 // 7, (th - 2 * L.pad) // 27))     # tile corner, clear of the icon
+                art.caution(c, x + tw - L.pad - 9 * bu - L.s, y + L.pad + L.s, bu)
         ty0 = y + th - L.pad - text_h
         for i, ln in enumerate(lines):
             c.text(x + (tw - L.text_w(ln)) // 2, ty0 + i * L.lh + (L.lh - L.ch) // 2, ln,
@@ -351,6 +354,53 @@ def draw_buddy_dialog(c, L, text_s, color, sc, now):
     return True
 
 
+def scared_layout(L, text_s):
+    """How the scared-Pixelthe warning fits: ("side", u, lines) Pixelthe left / text right, ("stack", u, lines)
+    Pixelthe above the text, or ("text", 0, lines). The text wraps; Pixelthe scales down before stacking."""
+    max_lines = max(1, L.body_lines - 2)
+    side_lines = max(1, (L.body_h - 4 * L.s - 2 * L.pad) // L.lh)    # the side panel uses the whole body height
+    inner_w = L.content_w - 4 * L.s
+    for u in range(3 * max(1, L.s), 0, -1):
+        sw = (buddy.W + 6) * u
+        sh = (buddy.H + 4) * u
+        cols = (inner_w - sw - 3 * L.pad) // L.cw - 1
+        if cols < 18 or sh > L.body_h - 2 * L.pad or sw > L.content_w // 3:
+            continue
+        lines = wrap(text_s, cols)
+        if len(lines) <= side_lines:
+            return "side", u, lines
+    lines = wrap(text_s, L.cols - 2)[:max_lines]
+    room = L.body_h - (len(lines) + 2) * L.lh - L.pad
+    u = buddy.fit_unit(room, L.content_w, L.s, "scared", False) if room > 0 else 0
+    return ("stack", u, lines) if u else ("text", 0, lines)
+
+
+def draw_scared_dialog(c, L, text_s, color, sc, now):
+    """Warning popup with a scared Pixelthe on the left and the text on the right (stacked or text only when
+    the screen is too small). Returns the layout used."""
+    mode, u, lines = scared_layout(L, text_s)
+    t = now - float(sc.get("t0") or 0.0)
+    c.rect(L.content_x, L.body_y, L.content_w, L.body_h, BG)
+    if mode == "stack":
+        draw_buddy_dialog(c, L, text_s, color, dict(sc, mode="scared"), now)
+        return mode
+    if mode == "text":
+        draw_dialog(c, L, text_s, color, L.body_y + max(0, (L.body_h - (len(lines) + 2) * L.lh) // 2))
+        return mode
+    sw, gh = (buddy.W + 6) * u, (buddy.H + 3) * u
+    h = min(L.body_h, max(len(lines) * L.lh + 4 * L.s + 2 * L.pad, (len(lines) + 2) * L.lh, gh + 2 * L.pad + 4 * L.s))
+    y = L.body_y + max(0, (L.body_h - h) // 2)
+    c.rect(L.content_x, y, L.content_w, h, AMBER)
+    c.rect(L.content_x + L.s * 2, y + L.s * 2, L.content_w - L.s * 4, h - L.s * 4, PANEL_HI)
+    x0 = L.content_x + 2 * L.s + L.pad
+    buddy.draw(c, x0 + sw // 2, y + (h - gh) // 2, gh, u, t, "scared", w=sw)
+    tx = x0 + sw + L.pad
+    ty = y + (h - len(lines) * L.lh) // 2
+    for i, ln in enumerate(lines):
+        c.text(tx, ty + i * L.lh + (L.lh - L.ch) // 2, ln, color, L.s)
+    return mode
+
+
 def draw(app, c, L):
     art.background(c, 0, 0, L.w, L.h)
     draw_header(app, c, L)
@@ -362,6 +412,8 @@ def draw(app, c, L):
         sc = getattr(app.dialog, "art", None)
         if sc and sc.get("kind") == "buddy":
             draw_buddy_dialog(c, L, app.dialog.text, BAD if tone == "warn" else TEXT, sc, app.now())
+        elif sc and sc.get("kind") == "scared":
+            draw_scared_dialog(c, L, app.dialog.text, BAD if tone == "warn" else TEXT, sc, app.now())
         else:
             draw_dialog(c, L, app.dialog.text, BAD if tone == "warn" else TEXT)
         if getattr(app.dialog, "hints", None):

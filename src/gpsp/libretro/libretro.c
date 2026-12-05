@@ -1762,10 +1762,18 @@ static void set_input_descriptors()
       { 0 },
    };
 #ifdef GPSP_TWIN
-   /* R2 starts / ends the link (PixelTether), not fast forward */
-   descriptors_ff[12].description = "Link: start / cancel / end";
-   environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, descriptors_ff);
-   return;
+   {  /* L2 starts / cancels / ends the link (PixelTether); R2 stays fast forward as upstream */
+      struct retro_input_descriptor *src = libretro_supports_ff_override ? descriptors_ff : descriptors;
+      struct retro_input_descriptor d[20];
+      unsigned n = 0;
+      while (src[n].description && n < 18) { d[n] = src[n]; n++; }
+      d[n].port = 0; d[n].device = RETRO_DEVICE_JOYPAD; d[n].index = 0;
+      d[n].id = RETRO_DEVICE_ID_JOYPAD_L2; d[n].description = "Link: start / cancel / end";
+      n++;
+      memset(&d[n], 0, sizeof(d[n]));
+      environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, d);
+      return;
+   }
 #endif
 
    if (libretro_supports_ff_override)
@@ -1975,64 +1983,65 @@ size_t retro_get_memory_size(unsigned id)
 
 #ifdef GPSP_TWIN
 int gpsp_frontend_button(unsigned id);
-/* R2 = link toggle (one action per press, never game input):
+/* L2 = link toggle (one action per press, never game input; R2 is untouched:
+ * it stays the frontend's fast forward):
  *  idle               -> Link Cable Mode "Two local GBAs" (if it was not) and
  *                        Start Link Connection: the game pauses and waits;
  *  waiting            -> cancel the wait, the game resumes;
  *  preparing / linked -> end the session cleanly on both consoles
  *                        (END_REQ path), normal controls restored.
- * Turning the link off also gives Link Cable Mode back if R2 had set it. */
-static bool pt_r2_prev;
-static bool pt_r2_set_mode;
-static char pt_r2_prev_serial[24];
+ * Turning the link off also gives Link Cable Mode back if L2 had set it. */
+static bool pt_l2_prev;
+static bool pt_l2_set_mode;
+static char pt_l2_prev_serial[24];
 
-static void pt_r2_mode(bool on)
+static void pt_l2_mode(bool on)
 {
    struct retro_variable v = { "gpsp_serial", NULL };
    if (on) {
       if (twin_requested)
          return;
-      snprintf(pt_r2_prev_serial, sizeof(pt_r2_prev_serial), "%s",
+      snprintf(pt_l2_prev_serial, sizeof(pt_l2_prev_serial), "%s",
                environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &v) && v.value ? v.value : "auto");
       twin_requested = true;          /* set first: the echoed update is then a no-op */
-      pt_r2_set_mode = true;
+      pt_l2_set_mode = true;
       v.value = "mul_twin";
       environ_cb(RETRO_ENVIRONMENT_SET_VARIABLE, &v);
-   } else if (pt_r2_set_mode) {
+   } else if (pt_l2_set_mode) {
       twin_requested = false;
-      pt_r2_set_mode = false;
-      v.value = pt_r2_prev_serial;
+      pt_l2_set_mode = false;
+      v.value = pt_l2_prev_serial;
       environ_cb(RETRO_ENVIRONMENT_SET_VARIABLE, &v);
    }
 }
 
-void pt_r2_press(void)
+void pt_l2_press(void)
 {
    if (replica_waiting() && !pt_replica_linked()) {
       replica_user_connect(true);     /* second press: cancel ("Link cancelled") */
-      pt_r2_mode(false);
-      replica_log_line("R2: wait cancelled");
+      pt_l2_mode(false);
+      replica_log_line("L2: wait cancelled");
    } else if (pt_replica_linked()) {
-      replica_stop("ended with R2");  /* END_REQ / ACK / COMMIT on both consoles */
-      twin_host_close("ended with R2");
-      pt_r2_mode(false);
-      replica_log_line("R2: session ended");
+      replica_stop("ended with L2");  /* END_REQ / ACK / COMMIT on both consoles */
+      twin_host_close("ended with L2");
+      pt_l2_mode(false);
+      replica_log_line("L2: session ended");
    } else {
-      pt_r2_mode(true);
-      replica_log_line("R2: start link connection (%d)", replica_user_connect(true));
+      pt_l2_mode(true);
+      replica_log_line("L2: start link connection (%d)", replica_user_connect(true));
    }
 }
 
-static void pt_r2_tick(void)
+static void pt_l2_tick(void)
 {
-   bool r2;
+   bool l2;
    if (!input_poll_cb)
       return;
    input_poll_cb();
-   r2 = gpsp_frontend_button(RETRO_DEVICE_ID_JOYPAD_R2) != 0;
-   if (r2 && !pt_r2_prev)
-      pt_r2_press();
-   pt_r2_prev = r2;
+   l2 = gpsp_frontend_button(RETRO_DEVICE_ID_JOYPAD_L2) != 0;
+   if (l2 && !pt_l2_prev)
+      pt_l2_press();
+   pt_l2_prev = l2;
 }
 #endif
 
@@ -2043,7 +2052,7 @@ void retro_run(void)
 #ifdef GPSP_TWIN
    if (!twin_is_shadow) {
       extern bool replica_core_frozen_frame(void);
-      pt_r2_tick();
+      pt_l2_tick();
       pt_protect_tick();
       replica_frame_tick();      /* lets the session start/stop between frames */
       twin_host_frame_begin();

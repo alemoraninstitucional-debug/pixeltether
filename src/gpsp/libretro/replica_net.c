@@ -41,6 +41,12 @@
 #include <time.h>
 #include <unistd.h>
 #include "pt_sha256.h"
+#include "pt_version.h"
+
+/* Link compatibility label (HELLO build=), compared byte for byte with the other console. It names the
+ * link protocol + state layout, not the app version: 0.8.0 and 0.8.1 cores link with each other. Change it
+ * only when the emulation or the state changes in a way two cores must agree on. */
+#define PT_LINK_COMPAT "gpsp-pt0.7"
 #include "pt_muos_link.h"
 #include "pt_linkinfo.h"
 
@@ -188,6 +194,7 @@ struct hello {
   unsigned proto, state_size;
   uint64_t nonce;
   char build[64], engine[16], drc[16], bios[80], bios_avail[80];
+  char version[24];        /* app version (informational; empty from cores before 0.8.1) */
   char rom_sha[72], rom_name[128];
   uint64_t rom_size;
   int share;
@@ -294,12 +301,12 @@ static const char *text(unsigned id)
     "The other game is not available on this console.",
     "Insufficient memory for replicated Cable Link.", "Cable Link could not start.",
     "Set Link Cable Mode to Two local GBAs first", "Already linked", "Link cancelled",
-    "Waiting for the other console... Choose Start Link Connection or press R2 on the other console too. R2 = cancel.",
-    "No link yet: connect both consoles in PixelTether first. Waiting for the other console... R2 = cancel.",
-    "Cable Link could not start. Trying again... R2 = cancel.",
-    "No link yet: PixelTether is not running. Open PixelTether and connect both consoles. Waiting for the other console... R2 = cancel.",
-    "No link yet: the link was lost. Reconnect both consoles in PixelTether. Waiting for the other console... R2 = cancel.",
-    "No link yet: PixelTether is linked but this core cannot read the session (see core-gpsp.log). Waiting... R2 = cancel." };
+    "Waiting for the other console... Choose Start Link Connection or press L2 on the other console too. L2 = cancel.",
+    "No link yet: connect both consoles in PixelTether first. Waiting for the other console... L2 = cancel.",
+    "Cable Link could not start. Trying again... L2 = cancel.",
+    "No link yet: PixelTether is not running. Open PixelTether and connect both consoles. Waiting for the other console... L2 = cancel.",
+    "No link yet: the link was lost. Reconnect both consoles in PixelTether. Waiting for the other console... L2 = cancel.",
+    "No link yet: PixelTether is linked but this core cannot read the session (see core-gpsp.log). Waiting... L2 = cancel." };
   static const char *es[] = {
     "Buscando conexión...", "Conexión no encontrada.",
     "Cable Link conectado.", "Cable Link desconectado. Funciones normales restauradas.",
@@ -307,12 +314,12 @@ static const char *text(unsigned id)
     "El juego de la otra consola no está disponible en esta.",
     "Memoria insuficiente para iniciar Cable Link replicado.", "No se pudo iniciar Cable Link.",
     "Primero pon Link Cable Mode en Two local GBAs", "Ya conectado", "Enlace cancelado",
-    "Esperando a la otra consola... Elige Start Link Connection o pulsa R2 también en la otra consola. R2 = cancelar.",
-    "Aún no hay enlace: conecta primero ambas consolas en PixelTether. Esperando a la otra consola... R2 = cancelar.",
-    "No se pudo iniciar Cable Link. Reintentando... R2 = cancelar.",
-    "Aún no hay enlace: PixelTether no está en marcha. Abre PixelTether y conecta ambas consolas. Esperando a la otra consola... R2 = cancelar.",
-    "Aún no hay enlace: se perdió el enlace. Vuelve a conectar ambas consolas en PixelTether. Esperando a la otra consola... R2 = cancelar.",
-    "Aún no hay enlace: PixelTether está enlazado pero este núcleo no puede leer la sesión (ver core-gpsp.log). Esperando... R2 = cancelar." };
+    "Esperando a la otra consola... Elige Start Link Connection o pulsa L2 también en la otra consola. L2 = cancelar.",
+    "Aún no hay enlace: conecta primero ambas consolas en PixelTether. Esperando a la otra consola... L2 = cancelar.",
+    "No se pudo iniciar Cable Link. Reintentando... L2 = cancelar.",
+    "Aún no hay enlace: PixelTether no está en marcha. Abre PixelTether y conecta ambas consolas. Esperando a la otra consola... L2 = cancelar.",
+    "Aún no hay enlace: se perdió el enlace. Vuelve a conectar ambas consolas en PixelTether. Esperando a la otra consola... L2 = cancelar.",
+    "Aún no hay enlace: PixelTether está enlazado pero este núcleo no puede leer la sesión (ver core-gpsp.log). Esperando... L2 = cancelar." };
   return rp.spanish ? es[id] : en[id];
 }
 
@@ -623,7 +630,8 @@ static void build_hello(struct hello *h)
   h->proto = RP_PROTO;
   h->state_size = (unsigned)retro_gpsp_twin_state_size();
   h->nonce = rp.nonce;
-  snprintf(h->build, sizeof(h->build), "gpsp-pt0.7/state%u", h->state_size);
+  snprintf(h->build, sizeof(h->build), PT_LINK_COMPAT "/state%u", h->state_size);
+  snprintf(h->version, sizeof(h->version), "%s", PT_APP_VERSION);
   h->buf = rp.my_buf;
   retro_gpsp_twin_identity(h->bios, sizeof(h->bios), h->bios_avail, sizeof(h->bios_avail),
                            h->drc, sizeof(h->drc), h->engine, sizeof(h->engine));
@@ -646,10 +654,10 @@ static size_t hello_text(const struct hello *h, char *out, size_t len)
 {
   size_t n = (size_t)snprintf(out, len,
     "proto=%u\nnonce=%llu\nbuild=%s\nengine=%s\ndrc=%s\nbios=%s\nbios_avail=%s\n"
-    "rom_sha=%s\nrom_size=%llu\nrom_name=%s\nshare=%d\nstate_size=%u\nforce_interp=%d\nbuf=%d\n",
+    "rom_sha=%s\nrom_size=%llu\nrom_name=%s\nshare=%d\nstate_size=%u\nforce_interp=%d\nbuf=%d\nversion=%s\n",
     h->proto, (unsigned long long)h->nonce, h->build, h->engine, h->drc, h->bios,
     h->bios_avail, h->rom_sha, (unsigned long long)h->rom_size, h->rom_name,
-    h->share, h->state_size, h->force_interp, h->buf);
+    h->share, h->state_size, h->force_interp, h->buf, h->version);
   for (unsigned i = 0; i < h->nopts && n < len; i++)
     n += (size_t)snprintf(out + n, len - n, "opt.%s=%s\n", h->opts[i][0], h->opts[i][1]);
   return n < len ? n : len;
@@ -682,7 +690,7 @@ static void parse_hello(const char *t, size_t len, struct hello *h)
     }
     else if (!strcmp(key, "state_size")) h->state_size = (unsigned)strtoul(val, NULL, 10);
     else if (!strcmp(key, "port_base")) h->port_base = (unsigned)strtoul(val, NULL, 10);
-    S(build); S(engine); S(drc); S(bios); S(bios_avail); S(rom_sha); S(rom_name);
+    S(build); S(engine); S(drc); S(bios); S(bios_avail); S(rom_sha); S(rom_name); S(version);
     else if (!strncmp(key, "opt.", 4) && h->nopts < 16) {
       snprintf(h->opts[h->nopts][0], 48, "%s", key + 4);
       snprintf(h->opts[h->nopts][1], 48, "%s", val);
@@ -1411,8 +1419,8 @@ static void log_identity(const char *who, const struct hello *h)
   o[0] = 0;
   for (unsigned i = 0; i < h->nopts && k < sizeof(o); i++)
     k += (size_t)snprintf(o + k, sizeof(o) - k, "%s%s=%s", i ? " " : "", h->opts[i][0], h->opts[i][1]);
-  logf_("identity, %s: build=%s engine=%s drc=%s bios=%s%s bios_file=%s", who, h->build, h->engine,
-        h->drc, strcmp(h->bios, "builtin") ? "official sha256=" : "", h->bios, h->bios_avail);
+  logf_("identity, %s: build=gpsp-pt%s compat=%s engine=%s drc=%s bios=%s%s bios_file=%s", who,
+        h->version[0] ? h->version : "0.8.0-or-older", h->build, h->engine, h->drc, strcmp(h->bios, "builtin") ? "official sha256=" : "", h->bios, h->bios_avail);
   logf_("identity, %s: rom=%s sha256=%s size=%llu", who, h->rom_name, h->rom_sha,
         (unsigned long long)h->rom_size);
   logf_("identity, %s: options %s", who, o);

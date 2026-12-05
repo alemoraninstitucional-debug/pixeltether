@@ -264,6 +264,7 @@ def summary(d=None):
         reason = "configfs not mounted (mounted at start)"
     elif not roles.get("transmit"):
         reason = "cannot transmit: no role control or no port-specific power signal"
+    lp = _port()
     return {"udc": [u["name"] for u in d["udc"]], "configfs": configfs, "net_functions": net_functions(cfg),
             "mulink": can_mulink, "role_method": ROLE_METHOD.get(sw[0]) if sw else None,
             "role_path": sw[1] if sw else None, "vbus_out": pw["vbus_out"], "vbus_source": pw["out_source"],
@@ -274,7 +275,16 @@ def summary(d=None):
             "relay": bool(relay_rx or relay_tx), "relay_receive": relay_rx, "relay_transmit": relay_tx,
             "relay_missing": rc.get("missing", []),
             "net_gadget_info": nd,                    # informational once the relay / Device Link can receive
-            "muos_native": muos_native}
+            "muos_native": muos_native, "port_type": lp["port"], "port_why": lp["why"]}
+
+
+def _port():
+    """board.legacy_port(), never raising (cached for one summary call by the caller's speed needs)."""
+    try:
+        import board
+        return board.legacy_port()
+    except Exception as e:
+        return {"port": "unknown", "why": "error %s" % type(e).__name__}
 
 
 def _dmesg_usb(n=40):
@@ -416,6 +426,17 @@ def report_text(d=None, s=None):
     sec("power_supply", ["%s type=%s online=%s" % (p["name"], p["type"], p["online"]) for p in d["power_supply"]])
     sec("extcon", ["%s: %s" % (e["name"], e["state"]) for e in d["extcon"]])
     sec("typec (read-only: data_role / power_role / port_type / partner)", typec_lines())
+    lp = _port()
+    try:
+        import board
+        fam = board.rk3326_legacy(lp) if "typec" in lp else (False, "", "")
+    except Exception:
+        fam = (False, "", "")
+    sec("port type (read-only facts)", ["port: %s (%s)" % (
+        {"usb-c": "USB-C with negotiation", "legacy": "legacy wiring (no CC controller)"}.get(lp["port"], "unknown"),
+        lp["why"])] + ["%s: %s" % (k, ", ".join(lp.get(k) or []) or "-") for k in ("typec", "tcpc", "dt", "extcon_id")]
+        + ["otg controller: %s" % (lp.get("otg") or "-")]
+        + (["RK3326 legacy-port family: %s (%s)" % (fam[1], fam[2])] if fam[0] else []))
     sec("usb_role (read-only)", ["%s: %s" % (n, _rd(os.path.join(_sys(), "class", "usb_role", n, "role")) or "?")
                                  for n in _names(_sys() + "/class/usb_role")])
     sec("net links", _net_links())

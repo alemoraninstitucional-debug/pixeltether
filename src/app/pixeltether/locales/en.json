@@ -523,5 +523,21 @@
   "update.phase_download_pct": "Downloading... {pct}%",
   "update.phase_verify": "Checking the package...",
   "update.phase_install": "Installing...",
-  "update.phase_done": "Updated to {version}!"
+  "update.phase_done": "Updated to {version}!",
+  "tr.usb_cable_give": "USB cable (this console gives power)",
+  "tr.usb_host_only_confirm": "This console gives power: plug its OTG port into the other console's DC port. Continue?",
+  "tr.r36s_cable_warning": "R36S: its DC port only charges. By cable the R36S must give power: R36S OTG port to the other console's DC port (OTG adapter + USB-A to USB-C cable; untested on a real R36S). R36S to R36S by cable is not possible. The OTG port holds the cable or the Wi-Fi adapter, not both.",
+  "tr.r36s_cable_short": "R36S: it must give power (OTG to the other console's DC). R36S to R36S: use Wi-Fi adapters.",
+  "msg.r36s_wifi": "R36S: no built-in Wi-Fi. A USB Wi-Fi adapter in the OTG port is the only way to link two R36S (one adapter each). The adapter uses the OTG port, so no cable at the same time.",
+  "msg.usb_cable_drops": "The cable keeps dropping. Try it the other way round: plug this console's DC port into the other console's OTG port (let the other console give power).",
+  "msg.usb_host_only": "This console can only give power by cable (no role detection on its OTG port). Choose 'USB cable (this console gives power)'.",
+  "msg.usb_host_no_power": "No power came out of the OTG port in 10 s: stopped and restored. This console's OTG port may not supply power on this firmware. Please send a USB diagnostics report.",
+  "tr.rk3326_cable_warning": "RK3326 handheld with a legacy USB port (no USB-C negotiation: R36S type, RG351, ODROID-GO and similar). Two such consoles connected port to port may both push 5 V, which could possibly damage the ports. Between two of them use Wi-Fi (a USB adapter in each if needed). By cable, only toward a console with a proper DC / USB-C input, with this console giving power.",
+  "tr.rk3326_cable_short": "Legacy RK3326 port: never port to port with another such console (possible damage). Give power to a console with a proper DC / USB-C input, or use Wi-Fi.",
+  "usbdiag.port": "Port type",
+  "usbdiag.port_usbc": "USB-C with negotiation",
+  "usbdiag.port_legacy": "legacy wiring (no CC controller)",
+  "tr.r36s_cable_popup": "R36S: its DC port only charges, so the R36S gives power (OTG adapter + USB-A to C cable into the other console's DC port; untested on a real R36S). Never R36S to R36S by cable. OTG port: cable or Wi-Fi adapter, not both.",
+  "tr.rk3326_cable_popup": "Legacy RK3326 USB port (R36S type, RG351, ODROID-GO...). Never OTG to OTG with another such console: both may push 5 V and possibly damage the ports. Use Wi-Fi, or give power from this OTG port to the other console's DC port.",
+  "status.pixelthe": "Hi, I'm Pixelthe! No link yet."
 }

@@ -1258,7 +1258,7 @@ def both_powered(journal):
     ptlog.log("usb both powered (%s in, %s out): switching to device role" % (p["in_source"], p["out_source"]))
     if sw:
         try:
-            _set_role(types.SimpleNamespace(journal=journal), sw, sw[2])
+            _set_role(types.SimpleNamespace(journal=journal), sw, _stop_power_value(sw))
         except PTError:
             ptlog.log_exc("both_powered role switch")
     return True
@@ -1273,13 +1273,145 @@ def power_off(journal):
         raise PTError("msg.usb_unsupported", "no role control path (usb_role / otg_mode / musb / dwc)")
     mark = len(journal.ops)
     ns = types.SimpleNamespace(journal=journal, sleep=time.sleep)
-    _set_role(ns, sw, sw[2])
+    _set_role(ns, sw, _stop_power_value(sw))
     time.sleep(float(os.environ.get("PT_USB_ROLE_SETTLE", 1.0)))
     reg = vbus_regulator()
     if reg and reg["enabled"]:
         journal.undo_since(mark)
         raise PTError("msg.usb_vbus_stuck", "%s still enabled after the device role" % reg["name"])
     return usb_power()
+
+
+# ------------------------------------------------------------------ host-only OTG ports
+# Some consoles have no OTG role detection at all (no usb_role class, no typec port, no ID-pin extcon) and
+# only a Rockchip phy `otg_mode` file in front of a DWC2 controller (RK3326, e.g. the R36S: its DC port is
+# charge-only, the OTG port is data). Such a console can only be the HOST: it gives power from its OTG port
+# into the other console's DC port. The gadget (device) role is never forced there: switching a DWC2 to
+# peripheral on the fly can time the controller out and is only reliable after a .dtb change, which we never
+# make. The host role is set only after an explicit "this console gives power" confirmation (role transmit),
+# journaled and restored on disconnect / exit like every role change. No regulator / GPIO file is written.
+HOST_ONLY_POWER_S = 10.0
+
+
+def _role_detection():
+    """The OTG role-detection signals present: usb_role class, typec ports, an extcon of the port that
+    reports USB-HOST (the ID pin). Read-only."""
+    import glob as _g
+    found = []
+    if _g.glob(os.path.join(_sys("class", "usb_role"), "*", "role")):
+        found.append("usb_role")
+    if _g.glob(os.path.join(_sys("class", "typec"), "port*")):
+        found.append("typec")
+    try:
+        names = sorted(os.listdir(_sys("class", "extcon")))
+    except OSError:
+        names = []
+    used, _ignored, _mine = extcon_choice(names)
+    for u in used:
+        if "USB-HOST" in _extcon_state(u["name"]):
+            found.append("extcon %s (USB-HOST)" % u["name"])
+    return found
+
+
+def host_only_otg():
+    """(True, why) when the OTG port can only be the HOST: Rockchip phy otg_mode role control, a DWC2
+    controller and no role detection. (False, why) otherwise. Read-only."""
+    sw = role_switch()
+    if not sw or sw[0] != "rk_otg_mode":
+        return False, "role control is not a Rockchip phy otg_mode"
+    if "dwc2" not in udc_drivers():
+        return False, "the OTG controller is not DWC2"
+    try:
+        import board
+        lp = board.legacy_port()
+        if lp["port"] == "usb-c":
+            return False, "USB-C port with negotiation (%s)" % lp["why"]
+    except Exception:
+        pass
+    det = _role_detection()
+    if det:
+        return False, "role detection present: " + ", ".join(det)
+    return True, ("%s with a DWC2 controller and no role detection (no usb_role / typec / ID-pin extcon): "
+                  "this console can only give power (host)" % sw[1])
+
+
+def _refuse_device_if_host_only():
+    ho, why = host_only_otg()
+    if ho:
+        ptlog.log("usb: device role refused on a host-only OTG port (%s); the gadget role is never forced here" % why)
+        raise PTError("msg.usb_host_only", why)
+
+
+def _stop_power_value(sw):
+    """Role value that stops giving power: the device role, except on a host-only DWC2 port where the
+    neutral `otg` is written instead (never the gadget role there)."""
+    if sw[0] == "rk_otg_mode" and host_only_otg()[0]:
+        return "otg"
+    return sw[2]
+
+
+def _host_only_wait_power(ctx, mark):
+    """Host-only console after the host role was set: VBUS must come up (regulator state, read-only) or a
+    peer must enumerate within HOST_ONLY_POWER_S; else the role is restored and the user told that this
+    console's OTG port may not supply power on this firmware."""
+    secs = float(os.environ.get("PT_USB_HOST_POWER_S", HOST_ONLY_POWER_S)) if os.environ.get("PT_ALLOW_TEST") == "1" \
+        else HOST_ONLY_POWER_S
+    t0 = time.monotonic()
+    vb, devs = None, []
+    while True:
+        vb = vbus_out()
+        try:
+            devs = peer_bus_devices(usb_bus_summary()["devices"])
+        except Exception:
+            devs = []
+        if vb or devs:
+            ptlog.log("usb host-only: %s after %.1f s" % (
+                "VBUS is on (regulator %s)" % (vbus_regulator() or {}).get("name") if vb else
+                "a device enumerated (%s)" % ",".join("%s=%s" % d for d in devs[:4]), time.monotonic() - t0))
+            return
+        if time.monotonic() - t0 >= secs:
+            break
+        ctx.sleep(0.5)
+    ctx.journal.undo_since(mark)
+    ptlog.log("usb host-only: VBUS not on (vbus_out=%s) and no device on the bus after %.0f s: host role restored; "
+              "this console's OTG port may not supply power on this firmware" % (vb, secs))
+    raise PTError("msg.usb_host_no_power", "vbus_out=%s, no device after %.0f s" % (vb, secs))
+
+
+class DropWatch:
+    """HOST side: the other console enumerates and then vanishes on its own within QUICK s, COUNT times in
+    WINDOW s. Seen in the field with one cable direction only (this console's OTG port giving power into
+    the other's DC port). HYPOTHESIS, not measured: the receiving console charges its battery from VBUS and
+    this port's 5 V browns out or hits its current limit. We cannot limit the charge current (regulator /
+    charger files are never written), so the user is told to swap the direction."""
+    QUICK, COUNT, WINDOW = 10.0, 3, 60.0
+
+    def __init__(self):
+        self.since = None
+        self.drops = []
+        self.flagged = False
+
+    def up(self, now, restart=False):
+        """The peer is on the bus (restart=True: the link just came up; measure from now)."""
+        if restart or self.since is None:
+            self.since = now
+
+    def gone(self, now):
+        """The peer vanished. True once, when the pattern is reached."""
+        s, self.since = self.since, None
+        if s is None or now - s > self.QUICK:
+            return False
+        self.drops = [t for t in self.drops if now - t <= self.WINDOW] + [now]
+        if len(self.drops) >= self.COUNT and not self.flagged:
+            self.flagged = True
+            return True
+        return False
+
+    def count(self, now):
+        return len([t for t in self.drops if now - t <= self.WINDOW])
+
+    def clear(self):
+        self.since, self.drops, self.flagged = None, [], False
 
 
 def usb_roles():
@@ -1296,7 +1428,8 @@ def usb_roles():
     gadget_ok = gadget and (not nd or _mulink_device() or bool(rc.get("device")))
     host_ok = bool(host_net_capable())
     link_host = host_ok or ffs_host_possible()
-    return {"receive": gadget_ok,
+    host_only = bool(sw) and sw[0] == "rk_otg_mode" and host_only_otg()[0]
+    return {"receive": gadget_ok and not host_only, "host_only": host_only,
             "transmit": bool(sw and ps["readable"] and ps["specific"] and link_host),
             "how": sw[0] if sw else "none", "vbus_out": vbus_out(),
             "host": host_ok,                        # can be the USB host of an ECM/NCM gadget peer
@@ -1362,9 +1495,11 @@ def _pause_foreign(ctx):
 
 
 def prepare_receive(ctx):
-    """RECEIVE: device role (when the port has a role switch), foreign gadgets paused."""
+    """RECEIVE: device role (when the port has a role switch), foreign gadgets paused. Refused on a
+    host-only OTG port (DWC2 without role detection)."""
     import net_muos
     net_muos.refuse_if_owned()
+    _refuse_device_if_host_only()
     detail = ensure_gadget_support(ctx)
     if detail:
         raise PTError("msg.usb_unsupported", detail)
@@ -1401,6 +1536,8 @@ def prepare_transmit(ctx):
         raise PTError("msg.usb_power_incoming", "after switching to host: " + ", ".join(st["sources"]))
     ptlog.log("usb transmit: %s <- %s (now %s), vbus_out=%s, UDC listed=%s"
               % (sw[1], sw[3], broker.usb_role_read(sw[1]), vbus_out(), ",".join(udcs()) or "none"))
+    if sw[0] == "rk_otg_mode" and host_only_otg()[0]:
+        _host_only_wait_power(ctx, mark)
 
 
 # ------------------------------------------------------------------ setup
@@ -1481,8 +1618,9 @@ def id_pin_host():
     for n in [u["name"] for u in used]:
         if _extcon_state(n).get("USB-HOST") == "1":
             return True, "extcon %s USB-HOST=1 (ID pin)" % n
-    if ignored:
-        ptlog.log("usb otg: extcon ignored for the ID pin: %s" % ", ".join("%s (%s)" % (i["name"], i["why"]) for i in ignored))
+    if ignored:      # polled ~1/s while waiting: logged once per session and again only when it changes
+        ptlog.log_changed("otg-extcon-ignored", "usb otg: extcon ignored for the ID pin: %s"
+                          % ", ".join("%s (%s)" % (i["name"], i["why"]) for i in ignored))
     for p in sorted(_g.glob(os.path.join(_sys("class", "typec"), "port*", "data_role"))):
         if "[host]" in _rd(p):
             return True, "typec %s data_role [host]" % os.path.basename(os.path.dirname(p))
@@ -1501,6 +1639,7 @@ def prepare_otg_device(ctx):
     device role is set, journaled and logged, exactly like Receive does."""
     import net_muos
     net_muos.refuse_if_owned()
+    _refuse_device_if_host_only()
     detail = ensure_gadget_support(ctx)
     if detail:
         raise PTError("msg.usb_unsupported", detail)
@@ -1530,6 +1669,8 @@ def setup(ctx, role=None, hotplug=False):
     if role == "muos-link":              # muOS owns the cable: Device Link, no gadget / role switch
         return net_muos.setup(ctx, hotplug=hotplug)
     net_muos.refuse_if_owned()
+    if role in ("otg", "receive", "device"):
+        _refuse_device_if_host_only()          # no role detection: only "this console gives power" (transmit)
     ctx.status(state="searching", message="msg.searching")
     mark = len(ctx.journal.ops)
     if role == "otg":

@@ -11,6 +11,9 @@ import zipfile
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), *[".."] * 5))
 SCRIPT = os.path.join(ROOT, "tools", "package.sh")
 NAME_MARKS = re.compile(r"nintendo|game[ _-]?boy|\bgba\b|\bgbc\b", re.I)
+sys.path.insert(0, os.path.join(ROOT, "packaging"))
+import build_package  # noqa: E402
+MUX = "PixelTether-v%s-Universal.muxapp" % build_package.VERSION
 FORBIDDEN = (".gba", ".gb", ".gbc", ".sgb", ".nds", ".bin", ".rom", ".7z", ".sav", ".srm")
 
 
@@ -44,7 +47,7 @@ class PackageTests(unittest.TestCase):
 
     def test_builds(self):
         self.assertEqual(self.r1.returncode, 0, self.r1.stdout)
-        for n in ("pixeltether.zip", "PixelTether-v0.8-Universal.muxapp", "SHA256SUMS"):
+        for n in ("pixeltether.zip", MUX, "SHA256SUMS"):
             self.assertTrue(os.path.exists(os.path.join(self.d1, n)), n)
 
     def test_listing_portmaster(self):
@@ -62,16 +65,16 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(z.getinfo("PixelTether.sh").external_attr >> 16 & 0o777, 0o755)
 
     def test_listing_muxapp(self):
-        names = zipfile.ZipFile(os.path.join(self.d1, "PixelTether-v0.8-Universal.muxapp")).namelist()
+        names = zipfile.ZipFile(os.path.join(self.d1, MUX)).namelist()
         self.assertIn("PixelTether/mux_launch.sh", names)
-        z = zipfile.ZipFile(os.path.join(self.d1, "PixelTether-v0.8-Universal.muxapp"))
+        z = zipfile.ZipFile(os.path.join(self.d1, MUX))
         head = z.read("PixelTether/mux_launch.sh").decode().splitlines()
         self.assertTrue(any(l.startswith("# HELP:") for l in head))
         self.assertTrue(any(l.startswith("# ICON:") for l in head))
         self.assertTrue(all(n.startswith("PixelTether/") for n in names))
 
     def test_no_rom_bios_or_marks_in_names(self):
-        for pkg in ("pixeltether.zip", "PixelTether-v0.8-Universal.muxapp"):
+        for pkg in ("pixeltether.zip", MUX):
             for n in zipfile.ZipFile(os.path.join(self.d1, pkg)).namelist():
                 self.assertFalse(n.lower().endswith(FORBIDDEN), n)
                 self.assertNotRegex(n.lower(), r"bios")
@@ -120,7 +123,7 @@ class PackageTests(unittest.TestCase):
         self.assertIn('id -u', pm)
         # never runs sudo itself
         self.assertNotRegex(pm, r"(?m)^\s*(sudo|\$ESUDO)\s")
-        mx = zipfile.ZipFile(os.path.join(self.d1, "PixelTether-v0.8-Universal.muxapp")).read(
+        mx = zipfile.ZipFile(os.path.join(self.d1, MUX)).read(
             "PixelTether/mux_launch.sh").decode()
         self.assertIn('PT_ESUDO=""', mx)
         self.assertNotRegex(mx, r"(?m)^\s*sudo\s")

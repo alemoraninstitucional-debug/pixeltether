@@ -40,6 +40,8 @@ class App(object):
         self._clock = clock or time.monotonic
         self._wall = wall or time.time
         self.stack = [MainMenu()]
+        self.board = None           # backend `board` (board.info()): R36S / RK3326 legacy-port facts
+        self._board_asked = False
         self.dialog = None
         self.quit = False
         self.exit_at = None
@@ -318,8 +320,26 @@ class App(object):
             scr.on_back(self)
 
     # -- time -------------------------------------------------------------------------
+    @property
+    def risky_board(self):
+        """This console's cable port is risky: R36S family or an RK3326 legacy-wired port."""
+        b = self.board if isinstance(self.board, dict) else {}
+        return b.get("r36s") is True or b.get("rk3326_legacy") is True
+
+    def _ask_board(self):
+        if self._board_asked:
+            return
+        self._board_asked = True
+
+        def cb(res):
+            if res.ok and isinstance(res.data, dict) and isinstance(res.data.get("board"), dict):
+                self.board = res.data["board"]
+                log.info("board: %s", ptlog.clip(self.board))
+        self.worker.submit(["board"], cb, 15.0)
+
     def tick(self):
         self.worker.poll()
+        self._ask_board()
         now = self.now()
         if now >= self._next_status:
             self.refresh_status()

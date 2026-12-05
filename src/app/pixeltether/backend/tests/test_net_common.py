@@ -13,7 +13,7 @@ from fakes import FakeEnv  # noqa: E402
 FIELDS = {"version", "state", "transport", "role", "iface", "local_ip", "peer_ip", "peer_name", "since",
           "rtt_ms", "jitter_ms", "loss_pct", "rom_share", "message", "daemon_pid", "updated",
           "paired", "pair_code", "profile", "qos", "protection", "pair", "usb_via", "device_name", "usb_power", "usb_warning",
-          "usb_attach", "usb_detected", "usb_detect_why", "peer_kind"}
+          "usb_attach", "usb_detected", "usb_detect_why", "peer_kind", "usb_hint"}
 
 
 class ContractTests(unittest.TestCase):
@@ -123,7 +123,7 @@ class CommonTests(unittest.TestCase):
     def test_caps(self):
         os.environ["PT_WFD_BACKENDS"] = ""          # no AP fallback either: Wi-Fi Direct really unavailable
         c = nc.detect_caps()
-        self.assertEqual(set(c), {"device_name", "root", "sudo", "wifi_p2p", "wifi_direct_mode", "usb_roles", "usb_muos_link", "usb_mulink", "usb_relay", "usb_power", "softap", "usb_gadget", "usb_host_net", "lan", "wifi_adapter", "otg_wifi_dongle",
+        self.assertEqual(set(c), {"device_name", "root", "sudo", "wifi_p2p", "wifi_direct_mode", "usb_roles", "usb_muos_link", "usb_mulink", "usb_relay", "usb_power", "softap", "usb_gadget", "usb_host_net", "lan", "wifi_adapter", "otg_wifi_dongle", "board",
                                   "firmware", "notes"})
         self.assertFalse(c["wifi_p2p"])
         self.assertEqual(c["wifi_direct_mode"], "none")

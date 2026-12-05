@@ -523,5 +523,21 @@
   "update.phase_download_pct": "Descargando... {pct}%",
   "update.phase_verify": "Comprobando el paquete...",
   "update.phase_install": "Instalando...",
-  "update.phase_done": "¡Actualizado a {version}!"
+  "update.phase_done": "¡Actualizado a {version}!",
+  "tr.usb_cable_give": "Cable USB (esta consola da energía)",
+  "tr.usb_host_only_confirm": "Esta consola da energía: conecta su puerto OTG al puerto DC de la otra consola. ¿Continuar?",
+  "tr.r36s_cable_warning": "R36S: su puerto DC solo carga. Por cable la R36S debe dar energía: puerto OTG de la R36S al puerto DC de la otra consola (adaptador OTG + cable USB-A a USB-C; sin probar en una R36S real). R36S con R36S por cable no es posible. El puerto OTG lleva el cable o el adaptador Wi-Fi, no ambos.",
+  "tr.r36s_cable_short": "R36S: debe dar energía (OTG al DC de la otra consola). R36S con R36S: usa adaptadores Wi-Fi.",
+  "msg.r36s_wifi": "R36S: no tiene Wi-Fi. Un adaptador Wi-Fi USB en el puerto OTG es la única forma de enlazar dos R36S (un adaptador cada una). El adaptador usa el puerto OTG, así que no hay cable a la vez.",
+  "msg.usb_cable_drops": "El cable se corta una y otra vez. Prueba al revés: conecta el puerto DC de esta consola al puerto OTG de la otra (que la otra consola dé la energía).",
+  "msg.usb_host_only": "Esta consola solo puede dar energía por cable (su puerto OTG no detecta el rol). Elige 'Cable USB (esta consola da energía)'.",
+  "msg.usb_host_no_power": "No salió energía del puerto OTG en 10 s: detenido y restaurado. Puede que el puerto OTG de esta consola no dé energía con este firmware. Envía un informe de diagnóstico USB.",
+  "tr.rk3326_cable_warning": "Consola RK3326 con puerto USB heredado (sin negociación USB-C: tipo R36S, RG351, ODROID-GO y similares). Dos consolas así conectadas puerto a puerto pueden dar 5 V las dos, lo que posiblemente dañe los puertos. Entre dos de ellas usa Wi-Fi (un adaptador USB en cada una si hace falta). Por cable, solo hacia una consola con entrada DC / USB-C propia, dando corriente esta consola.",
+  "tr.rk3326_cable_short": "Puerto RK3326 heredado: nunca puerto a puerto con otra consola igual (posible daño). Da corriente a una consola con entrada DC / USB-C propia, o usa Wi-Fi.",
+  "usbdiag.port": "Tipo de puerto",
+  "usbdiag.port_usbc": "USB-C con negociación",
+  "usbdiag.port_legacy": "cableado heredado (sin controlador CC)",
+  "tr.r36s_cable_popup": "R36S: su puerto DC solo carga, así que da energía la R36S (adaptador OTG + cable USB-A a C al puerto DC de la otra; sin probar en una R36S real). Nunca R36S con R36S por cable. Puerto OTG: cable o adaptador Wi-Fi, no ambos.",
+  "tr.rk3326_cable_popup": "Puerto USB RK3326 heredado (tipo R36S, RG351, ODROID-GO...). Nunca OTG con OTG con otra consola igual: ambas pueden dar 5 V y posiblemente dañar los puertos. Usa Wi-Fi, o da energía desde este OTG al puerto DC de la otra consola.",
+  "status.pixelthe": "¡Hola, soy Pixelthe! Aún sin enlace."
 }

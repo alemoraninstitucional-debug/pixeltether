@@ -8,6 +8,7 @@ import unittest
 from test_ui_common import UITestCase
 
 from ui import buddy, update, view
+from ui.log import app_version as ptlog_version
 from ui import input as inp
 from ui.backend import Result
 from ui.render import RecordCanvas
@@ -45,7 +46,7 @@ class Base(UITestCase):
         if not os.path.exists(self.log):
             return []
         with open(self.log) as f:
-            return [ln.strip() for ln in f if ln.strip() and ln.strip() not in ("wifi state", "usb power", "cores info")]
+            return [ln.strip() for ln in f if ln.strip() and ln.strip() not in ("wifi state", "usb power", "cores info", "board")]
 
     def open_tools_update(self, app):
         app.screen.sel_id = "tools"
@@ -77,7 +78,7 @@ class Entries(Base):
         app = self.make_app()
         app.push(StatusScreen())
         rows = app.screen.rows(app)
-        self.assertTrue(any(r.label == "Version" and r.text.startswith("0.8.0") for r in rows),
+        self.assertTrue(any(r.label == "Version" and r.text.startswith(ptlog_version()) for r in rows),
                         [(r.label, r.text) for r in rows])
         self.assertIn("update", [r.id for r in app.screen.rows(app)])
 

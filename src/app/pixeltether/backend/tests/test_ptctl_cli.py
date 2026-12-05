@@ -20,7 +20,7 @@ PEER = "02:00:00:00:00:02"
 FIELDS = {"version", "state", "transport", "role", "iface", "local_ip", "peer_ip", "peer_name", "since",
           "rtt_ms", "jitter_ms", "loss_pct", "rom_share", "message", "daemon_pid", "updated", "capabilities",
           "session_key", "paired", "pair_code", "profile", "qos", "protection", "pair", "usb_via", "device_name", "usb_power", "usb_warning", "stale",
-          "usb_attach", "usb_detected", "usb_detect_why", "peer_kind"}
+          "usb_attach", "usb_detected", "usb_detect_why", "peer_kind", "usb_hint"}
 
 
 def call(*argv):
@@ -66,9 +66,19 @@ class BasicTests(CliBase):
     def test_caps_json(self):
         d, code = call("caps")
         self.assertEqual(code, 0)
-        self.assertEqual(set(d), {"device_name", "root", "sudo", "wifi_p2p", "wifi_direct_mode", "usb_roles", "usb_muos_link", "usb_mulink", "usb_relay", "usb_power", "softap", "usb_gadget", "usb_host_net", "lan", "wifi_adapter", "otg_wifi_dongle",
+        self.assertEqual(set(d), {"device_name", "root", "sudo", "wifi_p2p", "wifi_direct_mode", "usb_roles", "usb_muos_link", "usb_mulink", "usb_relay", "usb_power", "softap", "usb_gadget", "usb_host_net", "lan", "wifi_adapter", "otg_wifi_dongle", "board",
                                   "firmware", "notes"})
         self.assertTrue(all(isinstance(d[k], bool) for k in ("root", "sudo", "wifi_p2p", "softap", "usb_gadget", "usb_host_net", "lan")))
+
+    def test_board_json(self):
+        d, code = call("board")
+        self.assertEqual(code, 0)
+        b = d["board"]
+        self.assertTrue({"r36s", "rk3326_legacy", "family", "port", "port_why"} <= set(b), b)
+        self.assertIn(b["port"], ("usb-c", "legacy", "unknown"))
+        self.assertIsInstance(b["rk3326_legacy"], bool)
+        d, code = call("board", "extra")
+        self.assertEqual((d["error"], code), ("msg.bad_args", 2))
 
     def test_usage_errors(self):
         d, code = call("frobnicate")

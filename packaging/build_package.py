@@ -2,7 +2,7 @@
 """Reproducible PixelTether packager (stdlib only). Used by tools/package.sh.
 
 Outputs in dist/: pixeltether.zip (PortMaster), gameboylink.zip (legacy-name alias, only
-when no console-maker mark appears inside), PixelTether-v0.8-Universal.muxapp, SHA256SUMS,
+when no console-maker mark appears inside), PixelTether-v<VERSION>-Universal.muxapp, SHA256SUMS,
 BUILD-NOTES.txt. Nothing is uploaded or published.
 """
 import argparse
@@ -19,7 +19,7 @@ import zlib
 FIXED_TIME = (2026, 1, 1, 0, 0, 0)
 HERE = os.path.dirname(os.path.abspath(__file__))
 MARKS = re.compile(rb"nintendo|game[ _-]?boy", re.I)
-VERSION = "0.8"
+VERSION = "0.8.1"
 
 
 def _semver(v):
@@ -185,6 +185,16 @@ def main():
     if not m or _semver(m.group(1)) != _semver(VERSION):
         raise SystemExit("version mismatch: backend/contract.py APP_VERSION=%s, packaging VERSION=%s"
                          % (m.group(1) if m else "?", VERSION))
+    hpath = os.path.join(HERE, "..", "src", "gpsp", "libretro", "pt_version.h")
+    hm = re.search(r'PT_APP_VERSION\s+"([^"]+)"', open(hpath).read()) if os.path.isfile(hpath) else None
+    if hm and _semver(hm.group(1)) != _semver(VERSION):
+        raise SystemExit("version mismatch: src/gpsp/libretro/pt_version.h PT_APP_VERSION=%s, packaging VERSION=%s"
+                         % (hm.group(1), VERSION))
+    gpath = os.path.join(HERE, "..", "src", "gambatte", "libgambatte", "libretro", "pt_directlink.h")
+    gm = re.search(r'PT_GB_APP_VERSION\s+"([^"]+)"', open(gpath).read()) if os.path.isfile(gpath) else None
+    if gm and _semver(gm.group(1)) != _semver(VERSION):
+        raise SystemExit("version mismatch: src/gambatte/.../pt_directlink.h PT_GB_APP_VERSION=%s, packaging VERSION=%s"
+                         % (gm.group(1), VERSION))
 
     # cores: cores/<arch>/<variant>/ (variants from packaging/variants.json; the default variant is built
     # in build/<core>-<arch>/, other variants in build/<core>-<arch>-<variant>/). Nothing is built here.
