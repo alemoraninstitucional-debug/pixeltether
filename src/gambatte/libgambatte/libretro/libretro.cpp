@@ -6,6 +6,7 @@
 #include "blipper.h"
 #include "cc_resampler.h"
 #include "gambatte.h"
+#include "pt_ir_hook.h"
 #include "gbcpalettes.h"
 #include "bootloader.h"
 #ifdef HAVE_NETWORK
@@ -1663,7 +1664,7 @@ static bool gb_direct_prev = false; /* was Direct Link Auto selected at the prev
 enum PtMsg { PT_MSG_NOT_FOUND, PT_MSG_CONNECTED, PT_MSG_PROT_ON, PT_MSG_UNAVAILABLE,
              PT_MSG_RESTORED, PT_MSG_AUTH, PT_MSG_VERSION,
              PT_MSG_NO_SERVICE, PT_MSG_NOT_LINKED, PT_MSG_LOST, PT_MSG_UNTRUSTED,
-             PT_MSG_WAITING, PT_MSG_CANCELLED, PT_MSG_COUNT };
+             PT_MSG_WAITING, PT_MSG_CANCELLED, PT_MSG_IR_ONLY, PT_MSG_IR_MISSING, PT_MSG_COUNT };
 
 static unsigned long long pt_msg_last_ms[PT_MSG_COUNT];
 static bool pt_msg_shown[PT_MSG_COUNT];
@@ -1694,7 +1695,9 @@ static void pt_notify(PtMsg m)
       "Connection not found. The link was lost: reconnect both consoles in PixelTether.",
       "Connection not found. PixelTether is linked but the session cannot be read (see core-gambatte.log).",
       "Waiting for the other console... Press L2 on the other console too. L2 = cancel.",
-      "Link cancelled." };
+      "Link cancelled.",
+      "Link connected (infrared only).",
+      "Infrared is off on the other console (or its core is older than 1.1.0)." };
    static const char *const es[PT_MSG_COUNT] = {
       "Conexi\xc3\xb3n no encontrada.",
       "Cable Link conectado.",
@@ -1708,7 +1711,9 @@ static void pt_notify(PtMsg m)
       "Conexi\xc3\xb3n no encontrada. Se perdi\xc3\xb3 el enlace: vuelve a conectar ambas consolas en PixelTether.",
       "Conexi\xc3\xb3n no encontrada. PixelTether est\xc3\xa1 enlazado pero no se puede leer la sesi\xc3\xb3n (ver core-gambatte.log).",
       "Esperando a la otra consola... Pulsa L2 tambi\xc3\xa9n en la otra consola. L2 = cancelar.",
-      "Enlace cancelado." };
+      "Enlace cancelado.",
+      "Enlace conectado (solo infrarrojos).",
+      "El infrarrojo est\xc3\xa1 apagado en la otra consola (o su core es anterior a 1.1.0)." };
    unsigned lang = RETRO_LANGUAGE_ENGLISH;
    const char *text;
    if (m >= PT_MSG_PROT_ON)
@@ -1799,6 +1804,27 @@ static void pt_prot_end(bool notify)
    }
 }
 
+static bool pt_opt_is(const char *key, const char *value)
+{
+   struct retro_variable var = {0};
+   var.key = key;
+   return environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value && !strcmp(var.value, value);
+}
+
+/* v1.1.0: "Infrared (GBC)" and "Link Cable (PixelTether)"; with both off the cable is used */
+static bool pt_ir_on(void) { return pt_opt_is("gambatte_pt_ir", "enabled"); }
+static bool pt_cable_on(void) { return !pt_opt_is("gambatte_pt_cable", "disabled") || !pt_ir_on(); }
+
+static void pt_attach_serial(void)
+{
+   gb.setSerialIO(pt_cable_on() ? &gb_pt_link : NULL);
+}
+
+static unsigned pt_ir_read_cb(unsigned v, unsigned long cc, bool ds) { return gb_pt_link.irRead(v, cc, ds); }
+static void pt_ir_write_cb(unsigned v, unsigned long cc, bool ds) { gb_pt_link.irWrite(v, cc, ds); }
+static void pt_ir_tick_cb(unsigned long cc, bool ds) { gb_pt_link.irTick(cc, ds); }
+static void pt_ir_rebase_cb(unsigned long dec) { gb_pt_link.irRebase(dec); }
+
 static bool pt_link_mode_is_direct(void)
 {
    struct retro_variable var = {0};
@@ -1832,7 +1858,8 @@ static void pt_throttle_check(void)
 /* Link-relevant core options, for the log and the identity exchange */
 static std::string pt_opts_text(void)
 {
-   static const char *const keys[] = { "gambatte_gb_hwmode", "gambatte_gb_bootloader", "gambatte_gb_link_mode" };
+   static const char *const keys[] = { "gambatte_gb_hwmode", "gambatte_gb_bootloader", "gambatte_gb_link_mode",
+                                       "gambatte_pt_ir", "gambatte_pt_cable" };
    std::string out;
    for (unsigned i = 0; i < sizeof(keys) / sizeof(keys[0]); i++)
    {
@@ -1852,6 +1879,10 @@ static std::string pt_opts_text(void)
 static bool pt_link_start(const PtStatus &st)
 {
    gb_pt_link.setOptions(pt_opts_text());
+   gb_pt_link.setIr(pt_ir_on());
+   gb_pt_link.setCable(pt_cable_on());
+   if (!pt_cable_on())
+      pt_link_note("cable off in the core options: infrared only");
    return gb_pt_link.start(st);
 }
 
@@ -1906,7 +1937,7 @@ static void pt_l2_start(void)
    if (pt_read_status(st) && pt_link_start(st))
    {
       gb_pt_last_muos = st.transport == "muos";
-      gb.setSerialIO(&gb_pt_link);
+      pt_attach_serial();
       pt_notify(PT_MSG_WAITING);
    }
    else
@@ -2018,6 +2049,12 @@ void retro_init(void)
    // Using uint_least32_t in an audio interface expecting you to cast to short*? :( Weird stuff.
    assert(sizeof(gambatte::uint_least32_t) == sizeof(uint32_t));
    gb.setInputGetter(&gb_input);
+#ifdef PT_DIRECTLINK
+   gambatte::pt_ir_hooks.read   = pt_ir_read_cb;
+   gambatte::pt_ir_hooks.write  = pt_ir_write_cb;
+   gambatte::pt_ir_hooks.tick   = pt_ir_tick_cb;
+   gambatte::pt_ir_hooks.rebase = pt_ir_rebase_cb;
+#endif
 #ifdef DUAL_MODE
    gb2.setInputGetter(&gb_input);
 #endif
@@ -2819,7 +2856,7 @@ static void check_variables(bool startup)
       if (pt_read_status(pt_status) && pt_link_start(pt_status))
       {
          gb_pt_last_muos = pt_status.transport == "muos";
-         gb.setSerialIO(&gb_pt_link); /* pending until the peer shows up */
+         pt_attach_serial(); /* pending until the peer shows up */
       }
       else
       {
@@ -2854,7 +2891,7 @@ static void check_variables(bool startup)
          gb_net_serial.stop();
 #ifdef PT_DIRECTLINK
          if (direct_now && gb_pt_link.active())
-            gb.setSerialIO(&gb_pt_link);
+            pt_attach_serial();
          else
 #endif
             gb.setSerialIO(NULL);
@@ -3409,7 +3446,7 @@ static void pt_handle_event(PtLink::Event e)
       gb_pt_series_notified = false;
       gb_pt_muos_wait = false;
       pt_l2_waiting = false;
-      pt_notify(PT_MSG_CONNECTED);
+      pt_notify(pt_cable_on() ? PT_MSG_CONNECTED : PT_MSG_IR_ONLY);
       pt_prot_begin();
    }
    else if (e == PtLink::EV_FAILED && pt_l2_waiting)
@@ -3474,7 +3511,7 @@ void retro_run()
          if (pt_read_status(st) && pt_link_start(st))
          {
             gb_pt_last_muos = st.transport == "muos";
-            gb.setSerialIO(&gb_pt_link);
+            pt_attach_serial();
          }
       }
    }
@@ -3486,6 +3523,8 @@ void retro_run()
       std::string other;
       if (gb_pt_link.takeOtherGame(other))
          pt_notify_other_game(other.c_str());
+      if (gb_pt_link.takeIrMissing())
+         pt_notify(PT_MSG_IR_MISSING);
    }
    if (pt_l2_waiting && !gb_pt_link.linked())
    {  /* L2 wait: the game is paused until the other console answers (or L2 cancels) */

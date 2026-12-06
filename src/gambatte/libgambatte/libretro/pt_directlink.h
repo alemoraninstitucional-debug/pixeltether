@@ -39,6 +39,7 @@
 #define PT_DIRECTLINK 1
 
 #include <string>
+#include <vector>
 #include <stdint.h>
 #include <pthread.h>
 #include <gambatte.h>
@@ -56,12 +57,20 @@
 #define PT_IP_TOS_EF 0xB8
 #define PT_ID_PORT (PT_LINK_PORT + 1)   /* identity side connection (v0.8.1) */
 #define PT_ID_DEADLINE_MS 6000
+/* v1.1.0 infrared (GBC RP port, FF56) over the link socket */
+#define PT_IR_LAG 4096            /* a read sees the other LED as it was 4096/2^22 s (~1 ms) earlier */
+#define PT_IR_STALL_MS 3000       /* longest wait for the other console's timeline */
+#define PT_IR_MEET_MS 1500        /* longest wait for the timeline meet answer */
+#define PT_IR_MEET_BACKOFF_MS 300
+#define PT_IR_PUMP_CYCLES 1024    /* look at the socket at most every ~0.25 ms of game time */
+#define PT_IR_HIST 256
+#define PT_SQ_CAP 16              /* cable frames read while waiting for infrared data */
 #define PT_ID_MAX_TEXT 768
 #define PT_STATS_MS 30000
 #define PT_GB_APP_VERSION "0.8.2"       /* PixelTether release of this core (checked by build_package.py) */
 /* This core's own version (v0.8.2+), independent of the app version; embedded as "PixelTether-core gambatte X.Y.Z"
  * (read by backend/coreversion.py, checked by build_package.py). Bump it whenever the core changes. */
-#define PT_GB_CORE_VERSION "1.0.0"
+#define PT_GB_CORE_VERSION "1.1.0"
 #define PT_GB_CORE_ID "PixelTether-core gambatte " PT_GB_CORE_VERSION
 extern const char pt_gb_core_id[];
 
@@ -134,9 +143,23 @@ class PtLink : public gambatte::SerialIO
 		/* true once when the other console's identity says it runs another game;
 		 * name = its ROM file name */
 		bool takeOtherGame(std::string &name);
+		/* true once when infrared is on here but not usable with the other console */
+		bool takeIrMissing() { bool r = ir_missing_new_; ir_missing_new_ = false; return r; }
 
 		unsigned badFrames() const { return bad_frames_; }
 		unsigned badBytes() const { return bad_bytes_; }
+
+		/* v1.1.0 infrared (GBC) over the same link (one connection for cable + IR).
+		 * setIr before start(); active only when the other console's identity says ir=1. */
+		void setIr(bool on) { ir_on_ = on; }
+		/* cable off here (infrared only): cable requests of the other console get 0xFF
+		 * at once, like an unplugged cable, and the link stays up */
+		void setCable(bool on) { cable_ = on; }
+		bool irActive() const { return state_ == ST_LINKED && ir_on_ && ir_peer_; }
+		unsigned irRead(unsigned value, unsigned long cc, bool ds);
+		void irWrite(unsigned value, unsigned long cc, bool ds);
+		void irTick(unsigned long cc, bool ds);
+		void irRebase(unsigned long dec) { ir_cc_ -= dec; }
 
 		virtual bool check(unsigned char out, unsigned char &in, bool &fastCgb);
 		virtual unsigned char send(unsigned char data, bool fastCgb);
@@ -160,6 +183,20 @@ class PtLink : public gambatte::SerialIO
 		int fillRx();                 /* >0 bytes read, 0 nothing, <0 closed/error */
 		void rxConsume(size_t n);
 		bool extractFrame(unsigned char *payload);
+		bool extractWire(unsigned char *payload);
+		void irReset();
+		void irTime(unsigned long cc, bool ds);
+		void irSendMsg(unsigned type, unsigned bits, unsigned long long t);
+		void irReport(bool want = false);
+		void irReportIn(unsigned bits, unsigned long long t);
+		void irFeed(unsigned char data, unsigned char flag);
+		void irMessage(unsigned type, unsigned bits, unsigned long long t);
+		void irPump(int timeout_ms);
+		void irService(bool force);
+		void irMeet();
+		void irUntie(bool tell, const char *why);
+		bool irLedAt(unsigned long long t) const;
+		void irLogTotals();
 		bool readPayload(unsigned char *payload, int timeout_ms, bool &timedOut);
 		bool sendFrame(unsigned char data, unsigned char flag);
 		void logClose(const char *why);
@@ -232,6 +269,42 @@ class PtLink : public gambatte::SerialIO
 		uint32_t id_peer_addr_;   /* network order, the link socket's peer */
 		std::string other_game_;
 		bool other_game_new_;
+
+		/* v1.1.0 infrared */
+		bool cable_;
+		bool ir_on_;              /* core option on, on this console */
+		bool ir_peer_;            /* the other console announced ir=1 */
+		bool ir_missing_new_;
+		unsigned long long ir_t_; /* this console's game time, 2^22 Hz units */
+		unsigned long ir_cc_;
+		bool ir_have_cc_;
+		unsigned ir_rp_;          /* last value written to RP */
+		bool ir_tied_;            /* the two timelines are tied: peer time = ir_t_ + ir_off_ */
+		long long ir_off_;
+		unsigned ir_epoch_;
+		bool ir_meet_wait_;
+		unsigned long long ir_meet_t_;
+		unsigned long long ir_meet_next_ms_;
+		bool ir_peer_listen_;
+		bool ir_peer_led_;
+		unsigned long long ir_peer_t_;
+		std::vector<unsigned long long> ir_hist_t_;   /* peer LED changes (peer time) */
+		std::vector<unsigned char> ir_hist_led_;
+		bool ir_want_set_;
+		unsigned long long ir_want_;
+		unsigned long long ir_sent_t_;
+		unsigned long long ir_pump_t_;
+		unsigned ir_asm_type_, ir_asm_bits_, ir_asm_n_;
+		unsigned long long ir_asm_t_;
+		unsigned ir_s_bits_, ir_s_lo_;
+		bool ir_s_on_;
+		unsigned ir_rep_tx_, ir_rep_rx_;   /* reports sent / received (the first one is absolute) */
+		unsigned ir_tx_, ir_rx_, ir_meets_, ir_stalls_, ir_timeouts_, ir_lit_, ir_bad_;
+		unsigned long long ir_stall_ms_;
+		unsigned char sq_[PT_SQ_CAP][2];
+		unsigned sq_n_;
+		unsigned sq_popped_;
+		unsigned ir_bounce_mark_;
 };
 
 #else

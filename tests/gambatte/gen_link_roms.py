@@ -30,6 +30,21 @@ WRAM log (read via retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM)):
   C00B idx                  C00C/C00D VBlank (frame) counter, counted by ISR  C00E serial-done flag
   C100..C1FF ring buffer: received byte of transfer number n at C100+(n&255)
 
+Infrared pair (PixelTether gambatte 1.1.0, CGB only, RP register FF56):
+
+  ir_tx.gbc  waits 30 frames with the port listening, then per round: LED on for
+             ~640 cycles, off, polls for the answer pulse (timeout ~34000 cycles),
+             waits for it to end, then one cable transfer as master (sends 0x11,
+             expects 0x5A; serial interrupt + HALT, SC/SB/IF are not read in flight), then waits 2 frames.
+  ir_rx.gbc  keeps the cable armed as slave (SB=0x5A), polls for light, waits for it to
+             end, answers with a ~640 cycle pulse.
+
+  WRAM: C000 role 'T' / 'X'; C001/C002 infrared rounds ok (tx: answer seen,
+  rx: pulse received); C003/C004 tx: answer timeouts (C011/C012: those before
+  the first answer, link and identity not up yet); C005/C006 tx: wait-for-dark
+  timeouts; C007 tx: last cable byte received; C009/C00A tx: cable transfers that
+  returned 0x5A; C00C/C00D frame counter.
+
 Usage: gen_link_roms.py <outdir>
 """
 import os
@@ -81,6 +96,10 @@ class Asm:
     def xor_a(self): self.b(0xAF)
     def cp_b_(self): self.b(0xB8)
     def and_a(self): self.b(0xA7)
+    def ld_b_n(self, n): self.b(0x06, n)
+    def ld_c_n(self, n): self.b(0x0E, n)
+    def dec_b(self): self.b(0x05)
+    def dec_c(self): self.b(0x0D)
 
     def jr(self, cc, lbl):
         op = {"": 0x18, "nz": 0x20, "z": 0x28, "nc": 0x30, "c": 0x38}[cc]
@@ -241,14 +260,100 @@ def slave():
     return a
 
 
-def build_rom(a, title):
+RP = 0x56
+
+
+def ir_pulse(a, n):
+    """LED on for ~640 cycles (40 x 16), then off (port stays listening)."""
+    a.ld_a_n(0xC1); a.ldh_n_a(RP)
+    a.ld_b_n(40)
+    a.label("pl" + n)
+    a.dec_b(); a.jr("nz", "pl" + n)
+    a.ld_a_n(0xC0); a.ldh_n_a(RP)
+
+
+def wait_frames(a, count, n):
+    a.ld_a_nn(R_FRL); a.add_n(count); a.ld_b_a()
+    a.label("wf" + n)
+    a.ld_a_nn(R_FRL); a.cp_b(); a.jr("nz", "wf" + n)
+
+
+def ir_tx():
+    a = Asm(0x150)
+    prologue(a, "T")
+    a.xor_a(); a.ld_nn_a(0xC010); a.ld_nn_a(0xC011); a.ld_nn_a(0xC012)
+    a.ld_a_n(0xC0); a.ldh_n_a(RP)
+    wait_frames(a, 30, "0")
+    a.label("round")
+    ir_pulse(a, "t")
+    # poll for the answer: 3 x 256 iterations of ~44 cycles
+    a.ld_b_n(3); a.ld_c_n(0)
+    a.label("pa")
+    a.ldh_a_n(RP); a.and_n(2); a.jr("z", "lit")
+    a.dec_c(); a.jr("nz", "pa")
+    a.dec_b(); a.jr("nz", "pa")
+    a.inc16(R_BADL, "tob")
+    a.jp("ser")
+    a.label("lit")
+    # first answer: keep the timeouts counted before it (link / identity not up yet)
+    a.ld_a_nn(0xC010); a.and_a(); a.jr("nz", "fa")
+    a.ld_a_n(1); a.ld_nn_a(0xC010)
+    a.ld_a_nn(R_BADL); a.ld_nn_a(0xC011)
+    a.ld_a_nn(R_BADH); a.ld_nn_a(0xC012)
+    a.label("fa")
+    a.inc16(R_OKL, "tok")
+    a.ld_b_n(3); a.ld_c_n(0)
+    a.label("pd")
+    a.ldh_a_n(RP); a.and_n(2); a.jr("nz", "ser")
+    a.dec_c(); a.jr("nz", "pd")
+    a.dec_b(); a.jr("nz", "pd")
+    a.inc16(R_NONEL, "tod")
+    a.label("ser")
+    a.xor_a(); a.ld_nn_a(R_FLAG)
+    a.ld_a_n(0x11); a.ldh_n_a(SB)
+    a.ld_a_n(0x81); a.ldh_n_a(SC)
+    wait_serial(a, "t")
+    a.ldh_a_n(SB); a.ld_nn_a(R_LAST)
+    a.cp_n(0x5A); a.jr("nz", "sn")
+    a.inc16(R_SUML, "sok")
+    a.label("sn")
+    wait_frames(a, 2, "1")
+    a.jp("round")
+    isrs(a)
+    return a
+
+
+def ir_rx():
+    a = Asm(0x150)
+    prologue(a, "X")
+    a.ld_a_n(0xC0); a.ldh_n_a(RP)
+    a.ld_a_n(1); a.ld_nn_a(R_FLAG)
+    a.label("round")
+    a.label("wl")
+    # cable slave: (re)armed after each finished transfer (flag set by the serial ISR)
+    a.ld_a_nn(R_FLAG); a.and_a(); a.jr("z", "armed")
+    a.xor_a(); a.ld_nn_a(R_FLAG)
+    a.ld_a_n(0x5A); a.ldh_n_a(SB)
+    a.ld_a_n(0x80); a.ldh_n_a(SC)
+    a.label("armed")
+    a.ldh_a_n(RP); a.and_n(2); a.jr("nz", "wl")
+    a.label("wd")
+    a.ldh_a_n(RP); a.and_n(2); a.jr("z", "wd")
+    ir_pulse(a, "r")
+    a.inc16(R_OKL, "rok")
+    a.jp("round")
+    isrs(a)
+    return a
+
+
+def build_rom(a, title, cgb=False):
     rom = bytearray([0xFF] * 0x8000)
     rom[0x100:0x104] = bytes([0x00, 0xC3, 0x50, 0x01])      # nop; jp 0x150
     # 0x104..0x133 logo area left zero on purpose (not needed by Gambatte)
     rom[0x104:0x134] = bytes(0x30)
     t = title.encode("ascii")[:15]
     rom[0x134:0x134 + 16] = t.ljust(16, b"\0")
-    rom[0x143] = 0x00      # DMG
+    rom[0x143] = 0xC0 if cgb else 0x00      # CGB only (infrared ROMs) / DMG
     rom[0x146] = 0x00
     rom[0x147] = 0x03      # MBC1 + RAM + BATTERY
     rom[0x148] = 0x00      # 32 KiB
@@ -276,6 +381,11 @@ def main():
     for name, asm, title in (("link_master.gb", master(), "PTLINK MASTER"),
                              ("link_slave.gb", slave(), "PTLINK SLAVE")):
         data = build_rom(asm, title)
+        with open(os.path.join(out, name), "wb") as f:
+            f.write(data)
+        print("wrote %s (%d bytes, code %d bytes)" % (name, len(data), len(asm.code)))
+    for name, asm, title in (("ir_tx.gbc", ir_tx(), "PTIR TX"), ("ir_rx.gbc", ir_rx(), "PTIR RX")):
+        data = build_rom(asm, title, cgb=True)
         with open(os.path.join(out, name), "wb") as f:
             f.write(data)
         print("wrote %s (%d bytes, code %d bytes)" % (name, len(data), len(asm.code)))

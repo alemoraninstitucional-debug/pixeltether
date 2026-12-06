@@ -48,7 +48,7 @@ NOTES=$V/tmp/release-notes-$TAG.md
     python3 -c "import json,sys;m=json.load(open(sys.argv[1]));print(', '.join('%s %s'%(k,v['version']) for k,v in sorted(m['cores'].items())))" "$D/components-app.json"
     printf '\n'; python3 "$V/packaging/components.py" notes "$D/components-app.json"; fi; } > "$NOTES"
 cd "$A"
-gh release create "$TAG" -R "$REPO" --prerelease --latest --title "PixelTether v$SEMVER (pre-release, in testing)" \
+gh release create "$TAG" -R "$REPO" --prerelease --title "PixelTether v$SEMVER (pre-release, in testing)" \
   --notes-file "$NOTES" $ASSETS
 gh release view "$TAG" -R "$REPO" --json url,isPrerelease,assets --jq '.url, (.assets[] | "\(.name) \(.size)")'
 # verify: download what GitHub serves and check it

@@ -1,4 +1,4 @@
-# PixelTether changes to Gambatte (v0.8.1)
+# PixelTether changes to Gambatte (v0.8.1, core 1.1.0)
 
 Base: libretro/gambatte-libretro (GPLv2), copied pristine in the first commit of
 this repository. Everything below is on top of it. The core is built as
@@ -29,6 +29,32 @@ described in the main repository's `docs/PROTOCOL.md` and `docs/CABLE-LINK-PROTE
   the main thread. Logs the other console's core / game / size / sha256, "same game on both consoles" or a WARNING
   plus the on-screen notice "The other console is running a different game: <name>" (EN/ES). A v0.8.0 peer never
   answers: "identity of the other console not received". Tested both ways against the released v0.8.0 cores.
+
+## Core 1.1.0 (gambatte-v1.1.0): infrared (GBC)
+* Core options (category Game Link): **Infrared (GBC)** `gambatte_pt_ir` (default off) and **Link Cable
+  (PixelTether)** `gambatte_pt_cable` (default on; with both off the cable is used). Both are logged with the link
+  options and sent in the identity text.
+* One connection (TCP 56400, the same pt7 session and frames) carries the cable and the infrared port. The identity
+  text gains `ir=1` when infrared is on; infrared frames are sent only to a console that announced `ir=1`, so a
+  1.0.x core (or infrared off) sees exactly the 1.0.x protocol. With the cable off, cable requests of the other
+  console are answered with 0xFF at once (an unplugged cable) and the link stays up.
+* libgambatte hooks (`src/pt_ir_hook.h`, NULL = upstream behaviour): CGB reads and writes of RP (FF56), the end of
+  `CPU::runFor` and serial starts (time), `resetCounters` (rebase).
+* Timing: reports of the port state (LED, listening) with a game-time stamp (2^22 Hz units, double speed halved);
+  the host ties the two timelines once both consoles listen (meet: host time, guest time); a read at time t sees the
+  other LED as it was at t + offset - 4096 (about 1 ms); a read whose data has not arrived waits (pauses the game) up
+  to 3 s and asks the other console to report once it gets there. A console that waits first sends its own
+  progress, so two waiting consoles always unblock each other. While waiting, a cable request of the other console
+  is answered first (the read is restarted after `checkSerial`).
+* Wire: flags 0x40..0x5F (cable frames use 0, 1, 128): 2-frame delta reports (19-bit delta, want flag), 6-frame
+  long messages (first report, meet, meet ack, untie). Log: `infrared: on for both consoles`, `timelines tied`,
+  `untied (<why>)`, totals at close.
+* Credit: the approach (time-stamped state reports, one meet, a fixed visibility lag, pausing the reader) follows
+  Squirbie/handheld-link-cores, gb-gambatte-link patches 0002-0005 (GPL-2.0). The code here is a separate
+  implementation over the PixelTether transport.
+* Tests: `tests/gambatte/gb_duo.c` scenario `ir` with the CGB test ROMs `ir_tx.gbc` / `ir_rx.gbc`
+  (`gen_link_roms.py`), all option combinations in `tools/t_ir_gambatte.sh` (and the released 1.0.0 core as the
+  other console on arm64).
 
 ## What changed
 

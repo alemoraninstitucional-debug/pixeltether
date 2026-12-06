@@ -16,6 +16,9 @@
  *              GB_VIA_A/B (status.json usb_via) and GB_SERVER_DIGITS)
  *              auth badkey rawpeer protect throttle wire
  *              l2 (L2 link toggle, R2 = frontend fast forward), sameid (identity, same game)
+ *              ir (1.1.0 infrared, ROMs ir_tx.gbc / ir_rx.gbc): GB_IR_A/B=0|1, GB_CABLE_A/B=0|1 set the
+ *              core options "Infrared (GBC)" / "Link Cable (PixelTether)"; GB_EXPECT_IR=0|1 overrides
+ *              the expected infrared result (mixed versions)
  *   GB_CORE_B=<core.so>: console B runs another core build (mixed versions, e.g. the v0.8.0 core)
  * exit status 0 only if every check passed.
  */
@@ -223,8 +226,9 @@ static void dump(const char *tag)
 		s1 = s0 + expected(g_ram[0], ok);
 		sumok = ((s0 & 0xFFFF) == sum || (s1 & 0xFFFF) == sum) ? 1 : 0;
 	}
-	emit("R %s role=%c ok=%u bad=%u none=%u sum=%u last=%u idx=%u fr=%u runs=%lu ringbad=%d sumok=%d wr=%u",
-	     tag, g_ram[0], ok, bad, none, sum, g_ram[7], g_ram[0xB], fr, g_runs, ringbad, sumok, g_ram[0x300]);
+	emit("R %s role=%c ok=%u bad=%u none=%u sum=%u last=%u idx=%u fr=%u runs=%lu ringbad=%d sumok=%d wr=%u pre=%u",
+	     tag, g_ram[0], ok, bad, none, sum, g_ram[7], g_ram[0xB], fr, g_runs, ringbad, sumok, g_ram[0x300],
+	     g_ram[0x11] | g_ram[0x12] << 8);
 }
 
 static int idle_us = 500;
@@ -369,6 +373,14 @@ static void child_load(const Cfg *c)
 			snprintf(k, sizeof(k), "gambatte_gb_link_network_server_ip_%d", i + 1);
 			set_opt(k, v);
 		}
+	}
+	{   /* scenario ir: per-console infrared / cable options */
+		const char *nm = c->name && c->name[0] == 'B' ? "B" : "A";
+		char k[32];
+		snprintf(k, sizeof(k), "GB_IR_%s", nm);
+		if (getenv(k)) set_opt("gambatte_pt_ir", !strcmp(getenv(k), "1") ? "enabled" : "disabled");
+		snprintf(k, sizeof(k), "GB_CABLE_%s", nm);
+		if (getenv(k)) set_opt("gambatte_pt_cable", !strcmp(getenv(k), "1") ? "enabled" : "disabled");
 	}
 	FILE *f = fopen(c->rom, "rb");
 	if (!f) { emit("E rom %s", c->rom); exit(2); }
@@ -975,7 +987,7 @@ int main(int argc, char **argv)
 	Cfg a = { core, mrom, stA, "connected", "host", lb, mode_a, "A", is_badkey ? "5000" : NULL,
 	          la, g_keyhex, g_sidhex, is_auth ? 1 : 0, RETRO_LANGUAGE_ENGLISH, port };
 	const char *core_b = getenv("GB_CORE_B") ? getenv("GB_CORE_B") : core;
-	int is_l2 = !strcmp(sc, "l2"), is_sameid = !strcmp(sc, "sameid");
+	int is_l2 = !strcmp(sc, "l2"), is_sameid = !strcmp(sc, "sameid"), is_ir = !strcmp(sc, "ir");
 	if (is_l2) setenv("GB_SETVAR", "1", 1);
 	if (!strcmp(sc, "link")) setenv("PIXELTETHER_LINK_STATS_MS", "1000", 1);
 	Cfg b = { core_b, is_sameid ? mrom : srom, stB, "connected", "guest", la, mode_b, "B", is_badkey ? "5000" : NULL,
@@ -1014,7 +1026,63 @@ int main(int argc, char **argv)
 	}
 	if (!strcmp(sc, "stall") || !strcmp(sc, "protect") || is_badkey || is_l2) b.lang = RETRO_LANGUAGE_SPANISH; else b.lang = RETRO_LANGUAGE_ENGLISH;
 	if (is_l2) a.mode = b.mode = "off";
+	static char irtx[300], irrx[300];
+	if (is_ir) {
+		snprintf(irtx, sizeof(irtx), "%s/ir_tx.gbc", romdir);
+		snprintf(irrx, sizeof(irrx), "%s/ir_rx.gbc", romdir);
+		a.rom = irtx; b.rom = irrx;
+		b.lang = RETRO_LANGUAGE_SPANISH;
+	}
 	Child *A = spawn(&a, logp), *B = spawn(&b, logp);
+
+	if (is_ir) {
+		int irA = getenv("GB_IR_A") && !strcmp(getenv("GB_IR_A"), "1");
+		int irB = getenv("GB_IR_B") && !strcmp(getenv("GB_IR_B"), "1");
+		int cabA = !(getenv("GB_CABLE_A") && !strcmp(getenv("GB_CABLE_A"), "0")) || !irA;
+		int cabB = !(getenv("GB_CABLE_B") && !strcmp(getenv("GB_CABLE_B"), "0")) || !irB;
+		int want_ir = irA && irB;
+		if (getenv("GB_EXPECT_IR")) want_ir = !strcmp(getenv("GB_EXPECT_IR"), "1");
+		int want_ser = cabA && cabB;
+		printf("== ir combination: A ir=%d cable=%d, B ir=%d cable=%d; expect infrared=%d cable=%d\n",
+		       irA, cabA, irB, cabB, want_ir, want_ser);
+		send_cmd(A, "GO"); check(wait_R(A, 20000), "A loaded (ir_tx.gbc)");
+		send_cmd(B, "GO"); check(wait_R(B, 20000), "B loaded (ir_rx.gbc)");
+		send_cmd(A, "RUN_MS 7000"); send_cmd(B, "RUN_MS 7000");
+		int ra = wait_R(A, 60000);
+		long okA = kv(A, "ok"), badA = kv(A, "bad"), darkA = kv(A, "none"), serA = kv(A, "sum"), preA = kv(A, "pre");
+		printf("  [A] %s\n", ra ? A->rline : "(no answer)");
+		int rb = wait_R(B, 60000);
+		long okB = kv(B, "ok");
+		printf("  [B] %s\n", rb ? B->rline : "(no answer)");
+		check(ra && rb, "both ran 7 s");
+		check(count_msg(A, cabA ? "Cable Link connected." : "Link connected (infrared only).") == 1,
+		      "A: connected notice (%s)", cabA ? "cable" : "infrared only");
+		if (want_ir) {
+			check(okA >= 20 && okB >= 20, "infrared rounds: A saw %ld answers, B got %ld pulses (>= 20 each)", okA, okB);
+			check(badA - preA <= 2 && darkA <= 2, "infrared: answer timeouts after the first answer %ld (%ld before: link not up yet), "
+			      "dark timeouts %ld (<= 2)", badA - preA, preA, darkA);
+			check(count_log(A, "infrared: on for both consoles") == 1 && count_log(B, "infrared: on for both consoles") == 1,
+			      "both logged infrared on");
+			check(count_log(A, "infrared: timelines tied") >= 1, "timelines tied (meet)");
+		} else {
+			check(okA == 0 && okB == 0, "no infrared light crossed (A %ld, B %ld)", okA, okB);
+			if (irA)
+				check(count_msg(A, "Infrared is off on the other console") == 1, "A: infrared-missing notice");
+			if (!irA && !irB)
+				check(count_log(A, "infrared") == 0 && count_log(B, "infrared") == 0, "infrared off: no infrared log lines (as 1.0.x)");
+		}
+		if (want_ser)
+			check(serA >= 20, "cable transfers in the same session: %ld returned 0x5A (>= 20)", serA);
+		else
+			check(serA == 0, "cable off: no cable data (%ld)", serA);
+		check(count_log(A, "closed:") == 0 && count_log(B, "closed:") == 0, "link stayed up the whole time");
+		quit_child(A); usleep(300000); quit_child(B);
+		if (want_ir)
+			check(count_log(A, "infrared totals:") == 1, "A: infrared totals logged at close");
+		dump_logs("A", A);
+		dump_logs("B", B);
+		goto done;
+	}
 
 	if (is_sameid) {
 		/* both consoles run the same ROM: identity received, no different-game warning */

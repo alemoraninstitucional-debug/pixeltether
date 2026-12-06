@@ -1,5 +1,35 @@
 # Changelog
 
+## gambatte-v1.1.0 — 2026-12-05 (core release for PixelTether 0.8.x, pre-release, AI-generated, not run on hardware)
+
+Gambatte link core 1.1.0: the Game Boy Color infrared port over the same connection as the cable. The app stays
+v0.8.2 and installs it with *Status & diagnostics > Check for update* (core-only update). Checked on PC (x86_64) and
+arm64 under QEMU with test ROMs; not with commercial games and not on a physical console.
+
+- New core options (Game Link category): **Infrared (GBC)** (ES: *Infrarrojo (GBC)*, default off) and **Link Cable
+  (PixelTether)** (ES: *Cable de enlace (PixelTether)*, default on). Both on: cable and infrared in the same session.
+  Infrared on + cable off: the link carries infrared only (notice *"Link connected (infrared only)."*). Both off:
+  the cable is used. Infrared off: the core behaves exactly as 1.0.x.
+- One L2 connection, one TCP port (56400), the same authenticated pt7 frames: infrared messages are multiplexed with
+  their own frame flags and are sent only to a console whose identity says `ir=1`. A 1.0.x console never receives
+  one; a console with infrared on and a peer without it shows *"Infrared is off on the other console (or its core
+  is older than 1.1.0)."* and the cable keeps working.
+- Timing: game-time stamped reports of the port (LED, listening), one meet that ties the two timelines, a fixed
+  visibility lag of 4096/2^22 s (about 1 ms); a read whose data has not arrived pauses that game until the other
+  console catches up (3 s limit, then infrared is untied and logged). Waiting never blocks the cable: a cable request
+  that arrives while waiting is answered first. With the cable off, cable requests from the other console get 0xFF
+  at once and the link stays up.
+- Logs (`core-gambatte.log`): infrared on/off per console, meet, untie with the reason, totals at close (messages,
+  meets, waits and their time, timeouts, lit reads).
+- Credit: the approach follows Squirbie/handheld-link-cores (gb-gambatte-link patches 0002-0005, GPL-2.0); the code
+  is a separate implementation over the PixelTether transport.
+- Tests (`tools/t_ir_gambatte.sh`, scenario `ir` of `tests/gambatte/gb_duo.c`, CGB test ROMs `ir_tx.gbc` /
+  `ir_rx.gbc` from `gen_link_roms.py`): x86_64, all combinations (infrared on/on, off/off, on/off, cable off on both,
+  cable off on one) and the 16 earlier scenarios unchanged (321 checks); arm64 (buster build, QEMU): on/on and 1.1.0
+  against the released 1.0.0 core (cable works, infrared stays off with the notice). Evidence: local only.
+- Known limits: the waits pause the game, so infrared screens can stutter on slow or distant Wi-Fi; only games that
+  use the RP register are affected (other games never read it). Not yet checked with commercial games.
+
 ## v0.8.2 — 2026-12-05 (pre-release, AI-generated, being tested on real consoles)
 
 Wi-Fi rooms, a floating Pixelthe, a bigger scared popup, the duplicate-cores cleanup, versioned cores with their own

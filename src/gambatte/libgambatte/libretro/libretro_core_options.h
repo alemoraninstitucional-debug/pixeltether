@@ -866,6 +866,34 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       "Not Connected"
    },
    {
+      "gambatte_pt_ir",
+      "Infrared (GBC)",
+      NULL,
+      "PixelTether: carry the Game Boy Color infrared port over the same link connection as the cable (gifts and other infrared features of some games). Both consoles need it on and PixelTether core 1.1.0 or newer. Works together with the cable.",
+      NULL,
+      "gb_link",
+      {
+         { "disabled", NULL },
+         { "enabled",  NULL },
+         { NULL, NULL },
+      },
+      "disabled"
+   },
+   {
+      "gambatte_pt_cable",
+      "Link Cable (PixelTether)",
+      NULL,
+      "PixelTether: use the link cable over the connection. Turn it off to use only infrared. With both off the cable is used.",
+      NULL,
+      "gb_link",
+      {
+         { "enabled",  NULL },
+         { "disabled", NULL },
+         { NULL, NULL },
+      },
+      "enabled"
+   },
+   {
       "gambatte_gb_link_network_port",
       "Network Link Port",
       "Port",

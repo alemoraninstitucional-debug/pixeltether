@@ -19,6 +19,7 @@
 #include "cpu.h"
 #include "gambatte-memory.h"
 #include "savestate.h"
+#include "pt_ir_hook.h"
 
 namespace gambatte {
 
@@ -53,6 +54,8 @@ CPU::CPU()
 
 long CPU::runFor(unsigned long const cycles) {
 	process(cycles);
+	if (pt_ir_hooks.tick)
+		pt_ir_hooks.tick(cycleCounter_, mem_.ptDoubleSpeed());
 
 	long const csb = mem_.cyclesSinceBlit(cycleCounter_);
 

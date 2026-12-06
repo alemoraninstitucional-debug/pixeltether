@@ -22,7 +22,12 @@
 #include "sound.h"
 #include "video.h"
 #include "bootloader.h"
+#include "pt_ir_hook.h"
 #include <cstring>
+
+namespace gambatte {
+PtIrHooks pt_ir_hooks = { 0, 0, 0, 0 };
+}
 
 namespace gambatte {
 
@@ -428,6 +433,8 @@ unsigned long Memory::resetCounters(unsigned long cc) {
 	unsigned long const dec = cc < 0x10000
 	                        ? 0
 	                        : (cc & ~0x7FFFul) - 0x8000;
+	if (pt_ir_hooks.rebase)
+		pt_ir_hooks.rebase(dec);
 	decCycles(divLastUpdate_, dec);
 	decCycles(lastOamDmaUpdate_, dec);
 	decEventCycles(intevent_serial, dec);
@@ -587,6 +594,19 @@ unsigned Memory::nontrivial_ff_read(unsigned const p, unsigned long const cc) {
 		return ioamhram_[0x141] | lcd_.getStat(ioamhram_[0x145], cc);
 	case 0x44:
 		return lcd_.getLyReg(cc);
+	case 0x56:
+		if (isCgb() && pt_ir_hooks.read) {
+			unsigned v = pt_ir_hooks.read(ioamhram_[0x156], cc, isDoubleSpeed());
+#ifdef HAVE_NETWORK
+			while (v == 0x100) {   /* a cable request arrived while waiting for infrared data */
+				checkSerial(cc);
+				v = pt_ir_hooks.read(ioamhram_[0x156], cc, isDoubleSpeed());
+			}
+#endif
+			return v & 0xFF;
+		}
+
+		break;
 	case 0x69:
 		return lcd_.cgbBgColorRead(ioamhram_[0x168] & 0x3F, cc);
 	case 0x6B:
@@ -690,8 +710,11 @@ void Memory::nontrivial_ff_write(unsigned const p, unsigned data, unsigned long 
 		if ((data & 0x81) == 0x81)
       {
 			unsigned char receivedByte = 0xFF;
-			if (serial_io_ != 0)
+			if (serial_io_ != 0) {
+				if (pt_ir_hooks.tick)
+					pt_ir_hooks.tick(cc, isDoubleSpeed());
 				receivedByte = serial_io_->send(ioamhram_[0x101], (data & isCgb() * 2));
+			}
 			startSerialTransfer(cc, receivedByte, (data & isCgb() * 2));
       }
 #else
@@ -1070,8 +1093,11 @@ void Memory::nontrivial_ff_write(unsigned const p, unsigned data, unsigned long 
 
 		return;
 	case 0x56:
-		if (isCgb())
+		if (isCgb()) {
 			ioamhram_[0x156] = data | 0x3E;
+			if (pt_ir_hooks.write)
+				pt_ir_hooks.write(ioamhram_[0x156], cc, isDoubleSpeed());
+		}
 
 		return;
 	case 0x68:

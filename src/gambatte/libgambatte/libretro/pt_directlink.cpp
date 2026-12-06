@@ -308,7 +308,9 @@ PtLink::PtLink()
 , thread_running_(false), quit_(false), in_run_(false), last_exit_ms_(0), stalled_(false)
 , linked_at_ms_(0), last_stats_ms_(0), stats_ms_(PT_STATS_MS), transfers_(0), unanswered_(0)
 , id_running_(false), id_quit_(false), id_state_(0), id_peer_addr_(0), other_game_new_(false)
+, cable_(true), ir_on_(false), ir_peer_(false), ir_missing_new_(false), ir_rp_(0x3E), sq_n_(0), sq_popped_(0), ir_bounce_mark_(~0u)
 {
+	irReset();
 	memset(id_key_, 0, sizeof(id_key_));
 	memset(key_, 0, sizeof(key_));
 	memset(sid_, 0, sizeof(sid_));
@@ -366,6 +368,7 @@ void PtLink::stop(const char *why)
 /* Totals when a connected link ends: why it ended first (a voluntary close reads as one). */
 void PtLink::logClose(const char *why)
 {
+	irLogTotals();
 	unsigned long long up = linked_at_ms_ ? pt_now_ms() - linked_at_ms_ : 0;
 	pt_glog(RETRO_LOG_INFO, "PixelTether link: closed: %s; bad_frames=%u bad_bytes=%u tx=%u rx=%u, "
 	        "up %llu.%llu s, transfers=%u unanswered=%u, bytes tx=%u rx=%u\n",
@@ -733,6 +736,14 @@ void PtLink::idReport()
 		pt_link_note("identity, other console: core=%s rom=%s size=%s sha256=%s",
 		             pt_id_field(peer, "core").c_str(), rom.c_str(), pt_id_field(peer, "size").c_str(), sha.c_str());
 		pt_link_note("options, other console: %s", pt_id_field(peer, "opts").c_str());
+		bool peer_ir = pt_id_field(peer, "ir") == "1";
+		if (ir_on_ && peer_ir && state_ == ST_LINKED) {
+			ir_peer_ = true;
+			pt_link_note("infrared: on for both consoles (one connection with the cable)");
+		} else if (ir_on_ && (ir_missing_new_ = true))
+			pt_link_note("infrared: the other console has infrared off or a core older than 1.1.0; infrared stays off");
+		else if (peer_ir)
+			pt_link_note("infrared: on in the other console only; turn on \"Infrared (GBC)\" here to use it");
 		if (!sha.empty() && sha == g_id_sha)
 			pt_link_note("same game on both consoles (sha256 match)");
 		else {
@@ -745,8 +756,16 @@ void PtLink::idReport()
 			}
 		}
 	} else if (st == 3) {
+		if (ir_on_) {
+			ir_missing_new_ = true;
+			pt_link_note("infrared: unavailable (identity rejected)");
+		}
 		pt_glog(RETRO_LOG_WARN, "PixelTether link: identity of the other console rejected (bad tag or format)\n");
 	} else {
+		if (ir_on_ && state_ == ST_LINKED) {
+			ir_missing_new_ = true;
+			pt_link_note("infrared: unavailable (no identity from the other console)");
+		}
 		pt_link_note("identity of the other console not received (its core is v0.8.0 or older, "
 		             "or TCP %d is not carried); the link itself is not affected", PT_ID_PORT);
 	}
@@ -898,6 +917,8 @@ void PtLink::becomeLinked()
 	outstanding_ = 0;
 	linked_at_ms_ = last_stats_ms_ = pt_now_ms();
 	transfers_ = unanswered_ = 0;
+	irReset();
+	sq_n_ = 0;
 	pt_glog(RETRO_LOG_INFO, "PixelTether link: connected\n");
 	pt_link_note("core: %s", pt_gb_core_id);
 	pt_link_note("identity, this console: core=gambatte-pt%s rom=%s size=%zu sha256=%s",
@@ -909,7 +930,7 @@ void PtLink::becomeLinked()
 	snprintf(szb, sizeof(szb), "%llu", (unsigned long long)g_id_size);
 	id_own_ = std::string("core=gambatte-pt") + PT_GB_APP_VERSION + "\nversion=" + g_id_version +
 	          "\nrom=" + g_id_rom + "\nsize=" + szb +
-	          "\nsha256=" + g_id_sha + "\nopts=" + pt_clean(opts_, 300) + "\n";
+	          "\nsha256=" + g_id_sha + (ir_on_ ? "\nir=1" : "") + "\nopts=" + pt_clean(opts_, 300) + "\n";
 	if (id_own_.size() > PT_ID_MAX_TEXT)
 		id_own_.resize(PT_ID_MAX_TEXT);
 	memcpy(id_key_, key_, sizeof(id_key_));
@@ -1036,6 +1057,11 @@ PtLink::Event PtLink::poll()
 		pollHandshake();
 	else if (state_ == ST_LINKED && peerClosed())
 		dropLink(EV_DROPPED, "the other console closed the link");
+	if (state_ == ST_LINKED && !cable_) {   /* infrared only: nobody else reads the socket */
+		unsigned char pl[2];
+		while (fillRx() > 0) {}
+		while (state_ == ST_LINKED && extractWire(pl)) {}
+	}
 	if (id_running_ && id_state_ != 0) {
 		pthread_join(id_thread_, NULL);
 		id_running_ = false;
@@ -1089,6 +1115,21 @@ void PtLink::rxConsume(size_t n)
  * skipped one at a time (resynchronisation after oversized/garbage input). */
 bool PtLink::extractFrame(unsigned char *payload)
 {
+	if (sq_n_ > 0) {   /* cable frames read while an infrared wait was running */
+		payload[0] = sq_[0][0];
+		payload[1] = sq_[0][1];
+		memmove(sq_[0], sq_[1], (size_t)(sq_n_ - 1) * 2);
+		sq_n_--;
+		sq_popped_++;
+		return true;
+	}
+	return extractWire(payload);
+}
+
+/* Valid cable frames are returned; infrared frames (flag 0x40..0x7F, sent only to a
+ * console that announced ir=1) are handed to irFeed and never returned. */
+bool PtLink::extractWire(unsigned char *payload)
+{
 	const uint8_t peer_dir = role_ == 'H' ? 'G' : 'H';
 	while (rxlen_ >= PT_FRAME_LEN) {
 		uint8_t pl[2];
@@ -1099,6 +1140,15 @@ bool PtLink::extractFrame(unsigned char *payload)
 			bad_run_ = 0;
 			garbage_run_ = 0;
 			in_garbage_ = false;
+			if ((pl[1] & 0xC0) == 0x40) {
+				irFeed(pl[0], pl[1]);
+				continue;
+			}
+			if (!cable_) {
+				if (pl[1] != 128)
+					sendFrame(0xFF, 128);
+				continue;
+			}
 			payload[0] = pl[0];
 			payload[1] = pl[1];
 			return true;
@@ -1227,6 +1277,382 @@ bool PtLink::check(unsigned char out, unsigned char &in, bool &fastCgb)
 		return false;
 	}
 	return true;
+}
+
+/* ---- v1.1.0 infrared (GBC RP port, FF56) over the link socket ----
+ *
+ * Idea credited to Squirbie/handheld-link-cores (gb-gambatte-link patches
+ * 0002-0005, GPL-2.0): state reports with game-time stamps, a one-time meet that
+ * ties the two timelines, a fixed visibility lag and pausing the reader until
+ * the other console's reports reach the time it needs.  This is an independent
+ * implementation over PixelTether's authenticated pt7 frames.
+ *
+ * Wire (flags 0x40..0x5F; cable frames use 0, 1 and 128 only, and infrared frames
+ * go only to a console that announced ir=1, so a 1.0.x core never sees one):
+ *  - report, 2 frames: {d0, 0x40|bits} {d2, 0x48|d1}; bits 1 = LED on, 2 = listening
+ *    (RP bits 6-7 set), 4 = want ("I wait for you: report again once your time
+ *    reaches mine mapped back, minus the lag"); d = 19-bit time delta to the
+ *    previous report (d0 = bits 0-7, d1 = bits 8-10, d2 = bits 11-18);
+ *  - long form, 6 frames: {bits, 0x50|type} then flags 0x58..0x5C with the 40-bit
+ *    time, low byte first.  Types: 1 report (the first one, or a delta that does not
+ *    fit), 3 meet (host: my time is t, I wait), 4 meet ack (guest: my time was t),
+ *    5 untie.
+ *
+ * Time: 2^22 Hz units of game time (the CPU cycle counter, halved in CGB double
+ * speed).  A read at time t sees the other LED at peer time t + off - PT_IR_LAG.
+ * Deadlock free: a console that waits first sends its own progress, and answers
+ * every want with the time it is stopped at. */
+
+void PtLink::irReset()
+{
+	ir_peer_ = false;
+	ir_t_ = 0; ir_cc_ = 0; ir_have_cc_ = false;
+	ir_tied_ = false; ir_off_ = 0; ir_epoch_ = 0;
+	ir_meet_wait_ = false; ir_meet_t_ = 0; ir_meet_next_ms_ = 0;
+	ir_peer_listen_ = false; ir_peer_led_ = false; ir_peer_t_ = 0;
+	ir_hist_t_.clear(); ir_hist_led_.clear();
+	ir_want_set_ = false; ir_want_ = 0;
+	ir_sent_t_ = 0; ir_pump_t_ = 0;
+	ir_asm_type_ = 0; ir_asm_bits_ = 0; ir_asm_n_ = 0; ir_asm_t_ = 0;
+	ir_s_bits_ = 0; ir_s_lo_ = 0; ir_s_on_ = false; ir_rep_tx_ = 0; ir_rep_rx_ = 0;
+	ir_tx_ = ir_rx_ = ir_meets_ = ir_stalls_ = ir_timeouts_ = ir_lit_ = ir_bad_ = 0;
+	ir_stall_ms_ = 0;
+}
+
+void PtLink::irLogTotals()
+{
+	if (!ir_peer_)
+		return;
+	pt_link_note("infrared totals: messages tx=%u rx=%u, meets=%u, waits=%u (%llu ms), timeouts=%u, lit reads=%u, bad=%u",
+	             ir_tx_, ir_rx_, ir_meets_, ir_stalls_, ir_stall_ms_, ir_timeouts_, ir_lit_, ir_bad_);
+}
+
+void PtLink::irTime(unsigned long cc, bool ds)
+{
+	if (ir_have_cc_)
+		ir_t_ += (unsigned long)(cc - ir_cc_) >> (ds ? 1 : 0);
+	ir_cc_ = cc;
+	ir_have_cc_ = true;
+}
+
+void PtLink::irSendMsg(unsigned type, unsigned bits, unsigned long long t)
+{
+	uint8_t buf[6 * PT_FRAME_LEN], pl[2];
+	if (state_ != ST_LINKED)
+		return;
+	pl[0] = (uint8_t)bits; pl[1] = (uint8_t)(0x50 | type);
+	pt_frame_encode(key_, role_, sid_, tx_seq_, pl, buf);
+	for (unsigned i = 0; i < 5; i++) {
+		pl[0] = (uint8_t)(t >> (8 * i)); pl[1] = (uint8_t)(0x58 + i);
+		pt_frame_encode(key_, role_, sid_, tx_seq_ + 1 + i, pl, buf + (1 + i) * PT_FRAME_LEN);
+	}
+	if (::send(sock_, buf, sizeof(buf), MSG_NOSIGNAL) != (ssize_t)sizeof(buf)) {
+		dropLink(EV_DROPPED, "error: send failed (connection lost, infrared)");
+		return;
+	}
+	tx_seq_ += 6;
+	ir_tx_++;
+}
+
+void PtLink::irReport(bool want)
+{
+	unsigned bits = (ir_rp_ & 1) | ((ir_rp_ & 0xC0) == 0xC0 ? 2 : 0) | (want ? 4 : 0);
+	unsigned long long d = ir_t_ - ir_sent_t_;
+	if (ir_rep_tx_ == 0 || d >= (1ull << 19)) {
+		irSendMsg(1, bits, ir_t_);
+	} else if (state_ == ST_LINKED) {
+		uint8_t buf[2 * PT_FRAME_LEN], pl[2];
+		pl[0] = (uint8_t)d; pl[1] = (uint8_t)(0x40 | bits);
+		pt_frame_encode(key_, role_, sid_, tx_seq_, pl, buf);
+		pl[0] = (uint8_t)(d >> 11); pl[1] = (uint8_t)(0x48 | ((d >> 8) & 7));
+		pt_frame_encode(key_, role_, sid_, tx_seq_ + 1, pl, buf + PT_FRAME_LEN);
+		if (::send(sock_, buf, sizeof(buf), MSG_NOSIGNAL) != (ssize_t)sizeof(buf)) {
+			dropLink(EV_DROPPED, "error: send failed (connection lost, infrared)");
+			return;
+		}
+		tx_seq_ += 2;
+		ir_tx_++;
+	}
+	ir_rep_tx_++;
+	ir_sent_t_ = ir_t_;
+}
+
+void PtLink::irFeed(unsigned char data, unsigned char flag)
+{
+	if (flag >= 0x40 && flag <= 0x47) {
+		ir_s_bits_ = flag & 7; ir_s_lo_ = data; ir_s_on_ = true;
+		return;
+	}
+	if (flag >= 0x48 && flag <= 0x4F) {
+		if (!ir_s_on_ || ir_rep_rx_ == 0) {
+			ir_s_on_ = false;
+			ir_bad_++;
+			return;
+		}
+		ir_s_on_ = false;
+		ir_rx_++;
+		irReportIn(ir_s_bits_, ir_peer_t_ + (ir_s_lo_ | (unsigned)(flag & 7) << 8 | (unsigned)data << 11));
+		return;
+	}
+	if (flag >= 0x51 && flag <= 0x55) {
+		ir_asm_type_ = flag & 0x0F; ir_asm_bits_ = data; ir_asm_n_ = 0; ir_asm_t_ = 0;
+		return;
+	}
+	if (flag >= 0x58 && flag <= 0x5C && ir_asm_type_ && (unsigned)(flag - 0x58) == ir_asm_n_) {
+		ir_asm_t_ |= (unsigned long long)data << (8 * ir_asm_n_);
+		if (++ir_asm_n_ == 5) {
+			unsigned type = ir_asm_type_;
+			ir_asm_type_ = 0;
+			ir_rx_++;
+			irMessage(type, ir_asm_bits_, ir_asm_t_);
+		}
+		return;
+	}
+	ir_asm_type_ = 0;
+	ir_bad_++;
+}
+
+void PtLink::irMessage(unsigned type, unsigned bits, unsigned long long t)
+{
+	if (!ir_on_)
+		return;
+	switch (type) {
+	case 1:
+		irReportIn(bits, t);
+		break;
+	case 3:   /* guest: the host waits for our answer */
+		if (role_ != 'G')
+			break;
+		ir_off_ = (long long)(t - ir_t_);
+		ir_tied_ = true;
+		ir_epoch_++;
+		ir_meets_++;
+		ir_want_set_ = false;
+		irReport();
+		irSendMsg(4, 0, ir_t_);
+		pt_link_note("infrared: timelines tied (meet %u)", ir_meets_);
+		break;
+	case 4:
+		if (role_ != 'H' || !ir_meet_wait_)
+			break;
+		ir_off_ = (long long)(t - ir_meet_t_);
+		ir_meet_wait_ = false;
+		ir_tied_ = true;
+		ir_epoch_++;
+		ir_meets_++;
+		pt_link_note("infrared: timelines tied (meet %u)", ir_meets_);
+		break;
+	case 5:
+		if (ir_tied_)
+			pt_link_note("infrared: untied by the other console");
+		ir_tied_ = false;
+		ir_epoch_++;
+		ir_want_set_ = false;
+		break;
+	default:
+		ir_bad_++;
+	}
+}
+
+/* A report of the other console: its port state from time t on (its clock). */
+void PtLink::irReportIn(unsigned bits, unsigned long long t)
+{
+	if (!ir_on_)
+		return;
+	ir_rep_rx_++;
+	bool led = bits & 1;
+	if (led != ir_peer_led_) {
+		if (ir_hist_t_.size() >= PT_IR_HIST) {
+			ir_hist_t_.erase(ir_hist_t_.begin(), ir_hist_t_.begin() + PT_IR_HIST / 2);
+			ir_hist_led_.erase(ir_hist_led_.begin(), ir_hist_led_.begin() + PT_IR_HIST / 2);
+		}
+		ir_hist_t_.push_back(t);
+		ir_hist_led_.push_back(led ? 1 : 0);
+		ir_peer_led_ = led;
+	}
+	ir_peer_listen_ = (bits & 2) != 0;
+	if (t > ir_peer_t_)
+		ir_peer_t_ = t;
+	if ((bits & 4) && ir_tied_) {   /* it waits until our time reaches t - off - lag */
+		long long w = (long long)t - ir_off_ - PT_IR_LAG;
+		ir_want_ = w > 0 ? (unsigned long long)w : 0;
+		ir_want_set_ = true;
+		if (ir_t_ >= ir_want_) {
+			ir_want_set_ = false;
+			irReport();
+		}
+	}
+}
+
+/* Reads what the socket holds (waits up to timeout_ms for the first byte).
+ * Infrared frames are handled; cable frames are kept for check()/send(). */
+void PtLink::irPump(int timeout_ms)
+{
+	if (state_ != ST_LINKED)
+		return;
+	for (;;) {
+		bool got = false;
+		for (;;) {
+			int n = fillRx();
+			if (n < 0) {
+				dropLink(EV_DROPPED, "the other console closed the link (infrared)");
+				return;
+			}
+			if (sq_n_ >= PT_SQ_CAP)
+				return;   /* cable data waits for the game; nothing is lost */
+			unsigned char pl[2];
+			while (sq_n_ < PT_SQ_CAP && extractWire(pl)) {
+				sq_[sq_n_][0] = pl[0]; sq_[sq_n_][1] = pl[1]; sq_n_++;
+			}
+			if (state_ != ST_LINKED)
+				return;
+			if (n == 0)
+				break;
+			got = true;
+		}
+		if (got || timeout_ms <= 0)
+			return;
+		struct pollfd p;
+		p.fd = sock_; p.events = POLLIN; p.revents = 0;
+		int r = ::poll(&p, 1, timeout_ms);
+		if (r <= 0)
+			return;
+		timeout_ms = 0;
+	}
+}
+
+/* force: look at the socket now; otherwise at most every PT_IR_PUMP_CYCLES */
+void PtLink::irService(bool force)
+{
+	if (force || ir_t_ - ir_pump_t_ >= PT_IR_PUMP_CYCLES) {
+		ir_pump_t_ = ir_t_;
+		irPump(0);
+	}
+	if (ir_want_set_ && ir_t_ >= ir_want_) {
+		ir_want_set_ = false;
+		irReport();
+	}
+}
+
+void PtLink::irUntie(bool tell, const char *why)
+{
+	if (!ir_tied_ && !ir_meet_wait_)
+		return;
+	ir_tied_ = false;
+	ir_meet_wait_ = false;
+	ir_epoch_++;
+	ir_want_set_ = false;
+	if (tell)
+		irSendMsg(5, 0, ir_t_);
+	pt_link_note("infrared: untied (%s)", why);
+}
+
+/* host: both consoles listen and the timelines are not tied yet */
+void PtLink::irMeet()
+{
+	unsigned long long now = pt_now_ms();
+	if (role_ != 'H' || ir_tied_ || now < ir_meet_next_ms_)
+		return;
+	irReport();
+	ir_meet_t_ = ir_t_;
+	ir_meet_wait_ = true;
+	irSendMsg(3, 0, ir_t_);
+	unsigned long long end = now + PT_IR_MEET_MS;
+	while (ir_meet_wait_ && state_ == ST_LINKED && pt_now_ms() < end)
+		irPump(10);
+	if (ir_meet_wait_) {
+		ir_meet_wait_ = false;
+		ir_meet_next_ms_ = pt_now_ms() + PT_IR_MEET_BACKOFF_MS;
+		pt_link_note("infrared: the other console did not answer the meet; trying again later");
+	}
+}
+
+bool PtLink::irLedAt(unsigned long long t) const
+{
+	size_t i = ir_hist_t_.size();
+	while (i > 0) {
+		i--;
+		if (ir_hist_t_[i] <= t)
+			return ir_hist_led_[i] != 0;
+	}
+	return ir_hist_led_.empty() ? false : ir_hist_led_[0] == 0;
+}
+
+void PtLink::irWrite(unsigned value, unsigned long cc, bool ds)
+{
+	unsigned prev = ir_rp_;
+	ir_rp_ = value;   /* tracked also before infrared is active */
+	if (!irActive())
+		return;
+	irTime(cc, ds);
+	if ((prev ^ value) & 0xC1)
+		irReport();
+	irService(true);
+	if (!ir_tied_ && (value & 0xC0) == 0xC0 && ir_peer_listen_)
+		irMeet();
+}
+
+unsigned PtLink::irRead(unsigned value, unsigned long cc, bool ds)
+{
+	if (!irActive())
+		return value;
+	irTime(cc, ds);
+	irService(false);
+	if ((value & 0xC0) != 0xC0)
+		return value;
+	if (!ir_tied_ && ir_peer_listen_)
+		irMeet();
+	if (!ir_tied_ || state_ != ST_LINKED)
+		return value;
+	long long target = (long long)ir_t_ + ir_off_ - PT_IR_LAG;
+	if (target < 0)
+		return value;
+	if (ir_peer_t_ < (unsigned long long)target) {
+		unsigned epoch = ir_epoch_;
+		unsigned long long start = pt_now_ms();
+		ir_stalls_++;
+		irReport(true);
+		while (ir_peer_t_ < (unsigned long long)target) {
+			if (state_ != ST_LINKED || !ir_tied_ || ir_epoch_ != epoch)
+				return value;
+			/* the other console waits for our cable answer: let the CPU answer it first
+			 * (once per received request), then this read starts again */
+			if (cable_ && sq_n_ > 0 && sq_[0][1] != 128 && ir_bounce_mark_ != sq_popped_) {
+				ir_bounce_mark_ = sq_popped_;
+				ir_stall_ms_ += pt_now_ms() - start;
+				return 0x100;
+			}
+			if (pt_now_ms() - start > PT_IR_STALL_MS) {
+				ir_timeouts_++;
+				irUntie(true, "the other console did not keep up for 3 s");
+				return value;
+			}
+			irPump(10);
+		}
+		ir_stall_ms_ += pt_now_ms() - start;
+	}
+	if (irLedAt((unsigned long long)target)) {
+		ir_lit_++;
+		return value & ~2u;
+	}
+	return value;
+}
+
+void PtLink::irTick(unsigned long cc, bool ds)
+{
+	if (!irActive())
+		return;
+	irTime(cc, ds);
+	if (ir_tx_ == 0)
+		irReport();   /* first report: our port state */
+	irService(true);
+	bool listen = (ir_rp_ & 0xC0) == 0xC0;
+	if (ir_tied_ && !listen && !ir_peer_listen_)
+		irUntie(true, "both consoles stopped listening");
+	else if (!ir_tied_ && listen && ir_peer_listen_)
+		irMeet();
+	if (ir_tied_ && ir_t_ - ir_sent_t_ >= PT_IR_LAG / 2)
+		irReport();
 }
 
 #endif /* PT_DIRECTLINK */

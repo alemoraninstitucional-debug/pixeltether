@@ -70,6 +70,7 @@ public:
 
 	unsigned long stop(unsigned long cycleCounter);
 	bool isCgb() const { return lcd_.isCgb(); }
+	bool ptDoubleSpeed() const { return lcd_.isDoubleSpeed(); }
 	bool ime() const { return intreq_.ime(); }
 	bool halted() const { return intreq_.halted(); }
 	unsigned long nextEventTime() const { return intreq_.minEventTime(); }

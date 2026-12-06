@@ -14,7 +14,7 @@ LOGS=$ROOT/logs
 CORE=$ROOT/build/gambatte-$ARCH$SUF/gambatte_pixeltether_libretro.so
 [ -n "${GB_CORE_A:-}" ] && CORE=$GB_CORE_A   # mixed versions (tools/t_mixver_gambatte.sh)
 LT="${GB_LOGTAG:-}"
-SCEN="${*:-link link_guestfirst stall nopeer notconn default_off manual auth badkey rawpeer protect throttle wire nosession l2 sameid}"
+SCEN="${*:-link link_guestfirst stall nopeer notconn default_off manual auth badkey rawpeer protect throttle wire nosession l2 sameid ir}"
 CHROOT=/opt/pt-buster
 INC="-I$ROOT/src/gambatte/libgambatte/libretro-common/include -I$ROOT/src/gambatte/libgambatte/libretro"
 case "$ARCH" in

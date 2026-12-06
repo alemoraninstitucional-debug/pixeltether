@@ -24273,6 +24273,34 @@ struct retro_core_option_v2_definition option_defs_es[] = {
       "Not Connected"
    },
    {
+      "gambatte_pt_ir",
+      "Infrarrojo (GBC)",
+      NULL,
+      "PixelTether: lleva el puerto de infrarrojos de Game Boy Color por la misma conexi\xc3\xb3n que el cable (regalos y otras funciones de infrarrojos de algunos juegos). Ambas consolas deben activarlo y usar el core PixelTether 1.1.0 o superior. Funciona junto con el cable.",
+      NULL,
+      "gb_link",
+      {
+         { "disabled", "Desactivado" },
+         { "enabled",  "Activado" },
+         { NULL, NULL },
+      },
+      "disabled"
+   },
+   {
+      "gambatte_pt_cable",
+      "Cable de enlace (PixelTether)",
+      NULL,
+      "PixelTether: usa el cable de enlace por la conexi\xc3\xb3n. Desact\xc3\xadvalo para usar solo infrarrojos. Si ambos est\xc3\xa1n desactivados se usa el cable.",
+      NULL,
+      "gb_link",
+      {
+         { "enabled",  "Activado" },
+         { "disabled", "Desactivado" },
+         { NULL, NULL },
+      },
+      "enabled"
+   },
+   {
       "gambatte_gb_link_network_port",
       GAMBATTE_GB_LINK_NETWORK_PORT_LABEL_ES,
       GAMBATTE_GB_LINK_NETWORK_PORT_LABEL_CAT_ES,

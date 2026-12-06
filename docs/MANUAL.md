@@ -52,6 +52,10 @@ Choose the same method on both: **Wi-Fi** (Wi-Fi Direct style, no router), **Cab
 - **GBA (gpSP):** *Quick Menu > Core Options > Link Cable Mode > Two local GBAs*, then *Start Link Connection* on
   both consoles, or just press **L2** on both.
 - **GB/GBC (Gambatte):** *Core Options > Game Link Mode > Direct Link Auto* on both, or press **L2** on both.
+  Gambatte core 1.1.0: *Core Options > Infrared (GBC)* on both consoles carries the Game Boy Color infrared port
+  over the same connection as the cable (both work together). *Link Cable (PixelTether)* off = infrared only.
+  A console with infrared off or an older core: notice *"Infrared is off on the other console"*; the cable
+  still works.
 - **L2** (both cores): not linked → start and wait (the game pauses); waiting → cancel; linked → end the link on both.
   **R2** is never used by the cores: it stays whatever RetroArch makes it (e.g. fast-forward).
 - Opening the RetroArch menu, save/load state, fast-forward, rewind, cheats or reset end the link on both consoles
@@ -112,6 +116,10 @@ Elige el mismo método en las dos: **Wi-Fi** (estilo Wi-Fi Direct, sin router), 
 - **GBA (gpSP):** *Menú rápido > Opciones del core > Link Cable Mode > Two local GBAs* y después *Start Link
   Connection* en las dos consolas, o simplemente pulsa **L2** en las dos.
 - **GB/GBC (Gambatte):** *Opciones del core > Game Link Mode > Direct Link Auto* en las dos, o pulsa **L2** en las dos.
+  Core Gambatte 1.1.0: *Opciones del core > Infrarrojo (GBC)* en las dos consolas lleva el puerto de infrarrojos
+  de Game Boy Color por la misma conexión que el cable (funcionan a la vez). *Cable de enlace (PixelTether)*
+  desactivado = solo infrarrojos. Si la otra consola tiene el infrarrojo apagado o un core anterior: aviso
+  *"El infrarrojo está apagado en la otra consola"*; el cable sigue funcionando.
 - **L2** (los dos cores): sin enlace → empieza y espera (el juego se pausa); esperando → cancela; enlazado → cierra el
   enlace en las dos. Los cores nunca usan **R2**: queda para lo que RetroArch le asigne (p. ej. avance rápido).
 - Abrir el menú de RetroArch, guardar/cargar estado, avance rápido, rebobinar, trucos o reset cierran antes el enlace
