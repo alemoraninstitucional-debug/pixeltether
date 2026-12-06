@@ -56,6 +56,15 @@ import net_common as nc  # noqa: E402
 from net_common import Cancelled, PTError  # noqa: E402
 from net_echo import Echo  # noqa: E402
 
+
+def own_display_name():
+    """This console's name for the pairing hello (the room guest/host sees it); None when unknown."""
+    try:
+        import net_name
+        return net_pair.clean_name(net_name.device_name())
+    except Exception:
+        return None
+
 PIDFILE = "linkd.pid"
 LOGFILE = "linkd.log"
 
@@ -160,12 +169,14 @@ def game_session_active():
 def read_profile_pref(transport=None):
     d = nc.read_json(nc.spath("profile.pref"), {}) or {}
     p = d.get("profile")
-    return p if p in net_profile.PROFILES else net_profile.default_profile(transport)
+    if transport == "usb":                  # the connection modes are for Wi-Fi links only
+        return "normal"
+    return net_profile.canonical(p) if p in net_profile.PROFILES else net_profile.default_profile(transport)
 
 
 def write_profile_pref(profile):
     nc.ensure_state_dir()
-    nc.write_json_atomic(nc.spath("profile.pref"), {"profile": profile})
+    nc.write_json_atomic(nc.spath("profile.pref"), {"profile": net_profile.canonical(profile)})
 
 
 # ------------------------------------------------------------------ protection hooks (contract section 6)
@@ -316,7 +327,7 @@ class Daemon:
             # Real P2P is preferred; without it (or for an "ap:<ssid>" peer found by the scan) the
             # same commands fall back to an access-point link with identical result shapes.
             if a == "listen":
-                return net_wfd.listen(ctx, r.get("call"))   # AP when any AP backend works (visible to all guests)
+                return net_wfd.listen(ctx, r.get("call"), r.get("band"))   # AP when any AP backend works (visible to all guests)
             if net_wfd.ssid_of_addr(r.get("peer")):
                 return net_wfd.setup_connect(ctx, r.get("peer"))
             return net_p2p.setup_connect(ctx, r.get("peer"))
@@ -621,6 +632,7 @@ class Daemon:
     profile_result = None
 
     def pair_view(self, now, since):
+        """status.pair: pairing.view() + seconds left while the user is asked."""
         left = None
         if since is not None:
             left = max(0, int(_f("PT_PAIR_TIMEOUT", 120.0) - (now - since)))
@@ -693,11 +705,12 @@ class Daemon:
             self.stop = True
             return self.pairing.view()
         if cmd == "profile.get":
-            return {"profile": st.d["profile"], "session_active": game_session_active()}
+            return {"profile": st.d["profile"], "pref": read_profile_pref(), "session_active": game_session_active()}
         if cmd == "profile.set":
             p = args.get("profile")
             if p not in net_profile.PROFILES:
                 return {"error": "msg.bad_args", "detail": "profile"}
+            p = net_profile.canonical(p)
             if game_session_active():
                 return {"error": "msg.session_active"}
             write_profile_pref(p)
@@ -811,9 +824,11 @@ class Daemon:
         self.echo.open(bind)
         self.echo.allowed = {target}
         if pair_required():
-            # Wi-Fi: asking (listen --call) or accepting (connect) the link is the user's consent
+            # Wi-Fi: choosing a room (connect) is the guest's consent; a room created with listen --ask waits
+            # for its host to answer "<name> wants to link. Accept?" (pair.confirm / pair.reject)
             self.pairing = net_pair.Pairing(auto=link["transport"] in ("wifi-direct", "usb")
-                                            and not self.req.get("decline"))
+                                            and not self.req.get("decline") and not self.req.get("ask"),
+                                            name=own_display_name())
         else:
             self.paired = True
             self.session_id = secrets.token_hex(8)
@@ -925,6 +940,11 @@ class Daemon:
                     break
                 if pr.state == "pending" and pending_since is None:
                     pending_since = now
+                    if pr.peer_name and not st.d.get("peer_name"):
+                        st.set(peer_name=pr.peer_name)        # the AP host learns its guest's name here
+                    self.log("pairing: %s from %s%s" % ("asking the user" if not pr.auto else "automatic",
+                                                         pr.peer_name or "a console without a name",
+                                                         " (room host: waits for Accept)" if self.req.get("ask") else ""))
                 if pr.done and not self.paired:
                     self.paired = True
                     self.session_id, self.key_hex = pr.session_id, pr.key_hex()

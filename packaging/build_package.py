@@ -19,7 +19,11 @@ import zlib
 FIXED_TIME = (2026, 1, 1, 0, 0, 0)
 HERE = os.path.dirname(os.path.abspath(__file__))
 MARKS = re.compile(rb"nintendo|game[ _-]?boy", re.I)
-VERSION = "0.8.1"
+VERSION = "0.8.2"
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "app", "pixeltether", "backend"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import components  # noqa: E402
+import coreversion  # noqa: E402
 
 
 def _semver(v):
@@ -196,6 +200,16 @@ def main():
         raise SystemExit("version mismatch: src/gambatte/.../pt_directlink.h PT_GB_APP_VERSION=%s, packaging VERSION=%s"
                          % (gm.group(1), VERSION))
 
+    # each core's own version (v0.8.2): the header define, the string inside the built .so and the .info's
+    # display_version must agree (a stale build is refused)
+    core_ver = {}
+    for cid, rel, define in (("gpsp", "src/gpsp/libretro/pt_version.h", "PT_CORE_VERSION"),
+                             ("gambatte", "src/gambatte/libgambatte/libretro/pt_directlink.h", "PT_GB_CORE_VERSION")):
+        hp = os.path.join(HERE, "..", rel)
+        mm = re.search(r'%s\s+"(\d+\.\d+\.\d+)"' % define, open(hp).read()) if os.path.isfile(hp) else None
+        if not mm:
+            raise SystemExit("no %s in %s" % (define, rel))
+        core_ver[cid] = mm.group(1)
     # cores: cores/<arch>/<variant>/ (variants from packaging/variants.json; the default variant is built
     # in build/<core>-<arch>/, other variants in build/<core>-<arch>-<variant>/). Nothing is built here.
     try:
@@ -240,9 +254,29 @@ def main():
                 notes.append("%s %s/%s: %s (needs GLIBC_%s)" % (name, arch, vname, os.path.relpath(found, root), need))
                 dest = os.path.join(cores_dir, arch, vname)
                 os.makedirs(dest, exist_ok=True)
-                shutil.copyfile(found, os.path.join(dest, "%s_pixeltether_libretro.so" % name))
-                shutil.copyfile(os.path.join(HERE, "cores-info/%s_pixeltether_libretro.info" % name),
-                                os.path.join(dest, "%s_pixeltether_libretro.info" % name))
+                so_dest = os.path.join(dest, "%s_pixeltether_libretro.so" % name)
+                shutil.copyfile(found, so_dest)
+                got = coreversion.so_version(so_dest, name)
+                if not got or got[1] != core_ver[name]:
+                    raise SystemExit("stale core build: %s carries %s, the source says %s %s"
+                                     % (found, got, name, core_ver[name]))
+                with open(os.path.join(HERE, "cores-info/%s_pixeltether_libretro.info" % name)) as f:
+                    info_txt = f.read()
+                info_txt, n_dv = re.subn(r'(?m)^display_version\s*=.*$', 'display_version = "%s"' % core_ver[name],
+                                         info_txt)
+                if n_dv != 1:
+                    raise SystemExit("cores-info/%s: no display_version line" % name)
+                with open(os.path.join(dest, "%s_pixeltether_libretro.info" % name), "w") as f:
+                    f.write(info_txt)
+    # component manifest of the bundled cores (the core updater and `cores check` read it)
+    man = components.app_manifest(cores_dir, "%d.%d.%d" % _semver(VERSION))
+    with open(os.path.join(cores_dir, "components.json"), "w") as f:
+        json.dump(man, f, indent=1, sort_keys=True)
+        f.write("\n")
+    with open(os.path.join(dist, "components-app.json"), "w") as f:
+        json.dump(man, f, indent=1, sort_keys=True)
+        f.write("\n")
+    notes.append("bundled cores: %s" % ", ".join("%s %s" % (k, v["version"]) for k, v in sorted(man["cores"].items())))
     # load probes: bin/<arch>/pt_probe, built by the coordinator in the glibc 2.28 chroot (src/probe/pt_probe.c)
     for arch, suffixes in sorted(ARCH_DIRS.items()):
         cands = ["build/probe/%s/pt_probe" % arch] + ["build/probe-%s/pt_probe" % s for s in suffixes]

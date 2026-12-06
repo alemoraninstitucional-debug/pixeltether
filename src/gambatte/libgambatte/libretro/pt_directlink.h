@@ -58,7 +58,12 @@
 #define PT_ID_DEADLINE_MS 6000
 #define PT_ID_MAX_TEXT 768
 #define PT_STATS_MS 30000
-#define PT_GB_APP_VERSION "0.8.1"       /* PixelTether release of this core (checked by build_package.py) */
+#define PT_GB_APP_VERSION "0.8.2"       /* PixelTether release of this core (checked by build_package.py) */
+/* This core's own version (v0.8.2+), independent of the app version; embedded as "PixelTether-core gambatte X.Y.Z"
+ * (read by backend/coreversion.py, checked by build_package.py). Bump it whenever the core changes. */
+#define PT_GB_CORE_VERSION "1.0.0"
+#define PT_GB_CORE_ID "PixelTether-core gambatte " PT_GB_CORE_VERSION
+extern const char pt_gb_core_id[];
 
 /* PixelTether USB relay (status.json "usb_via": "relay"): the userspace relay owns peer_ip on the
  * loopback interface, so every listening socket of the core must be bound to local_ip, never to

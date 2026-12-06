@@ -143,7 +143,7 @@ class LocaleTests(unittest.TestCase):
     def test_profile_names(self):
         en = load("en")
         self.assertEqual([en["profile." + p] for p in ("normal", "low_latency", "turbo", "auto")],
-                         ["Normal", "Low Latency", "Experimental Turbo", "Automatic"])
+                         ["Normal", "Optimized", "Turbo", "Optimized"])   # v0.8.2 connection modes (auto = Optimized)
 
 
 if __name__ == "__main__":

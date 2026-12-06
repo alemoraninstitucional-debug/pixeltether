@@ -70,7 +70,7 @@ class PairProfileTests(CliBase):
 
     def test_profile_offline_stores_preference(self):
         d, code = call("profile", "get")
-        self.assertEqual((code, d["profile"], d["session_active"]), (0, "auto", False))   # default when no transport
+        self.assertEqual((code, d["profile"], d["session_active"]), (0, "low_latency", False))   # Optimized: the default
         d, code = call("profile", "set", "turbo")
         self.assertEqual((code, d["profile"], d["applied"], d["unsupported"], d["failed"]), (0, "turbo", [], [], []))
         self.assertEqual(call("profile", "get")[0]["profile"], "turbo")
@@ -84,7 +84,7 @@ class PairProfileTests(CliBase):
         call("_test-loopback")
         self.assertTrue(wait_for(lambda: call("status")[0]["state"] == "connected", 15))
         d, code = call("profile", "get")
-        self.assertEqual((code, d), (0, {"profile": "auto", "session_active": False}))
+        self.assertEqual((code, d), (0, {"profile": "low_latency", "pref": "low_latency", "session_active": False}))
         d, code = call("profile", "set", "low_latency")
         self.assertEqual(code, 0)
         self.assertEqual(set(d) >= {"profile", "applied", "unsupported", "failed"}, True)

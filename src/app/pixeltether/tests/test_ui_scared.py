@@ -92,11 +92,17 @@ class Popup(UITestCase):
                 view.draw(app, c, L)
             self.assertEqual(m.call_count, 1)
             check_canvas(self, c, L, "%s %dx%d" % (label, w, h))
-            mode, _u, lines = view.scared_layout(L, app.dialog.text)
+            mode, u, lines = view.scared_layout(L, app.dialog.text)
             got[(w, h)] = mode
             if (w, h) in ((640, 480), (320, 240)):        # the whole warning is shown, nothing cut off
                 self.assertEqual(" ".join(" ".join(lines).split()), " ".join(app.dialog.text.split()),
                                  "%s %dx%d" % (label, w, h))
+            if (w, h) == (640, 480):                      # v0.8.2: a big Pixelthe beside the text (was ~32 px)
+                self.assertEqual(mode, "side", label)
+                self.assertGreaterEqual(buddy.W * u, 96, "%s: Pixelthe at least 3x the old 32 px" % label)
+            if (w, h) == (320, 240):                      # above the text, still 2-3x the old size
+                self.assertEqual(mode, "stack", label)
+                self.assertGreaterEqual(u, 2, label)
         return got
 
     def test_rk3326_popup_both_languages(self):

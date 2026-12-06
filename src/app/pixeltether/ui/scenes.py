@@ -11,14 +11,15 @@ Scene kinds:
   peers  names=[...] sel=index|None                       consoles found, floating
   pair   code="4827"                                      pairing code between two consoles
   status link=cable|wifi connected=bool                   connection status
-  buddy  mode=happy|working|success t0=s progress=None|0..1|-1   update: bouncing console (+ progress bar)
+  buddy  mode=happy|working|success|look t0=s progress=None|0..1|-1   Pixelthe (updater, status, Wi-Fi host)
+  rooms  names=[...] sel=index|None                       Wi-Fi rooms found: a floating Pixelthe per room
 Common keys: label (text), tone (None|ok|warn|bad), lines (text lines requested).
 """
 import math
 
 from . import art, buddy
 
-LINES = {"hero": 4, "cable": 5, "wifi": 5, "peers": 5, "pair": 4, "status": 4, "buddy": 8}
+LINES = {"hero": 4, "cable": 5, "wifi": 5, "peers": 5, "pair": 4, "status": 4, "buddy": 8, "rooms": 6}
 TONE = {None: (240, 238, 250), "ok": (110, 231, 150), "warn": (255, 207, 90), "bad": (255, 110, 130)}
 
 
@@ -75,8 +76,10 @@ def draw(c, L, scene, x, y, w, k, now):
     gh = (k - nb - (1 if show_label or kind == "peers" else 0)) * L.lh - L.pad
     gy = y + L.pad // 2
     label_y = y + (k - 1 - nb) * L.lh
+    if kind == "rooms" and scene.get("names"):
+        gh = (k - nb - 2) * L.lh - L.pad                 # one line for the names, one for the label
     fn = {"hero": _hero, "cable": _cable, "wifi": _wifi, "peers": _peers, "pair": _pair, "status": _status,
-          "buddy": _buddy}.get(kind)
+          "buddy": _buddy, "rooms": _rooms}.get(kind)
     if fn:
         fn(c, L, scene, x, gy, w, gh, now, label_y)
     if kind != "peers" and show_label:
@@ -214,6 +217,44 @@ def _buddy(c, L, sc, x, gy, w, gh, now, label_y):
     if u:
         buddy.draw(c, x + w // 2, gy, gh, u, now - float(sc.get("t0") or 0.0), mode,
                    sc.get("progress"), bar, w)
+
+
+# ------------------------------------------------------------------ rooms (Wi-Fi: floating Pixelthes)
+ROOM_GLOW = art.mix(art.BG1, art.AMBER, 0.22)
+
+
+def _rooms(c, L, sc, x, gy, w, gh, now, label_y):
+    """One floating Pixelthe per room found, its console name below; the selected room glows and sparkles.
+    No room yet: one Pixelthe looking around (searching)."""
+    names = list(sc.get("names") or [])
+    t = now - float(sc.get("t0") or 0.0)
+    if not names:
+        u = buddy.fit_unit(gh, w, L.s, "look", False)
+        if u:
+            buddy.draw(c, x + w // 2, gy, gh, u, t, "look", w=w)
+        return
+    sel = sc.get("sel")
+    longest = max(len(s) for s in names)
+    n = next((m for m in (3, 2) if m <= len(names) and L.cols // m - 1 >= longest), 1)
+    first = 0 if sel is None else max(0, min(sel - 1, len(names) - n))
+    names = names[first:first + n]
+    sel = None if sel is None else sel - first
+    if sel is not None and not 0 <= sel < n:
+        sel = None
+    slot_cols = max(1, L.cols // n)
+    slot_px = slot_cols * L.cw
+    u = min(buddy.fit_unit(gh, slot_px, L.s, "float", False), gh // buddy.needed_units("float", False))
+    name_y = label_y - L.lh
+    for i, name in enumerate(names):
+        sx0 = L.text_x + i * slot_px
+        cx = sx0 + slot_px // 2
+        if u >= 1:
+            if i == sel:                       # soft glow panel behind the selected room
+                c.rect(sx0 + L.cw // 2, gy, slot_px - L.cw, gh + L.lh, ROOM_GLOW)
+            buddy.draw(c, cx, gy, gh, u, t + i * 0.8, "float", w=slot_px, sparkles=2 if i == sel else 0)
+        s = name[:max(1, slot_cols - 1)]
+        tx = sx0 + (slot_px - L.text_w(s)) // 2
+        c.text(tx, name_y + (L.lh - L.ch) // 2, s, art.AMBER if i == sel else TONE[None], L.s)
 
 
 # ------------------------------------------------------------------ peers (floating consoles)

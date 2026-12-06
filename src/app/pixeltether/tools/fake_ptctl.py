@@ -2,9 +2,9 @@
 """Fake backend CLI for UI tests/previews (env PIXELTETHER_PTCTL=<this file>).
 
 PT_FAKE_LOG       file: every invocation is appended (space-joined args, without --json)
-PT_FAKE_AIR       directory shared by two simulated consoles (Wi-Fi automatic search): with PT_FAKE_ID,
-                  PT_FAKE_NAME and PT_FAKE_STATUS (that console's status.json) the wifi-direct commands
-                  announce / scan / join / decline through files there and write both status files.
+PT_FAKE_AIR       directory shared by two simulated consoles (Wi-Fi rooms): with PT_FAKE_ID, PT_FAKE_NAME and
+                  PT_FAKE_STATUS (that console's status.json) the wifi-direct and pair commands open a room /
+                  scan / join / accept / decline through files there and write both status files.
 PT_FAKE_SCENARIO  JSON file: {"<args or first word>": {"reply": {...}, "exit": 0, "sleep": 0}}
                   Lookup order: full argument string, first two words, first word.
 
@@ -25,9 +25,10 @@ def profile_set(args):
     name = args[2] if len(args) > 2 else "normal"
     if name not in PROFILES:
         return {"error": "msg.bad_args", "detail": "profile"}
+    name = "low_latency" if name == "auto" else name
     return {"profile": name,
-            "applied": ["power_save=off", "tx_queue=high", "rts_threshold=off"] if name != "normal" else ["defaults"],
-            "unsupported": ["tx_power"] if name == "turbo" else [],
+            "applied": {"normal": [], "low_latency": [], "turbo": ["power_save", "keepalive"]}[name],
+            "unsupported": ["bgscan"] if name != "normal" else [],
             "failed": []}
 
 
@@ -108,6 +109,18 @@ DEFAULT = {
     "cores restore-originals": {"restored": ["/mnt/mmc/MUOS/core/gpsp_libretro.so"], "unchanged": [],
                                 "replaced_by_other": [], "discarded": [], "failed": [], "remaining": 0},
     "cores restore-default": {"ok": True}, "cores uninstall": {"ok": True},
+    "wifi band": {"ok": True, "reason": None, "channels": [36, 40, 44, 48], "country": "ES", "radio_5ghz": True},
+    "cores check": {"cores": {
+        "gpsp": {"core": "gpsp", "name": "gpSP", "bundled": "1.0.0", "installed": "1.0.0", "state": "ok",
+                 "builtin": True, "duplicates": [], "needs_repair": False},
+        "gambatte": {"core": "gambatte", "name": "Gambatte", "bundled": "1.0.0", "installed": "1.0.0", "state": "ok",
+                     "builtin": True, "duplicates": [], "needs_repair": False}},
+        "needs_repair": False, "bak_cores": [], "count": 2},
+    "cores tidy": {"removed": [], "bak_removed": [], "skipped": [], "foreign": [], "installed": [], "count": 2},
+    "cores census": {"installed": [
+        {"path": "/opt/muos/share/core/gpsp_pixeltether_libretro.so", "core": "gpsp", "kind": "core"},
+        {"path": "/opt/muos/share/core/gambatte_pixeltether_libretro.so", "core": "gambatte", "kind": "core"}],
+        "leftovers": [], "foreign": [], "views": [], "count": 2, "bak_cores": []},
 }
 
 
@@ -119,7 +132,8 @@ def _wst(path, **kw):
 
 
 def air(args):
-    """Two consoles in one directory: <id>.ap = an announcement (name, call, status path)."""
+    """Two consoles in one directory (Wi-Fi rooms): <id>.ap = an open room (name, status path); <id>.req = a
+    guest asking to join that room (name, status path). The host answers with `pair confirm` / `pair reject`."""
     d = os.environ.get("PT_FAKE_AIR")
     if not d or not args:
         return None
@@ -127,6 +141,7 @@ def air(args):
     name = os.environ.get("PT_FAKE_NAME", me)
     mine = os.environ.get("PT_FAKE_STATUS")
     own_ap = os.path.join(d, me + ".ap")
+    own_req = os.path.join(d, me + ".req")
     j = " ".join(args)
 
     def read(p):
@@ -135,38 +150,70 @@ def air(args):
                 return json.load(f)
         except (OSError, ValueError):
             return {}
+
+    def rm(p):
+        if os.path.exists(p):
+            os.unlink(p)
     if j.startswith("wifi-direct scan"):
         peers = []
         for fn in sorted(os.listdir(d)):
             if fn.endswith(".ap") and fn != me + ".ap":
                 a = read(os.path.join(d, fn))
-                ssid = "PixelTether-%s-%s%s" % (a["name"], a["id"], ("." + a["call"]) if a.get("call") else "")
-                peers.append({"addr": "ap:" + ssid, "name": a["name"], "id": a["id"], "calling": a.get("call")})
-        return {"peers": peers, "self_id": me}
+                ssid = "PixelTether-%s-%s" % (a["name"], a["id"])
+                radio5 = os.environ.get("PT_FAKE_RADIO5", "1") == "1"
+                if a.get("band") == "5" and not radio5:
+                    continue                     # a 2.4-only radio never sees a 5 GHz room
+                peers.append({"addr": "ap:" + ssid, "name": a["name"], "id": a["id"], "band": a.get("band", "2.4")})
+        return {"peers": peers, "self_id": me, "radio_5ghz": os.environ.get("PT_FAKE_RADIO5", "1") == "1"}
     if j.startswith("wifi-direct listen"):
-        call = args[args.index("--call") + 1] if "--call" in args else None
+        want5 = "--band 5" in j
+        fail5 = os.environ.get("PT_FAKE_BAND5_FAIL")            # e.g. "failed" | "region"
+        band = "5" if want5 and not fail5 else "2.4"
         with open(own_ap, "w") as f:
-            json.dump({"id": me, "name": name, "call": call, "status": mine}, f)
-        _wst(mine, state="connecting", transport="wifi-direct", role="host")
+            json.dump({"id": me, "name": name, "status": mine, "ask": "--ask" in args, "band": band}, f)
+        _wst(mine, state="connecting", transport="wifi-direct", role="host", room_band=band,
+             room_band_note=fail5 if want5 and fail5 else None)
         return {"started": True}
     if j.startswith("wifi-direct connect"):
         tid = args[2].split(".")[0].rsplit("-", 1)[-1]
-        ap_file = os.path.join(d, tid + ".ap")
-        a = read(ap_file)
+        a = read(os.path.join(d, tid + ".ap"))
         if not a:
             _wst(mine, state="error", transport="wifi-direct", message="msg.peer_not_found")
             return {"started": True}
-        os.unlink(ap_file)
-        if "--decline" in args:
-            _wst(a["status"], state="error", transport="wifi-direct", message="msg.pair_rejected")
-            _wst(mine, state="error", transport="wifi-direct", message="msg.link_declined_sent")
-        else:
-            _wst(a["status"], state="connected", transport="wifi-direct", role="host", peer_name=name)
-            _wst(mine, state="connected", transport="wifi-direct", role="guest", peer_name=a["name"])
+        with open(os.path.join(d, tid + ".req"), "w") as f:
+            json.dump({"id": me, "name": name, "status": mine}, f)
+        with open(os.path.join(d, me + ".joining"), "w") as f:
+            json.dump({"host": tid}, f)
+        _wst(a["status"], state="pairing", transport="wifi-direct", role="host",
+             pair={"state": "pending", "code": "1234", "peer_name": name, "local_confirmed": False,
+                   "authenticated": False})
+        _wst(mine, state="pairing", transport="wifi-direct", role="guest", peer_name=a["name"],
+             pair={"state": "pending", "code": "1234", "peer_name": a["name"], "local_confirmed": True,
+                   "authenticated": True})
         return {"started": True}
+    if j in ("pair confirm", "pair reject") and os.path.exists(own_req):
+        r = read(own_req)
+        rm(own_req)
+        rm(own_ap)
+        rm(os.path.join(d, r.get("id", "") + ".joining"))
+        if j == "pair confirm":
+            _wst(mine, state="connected", transport="wifi-direct", role="host", peer_name=r.get("name"))
+            _wst(r["status"], state="connected", transport="wifi-direct", role="guest", peer_name=name)
+            return {"confirmed": True}
+        _wst(mine, state="error", transport="wifi-direct", message="msg.pair_rejected")
+        _wst(r["status"], state="error", transport="wifi-direct", message="msg.pair_rejected")
+        return {"rejected": True}
     if j in ("wifi-direct stop", "wifi-direct restore", "disconnect"):
-        if os.path.exists(own_ap):
-            os.unlink(own_ap)
+        rm(own_ap)
+        jn = read(os.path.join(d, me + ".joining"))
+        if jn:                                   # a guest that leaves before the answer: the host's ask ends
+            rm(os.path.join(d, me + ".joining"))
+            hreq = os.path.join(d, jn["host"] + ".req")
+            if read(hreq).get("id") == me:
+                h = read(os.path.join(d, jn["host"] + ".ap"))
+                rm(hreq)
+                if h:
+                    _wst(h["status"], state="error", transport="wifi-direct", message="msg.pair_timeout")
         if j == "disconnect" or read(mine).get("state") != "connected":
             _wst(mine, state="idle", message="msg.disconnected")
         return {"ok": True}

@@ -46,7 +46,8 @@ class Base(UITestCase):
         if not os.path.exists(self.log):
             return []
         with open(self.log) as f:
-            return [ln.strip() for ln in f if ln.strip() and ln.strip() not in ("wifi state", "usb power", "cores info", "board")]
+            return [ln.strip() for ln in f if ln.strip() and ln.strip() not in ("wifi state", "usb power", "cores info", "board",
+                                                                         "cores tidy", "cores census", "cores check", "wifi band")]
 
     def open_tools_update(self, app):
         app.screen.sel_id = "tools"

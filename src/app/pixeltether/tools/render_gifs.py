@@ -217,29 +217,29 @@ def film_usb(f):
 
 
 def film_wifi(f):
-    """Wi-Fi: searches and announces by itself, "Found: <name>", the request to the other console,
-    then linked (pairing is automatic: selecting / accepting is the consent)."""
+    """Wi-Fi rooms (v0.8.2), seen from the console that searches: the role choice (Create room / Search rooms),
+    the rooms appear one by one as floating Pixelthes, A joins one (the room host is asked "Accept?"), linked."""
     from ui import screens as S
     f.shoot(0.8)
     f.app.push(S.TransportScreen("wifi-direct"))
     f.settle()
     sc = f.app.screen
-    sc._auto_token += 1                                  # scripted: no real backend steps
-    sc._auto_jobs = 1
-    sc.phase = "scan"
-    f.shoot(1.6)                                        # looking for consoles nearby
+    sc.sel_id = "room-create"
+    f.shoot(1.2)                                        # the role choice
+    sc.sel_id = "room-search"
+    f.shoot(1.0)
+    sc.mode, sc.sel_id, sc.next_scan = "search", None, 1e12    # scripted: no real scans
+    f.shoot(1.6)                                        # searching rooms (Pixelthe looks around)
     now = f.app.now()
     for i, p in enumerate(PEERS[:3]):
-        sc.found["%04x" % (0xa1 + i)] = {"name": p["name"], "addr": "ap:x%d" % i, "calling": None, "seen": now}
-        sc.sel_id = "found:00a1"
-        f.shoot(0.6)
-    sc.phase = "announce"
-    sc.sel_id = "found:00a2"
-    f.shoot(1.4)                                        # Found: Miyoo-Flip selected
-    sc.calling, sc.call_until = "00a2", f.app.now() + 60
-    sc.sel_id = "cancel-call"
-    f.shoot(2.0)                                        # asking Miyoo-Flip... (it answers "Accept?")
-    sc.calling, sc.phase, sc.mode = None, "linked", "progress"
+        sc.found["%04x" % (0xa1 + i)] = {"name": p["name"], "addr": "ap:x%d" % i, "seen": now, "mac_tail": None}
+        sc.sel_id = "room:" + sc.rooms()[0][0]
+        f.shoot(0.7)
+    sc.sel_id = "room:00a2"
+    f.shoot(1.4)                                        # Join Miyoo-Flip selected
+    sc.joining, sc.join_until, sc.sel_id = "00a2", f.app.now() + 60, "cancel-call"
+    f.shoot(2.0)                                        # calling Miyoo-Flip... (it answers "Accept?")
+    sc.joining, sc.mode = None, "progress"
     sc.action_key, sc.sel_id = "tr.connecting", "cancel"
     f.status(dict(rp.CONNECTING, transport="wifi-direct", peer_name="Miyoo-Flip"))
     f.shoot(1.2)

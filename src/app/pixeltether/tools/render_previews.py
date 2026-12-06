@@ -108,9 +108,35 @@ def scenes():
     def menu_cores(app):
         app.push(S.CoresMenu())
 
-    def peers_named(app):
+    def rooms(found, sel=None, joining=None, bands=None):   # v0.8.2 Wi-Fi rooms: the guest's list, floating Pixelthes
+        def setup(app):
+            app.caps_device_name = "green456"
+            app.push(S.TransportScreen("wifi-direct"))
+            app.worker.wait_idle()
+            sc = app.screen
+            sc.mode = "search"
+            sc.found = {pid: {"name": n, "addr": "ap:PixelTether-%s-%s" % (n, pid), "seen": 100.0,
+                              "band": (bands or {}).get(pid)} for pid, n in found}
+            sc.sel_id = ("room:" + sel) if sel else None
+            sc.joining = joining
+        return setup
+
+    def room_host(asked=False, band=None):       # v0.8.2: the room host waits (Pixelthe looks around)
+        def setup(app):
+            app.caps_device_name = "blue123"
+            if band:
+                app.settings.data["wifi_band"] = "5"
+            app.push(S.TransportScreen("wifi-direct"))
+            app.worker.wait_idle()
+            sc = app.screen
+            sc.mode, sc.host_since = "host", 99.0
+            if asked:
+                app.ask(app.tr("wifi.wants_link", name="green456"), lambda: None, yes_no=True)
+        return setup
+
+    def room_choice(app):
         app.caps_device_name = "blue123"
-        peers(app)
+        app.push(S.TransportScreen("wifi-direct"))
 
     def wifi(app):
         app.push(S.TransportScreen("wifi-direct"))
@@ -118,12 +144,6 @@ def scenes():
     def wifi_problems(app):
         app.push(S.TransportScreen("wifi-direct"))
 
-    def peers(app):
-        app.push(S.TransportScreen("wifi-direct"))
-        app.worker.wait_idle()
-        app.screen.mode = "peers"
-        app.screen.peers = [{"addr": "aa:bb:cc:00:11:22", "name": "Console-Blue"},
-                            {"addr": "aa:bb:cc:33:44:55", "name": "Console-Red"}]
 
     def hotspot(app):
         app.push(S.TransportScreen("hotspot"))
@@ -248,6 +268,28 @@ def scenes():
                     art={"kind": "scared", "t0": 99.8})
         return setup
 
+    def link_mode(sel):                          # v0.8.2: "Connection mode" popup after a Wi-Fi link
+        def setup(app):
+            app.push(S.LinkModeScreen())
+            app.screen.sel_id = "mode:" + sel
+        return setup
+
+    def tools_band(app):                         # v0.8.2: Diagnostics > Wi-Fi band
+        app.cores_check = {"needs_repair": False, "cores": {
+            "gpsp": {"name": "gpSP", "bundled": "1.0.0", "installed": "1.0.0", "state": "ok", "builtin": True},
+            "gambatte": {"name": "Gambatte", "bundled": "1.0.0", "installed": "1.0.0", "state": "ok",
+                         "builtin": True}}}
+        app.update_info = {"cores": {"gambatte": {"bundled": "1.0.0", "latest": "1.0.1", "name": "Gambatte"}}}
+        app.push(S.ToolsMenu())
+        app.worker.wait_idle()
+        app.worker.poll()
+        app.screen.sel_id = "wifi-band"
+
+    def cores_offer(app):                        # v0.8.2: core-only update offer
+        from ui import update as U
+        U.offer(app, {"kind": "cores", "update": True, "latest": "0.8.2", "download_bytes": 491520,
+                      "core_updates": [{"core": "gambatte", "name": "Gambatte", "version": "1.0.1"}]})
+
     def status_idle(app):                        # no link: Pixelthe says hello
         app.push(S.StatusScreen())
 
@@ -264,9 +306,29 @@ def scenes():
             ("main_waiting", main_connected, None, dict(WAITING_USB, device_name="blue123")),
             ("menu_aplan", menu_aplan, None, None), ("menu_tools", menu_tools, None, None),
             ("menu_cores", menu_cores, None, None),
-            ("wifi_peers_named", peers_named, None, None),
             ("wifi_direct", wifi, None, None), ("wifi_problems", wifi_problems, NO_ROOT_CAPS, None),
-            ("wifi_peers", peers, None, None), ("hotspot_progress", hotspot, None, CONNECTING),
+            ("wifi_room_choice", room_choice, None, None),
+            ("wifi_room_host", room_host(), None, dict(CONNECTING, role="host")),
+            ("wifi_room_host_asked", room_host(True), None, dict(CONNECTING, role="host")),
+            ("wifi_rooms_searching", rooms([]), None, None),
+            ("wifi_room_found", rooms([("ab12", "blue123")], "ab12"), None, None),
+            ("wifi_rooms_found", rooms([("ab12", "blue123"), ("cd34", "red789")], "ab12"), None, None),
+            ("wifi_room_joining", rooms([("ab12", "blue123")], "ab12", "ab12"), None, CONNECTING),
+            ("wifi_rooms_bands", rooms([("ab12", "blue123"), ("cd34", "red789")], "ab12",
+                                       bands={"ab12": "5", "cd34": "2.4"}), None, None),
+            ("wifi_room_host_5ghz", room_host(band="5"), None, dict(CONNECTING, role="host", room_band="5")),
+            ("wifi_room_host_fallback", room_host(band="5"), None,
+             dict(CONNECTING, role="host", room_band="2.4", room_band_note="region")),
+            ("link_mode_popup", link_mode("low_latency"), None, CONNECTED),
+            ("link_mode_turbo", link_mode("turbo"), None, CONNECTED),
+            ("tools_band", tools_band, None, None),
+            ("tools_band_no5", tools_band, {"wifi band": {"reply": {"ok": False, "reason": "no_5ghz", "channels": [],
+                                                                    "radio_5ghz": False}}}, None),
+            ("tools_band_region", tools_band, {"wifi band": {"reply": {"ok": False, "reason": "region",
+                                                                       "channels": [], "country": "00",
+                                                                       "radio_5ghz": True}}}, None),
+            ("cores_offer", cores_offer, None, None),
+            ("hotspot_progress", hotspot, None, CONNECTING),
             ("usb_waiting", usb_waiting, None, WAITING_USB),
             ("usb_connected", usb_waiting, None, dict(CONNECTED, transport="usb", iface="usb0")), ("pairing", pair, None, PAIRING),
             ("status", status, None, CONNECTED),
@@ -342,7 +404,10 @@ def main(argv=None):
             canvas = SDLCanvas(offscreen=(w, h))
             try:
                 for lang in LANGS:
+                    only = [x for x in os.environ.get("PT_PREVIEW_ONLY", "").split(",") if x]
                     for name, setup, scenario, status in scenes():
+                        if only and name not in only:
+                            continue
                         app = build_app(lang, setup, scenario, status, tmp)
                         layout = layout_for(app.i18n, *canvas.refresh_size())
                         view.draw(app, canvas, layout)

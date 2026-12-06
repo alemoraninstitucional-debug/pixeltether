@@ -1,4 +1,12 @@
-"""Wi-Fi profiles: normal | low_latency | turbo | auto.
+"""Wi-Fi connection modes (v0.8.2): normal | low_latency ("Optimized", the default) | turbo.
+
+  normal       no change at all.
+  low_latency  "Optimized": QoS marking + background scans suspended (bgscan). Wi-Fi power saving is NOT
+               touched (the user asked for it to stay on unless Turbo is chosen).
+  turbo        Optimized + Wi-Fi power saving off (broker op, verified, journaled, restored on disconnect or
+               crash recovery) + 0.5 s keepalive. Uses more battery.
+  auto         kept only so an old stored preference still parses: it means low_latency (canonical()).
+The UI offers the choice in a popup right after a Wi-Fi link (never for USB) and in Status.
 
 Every setting is: read previous value -> apply -> READ BACK to verify -> journal the previous
 value so disconnect / crash recovery restores it. Settings that cannot be applied or verified
@@ -21,13 +29,21 @@ NEVER changed mid-session. Encryption and the regulatory domain are not reachabl
 import broker
 import net_common as nc
 
-PROFILES = ("normal", "low_latency", "turbo", "auto")
+PROFILES = ("normal", "low_latency", "turbo", "auto")   # accepted ("auto" = legacy, see canonical())
+VISIBLE = ("normal", "low_latency", "turbo")            # what the UI shows
+DEFAULT = "low_latency"
+WIFI_TRANSPORTS = ("wifi-direct", "hotspot", "lan")
 JOURNAL_KINDS = ("wifi_opt", "wpa_bgscan")
 TURBO_PROBE_INTERVAL = 0.5
 
 
+def canonical(profile):
+    """Stored/requested name -> the mode actually applied ("auto" of v0.8.1 and older -> low_latency)."""
+    return DEFAULT if profile == "auto" else profile
+
+
 def default_profile(transport):
-    return "normal" if transport == "usb" else "auto"
+    return "normal" if transport == "usb" else DEFAULT
 
 
 def _bgscan(journal, iface, transport):
@@ -66,24 +82,26 @@ def apply(journal, iface, transport, profile):
     The previous profile's changes are restored first, so switching is clean."""
     if profile not in PROFILES:
         raise nc.PTError("msg.bad_args", "profile")
+    profile = canonical(profile)
     errors = journal.undo_kinds(JOURNAL_KINDS)
     res = {"profile": profile, "applied": [], "unsupported": [], "failed": ["restore:" + e for e in errors],
            "qos": False, "experimental": profile == "turbo", "probe_interval": None}
     if profile == "normal":
         return res
     if not iface or not nc.iface_exists(iface):
-        res["unsupported"] += ["power_save", "bgscan"]
+        res["unsupported"] += (["power_save"] if profile == "turbo" else []) + ["bgscan"]
     else:
-        try:
-            r = broker.apply_optimizations(iface, {"power_save": "off"})
-        except broker.BrokerError as e:
-            r = {"applied": [], "unsupported": ["power_save"], "failed": []}
-        for a in r["applied"]:
-            if a.get("changed"):
-                journal.add("wifi_opt", iface=iface, prev={a["name"]: a["prev"]})
-            res["applied"].append(a["name"])
-        res["unsupported"] += r["unsupported"]
-        res["failed"] += r["failed"]
+        if profile == "turbo":           # only Turbo turns Wi-Fi power saving off
+            try:
+                r = broker.apply_optimizations(iface, {"power_save": "off"})
+            except broker.BrokerError:
+                r = {"applied": [], "unsupported": ["power_save"], "failed": []}
+            for a in r["applied"]:
+                if a.get("changed"):
+                    journal.add("wifi_opt", iface=iface, prev={a["name"]: a["prev"]})
+                res["applied"].append(a["name"])
+            res["unsupported"] += r["unsupported"]
+            res["failed"] += r["failed"]
         b = _bgscan(journal, iface, transport)
         res[b].append("bgscan")
     res["qos"] = transport not in (None, "usb")

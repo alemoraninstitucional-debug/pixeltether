@@ -197,6 +197,8 @@ def cmd_wifi(args):
         return {"state": wifi_state.read_state(), "baseline": b.get("state"), "overrides": b.get("overrides") or {}}, 0
     if sub == "restore" and len(args) == 1:
         return {"restored": wifi_state.restore(ptlog.log)}, 0
+    if sub == "band" and len(args) == 1:      # read-only: can this console create a 5 GHz room?
+        return dict(broker.band5_room()), 0
     if sub == "set" and len(args) == 3 and args[1] in ("radio", "tether") and args[2] in ("on", "off"):
         try:
             st = wifi_state.set_item(args[1], args[2] == "on", ptlog.log)
@@ -205,7 +207,7 @@ def cmd_wifi(args):
         except broker.BrokerError as e:
             return err(e.key, e.detail)
         return {"state": st, "item": args[1], "on": args[2] == "on"}, 0
-    raise Usage("wifi baseline|state|restore|set radio|tether on|off")
+    raise Usage("wifi baseline|state|restore|band|set radio|tether on|off")
 
 
 # ------------------------------------------------------------------ simple commands
@@ -454,8 +456,8 @@ def cmd_profile(args):
         if linkd.game_session_active():
             return err("msg.session_active")
         linkd.write_profile_pref(args[1])      # applied (and verified) when the next session connects
-        return {"profile": args[1], "applied": [], "unsupported": [], "failed": [], "pending": True}, 0
-    raise Usage("profile get | set normal|low_latency|turbo|auto")
+        return {"profile": net_profile.canonical(args[1]), "applied": [], "unsupported": [], "failed": [], "pending": True}, 0
+    raise Usage("profile get | set normal|low_latency|turbo   (auto: legacy name of low_latency)")
 
 
 def cmd_perms(args):
@@ -493,8 +495,15 @@ def cmd_wifi_direct(args):
     def valid_peer(a):
         return nc.MAC_RE.fullmatch(a) or net_wfd.ssid_of_addr(a)
 
-    flags = {a for a in args if a in ("--auto", "--decline")}
+    flags = {a for a in args if a in ("--auto", "--decline", "--ask")}
     args = [a for a in args if a not in flags]
+    band = None
+    if sub == "listen" and "--band" in args:            # Diagnostics > Wi-Fi band: --band 5 | --band 2.4
+        i = args.index("--band")
+        band = args[i + 1] if i + 1 < len(args) else None
+        if band not in ("5", "2.4"):
+            return err("msg.bad_args", "band")
+        args = args[:i] + args[i + 2:]
     call = None
     if sub == "listen" and args[:1] == ["--call"]:
         if len(args) != 2 or not net_wfd.CALL_RE.fullmatch(args[1]):
@@ -525,7 +534,11 @@ def cmd_wifi_direct(args):
             me = net_wfd.own_id()
         except Exception:
             me = None
-        return {"peers": net_wfd.scan(), "self_id": me}, 0
+        try:
+            radio5 = broker.band5_room().get("radio_5ghz")
+        except Exception:
+            radio5 = None
+        return {"peers": net_wfd.scan(), "self_id": me, "radio_5ghz": radio5}, 0
     if sub == "connect":
         peer = args[0] if net_wfd.ssid_of_addr(args[0]) else args[0].lower()
         req = {"transport": "wifi-direct", "action": "connect", "peer": peer}
@@ -536,10 +549,14 @@ def cmd_wifi_direct(args):
         return start_daemon(req)
     if sub == "listen":
         req = {"transport": "wifi-direct", "action": "listen"}
+        if band == "5":
+            req["band"] = "5"
         if call:
             req["call"] = call
         if "--auto" in flags or call:
             req["keep_prep"] = True
+        if "--ask" in flags:            # a room: the host answers "<name> wants to link. Accept?"; the Wi-Fi
+            req.update(ask=True, keep_prep=True)    # preparation stays for the next listen (room kept)
         return start_daemon(req)
     if sub == "restore":                # leaving Wi-Fi without a session: network back, radio as it was
         alive = linkd.daemon_alive()[0]
@@ -548,7 +565,8 @@ def cmd_wifi_direct(args):
         _u, errors = nc.Journal(nc.spath(nc.WIFI_PREP)).undo_all(ptlog.log)
         wifi = _wifi_restore()
         return ({"restored": True, "wifi": wifi}, 0) if not errors else err("msg.restore_failed", "; ".join(errors))
-    raise Usage("wifi-direct scan|connect <addr> [--auto|--decline]|listen [--call <id>] [--auto]|stop|restore")
+    raise Usage("wifi-direct scan|connect <addr> [--auto|--decline]|listen [--ask] [--call <id>] [--auto] "
+                "[--band 5|2.4]|stop|restore")
 
 
 def cmd_usb(args):

@@ -1,0 +1,46 @@
+#!/bin/bash
+# Package ONE core release (v0.8.2+ core versioning): dist/cores/<id>-v<X.Y.Z>/release/ holds exactly
+#   PixelTether-<id>-v<X.Y.Z>-core.zip     the core, every arch (aarch64/ + armhf/), its .info, components.json,
+#                                          licenses (GPL-2.0)
+#   PixelTether-<id>-v<X.Y.Z>-Source.zip   source snapshot (GPL: the corresponding source)
+# plus dist/cores/<id>-v<X.Y.Z>/components.json (the manifest published in the release notes) and SHA256SUMS.
+# The core's version comes from its source (PT_CORE_VERSION / PT_GB_CORE_VERSION), MIN_APP (default: the
+# current app VERSION) is the oldest PixelTether that may install it. Builds nothing: run scripts/build_all.sh.
+# Usage: package_core.sh gpsp|gambatte
+set -eu
+V=$(cd "$(dirname "$0")/.." && pwd)
+ID=${1:?usage: package_core.sh <core id>}
+case $ID in
+  gpsp)     H=$V/src/gpsp/libretro/pt_version.h; DEF=PT_CORE_VERSION; LABEL=gpSP ;;
+  gambatte) H=$V/src/gambatte/libgambatte/libretro/pt_directlink.h; DEF=PT_GB_CORE_VERSION; LABEL=Gambatte ;;
+  *) echo "unknown core $ID (a new core needs its own entry here and a core-meta.json)"; exit 1 ;;
+esac
+CV=$(sed -n "s/^#define $DEF \"\\([0-9.]*\\)\".*/\\1/p" "$H")
+APPV=$(python3 -c "import re,sys;print(re.search(r'^VERSION = \"([^\"]+)\"', open(sys.argv[1]).read(), re.M).group(1))" "$V/packaging/build_package.py")
+MIN_APP=${MIN_APP:-$APPV}
+TAG=$ID-v$CV
+D=$V/dist/cores/$TAG; R=$D/release; S=$V/tmp/corestage-$ID
+rm -rf "$D" "$S"; mkdir -p "$R" "$S"
+# the app packager stages the versioned .so files and .info (display_version = the core version) and refuses
+# a stale build; only its staging tree is used here
+python3 "$V/packaging/build_package.py" --root "$V" --dist "$S/appdist" --stage "$S/stage" --no-legacy-name >/dev/null
+T=$S/stage/apptree/cores
+DV=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['default'])" "$T/variants.json")
+c=$S/z/PixelTether-$TAG-core
+mkdir -p "$c/aarch64" "$c/armhf"
+cp "$T/aarch64/$DV/${ID}_pixeltether_libretro.so" "$c/aarch64/"
+cp "$T/armhf/$DV/${ID}_pixeltether_libretro.so" "$c/armhf/"
+cp "$T/aarch64/$DV/${ID}_pixeltether_libretro.info" "$c/"
+python3 "$V/packaging/components.py" core "$ID" "$c" "$MIN_APP" "PixelTether-$TAG-core.zip" "$c/components.json"
+cp "$c/components.json" "$D/components.json"
+cp "$V/licenses/NOTICE.txt" "$V/licenses/GPL-2.0.txt" "$c/"
+printf 'PixelTether %s link core %s (glibc >= 2.28), for PixelTether %s or newer.\naarch64/ = 64-bit firmwares, armhf/ = 32-bit RetroArch.\nThe PixelTether app downloads and installs it by itself (Status & diagnostics > Check for update).\nManual install: copy the .so of your architecture and the .info into RetroArch cores/info folders.\nSource: PixelTether-%s-Source.zip.\n' \
+  "$LABEL" "$CV" "$MIN_APP" "$TAG" > "$c/README.txt"
+(cd "$S/z" && zip -qrX "$R/PixelTether-$TAG-core.zip" .)
+python3 "$V/packaging/source_snapshot.py" "$V" "$S/src"
+(cd "$S/src" && zip -qrX "$R/PixelTether-$TAG-Source.zip" .)
+(cd "$R" && sha256sum -- * > "$D/SHA256SUMS" && sha256sum -c --quiet "$D/SHA256SUMS" && echo "SHA256SUMS OK")
+unzip -tq "$R/PixelTether-$TAG-core.zip" >/dev/null && echo "zip OK"
+[ "$(ls "$R" | wc -l)" -eq 2 ] || { echo "release dir must hold exactly 2 files"; exit 1; }
+rm -rf "$S"
+echo "$TAG (min app $MIN_APP):"; ls -la "$R"

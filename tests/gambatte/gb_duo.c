@@ -1023,8 +1023,8 @@ int main(int argc, char **argv)
 		send_cmd(A, "RUN_MS 4000"); send_cmd(B, "RUN_MS 4000");
 		check(wait_R(A, 30000) && wait_R(B, 30000), "both ran 4 s");
 		check(count_msg(A, "Cable Link connected.") == 1, "linked");
-		check(count_log(A, "identity, other console: core=gambatte-pt0.8.1 rom=link_master.gb") == 1 &&
-		      count_log(B, "identity, other console: core=gambatte-pt0.8.1 rom=link_master.gb") == 1,
+		check(count_log(A, "identity, other console: core=gambatte-pt0.8.2 rom=link_master.gb") == 1 &&
+		      count_log(B, "identity, other console: core=gambatte-pt0.8.2 rom=link_master.gb") == 1,
 		      "each console logged the other's identity (core build, ROM)");
 		check(count_log(A, "same game on both consoles (sha256 match)") == 1 && count_log(B, "same game on both consoles") == 1,
 		      "sha256 match logged on both");
@@ -1351,7 +1351,7 @@ int main(int argc, char **argv)
 		/* identity exchange finishes within 6 s; stats every 1 s in this scenario */
 		send_cmd(A, *old ? "RUN_MS 7000" : "RUN_MS 2500"); send_cmd(B, *old ? "RUN_MS 7000" : "RUN_MS 2500");
 		wait_R(A, 30000); wait_R(B, 30000);
-		snprintf(want, sizeof(want), "identity, this console: core=gambatte-pt0.8.1 rom=%s", nrom);
+		snprintf(want, sizeof(want), "identity, this console: core=gambatte-pt0.8.2 rom=%s", nrom);
 		check(count_log(N, want) == 1, "%s logged its own identity at connect", N == A ? "A" : "B");
 		check(count_log(N, "stats: up ") >= 1, "periodic stats line while linked (%d)", count_log(N, "stats: up "));
 		check(count_log(N, "options, this console: ") == 1, "link options logged");
@@ -1359,8 +1359,8 @@ int main(int argc, char **argv)
 			check(count_log(N, "identity of the other console not received") == 1, "v0.8.1 console next to a v0.8.0 core (%s): identity 'not received', link unaffected", old);
 			check(count_msg(N, "different game") == 0, "no different-game notice without an identity");
 		} else {
-			check(count_log(A, "identity, other console: core=gambatte-pt0.8.1 rom=link_slave.gb") == 1 &&
-			      count_log(B, "identity, other console: core=gambatte-pt0.8.1 rom=link_master.gb") == 1, "both consoles logged the other's identity");
+			check(count_log(A, "identity, other console: core=gambatte-pt0.8.2 rom=link_slave.gb") == 1 &&
+			      count_log(B, "identity, other console: core=gambatte-pt0.8.2 rom=link_master.gb") == 1, "both consoles logged the other's identity");
 			check(count_log(A, "WARNING: the other console is running a different game: link_slave.gb") == 1, "A log: different-game warning");
 			check(count_msg(A, "The other console is running a different game: link_slave.gb") == 1 &&
 			      count_msg(B, "The other console is running a different game: link_master.gb") == 1, "on-screen notice on both: 'The other console is running a different game: <name>'");

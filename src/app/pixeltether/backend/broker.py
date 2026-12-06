@@ -1238,14 +1238,32 @@ def nm_active_wifi(iface):
     return None
 
 
-def _nm_add(iface, ssid, psk, cidr, ap):
-    v_iface(iface)
-    v_ssid(ssid)
-    v_psk(psk)
+# The room (AP) asks NetworkManager for a fixed 2.4 GHz channel that is never DFS and is allowed in every
+# regulatory domain, so the guest finds it at once and no radar check delays it. Radios that cannot (an AP + station
+# combination already tied to another channel, old NetworkManager) get one retry without it: NM picks the channel.
+AP_FIXED_CHANNEL = ["802-11-wireless.band", "bg", "802-11-wireless.channel", "6"]
+# 5 GHz rooms (v0.8.2, Diagnostics > Wi-Fi band): only UNII-1 channels 36/40/44/48, never DFS, and only the ones
+# band5_room() found usable (no "no IR", no radar, not disabled, a real country set). Never changes the domain.
+ROOM_5G = {5180: 36, 5200: 40, 5220: 44, 5240: 48}
+
+
+def v_room_channel(ch):
+    if ch is None:
+        return None
+    if not isinstance(ch, int) or isinstance(ch, bool) or ch not in ROOM_5G.values():
+        raise BrokerError("msg.bad_args", "5 GHz room channel")
+    return ch
+
+
+def _nm_add_once(iface, ssid, psk, cidr, ap, fixed, channel5=None):
     _exec(["nmcli", "connection", "delete", ssid], timeout=15)            # stale leftover, may not exist
     argv = ["nmcli", "connection", "add", "type", "wifi", "ifname", iface, "con-name", ssid, "ssid", ssid]
     if ap:
-        argv += ["802-11-wireless.mode", "ap"]
+        if channel5:
+            fixed_args = ["802-11-wireless.band", "a", "802-11-wireless.channel", str(channel5)]
+        else:
+            fixed_args = AP_FIXED_CHANNEL if fixed else []
+        argv += ["802-11-wireless.mode", "ap"] + fixed_args
     argv += ["802-11-wireless-security.key-mgmt", "wpa-psk", "802-11-wireless-security.psk", psk,
              "ipv4.method", "manual", "ipv4.addresses", cidr, "ipv6.method", "ignore",
              "connection.autoconnect", "no"]
@@ -1255,9 +1273,26 @@ def _nm_add(iface, ssid, psk, cidr, ap):
     return _checked(["nmcli", "-w", "60", "connection", "up", ssid, "ifname", iface], timeout=75)
 
 
-def nm_ap_up(iface, ssid, psk):
-    """Create (autoconnect off) and activate an AP connection with the fixed host address. (rc, out)."""
-    return _nm_add(iface, ssid, psk, _host_cidr(), True)
+def _nm_add(iface, ssid, psk, cidr, ap, channel5=None):
+    v_iface(iface)
+    v_ssid(ssid)
+    v_psk(psk)
+    if channel5:                         # 5 GHz: exactly that channel or nothing (the caller falls back to 2.4)
+        info = band5_room()
+        if channel5 not in info["channels"]:
+            return 1, "5 GHz channel %d not usable here (%s)" % (channel5, info["reason"] or "not allowed")
+        return _nm_add_once(iface, ssid, psk, cidr, True, True, channel5)
+    rc, out = _nm_add_once(iface, ssid, psk, cidr, ap, ap)
+    if rc and ap:
+        _exec(["nmcli", "connection", "delete", ssid], timeout=15)
+        rc, out = _nm_add_once(iface, ssid, psk, cidr, ap, False)
+    return rc, out
+
+
+def nm_ap_up(iface, ssid, psk, channel5=None):
+    """Create (autoconnect off) and activate an AP connection with the fixed host address. (rc, out).
+    channel5: a 5 GHz room channel (36/40/44/48, re-checked against band5_room()); None = 2.4 GHz channel 6."""
+    return _nm_add(iface, ssid, psk, _host_cidr(), True, v_room_channel(channel5))
 
 
 def nm_wifi_join(iface, ssid, psk):
@@ -1299,13 +1334,26 @@ def nm_conn(action, ref):
 
 def nm_list_ssids(iface):
     """SSIDs (PixelTether ones only) in range. Triggers a rescan, hence privileged."""
+    return sorted({s for s, _f in nm_list_rooms(iface)})
+
+
+def nm_list_rooms(iface):
+    """[[ssid, MHz or None]] of PixelTether SSIDs in range (every band the radio scans). Privileged (rescan)."""
     v_iface(iface)
-    rc, out = _checked(["nmcli", "-t", "-f", "SSID", "device", "wifi", "list", "ifname", iface, "--rescan", "yes"],
-                       timeout=30)
+    rc, out = _checked(["nmcli", "-t", "-f", "SSID,FREQ", "device", "wifi", "list", "ifname", iface,
+                        "--rescan", "yes"], timeout=30)
     if rc:
         return []
-    return sorted({l.strip() for l in out.splitlines()
-                   if SSID_RE.fullmatch(l.strip()) and l.strip().startswith(contract.P2P_NAME_PREFIX)})
+    found = {}
+    for line in out.splitlines():
+        ssid, _sep, freq = line.strip().rpartition(":")
+        if not _sep:
+            ssid, freq = line.strip(), ""
+        if not (SSID_RE.fullmatch(ssid) and ssid.startswith(contract.P2P_NAME_PREFIX)):
+            continue
+        m = re.match(r"^(\d{4})", freq.strip())
+        found.setdefault(ssid, int(m[1]) if m else None)
+    return sorted([s, f] for s, f in found.items())
 
 
 # ConnMan
@@ -1548,6 +1596,54 @@ def band5_allowed(iw_text=None, reg_text=None):
     return country is not None
 
 
+FREQ_LINE_RE = re.compile(r"\*\s*(\d{4})(?:\.\d)? MHz \[(\d+)\](.*)")
+BAD_CHANNEL_RE = re.compile(r"(?i)no IR|disabled|passive scan|no ibss|radar")
+BAD_RULE_RE = re.compile(r"NO-IR|PASSIVE-SCAN|DFS")
+
+
+def band5_room(iw_text=None, reg_text=None):
+    """Can THIS console create a room on 5 GHz? Read-only (`iw list`, `iw reg get`); never changes anything.
+    {"ok": bool, "reason": None | "no_5ghz" | "region" | "unknown", "channels": [36, ...], "country": "ES" | ...,
+     "radio_5ghz": bool | None}. no_5ghz: the radio lists no 5 GHz frequency or has no AP mode. region: world
+    domain 00/99 or no country, or every one of 36/40/44/48 is no-IR / radar (DFS) / passive / disabled in
+    `iw list` or covered by a NO-IR / PASSIVE-SCAN / DFS rule in `iw reg get`. unknown: iw is missing."""
+    iw_text = _iw_list() if iw_text is None else iw_text
+    if reg_text is None:
+        rc, reg_text = _exec(["iw", "reg", "get"], root=False)
+        reg_text = "" if rc else reg_text
+    country = reg_country(reg_text)
+    freqs = {}
+    for f, _ch, rest in FREQ_LINE_RE.findall(iw_text or ""):
+        freqs.setdefault(int(f), rest)
+    res = {"ok": False, "reason": None, "channels": [], "country": country, "radio_5ghz": None}
+    if not (iw_text or "").strip():
+        res["reason"] = "unknown"
+        return res
+    res["radio_5ghz"] = any(5000 <= f < 5900 for f in freqs)
+    ap = any("AP" in modes for modes in iw_wiphys(iw_text).values())
+    if not res["radio_5ghz"] or not ap:
+        res["reason"] = "no_5ghz"
+        return res
+    if country is None or country in ("00", "99"):
+        res["reason"] = "region"
+        return res
+    rules = []
+    for line in reg_text.splitlines():
+        r = re.match(r"\s*\((\d+)\s*-\s*(\d+)\s*@", line)
+        if r:
+            rules.append((int(r[1]), int(r[2]), bool(BAD_RULE_RE.search(line))))
+    for f, ch in sorted(ROOM_5G.items()):
+        if f not in freqs or BAD_CHANNEL_RE.search(freqs[f]):
+            continue
+        cover = [bad for lo, hi, bad in rules if lo <= f - 10 and hi >= f + 10]
+        if not cover or any(cover):          # not allowed by any rule, or a no-IR / DFS rule: never
+            continue
+        res["channels"].append(ch)
+    res["ok"] = bool(res["channels"])
+    res["reason"] = None if res["ok"] else "region"
+    return res
+
+
 def cm_services():
     """[{"flags","name","id"}] from `connmanctl services` (Wi-Fi services only). Read-only."""
     rc, out = _exec(["connmanctl", "services"], root=False)
@@ -1706,9 +1802,23 @@ def iface_set_managed(iface):
 
 def iw_scan_ssids(iface):
     """PixelTether SSIDs from a raw `iw dev X scan` (last-resort scan)."""
-    out = scan(iface)
-    return sorted({m for m in re.findall(r"^\s*SSID:\s*(\S+)\s*$", out, re.M)
-                   if SSID_RE.fullmatch(m) and m.startswith(contract.P2P_NAME_PREFIX)})
+    return sorted({s for s, _f in iw_scan_rooms(iface)})
+
+
+def iw_scan_rooms(iface, text=None):
+    """[[ssid, MHz or None]] from a raw `iw dev X scan` (BSS blocks: "freq: 5180" then "SSID: ...")."""
+    out = scan(iface) if text is None else text
+    found, freq = {}, None
+    for line in out.splitlines():
+        if line.startswith("BSS "):
+            freq = None
+        m = re.match(r"^\s*freq:\s*(\d{4})", line)
+        if m:
+            freq = int(m[1])
+        m = re.match(r"^\s*SSID:\s*(\S+)\s*$", line)
+        if m and SSID_RE.fullmatch(m[1]) and m[1].startswith(contract.P2P_NAME_PREFIX):
+            found.setdefault(m[1], freq)
+    return sorted([s, f] for s, f in found.items())
 
 
 # ---- journal restore / disconnect
@@ -1765,18 +1875,18 @@ OPS = {
     "netmgr_set_managed": netmgr_set_managed, "get_power_save": get_power_save,
     # Wi-Fi Direct without P2P (access-point link)
     "nm_wifi_device": nm_wifi_device, "nm_active_wifi": nm_active_wifi, "nm_ap_up": nm_ap_up,
-    "nm_wifi_join": nm_wifi_join, "nm_conn": nm_conn, "nm_list_ssids": nm_list_ssids, "nm_our_profiles": nm_our_profiles,
+    "nm_wifi_join": nm_wifi_join, "nm_conn": nm_conn, "nm_list_ssids": nm_list_ssids, "nm_list_rooms": nm_list_rooms, "nm_our_profiles": nm_our_profiles,
     "cm_wifi_present": cm_wifi_present, "cm_enable_wifi": cm_enable_wifi, "cm_services": cm_services,
     "cm_scan": cm_scan, "cm_tether": cm_tether, "cm_connect": cm_connect, "cm_disconnect": cm_disconnect,
     "cm_provision": cm_provision, "cm_unprovision": cm_unprovision,
     "iwd_devices": iwd_devices, "iwd_ap_start": iwd_ap_start, "iwd_ap_stop": iwd_ap_stop,
     "iwd_join": iwd_join, "iwd_connected": iwd_connected, "iwd_disconnect": iwd_disconnect,
     "iwd_forget": iwd_forget, "iwd_reconnect": iwd_reconnect, "iwd_scan": iwd_scan,
-    "iface_set_managed": iface_set_managed, "iw_scan_ssids": iw_scan_ssids,
+    "iface_set_managed": iface_set_managed, "iw_scan_ssids": iw_scan_ssids, "iw_scan_rooms": iw_scan_rooms,
     "cm_powered": cm_powered, "rfkill_wifi_blocked": rfkill_wifi_blocked, "rfkill_wifi": rfkill_wifi,
     "nm_radio_state": nm_radio_state, "nm_radio": nm_radio, "nm_dev_disconnect": nm_dev_disconnect,
     "cm_disable_wifi": cm_disable_wifi, "cm_tethering": cm_tethering, "iw_aps": iw_aps, "iw_supports_ap": iw_supports_ap,
-    "iw_ap_concurrency": iw_ap_concurrency, "iw_wiphys": iw_wiphys, "iw_dev_phys": iw_dev_phys, "reg_country": reg_country, "band5_allowed": band5_allowed,
+    "iw_ap_concurrency": iw_ap_concurrency, "iw_wiphys": iw_wiphys, "iw_dev_phys": iw_dev_phys, "reg_country": reg_country, "band5_allowed": band5_allowed, "band5_room": band5_room,
     # USB role choice
     "usb_role_read": usb_role_read, "usb_role_write": usb_role_write, "proc_signal": proc_signal,
     "usb_udc_write": usb_udc_write,

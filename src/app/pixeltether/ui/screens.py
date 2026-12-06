@@ -48,6 +48,58 @@ def item(id, t, enabled=True, icon=None):
 
 
 SHORT_NAME = 12
+BAND_BADGE = {"2.4": "band.badge_24", "5": "band.badge_5"}
+BAND_WHY = {"no_5ghz": "band.why_no_5ghz", "region": "band.why_region", "unknown": "band.why_unknown",
+            "failed": "band.why_failed", "backend": "band.why_backend"}
+BAND_SHORT = {"no_5ghz": "band.short_no_5ghz", "region": "band.short_region", "unknown": "band.short_unknown",
+              "failed": "band.why_failed", "backend": "band.why_backend"}
+
+
+def _ver(v):
+    try:
+        return tuple(int(x) for x in str(v).split("."))
+    except ValueError:
+        return (0,)
+
+
+def cores_rows(app):
+    """Core versions (v0.8.2): "Cores: gpSP 1.0.0 OK / Gambatte 1.0.0 ! update 1.0.1" from the offline
+    `cores check` at start and the last online update check; new cores from core releases; a Repair item when an
+    installed core is outdated, modified, corrupt, missing or duplicated."""
+    t = app.tr
+    chk = getattr(app, "cores_check", None) or {}
+    cores = chk.get("cores") if isinstance(chk.get("cores"), dict) else {}
+    online = (getattr(app, "update_info", None) or {}).get("cores") or {}
+    rows, parts, warn = [], [], False
+    order = {"gpsp": 0, "gambatte": 1}             # gpSP / Gambatte first, then any newer core by id
+    for cid in sorted(cores, key=lambda k: (not cores[k].get("builtin"), order.get(k, 9), k)):
+        c = cores[cid]
+        ver = c.get("installed") or (c.get("bundled") if c.get("state") in ("ok", "not_installed") else None)
+        ver = ver or t("cores.old")
+        lat = (online.get(cid) or {}).get("latest")
+        if c.get("needs_repair"):
+            mark, warn = t("cores.mark_repair"), True
+        elif lat and not (online.get(cid) or {}).get("needs_app") and _ver(lat) > _ver(c.get("bundled") or "0"):
+            mark, warn = t("cores.mark_update", version=lat), True
+        elif c.get("state") == "not_installed":
+            mark = t("cores.mark_not_installed")
+        else:
+            mark = "OK"
+        parts.append("%s %s %s" % (c.get("name") or cid, ver, mark))
+    if parts:
+        rows.append(text(t("cores.status_row", list=" / ".join(parts)), "warn" if warn else "ok"))
+    for cid, o in sorted(online.items()):
+        if not isinstance(o, dict) or not o.get("latest"):
+            continue
+        name = o.get("name") or cid
+        if o.get("needs_app"):
+            if _ver(o["latest"]) > _ver((cores.get(cid) or {}).get("bundled") or "0"):
+                rows.append(text(t("cores.needs_app", name=name, version=o["latest"]), "warn"))
+        elif cid not in cores:
+            rows.append(text(t("cores.new_available", name=name, version=o["latest"]), "ok"))
+    if chk.get("needs_repair"):
+        rows.append(item("cores-repair", t("cores.repair"), icon="install-cores"))
+    return rows
 
 
 def device_rows(app):
@@ -349,6 +401,10 @@ class ToolsMenu(ListMenu):
             update.manual_check(app, self)
         elif i == "disconnect":
             app.ask(app.tr("disc.confirm"), lambda: self._disconnect(app))
+        elif i == "cores-repair":
+            app.push(CoresActionScreen("install"))
+        elif i == "wifi-band":
+            self._toggle_band(app)
         elif i in ("wifi-radio", "wifi-tether"):
             what = "radio" if i == "wifi-radio" else "tether"
             on = not bool((self.wifi or {}).get(what))
@@ -363,12 +419,54 @@ class ToolsMenu(ListMenu):
             self.job(app, ["wifi", "set", what, "on" if on else "off"], "common.working", cb, 60.0)
 
     wifi = None
+    band5 = None                    # `wifi band`: can this console create a 5 GHz room (read-only check)
 
     def on_enter(self, app):
         def cb(res):
             if res.ok and isinstance(res.data.get("state"), dict):
                 self.wifi = res.data["state"]
         self.poll_job(app, ["wifi", "state"], cb, 30.0)
+
+        def bcb(res):
+            if res.ok and isinstance(res.data, dict):
+                self.band5 = res.data
+                if not res.data.get("ok") and app.settings.wifi_band == "5":
+                    ptlog_info("wifi band: 5 GHz saved but not possible here (%s): rooms fall back to 2.4 GHz"
+                               % res.data.get("reason"))
+        app.worker.submit(["wifi", "band"], bcb, 20.0)
+
+    def band_rows(self, app):
+        t = app.tr
+        cur = app.settings.wifi_band
+        b = self.band5 or {}
+        blocked = self.band5 is not None and not b.get("ok") and cur != "5"
+        rows = [item("wifi-band", t("band.row", band=t(BAND_BADGE[cur])), not blocked,
+                     icon="wifi-direct")]
+        if self.band5 is not None and not b.get("ok"):
+            rows.append(text(t(BAND_WHY.get(b.get("reason"), "band.why_unknown")), "warn"))
+        return rows
+
+    def _toggle_band(self, app):
+        if app.settings.wifi_band == "5":
+            app.settings.set_wifi_band("2.4")
+            ptlog_info("wifi band: 2.4 GHz")
+            app.info(app.tr("band.set_24"))
+            return
+
+        def cb(res):
+            if not res.ok:
+                app.info(app.error_text(res))
+                return
+            self.band5 = res.data if isinstance(res.data, dict) else {}
+            if self.band5.get("ok"):
+                app.settings.set_wifi_band("5")
+                ptlog_info("wifi band: 5 GHz (channels %s, country %s)" % (self.band5.get("channels"),
+                                                                         self.band5.get("country")))
+                app.info(app.tr("band.set_5"))
+            else:
+                ptlog_info("wifi band: 5 GHz refused (%s)" % self.band5.get("reason"))
+                app.info(app.tr(BAND_WHY.get(self.band5.get("reason"), "band.why_unknown")))
+        self.job(app, ["wifi", "band"], "band.checking", cb, 20.0)
 
     def rows(self, app):
         t = app.tr
@@ -379,8 +477,9 @@ class ToolsMenu(ListMenu):
         w = self.wifi or {}
         extra = [item("wifi-radio", t("tools.wifi_radio", state=onoff(w.get("radio"))), icon="wifi-direct"),
                  item("wifi-tether", t("tools.wifi_tether", state=onoff(w.get("tether"))), icon="hotspot")]
+        extra += self.band_rows(app)
         at = [r.id for r in rows].index("usbdiag") + 1
-        return rows[:at] + extra + rows[at:]
+        return rows[:at] + extra + rows[at:] + cores_rows(app)
 
     def _new_name(self, app):
         def cb(res):
@@ -474,8 +573,11 @@ class CoresMenu(ListMenu):
     ITEMS = [("install-cores", "cores.menu_install_update", "install-cores"),
              ("restore-cores", "menu.restore_cores", "restore-cores")]
 
+    def rows(self, app):
+        return ListMenu.rows(self, app) + cores_rows(app)
+
     def on_accept(self, app, row):
-        app.push(CoresActionScreen("install" if row.id == "install-cores" else "restore"))
+        app.push(CoresActionScreen("restore" if row.id == "restore-cores" else "install"))
 
 
 def menu_labels(i18n):
@@ -587,7 +689,7 @@ class TransportScreen(Screen):
         Screen.__init__(self)
         self.kind = kind
         self.title_key = self.TITLES[kind]
-        self.mode = "menu"          # menu | peers | progress
+        self.mode = "menu"          # menu | progress; Wi-Fi rooms also host | search
         self.caps = None
         self.caps_err = None
         self.peers = []
@@ -603,9 +705,7 @@ class TransportScreen(Screen):
         self.usb_step = "choice"    # USB cable: choice (one "USB cable" row) | advanced (manual roles, diagnostics)
         self._anim_state = None     # last state seen by scene(), for the plug-in animation
         self._anim_since = 0.0
-        self._auto_init()
-        if kind == "wifi-direct":
-            self.mode = "auto"      # Wi-Fi: search and announce by themselves (see _auto_tick)
+        self._rooms_init()
 
     # -- capabilities -----------------------------------------------------------------
     def on_enter(self, app):
@@ -687,218 +787,334 @@ class TransportScreen(Screen):
         v = self.power.get("vbus_out")
         return "on" if v is True else "off" if v is False else "unknown"
 
-    # -- Wi-Fi: automatic search (no "search" / "wait" choice) -------------------------------------
-    # Every console alternates short scans with random announcement windows (its access point, visible
-    # as "found: <name>" on the others). Selecting a console announces "<me> asks <id>" (the id travels
-    # in the SSID); that console, scanning, asks its user "<name> wants to link. Accept?". Yes joins
-    # (both consented: pairing confirms by itself), No joins only to send an authenticated reject
-    # ("<name> declined"). Both asking each other: the lower id joins the higher one. No answer within
-    # CALL_TIMEOUT_S: "<name> did not answer". Nothing of this is real Wi-Fi Direct (P2P).
-    ANNOUNCE_S = (8.0, 14.0)
-    CALL_ANNOUNCE_S = (15.0, 20.0)
-    CALL_TIMEOUT_S = 60.0
-    JOIN_GUARD_S = 75.0
-    FOUND_TTL_S = 45.0
+    # -- Wi-Fi: rooms (explicit roles) ------------------------------------------------------------
+    # One console creates a room ("Create room": `wifi-direct listen --ask`, its access point stays up the
+    # whole time, nothing is cycled), the other searches ("Search rooms": `wifi-direct scan` again and
+    # again, a short gap between scans, the list fills live). Picking a room joins it (`connect`: choosing
+    # is the guest's consent); the host is asked "<name> wants to link. Accept?" (pair confirm / reject:
+    # an authenticated decline). No answer within CALL_TIMEOUT_S: "<name> did not answer". No code screen.
+    # Join-only radios (no access point possible) search directly. Nothing here is real Wi-Fi Direct (P2P).
+    CALL_TIMEOUT_S = 60.0          # guest: waiting for the host's Accept
+    FOUND_TTL_S = 45.0             # a room missing from the scans for this long leaves the list
+    SCAN_GAP_S = 1.0               # pause between two scans (each scan itself takes a few seconds)
+    RELAUNCH_S = 1.0               # host: the room opens again this long after an attempt ended
+    QUICK_FAIL_S = 10.0            # host: the room ended this soon after opening ...
+    QUICK_FAILS = 3                # ... this many times in a row: stop and show why
 
-    def _auto_init(self):
-        import random
-        self.found = {}            # id -> {"name", "addr", "calling", "seen"}
-        self.me = None             # this console's id (scan reply)
-        self.phase = None          # None | scan | announce | call | prompt | join | stopping | linked
-        self.phase_end = 0.0
-        self.calling = None        # id of the console asked to link
-        self.call_until = 0.0
-        self.asked = set()
-        self.declining = False
-        self.advanced = False
-        self._auto_jobs = 0
-        self._auto_token = 0
-        self.rng = random.Random()
+    def _rooms_init(self):
+        self.found = {}            # id -> {"name", "addr", "seen"}
+        self.joining = None        # id of the room being joined (guest)
+        self.join_until = 0.0
+        self.next_scan = 0.0
+        self.host_since = None     # host: when the current listen was started (None: not running)
+        self.relaunch_at = None
+        self.quick_fails = 0
+        self.asked = None          # host: pairing attempt already asked about (code)
+        self.consent = None        # host: the open "<name> wants to link" dialog
+        self.auto_search_done = False
+        self._wjobs = 0
+        self._wtoken = 0
 
-    def auto_on(self):
-        return self.kind == "wifi-direct" and self.mode == "auto"
+    def join_only(self):
+        return (self.caps or {}).get("wifi_direct_mode") == "join-only"
+
+    def rooms_on(self):
+        return self.kind == "wifi-direct" and self.mode in ("host", "search")
 
     def hold_pair_screen(self, app):
-        """The automatic Wi-Fi flow pairs by itself (consent = selecting / accepting): no code screen."""
-        return self.kind == "wifi-direct" and self.phase is not None
+        """Rooms pair without a code screen: the host answers Accept / Decline here, the guest consented
+        by picking the room."""
+        return self.rooms_on()
 
     def _name(self, pid):
         p = self.found.get(pid) or {}
         return p.get("name") or pid
 
-    def _auto_submit(self, app, args, cb, timeout):
-        self._auto_jobs += 1
-        tok = self._auto_token
+    def _wsubmit(self, app, args, cb, timeout):
+        self._wjobs += 1
+        tok = self._wtoken
 
         def done(res):
-            self._auto_jobs -= 1
-            if tok == self._auto_token:
+            self._wjobs -= 1
+            if tok == self._wtoken:
                 cb(res)
         app.worker.submit(args, done, timeout)
 
-    def _auto_then(self, app, args, phase, timeout=40.0):
-        self.phase = "stopping"
+    def _rooms_stop(self, app, why):
+        """End the running listen / connect attempt (the Wi-Fi preparation stays for the next one)."""
+        ptlog_info("wifi room: stop (%s)" % why)
+        self._wtoken += 1
+        app.worker.submit(["wifi-direct", "stop"], lambda r: app.refresh_status(), 40.0)
+
+    def _close_consent(self, app):
+        if self.consent is not None and app.dialog is self.consent:
+            app.dialog = None
+        self.consent = None
+
+    # host ------------------------------------------------------------------------------------
+    def _host_start(self, app):
+        if self.join_only():
+            app.info(app.tr("wifi.create_unsupported"))
+            return
+        self.mode, self.sel_id = "host", None
+        self.asked, self.relaunch_at, self.quick_fails = None, None, 0
+        ptlog_info("wifi room: create (host) as %s" % (app.device_name or "?"))
+        self._host_listen(app)
+
+    def _host_listen(self, app):
+        self.host_since = app.now()
+        self.relaunch_at = None
 
         def cb(res):
-            self.phase = phase
+            if not res.ok:
+                ptlog_info("wifi room: could not open the room: %s" % (res.error or "?"))
+                self.host_since = None
+                if res.error == "msg.wifi_ap_unsupported":
+                    self.caps = dict(self.caps or {}, wifi_direct_mode="join-only")
+                if self._conflict(app, res, lambda: self._host_start(app)):
+                    self.mode = "menu"
+                    return
+                app.info(app.error_text(res))
+                self.mode = "menu"
+                if self.join_only():
+                    self._search_start(app)
+                return
+            ptlog_info("wifi room: open, access point up, waiting for a guest")
             app.refresh_status()
-        self._auto_submit(app, args, cb, timeout)
+        args = ["wifi-direct", "listen", "--ask"]
+        if app.settings.wifi_band == "5":
+            args += ["--band", "5"]                # falls back to 2.4 GHz by itself (said on screen and in the log)
+        self._wsubmit(app, args, cb, 60.0)
 
-    def _auto_tick(self, app):
-        if self.caps is None or self.busy or self._auto_jobs or app.dialog or self.phase == "prompt":
-            return
-        if self.problems() or self.caps_err is not None:
-            self.mode = "menu"
+    def _host_tick(self, app):
+        if self._wjobs or self.host_since is None and self.relaunch_at is None:
             return
         now = app.now()
         st = app.status.get("state") or "idle"
-        if self.calling and now >= self.call_until:
-            name = self._name(self.calling)
-            self.calling = None
-            ptlog_info("wifi auto: no answer from %s" % name)
-            app.info(app.tr("wifi.no_answer", name=name))
-            self._auto_then(app, ["wifi-direct", "stop"], "scan")
+        pair = app.status.get("pair") if isinstance(app.status.get("pair"), dict) else {}
+        if st == "connected":
+            self._close_consent(app)
+            ptlog_info("wifi room: linked with %s" % (app.status.get("peer_name") or "?"))
+            self.mode, self.sel_id, self.host_since = "progress", None, None
+            self.started, self.action_key = now, "tr.connecting"
             return
-        if self.phase in ("announce", "join"):
-            if st in ("pairing", "connected") and not self.declining:
-                self.phase, self.mode, self.sel_id = "linked", "progress", None
-                self.started, self.action_key, self.calling = now, "tr.connecting", None
-                return
-            if st == "error":
-                msg = app.status.get("message")
-                if self.declining:
-                    self.declining = False
-                elif msg == "msg.pair_rejected" and self.calling:
-                    app.info(app.tr("wifi.declined", name=self._name(self.calling)))
-                    self.calling = None
-                elif self.phase == "join":
-                    app.info(app.msg(msg or "msg.unknown_error"))
-                self._auto_then(app, ["wifi-direct", "stop"], "scan")
-                return
-            if now >= self.phase_end and st not in ("pairing", "connected"):
-                self._auto_then(app, ["wifi-direct", "stop"], "scan")
+        if st == "pairing" and pair.get("state") == "pending" and not pair.get("local_confirmed"):
+            key = pair.get("code") or "?"
+            if self.asked != key and not app.dialog:
+                self.asked = key
+                name = pair.get("peer_name") or app.status.get("peer_name") or app.tr("wifi.someone")
+                ptlog_info("wifi room: %s wants to link: asking the user" % name)
+                app.ask(app.tr("wifi.wants_link", name=name), lambda: self._host_answer(app, True),
+                        yes_no=True, on_no=lambda: self._host_answer(app, False))
+                self.consent = app.dialog
             return
-        if self.phase == "call":
-            self._announce(app)
-        elif self.phase in (None, "scan"):
+        if self.consent is not None and st != "pairing":          # the guest left / the question timed out
+            ptlog_info("wifi room: the request ended before an answer (%s)" % st)
+            self._close_consent(app)
+        if self.relaunch_at is not None:
+            if now >= self.relaunch_at:
+                self._host_listen(app)
+            return
+        if st in ("error", "idle") and self.host_since is not None and now - self.host_since > 0.5:
+            why = app.status.get("message") or st
+            quick = now - self.host_since < self.QUICK_FAIL_S and self.asked is None
+            self.quick_fails = self.quick_fails + 1 if quick else 0
+            if self.quick_fails >= self.QUICK_FAILS:
+                ptlog_info("wifi room: closed: the room ended %d times right after opening (%s)" % (self.quick_fails, why))
+                self.mode, self.host_since = "menu", None
+                app.info(app.msg(why) if why != st else app.tr("msg.unknown_error"))
+                return
+            ptlog_info("wifi room: attempt ended (%s): opening the room again" % why)
+            self.asked, self.host_since, self.relaunch_at = None, None, now + self.RELAUNCH_S
+
+    def _host_answer(self, app, yes):
+        self.consent = None
+        name = (app.status.get("pair") or {}).get("peer_name") or app.status.get("peer_name") or "?"
+        ptlog_info("wifi room: %s %s" % ("accepted" if yes else "declined", name))
+
+        def cb(res):
+            if not res.ok:
+                ptlog_info("wifi room: pair %s failed: %s" % ("confirm" if yes else "reject", res.error))
+            app.refresh_status()
+        self._wsubmit(app, ["pair", "confirm" if yes else "reject"], cb, 20.0)
+
+    # guest -----------------------------------------------------------------------------------
+    radio5 = None                  # searcher: does this radio receive 5 GHz (`wifi-direct scan` radio_5ghz)
+    search_since = None
+    HINT_24_S = 15.0               # nothing found this long on a 2.4-only radio: say why that may be
+
+    def _search_start(self, app):
+        self.search_since = app.now()
+        self.mode, self.sel_id = "search", None
+        self.joining, self.next_scan = None, 0.0
+        ptlog_info("wifi room: search")
+
+    def _search_tick(self, app):
+        if self._wjobs:
+            return
+        now = app.now()
+        if self.joining:
+            self._join_tick(app, now)
+            return
+        if now >= self.next_scan:
             self._scan_once(app)
 
     def _scan_once(self, app):
-        self.phase = "scan"
-
         def cb(res):
             now = app.now()
-            callers = []
-            if res.ok and isinstance(res.data, dict):
-                self.me = res.data.get("self_id") or self.me
-                for p in res.data.get("peers") or []:
-                    if not (isinstance(p, dict) and p.get("addr")):
-                        continue
-                    pid = str(p.get("id") or p.get("mac_tail") or p.get("name") or p["addr"])
-                    self.found[pid] = {"name": str(p.get("name") or pid), "addr": p["addr"],
-                                       "calling": p.get("calling"), "seen": now}
-                    if self.me and p.get("calling") == self.me:
-                        callers.append(pid)
-            for k in [k for k, v in self.found.items() if now - v["seen"] > self.FOUND_TTL_S]:
-                del self.found[k]
-            if self.found and (self.sel_id in (None, "advanced")
-                               or (self.sel_id or "").startswith("found:") and self.sel_id[6:] not in self.found):
-                self.sel_id = "found:" + sorted(self.found.items(), key=lambda kv: (kv[1]["name"], kv[0]))[0][0]
-            if self._answer_calls(app, callers):
-                return
-            self._announce(app)
-        self._auto_submit(app, ["wifi-direct", "scan"], cb, 45.0)
-
-    def _answer_calls(self, app, callers):
-        for pid in callers:
-            p = self.found[pid]
-            if self.calling == pid:                       # both asked each other: lower id joins
-                if str(self.me) < pid:
-                    ptlog_info("wifi auto: %s and this console asked each other: joining it" % pid)
-                    self._join(app, pid, "--auto")
-                    return True
-                continue
-            key = pid + "|" + p["addr"]
-            if key in self.asked:
-                continue
-            self.asked.add(key)
-            self.phase = "prompt"
-            ptlog_info("wifi auto: %s wants to link" % p["name"])
-            app.ask(app.tr("wifi.wants_link", name=p["name"]), lambda pid=pid: self._join(app, pid, "--auto"),
-                    yes_no=True, on_no=lambda pid=pid: self._join(app, pid, "--decline"))
-            return True
-        return False
-
-    def _join(self, app, pid, flag):
-        p = self.found.get(pid)
-        if not p:
-            self.phase = "scan"
-            return
-        self.declining = flag == "--decline"
-        if not self.declining:
-            self.calling = None
-        self.phase, self.phase_end, self.sel_id = "join", app.now() + self.JOIN_GUARD_S, None
-        ptlog_info("wifi auto: %s %s" % ("declining" if self.declining else "joining", p["name"]))
-
-        def cb(res):
+            self.next_scan = now + self.SCAN_GAP_S
             if not res.ok:
-                self.declining = False
-                app.info(app.error_text(res))
-                self.phase = "scan"
-            app.refresh_status()
-        self._auto_submit(app, ["wifi-direct", "connect", p["addr"], flag], cb, 60.0)
-
-    def _announce(self, app):
-        if (self.caps or {}).get("wifi_direct_mode") == "join-only":   # no access point possible here
-            self.phase, self.calling = "scan", None
-            return
-        lo, hi = self.CALL_ANNOUNCE_S if self.calling else self.ANNOUNCE_S
-        args = ["wifi-direct", "listen", "--auto"] + (["--call", self.calling] if self.calling else [])
-        self.phase, self.phase_end = "announce", app.now() + self.rng.uniform(lo, hi)
-
-        def cb(res):
-            if not res.ok:
-                if res.error == "msg.wifi_ap_unsupported":
-                    self.caps = dict(self.caps or {}, wifi_direct_mode="join-only")
-                if self.calling:
-                    self.calling = None
+                if res.error in ("msg.p2p_unsupported", "msg.no_root"):
                     app.info(app.error_text(res))
-                self.phase = "scan"
-            app.refresh_status()
-        self._auto_submit(app, args, cb, 60.0)
+                    self.mode = "menu"
+                return
+            data = res.data if isinstance(res.data, dict) else {}
+            for p in data.get("peers") or []:
+                if not (isinstance(p, dict) and p.get("addr")):
+                    continue
+                pid = str(p.get("id") or p.get("mac_tail") or p.get("name") or p["addr"])
+                if pid not in self.found:
+                    ptlog_info("wifi room: found %s" % (p.get("name") or pid))
+                self.found[pid] = {"name": str(p.get("name") or pid), "addr": p["addr"], "seen": now,
+                                   "mac_tail": p.get("mac_tail"),
+                                   "band": p.get("band") if p.get("band") in ("2.4", "5") else None}
+            if "radio_5ghz" in data:
+                self.radio5 = data.get("radio_5ghz")
+            for k in [k for k, v in self.found.items() if now - v["seen"] > self.FOUND_TTL_S]:
+                ptlog_info("wifi room: %s is gone" % self.found[k]["name"])
+                del self.found[k]
+            if self.found and not ((self.sel_id or "").startswith("room:") and self.sel_id[5:] in self.found):
+                if self.sel_id in (None, "cancel-call") or (self.sel_id or "").startswith("room:"):
+                    self.sel_id = "room:" + self.rooms()[0][0]
+        self._wsubmit(app, ["wifi-direct", "scan"], cb, 45.0)
 
-    def _auto_select(self, app, pid):
+    def rooms(self):
+        return sorted(self.found.items(), key=lambda kv: (kv[1]["name"], kv[0]))
+
+    def room_names(self):
+        """[(id, display name)]: short names; the same name twice is told apart by the MAC tail, else a number."""
+        found = self.rooms()
+        base = [short_name(p["name"], i) for i, (_pid, p) in enumerate(found)]
+        out = []
+        for i, (pid, p) in enumerate(found):
+            n = base[i]
+            if base.count(n) > 1:
+                tail = str(p.get("mac_tail") or "")
+                suffix = " (%s)" % tail if tail else " %d" % (i + 1)
+                n = n[:SHORT_NAME - len(suffix)] + suffix
+            out.append((pid, n))
+        return out
+
+    def _join(self, app, pid):
         p = self.found.get(pid)
         if not p:
             return
-        if self.me and p.get("calling") == self.me:       # it is asking us already: accept
-            self._join(app, pid, "--auto")
-            return
-        self.calling, self.call_until = pid, app.now() + self.CALL_TIMEOUT_S
-        ptlog_info("wifi auto: asking %s to link" % p["name"])
-        self._auto_token += 1
-        self._auto_then(app, ["wifi-direct", "stop"], "call")
+        self.joining, self.join_until, self.sel_id = pid, app.now() + self.CALL_TIMEOUT_S, "cancel-call"
+        ptlog_info("wifi room: joining %s" % p["name"])
 
-    def _auto_rows(self, app):
+        def cb(res):
+            if not res.ok:
+                ptlog_info("wifi room: join %s failed: %s" % (p["name"], res.error))
+                self.joining = None
+                if not self._conflict(app, res, lambda: self._join(app, pid)):
+                    app.info(app.error_text(res))
+            app.refresh_status()
+        self._wsubmit(app, ["wifi-direct", "connect", p["addr"]], cb, 60.0)
+
+    def _join_tick(self, app, now):
+        st = app.status.get("state") or "idle"
+        name = self._name(self.joining)
+        if st == "connected":
+            ptlog_info("wifi room: linked with %s" % name)
+            self.mode, self.sel_id, self.joining = "progress", None, None
+            self.started, self.action_key = now, "tr.connecting"
+            return
+        if st == "error":
+            msg = app.status.get("message")
+            ptlog_info("wifi room: join %s ended: %s" % (name, msg))
+            self.joining = None
+            app.info(app.tr("wifi.declined", name=name) if msg == "msg.pair_rejected"
+                     else app.msg(msg or "msg.unknown_error"))
+            self._rooms_stop(app, "join ended")
+            return
+        if now >= self.join_until:
+            ptlog_info("wifi room: no answer from %s within %ds" % (name, self.CALL_TIMEOUT_S))
+            self.joining = None
+            app.info(app.tr("wifi.no_answer", name=name))
+            self._rooms_stop(app, "no answer")
+
+    # rows --------------------------------------------------------------------------------------
+    def _host_rows(self, app):
+        t = app.tr
+        rows = []
+        rows.append(text(t("wifi.host_waiting", name=short_name(app.device_name, 0)), "ok"))
+        rows[-1].in_scene = True
+        rows.append(text(t("wifi.host_hint")))
+        st = app.status
+        band, note = st.get("room_band"), st.get("room_band_note")
+        if note and app.settings.wifi_band == "5":
+            why = t(BAND_SHORT[note]) if note in BAND_SHORT else str(note)
+            rows.append(text(t("band.fallback", why=why), "warn"))
+        elif band == "5":
+            rows.append(text(t("band.room_5"), "ok"))
+            rows.append(text(t("band.hint_24only")))
+        rows.append(item("room-close", t("wifi.close_room")))
+        return rows
+
+    def _search_rows(self, app):
         t = app.tr
         rows = device_rows(app)
-        if self.caps is None:
-            rows.append(text(t("tr.checking")))
-            return rows
-        if self.calling:
-            rows.append(text(t("wifi.calling", name=self._name(self.calling)), "warn"))
+        if self.joining:
+            rows.append(text(t("wifi.calling", name=self._name(self.joining)), "warn"))
             rows.append(item("cancel-call", t("wifi.cancel_call")))
-        else:
-            rows.append(text(t("wifi.auto_searching")))
-        found = sorted(self.found.items(), key=lambda kv: (kv[1]["name"], kv[0]))
+            return rows
+        found = self.room_names()
         if found:
-            rows.append(head(t("tr.peers")))
-            for pid, p in found:
-                rows.append(item("found:" + pid, t("wifi.found", name=p["name"])))
+            rows.append(head(t("wifi.rooms")))
+            for pid, n in found:
+                band = (self.found.get(pid) or {}).get("band")
+                label = t("wifi.room", name=n)
+                if band:
+                    label += "  " + t(BAND_BADGE[band])
+                rows.append(item("room:" + pid, label))
         else:
-            rows.append(text(t("wifi.none_yet")))
-        rows.append(item("advanced", t("wifi.advanced")))
+            rows.append(text(t("wifi.searching_rooms")))
+            if self.radio5 is False and self.search_since is not None and \
+                    app.now() - self.search_since > self.HINT_24_S:
+                rows.append(text(t("band.hint_search_24only"), "warn"))
         return rows
+
+    def _rooms_scene(self, app):
+        t = app.tr
+        if self.mode == "host":
+            return {"kind": "buddy", "mode": "look", "t0": 0.0, "tone": "ok",
+                    "label": t("wifi.host_waiting", name=short_name(app.device_name, 0))}
+        found = self.room_names()
+        names = [n for _pid, n in found]
+        sel = None
+        cur = self.joining or ((self.sel_id or "")[5:] if (self.sel_id or "").startswith("room:") else None)
+        for i, (pid, _p) in enumerate(found):
+            if pid == cur:
+                sel = i
+        if self.joining:
+            label, tone = t("wifi.calling_short", name=short_name(self._name(self.joining), 0)), "warn"
+        elif names:                                    # the list below has the "Rooms found" heading
+            label, tone = t("wifi.searching_short"), "ok"
+        else:
+            label, tone = t("wifi.searching_short"), "warn"
+        return {"kind": "rooms", "names": names, "sel": sel, "label": label, "tone": tone}
+
+    def _rooms_tick(self, app):
+        if self.caps is None or self.busy:
+            return
+        if self.mode == "menu" and self.join_only() and not self.auto_search_done and not self.problems():
+            self.auto_search_done = True               # join-only radio: straight to the search
+            ptlog_info("wifi room: this console cannot create a room (join-only): searching")
+            self._search_start(app)
+        if self.mode == "host":
+            self._host_tick(app)
+        elif self.mode == "search":
+            self._search_tick(app)
 
     # -- leaving: B tears an attempt down at once; an established link stays ---------------------
     TEARDOWN_KINDS = ("usb", "wifi-direct")
@@ -906,14 +1122,13 @@ class TransportScreen(Screen):
     def attempt_running(self, app):
         st = app.status.get("state") or "idle"
         return (st in ("searching", "connecting", "pairing", "waiting_usb") or self.cc_active
-                or self.phase not in (None, "linked") or self._auto_jobs > 0)
+                or self.rooms_on() or self._wjobs > 0)
 
     def leave(self, app):
         st = app.status.get("state") or "idle"
         if st == "connected":                      # B keeps an established link (go and play); "Disconnect" ends it
             ptlog_info("leaving %s: link kept" % self.kind)
-            self._auto_token += 1
-            self.phase = None
+            self._wtoken += 1
             self.cancel_busy()
             self._pop_keep(app)
             return
@@ -925,12 +1140,12 @@ class TransportScreen(Screen):
 
     def _pop_keep(self, app):
         self.cc_active = False
-        self._auto_token += 1
+        self._wtoken += 1
         app.pop()
 
     def _teardown_and_pop(self, app, args):
-        self._auto_token += 1
-        self.phase = None
+        self._wtoken += 1
+        self._close_consent(app)
         self.cancel_busy()
         self.cc_active = False
         if args:
@@ -954,15 +1169,13 @@ class TransportScreen(Screen):
         found = wifi_ifaces_now()
         if found:
             ptlog_info("wifi: adapter plugged in: %s; reading the capabilities again" % ", ".join(found))
-            if not self.advanced:
-                self.mode = "auto"
             self.load_caps(app)
 
     def on_tick(self, app):
         self._adapter_tick(app)
         self.on_tick_cc(app)
-        if self.auto_on():
-            self._auto_tick(app)
+        if self.kind == "wifi-direct":
+            self._rooms_tick(app)
         if (self.kind == "usb" and self.mode == "menu" and self.caps is not None and not self.busy
                 and self._power_ok is not False and not self.muos_link().get("available")
                 and app.now() >= self._power_next):
@@ -1075,10 +1288,10 @@ class TransportScreen(Screen):
     # -- rows -------------------------------------------------------------------------
     def rows(self, app):
         t = app.tr
-        if self.mode == "auto":
-            return self._auto_rows(app)
-        if self.mode == "peers":
-            return self._peer_rows(app)
+        if self.mode == "host":
+            return self._host_rows(app)
+        if self.mode == "search":
+            return self._search_rows(app)
         if self.mode == "progress":
             return self._progress_rows(app)
         rows = []
@@ -1095,14 +1308,19 @@ class TransportScreen(Screen):
             rows.append(head(t("tr.notes")))
             rows += [text(app.msg(n)) for n in notes]
         ready = self.caps is not None and not probs
-        if ready and self.kind != "usb":      # (the USB screen needs the room for its two role rows)
+        if ready and self.kind not in ("usb", "wifi-direct"):   # (USB: room for its rows; Wi-Fi: the room choice)
             rows.append(text(t("tr.ready"), "ok"))
         if self.caps_err is not None:
             rows.append(item("retry", t("common.retry")))
             return rows
         if self.kind == "wifi-direct":
-            join_only = (self.caps or {}).get("wifi_direct_mode") == "join-only"   # no hotspot possible here
-            rows += [item("search", t("tr.search"), ready), item("listen", t("tr.listen"), ready and not join_only)]
+            # two roles: one console creates a room (be found), the other searches for it
+            rows.append(item("room-create", t("wifi.create_room"), ready and not self.join_only(), icon="hotspot"))
+            rows.append(item("room-search", t("wifi.search_rooms"), ready, icon="diag"))
+            if self.join_only():                  # no access point possible here: say why "Create room" is off
+                rows.append(text(t("wifi.create_unsupported"), "warn"))
+            elif ready:
+                rows.append(text(t("wifi.rooms_intro")))
         elif self.kind == "usb":
             # Step 1: which cable; step 2: the role (cc) or which console has the OTG adapter (otg).
             # When the console already reports "USB not available" the cable text just points to Wi-Fi.
@@ -1156,31 +1374,10 @@ class TransportScreen(Screen):
             rows.append(item("lan", t("tr.start_lan"), ready))
         return rows
 
-    def peer_names(self):
-        base = [short_name(p.get("name"), i) for i, p in enumerate(self.peers)]
-        names = []
-        for i, p in enumerate(self.peers):
-            n = base[i]
-            if base.count(n) > 1:             # same name twice: tell them apart by the MAC tail, else by number
-                tail = str(p.get("mac_tail") or "")
-                suffix = " (%s)" % tail if tail else " %d" % (i + 1)
-                n = (n[:SHORT_NAME - len(suffix)] + suffix)
-            names.append(n)
-        return names
-
     def scene(self, app):
         t = app.tr
-        if self.mode == "auto":
-            if self.calling:
-                label = t("wifi.calling_short", name=self._name(self.calling))
-            else:
-                label = t("tr.scanning") if self.phase == "scan" else t("wifi.visible")
-            return {"kind": "wifi", "state": "waiting", "label": label, "tone": "warn"}
-        if self.mode == "peers":
-            sel = None
-            if self.sel_id and self.sel_id.startswith("peer:"):
-                sel = int(self.sel_id.split(":")[1])
-            return {"kind": "peers", "names": self.peer_names(), "sel": sel}   # scene picks the visible window
+        if self.rooms_on():
+            return self._rooms_scene(app)
         sc = self._scene_state(app, t)
         if self.kind == "usb" and self.mode == "progress":
             role = usb_role_of(app.status) or self.usb_role
@@ -1226,18 +1423,6 @@ class TransportScreen(Screen):
         if self.kind == "usb":
             return {"kind": kind, "state": "waiting", "label": t("tr.usb_waiting_other"), "tone": "warn"}
         return {"kind": kind, "state": "waiting", "label": t("tr.art_waiting"), "tone": "warn"}
-
-    def _peer_rows(self, app):
-        t = app.tr
-        rows = device_rows(app)
-        if self.peers:
-            rows.append(head(t("tr.peers")))
-            for i, n in enumerate(self.peer_names()):
-                rows.append(item("peer:%d" % i, n))
-        else:
-            rows.append(text(t("tr.no_peers"), "warn"))
-        rows.append(item("rescan", t("tr.search_again")))
-        return rows
 
     def _progress_rows(self, app):
         t = app.tr
@@ -1307,8 +1492,8 @@ class TransportScreen(Screen):
                 and st.get("usb_attach") not in ("attached", "configured"))
 
     def spinning(self, app):
-        if self.mode == "auto":
-            return True
+        if self.rooms_on():
+            return False                 # Pixelthe is the animation (floating rooms / host looking around)
         if self.mode != "progress":
             return False
         return (app.status.get("state") or "idle") in self.ACTIVE_STATES
@@ -1321,24 +1506,18 @@ class TransportScreen(Screen):
         i = row.id
         if i == "retry":
             self.load_caps(app)
-        elif i.startswith("found:"):
-            self._auto_select(app, i[len("found:"):])
+        elif i == "room-create":
+            self._host_start(app)
+        elif i == "room-search":
+            self._search_start(app)
+        elif i.startswith("room:"):
+            self._join(app, i[len("room:"):])
         elif i == "cancel-call":
-            self.calling = None
-            self._auto_token += 1
-            self._auto_then(app, ["wifi-direct", "stop"], "scan")
-        elif i == "advanced":
-            self._auto_token += 1
-            self.phase, self.calling, self.advanced = None, None, True
-            self.mode, self.sel_id = "menu", None
-            app.worker.submit(["wifi-direct", "stop"], lambda r: app.refresh_status(), 40.0)
-        elif i in ("search", "rescan"):
-            self._scan(app)
-        elif i == "listen":
-            self._start(app, ["wifi-direct", "listen"], "tr.waiting")
-        elif i.startswith("peer:"):
-            p = self.peers[int(i.split(":")[1])]
-            self._start(app, ["wifi-direct", "connect", p.get("addr", "")], "tr.connecting")
+            ptlog_info("wifi room: join %s cancelled" % self._name(self.joining))
+            self.joining, self.next_scan = None, 0.0
+            self._rooms_stop(app, "join cancelled")
+        elif i == "room-close":
+            self._room_back(app)
         elif i == "cable-usb" and self.host_only():
             def give():
                 self.usb_role = "transmit"
@@ -1387,17 +1566,6 @@ class TransportScreen(Screen):
         elif i == "cancel":
             app.ask(app.tr("disc.confirm"), lambda: self._cancel(app))
 
-    def _scan(self, app):
-        def cb(res):
-            if not res.ok:
-                app.info(app.error_text(res))
-                return
-            peers = res.data.get("peers") or []
-            self.peers = [p for p in peers if isinstance(p, dict)]
-            self.mode = "peers"
-            self.sel_id = None
-        self.job(app, ["wifi-direct", "scan"], "tr.scanning", cb, 45.0)
-
     def _conflict(self, app, res, retry):
         """msg.already_active while connected: ask "Disconnect and continue?" instead of a dead-end box."""
         if res.error != "msg.already_active" or (app.status.get("state") or "idle") != "connected":
@@ -1437,12 +1605,22 @@ class TransportScreen(Screen):
             app.info(app.tr("msg.disconnected") if res.ok else app.error_text(res))
         self.job(app, ["disconnect"], "common.working", cb, 30.0)
 
+    def _room_back(self, app):
+        """B in a room: back to the role choice (the access point / the join attempt ends)."""
+        was = self.mode
+        self._close_consent(app)
+        stop = was == "host" or self.joining or self._wjobs
+        self.mode, self.joining, self.host_since, self.relaunch_at = "menu", None, None, None
+        self.sel_id = "room-create" if was == "host" else "room-search"
+        ptlog_info("wifi room: back to the role choice (%s)" % ("room closed" if was == "host" else "search ended"))
+        if stop:
+            self._rooms_stop(app, "back")
+        else:
+            self._wtoken += 1
+
     def on_back(self, app):
-        if self.mode == "peers":
-            self.mode, self.sel_id = "menu", None
-            return
-        if self.kind == "wifi-direct" and self.mode == "menu" and self.advanced:
-            self.advanced, self.mode, self.phase, self.sel_id = False, "auto", None, None
+        if self.rooms_on() and (app.status.get("state") or "idle") != "connected":
+            self._room_back(app)
             return
         if self.kind == "usb" and self.mode == "menu" and self.usb_step != "choice":
             self.usb_step, self.sel_id = "choice", "usb-advanced"
@@ -1628,6 +1806,7 @@ class StatusScreen(Screen):
         on = self._rom_value(app)
         rows.append(item("rom", "%s: %s" % (t("status.rom_share"), t("common.on") if on else t("common.off"))))
         rows.append(kv(t("status.version"), app_version()))
+        rows += cores_rows(app)
         rows.append(item("update", t("menu.update")))
         return rows
 
@@ -1642,6 +1821,8 @@ class StatusScreen(Screen):
     def on_accept(self, app, row):
         if row.id == "diag":
             app.push(DiagScreen())
+        elif row.id == "cores-repair":
+            app.push(CoresActionScreen("install"))
         elif row.id == "update":
             from . import update
             update.manual_check(app, self)
@@ -1658,10 +1839,72 @@ class StatusScreen(Screen):
 
 
 # ---------------------------------------------------------------------------------------
+class LinkModeScreen(Screen):
+    """v0.8.2: the "Connection mode" popup right after a Wi-Fi link (never USB): Normal / Optimized / Turbo.
+    The cursor starts on the last mode chosen (Optimized the first time). A applies the highlighted mode,
+    B applies it too (B never leaves the link without a mode). Turbo asks first (more battery)."""
+    title_key = "linkmode.title"
+    MODES = ("normal", "low_latency", "turbo")
+
+    def on_enter(self, app):
+        self.sel_id = "mode:" + app.settings.link_mode
+
+    def highlighted(self):
+        m = (self.sel_id or "")[5:]
+        return m if m in self.MODES else "low_latency"
+
+    def rows(self, app):
+        t = app.tr
+        rows = [text(t("linkmode.desc"))]
+        for m in self.MODES:
+            rows.append(item("mode:" + m, t("profile." + m)))
+        hl = self.highlighted()
+        rows.append(text(t("linkmode.about_" + hl), "warn" if hl == "turbo" else None))
+        return rows
+
+    def hints(self, app):
+        return [("A", "hint.select"), ("B", "linkmode.hint_keep"), ("D-pad", "hint.move")]
+
+    def on_tick(self, app):
+        if not app.connected and app.screen is self and not self.busy:
+            log.info("connection mode popup closed: the link ended")
+            app.pop()
+
+    def on_accept(self, app, row):
+        if row.id.startswith("mode:"):
+            self.choose(app, row.id[5:])
+
+    def on_back(self, app):
+        self.choose(app, self.highlighted())
+
+    def choose(self, app, mode):
+        if mode == "turbo":
+            app.ask(app.tr("profile.turbo_confirm"), lambda: self._apply(app, mode))
+        else:
+            self._apply(app, mode)
+
+    def _apply(self, app, mode):
+        log.info("connection mode chosen: %s", mode)
+        if not app.settings.set_link_mode(mode):
+            log.warning("connection mode not saved")
+
+        def cb(res):
+            if app.screen is self:
+                app.pop()
+            if res.ok:
+                app.refresh_status()
+                d = res.data or {}
+                if as_list(d.get("failed")) or as_list(d.get("unsupported")):
+                    log.info("connection mode %s partial: %s", mode, ptlog.clip(d))
+            else:
+                app.info(app.error_text(res))
+        self.job(app, ["profile", "set", mode], "profile.applying", cb, 60.0)
+
+
 class ProfileScreen(Screen):
-    """Network optimization: ptctl profile get | set <name>."""
+    """Connection mode in Status: ptctl profile get | set <name> (Normal / Optimized / Turbo)."""
     title_key = "profile.title"
-    PROFILES = ("normal", "low_latency", "turbo", "auto")
+    PROFILES = ("normal", "low_latency", "turbo")
     LOCK_ERRORS = ("msg.session_active",)
 
     def __init__(self):
@@ -1679,6 +1922,8 @@ class ProfileScreen(Screen):
             if res.ok:
                 self.err = None
                 self.current = res.data.get("profile")
+                if self.current == "auto":            # v0.8.1 name of Optimized
+                    self.current = "low_latency"
                 self.locked = bool(res.data.get("session_active") or res.data.get("locked"))
             else:
                 self.err = res
@@ -1726,6 +1971,8 @@ class ProfileScreen(Screen):
                 self._set(app, p)
 
     def _set(self, app, p):
+        app.settings.set_link_mode(p)
+
         def cb(res):
             if res.ok:
                 self.current = res.data.get("profile") or p
@@ -1762,7 +2009,36 @@ class UsbDiagScreen(Screen):
                 log.info("usb diag: %s", ptlog.clip(res.data, 2000))
             else:
                 self.data, self.error = None, app.error_text(res)
+
+            def counted(r):
+                self.cores = r.data if r.ok and isinstance(r.data, dict) else None
+                if self.cores:
+                    log.info("cores census: %d installed, leftovers %s, foreign %s", self.cores.get("count") or 0,
+                             [x.get("path") for x in self.cores.get("leftovers") or []],
+                             [x.get("path") for x in self.cores.get("foreign") or []])
+            app.worker.submit(["cores", "census"], counted, 30.0)
         self.job(app, ["diag", "full"], "usbdiag.checking", cb, 90.0)
+
+    cores = None                    # last `cores census` reply (PixelTether core files found)
+
+    def cores_rows(self, app):
+        """"Cores installed: N" and every duplicate (older PixelTether copy) or foreign file with our name."""
+        c = self.cores
+        if not isinstance(c, dict):
+            return []
+        t = app.tr
+        dup = [x for x in (c.get("leftovers") or []) if isinstance(x, dict)]
+        foreign = [x for x in (c.get("foreign") or []) if isinstance(x, dict)]
+        n = int(c.get("count") or 0)
+        ok = not dup and n in (0, 1, 2)
+        rows = [text("%s %s" % (self._mark(ok), t("usbdiag.cores", n=n)), "ok" if ok else "warn")]
+        if dup:
+            rows.append(text(t("usbdiag.cores_dupes", n=len(dup)), "warn"))
+            rows += [text(str(x.get("path")), "muted") for x in dup[:8]]
+        if foreign:
+            rows.append(text(t("usbdiag.cores_foreign", n=len(foreign))))
+            rows += [text(str(x.get("path")), "muted") for x in foreign[:4]]
+        return rows
 
     # -- content ----------------------------------------------------------------------
     def summary(self):
@@ -1883,6 +2159,7 @@ class UsbDiagScreen(Screen):
         w = self.wifi_row(app)
         if w:
             rows.append(text("%s %s" % (w[0], w[2]), w[1]))
+        rows += self.cores_rows(app)
         rows += [item("save", t("usbdiag.save")), item("again", t("usbdiag.again"))]
         return rows
 
@@ -2209,6 +2486,8 @@ class CoresActionScreen(Screen):
                     self.log.append(("warn", "msg.cancelled"))
                 app.ask(app.tr("cores.authorize", path=path), go, yes_no=True, on_no=no)
                 return
+            if hasattr(app, "refresh_cores_check"):     # the Cores row shows the result
+                app.refresh_cores_check()
             if not res.ok:
                 self.log.append(("err", res.error or "msg.unknown_error", res.detail))
                 return

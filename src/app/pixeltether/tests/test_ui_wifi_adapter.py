@@ -55,7 +55,8 @@ class NoAdapter(UITestCase):
         self.pump(app)
         self.assertEqual(self.calls(keep_info=True).count("caps"), n + 1, "caps read again once")
         self.assertTrue(app.screen.caps.get("wifi_adapter"))
-        self.assertEqual(app.screen.mode, "auto", "the automatic search starts by itself")
+        self.assertEqual(app.screen.mode, "menu", "the room choice is ready")
+        self.assertTrue([r for r in app.screen.rows(app) if r.id == "room-create"][0].enabled)
         self.assertNotIn(app.tr("msg.no_wifi_adapter"), self.texts(app))
 
 

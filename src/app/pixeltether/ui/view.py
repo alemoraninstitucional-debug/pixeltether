@@ -354,25 +354,37 @@ def draw_buddy_dialog(c, L, text_s, color, sc, now):
     return True
 
 
+SCARED_GH = buddy.H + 3          # band height of the scared Pixelthe, in units (no jump)
+
+
 def scared_layout(L, text_s):
-    """How the scared-Pixelthe warning fits: ("side", u, lines) Pixelthe left / text right, ("stack", u, lines)
-    Pixelthe above the text, or ("text", 0, lines). The text wraps; Pixelthe scales down before stacking."""
+    """How the scared-Pixelthe warning fits: ("side", u, lines) a big Pixelthe left / text right (roomy screens,
+    e.g. 640x480), ("stack", u, lines) Pixelthe above the text in one panel (small screens, e.g. 320x240), or
+    ("text", 0, lines). The text always wraps whole; Pixelthe shrinks before anything is cut."""
+    s = max(1, L.s)
     max_lines = max(1, L.body_lines - 2)
     side_lines = max(1, (L.body_h - 4 * L.s - 2 * L.pad) // L.lh)    # the side panel uses the whole body height
     inner_w = L.content_w - 4 * L.s
-    for u in range(3 * max(1, L.s), 0, -1):
-        sw = (buddy.W + 6) * u
-        sh = (buddy.H + 4) * u
-        cols = (inner_w - sw - 3 * L.pad) // L.cw - 1
-        if cols < 18 or sh > L.body_h - 2 * L.pad or sw > L.content_w // 3:
-            continue
-        lines = wrap(text_s, cols)
-        if len(lines) <= side_lines:
-            return "side", u, lines
-    lines = wrap(text_s, L.cols - 2)[:max_lines]
-    room = L.body_h - (len(lines) + 2) * L.lh - L.pad
-    u = buddy.fit_unit(room, L.content_w, L.s, "scared", False) if room > 0 else 0
-    return ("stack", u, lines) if u else ("text", 0, lines)
+    if s >= 2:                                    # beside the text: 3-4 layout units per sprite pixel
+        for u in range(4 * s, 3 * s - 1, -1):
+            sw = (buddy.W + 6) * u
+            sh = (buddy.H + 4) * u
+            cols = (inner_w - sw - 3 * L.pad) // L.cw - 1
+            if cols < 18 or sh > L.body_h - 2 * L.pad or sw > L.content_w * 2 // 5:
+                continue
+            lines = wrap(text_s, cols)
+            if len(lines) <= side_lines:
+                return "side", u, lines
+    lines = wrap(text_s, L.cols - 2)
+    for u in range(3 * s, 0, -1):                 # above the text, as big as the text leaves room for
+        if stack_height(L, u, len(lines)) <= L.body_h and (buddy.W + 6) * u <= L.content_w:
+            return "stack", u, lines
+    return "text", 0, lines[:max_lines]
+
+
+def stack_height(L, u, n):
+    """Panel height of the stacked scared popup: frame, Pixelthe band, gap, n text lines, frame."""
+    return 4 * L.s + 2 * L.pad + SCARED_GH * u + L.pad + n * L.lh
 
 
 def draw_scared_dialog(c, L, text_s, color, sc, now):
@@ -381,8 +393,17 @@ def draw_scared_dialog(c, L, text_s, color, sc, now):
     mode, u, lines = scared_layout(L, text_s)
     t = now - float(sc.get("t0") or 0.0)
     c.rect(L.content_x, L.body_y, L.content_w, L.body_h, BG)
-    if mode == "stack":
-        draw_buddy_dialog(c, L, text_s, color, dict(sc, mode="scared"), now)
+    if mode == "stack":                           # one panel: Pixelthe on top, the whole text below
+        gh = SCARED_GH * u
+        h = stack_height(L, u, len(lines))
+        y = L.body_y + max(0, (L.body_h - h) // 2)
+        c.rect(L.content_x, y, L.content_w, h, AMBER)
+        c.rect(L.content_x + L.s * 2, y + L.s * 2, L.content_w - L.s * 4, h - L.s * 4, PANEL_HI)
+        cx = L.content_x + L.content_w // 2
+        buddy.draw(c, cx, y + 2 * L.s + L.pad, gh, u, t, "scared", w=L.content_w)
+        ty = y + 2 * L.s + L.pad + gh + L.pad
+        for i, ln in enumerate(lines):
+            c.text(L.content_x + (L.content_w - L.text_w(ln)) // 2, ty + i * L.lh + (L.lh - L.ch) // 2, ln, color, L.s)
         return mode
     if mode == "text":
         draw_dialog(c, L, text_s, color, L.body_y + max(0, (L.body_h - (len(lines) + 2) * L.lh) // 2))

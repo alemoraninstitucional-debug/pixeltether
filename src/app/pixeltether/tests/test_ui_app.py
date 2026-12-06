@@ -179,42 +179,42 @@ class TransportFlows(UITestCase):
     def open(self, app, index):
         self.goto(app, ["wifi-direct", "usb", "hotspot", "lan"][index])
 
-    def advanced(self, app):
-        """The manual search / wait rows live under Advanced (the Wi-Fi screen searches by itself)."""
-        app.screen.sel_id = "advanced"
-        self.press(app, A)
-
-    def test_wifi_direct_scan_select_connect(self):
+    def test_wifi_rooms_search_select_join(self):
+        """Wi-Fi: the role choice, then Search rooms lists the rooms (scan) and A joins the first one."""
         app = self.make_app()
         self.open(app, 0)
-        self.advanced(app)
-        self.assertEqual([r.id for r in app.screen.rows(app) if r.selectable],
-                         ["search", "listen"])
-        self.press(app, A)                                     # Search consoles
-        self.assertEqual(app.screen.mode, "peers")
-        peers = [r for r in app.screen.rows(app) if r.id and r.id.startswith("peer:")]
-        self.assertEqual(len(peers), 2)
-        self.assertIn("Console-Blue", peers[0].text)
-        self.press(app, A)                                     # first peer
-        calls = self.calls()                                   # (the automatic search ran before Advanced)
+        self.assertEqual([r.id for r in app.screen.rows(app) if r.selectable], ["room-create", "room-search"])
+        app.screen.sel_id = "room-search"
+        self.press(app, A)
+        self.pump(app)
+        self.assertEqual(app.screen.mode, "search")
+        rooms = [r for r in app.screen.rows(app) if r.id and r.id.startswith("room:")]
+        self.assertEqual(len(rooms), 2)
+        self.assertEqual(rooms[0].text, "Join Console-Blue")
+        app.screen.sel_id = rooms[0].id
+        self.press(app, A)
+        self.pump(app)
+        calls = self.calls()
         self.assertEqual(calls[0], "caps")
         self.assertEqual(calls[-2:], ["wifi-direct scan", "wifi-direct connect aa:bb:cc:00:11:22"])
-        self.assertEqual(app.screen.mode, "progress")
+        self.assertEqual(app.screen.joining, "Console-Blue")
 
-    def test_wifi_direct_listen(self):
+    def test_wifi_create_room_listens_with_ask(self):
         app = self.make_app()
         self.open(app, 0)
-        self.advanced(app)
-        self.press(app, DOWN, A)
-        self.assertEqual(self.calls()[-1], "wifi-direct listen")
+        self.press(app, A)                                     # Create room (first row)
+        self.pump(app)
+        self.assertEqual(self.calls()[-1], "wifi-direct listen --ask")
+        self.assertEqual(app.screen.mode, "host")
 
-    def test_no_peers_found(self):
+    def test_no_rooms_yet(self):
         self.scenario({"wifi-direct scan": {"reply": {"peers": []}}})
         app = self.make_app()
         self.open(app, 0)
-        self.advanced(app)
+        app.screen.sel_id = "room-search"
         self.press(app, A)
-        self.assertTrue(any("No consoles found" in r.text for r in app.screen.rows(app)))
+        self.pump(app)
+        self.assertTrue(any("Searching rooms" in r.text for r in app.screen.rows(app)))
 
     def test_progress_follows_status_file(self):
         app = self.make_app()

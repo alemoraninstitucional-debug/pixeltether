@@ -14,6 +14,7 @@ Outputs (transparent background, crisp pixels, looping GIFs; each must stay unde
   cable-otg-dc.gif          OTG gives power -> DC receives; OTG to OTG crossed out
   cable-otg-adapter.gif     OTG adapter + USB-A to USB-C cable into the other console's DC port
   l2-ingame.gif             in game: L2 on both consoles, "Waiting...", then linked and playing
+  wifi-rooms.gif            Wi-Fi rooms found: floating Pixelthes (mode "float"), the selected room glows + sparkles
 Same input, same bytes: no clock, no randomness.
 """
 import math
@@ -306,6 +307,26 @@ def pic_scared():
     return frames, [int(round(100 * period / n))] * n
 
 
+def pic_rooms():
+    """The Wi-Fi rooms list (v0.8.2): one floating Pixelthe per room found, ui/buddy.draw() mode float, the
+    selected one on a soft glow with sparkles (as ui/scenes.py _rooms draws it). One exact float period."""
+    u = 4
+    period = buddy.MOTION["float"][0]
+    n = 24
+    gh = buddy.needed_units("float", False) * u
+    slot = (buddy.W + 14) * u
+    glow = art.mix(art.BG1, art.AMBER, 0.22)
+    frames = []
+    for i in range(n):
+        t = i * period / n
+        c = Canvas(2 * slot, gh + 2 * u)
+        c.rect(u, 0, slot - 2 * u, gh + 2 * u, glow)
+        buddy.draw(c, slot // 2, u, gh, u, t, "float", sparkles=2)
+        buddy.draw(c, slot + slot // 2, u, gh, u, t + 0.8, "float", sparkles=0)
+        frames.append(c)
+    return frames, [int(round(100 * period / n))] * n
+
+
 def logo(c, ox, oy, u, lift=0, beat=0.0):
     """Pixelthe with a USB-C cable curling out of its port, a heart and two sparkles (units: 44 x 34)."""
     shadow(c, ox + 12 * u, oy + 26 * u, u, 1.0 - 0.3 * (lift > 0))
@@ -471,7 +492,7 @@ def main(argv):
     for name, fn in (("pixelthe.gif", pic_bounce), ("pixelthe-scared.gif", pic_scared),
                      ("pixelthe-logo.gif", pic_logo_anim),
                      ("cable-otg-dc.gif", pic_otg_dc), ("cable-otg-adapter.gif", pic_adapter),
-                     ("l2-ingame.gif", pic_l2)):
+                     ("l2-ingame.gif", pic_l2), ("wifi-rooms.gif", pic_rooms)):
         frames, delays = fn()
         sizes[name] = write_gif(os.path.join(out, name), frames, delays)
     sizes["pixelthe-logo.png"] = write_png(os.path.join(out, "pixelthe-logo.png"), pic_logo(4))

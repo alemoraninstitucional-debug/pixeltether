@@ -12,7 +12,7 @@
 
 <p align="center"><b><a href="#english">English</a></b> · <b><a href="#español">Español</a></b></p>
 
-> **Status / Estado: v0.8.1 pre-release, AI-generated, now being tested on real consoles. / pre-release v0.8.1, generado con IA, en pruebas en consolas reales.**
+> **Status / Estado: v0.8.2 pre-release, AI-generated, now being tested on real consoles. / pre-release v0.8.2, generado con IA, en pruebas en consolas reales.**
 > Everything was verified on PC builds, ARM builds under QEMU emulation, loopback networking and simulated firmware.
 > Todo se verificó con compilaciones de PC, compilaciones ARM bajo emulación QEMU, red local simulada y firmwares simulados.
 
@@ -57,7 +57,7 @@ Read this before you plug a cable into an R36S (or a clone):
 </p>
 <p align="center">
   <img src="docs/screenshots/v081/640x480_en_main_risky.png" width="300" alt="Main menu: caution badge on the Cable tile">
-  <img src="docs/screenshots/v081/640x480_en_cable_popup_rk3326.png" width="300" alt="Cable warning popup with a scared Pixelthe">
+  <img src="docs/screenshots/v082/640x480_en_cable_popup_rk3326.png" width="300" alt="Cable warning popup with a scared Pixelthe">
 </p>
 <p align="center"><i>Rendered by the app's real interface code with a simulated console (not photos of a real R36S).</i></p>
 
@@ -82,11 +82,14 @@ It has three parts:
 <img align="left" src="assets/pixelthe.gif" width="88" alt="Pixelthe bouncing">
 
 **Pixelthe** is PixelTether's mascot: the happy purple handheld that bounces above the update dialog. It greets
-you on the *Connection status* screen when nothing is linked, jumps when an update is ready, and gets scared
-(wide eyes, sweat drop) when a cable could hurt your ports. Every Pixelthe picture in this README is drawn by the
+you on the *Connection status* screen when nothing is linked, jumps when an update is ready, floats above every Wi-Fi room
+found (and looks around while your own room waits), and gets scared (wide eyes, sweat drop, big, next to the text)
+when a cable could hurt your ports. Every Pixelthe picture in this README is drawn by the
 app's own code ([`ui/buddy.py`](src/app/pixeltether/ui/buddy.py)) through
 [`tools/render_gifs.py`](tools/render_gifs.py).
 <br clear="left">
+
+<p align="center"><img src="assets/wifi-rooms.gif" width="320" alt="Wi-Fi rooms: floating Pixelthes / Pixelthes flotando"></p>
 
 ### Designed for handhelds like these
 <p>
@@ -108,10 +111,10 @@ Get the files from **[Releases](../../releases)**:
 | File | For |
 |---|---|
 | `pixeltether.zip` | PortMaster app (most firmwares). Includes both cores. |
-| `PixelTether-v0.8.1.muxapp` | muOS app. Includes both cores. |
-| `PixelTether-v0.8.1-gpSP-core.zip` | the gpSP link core alone (aarch64 + armhf), for manual install |
-| `PixelTether-v0.8.1-Gambatte-core.zip` | the Gambatte link core alone (aarch64 + armhf), for manual install |
-| `PixelTether-v0.8.1-Source.zip` | source code snapshot |
+| `PixelTether-v0.8.2.muxapp` | muOS app. Includes both cores. |
+| `PixelTether-v0.8.2-gpSP-core.zip` | the gpSP link core alone (aarch64 + armhf), for manual install |
+| `PixelTether-v0.8.2-Gambatte-core.zip` | the Gambatte link core alone (aarch64 + armhf), for manual install |
+| `PixelTether-v0.8.2-Source.zip` | source code snapshot |
 
 Checksums are listed in the release notes.
 
@@ -121,7 +124,8 @@ changes your network); it says nothing when you are up to date or offline. When 
 console jumps happily above *New version X.Y.Z available. Update?* (A = update, B = later). The update downloads
 the same `pixeltether.zip` (PortMaster) or `.muxapp` (muOS) as this page, checks it (size, SHA-256 from GitHub
 when GitHub gives one, zip integrity, layout and version), keeps your settings and logs, keeps the previous
-version in a `.bak` folder inside the app folder, and restarts the app. If anything fails, the installed version
+version in a `.bak` folder inside the app folder (since v0.8.2 without its cores, so no firmware ever finds a second
+copy there), and restarts the app. If anything fails, the installed version
 is left as it was. It never installs cores by itself: when the new version brings new link cores, it offers the
 usual *Install cores* step after the restart. The package is not signed, so the check proves it arrived intact
 from this project's GitHub releases, not who built it. Versions are numbered `0.8.0`, `0.8.1`... and every
@@ -137,7 +141,7 @@ The app finds the firmware by itself and installs the link cores where that firm
 
 | Firmware | Install the app | Where the link cores go | Status |
 |---|---|---|---|
-| **muOS** | Copy `PixelTether-v0.8.1.muxapp` to the SD card (`ARCHIVE` folder), then *Applications > Archive Manager* and install it. | `/opt/muos/share/core`, plus a muOS core manifest so the core appears in the core list | field report (RG35XX-H) |
+| **muOS** | Copy `PixelTether-v0.8.2.muxapp` to the SD card (`ARCHIVE` folder), then *Applications > Archive Manager* and install it. | `/opt/muos/share/core`, plus a muOS core manifest so the core appears in the core list | field report (RG35XX-H) |
 | **ArkOS** | PortMaster: copy `pixeltether.zip` to `/roms/ports/PortMaster/autoinstall/` (or `/roms2/...` on two-card setups) and open PortMaster; or unzip it into `/roms/ports/`. | `/home/ark/.config/retroarch/cores` (`retroarch32` on 32-bit setups) | untested |
 | **dArkOS** | as ArkOS | as ArkOS | field report (RG353V) |
 | **ROCKNIX** | PortMaster: `pixeltether.zip` to `/storage/roms/ports/PortMaster/autoinstall/`, or unzip into `/storage/roms/ports/`. | `/storage/cores` (RetroArch loads them through the `/tmp/cores` overlay) | untested |
@@ -192,8 +196,8 @@ Consoles we have field reports from so far:
   <img src="docs/screenshots/en_menu.gif" width="400" alt="Main menu animation">
 </p>
 
-*USB Direct: two consoles wait for the cable and join when it is plugged in · Wi-Fi Direct: search, floating
-consoles with short names, pairing code, connected · Main menu: long lists keep scrolling.*
+*USB Direct: two consoles wait for the cable and join when it is plugged in · Wi-Fi Direct: *Search rooms*, the rooms
+appear as floating Pixelthes, join one, connected · Main menu: long lists keep scrolling.*
 These animations are drawn by the app's real interface code (`ui/view.py`) at 640x480 with a **simulated**
 connection ([`tools/render_gifs.py`](src/app/pixeltether/tools/render_gifs.py)); they are not recordings of a real console.
 The same interface adapts to every screen from 320x240 to 1920x1080, in English or Spanish.
@@ -216,6 +220,15 @@ Open **PixelTether** → **Cores**. The app copies the gpSP and Gambatte PixelTe
 next to RetroArch's cores. Alternative, in the same screen: **Replace system cores** finds your system's
 gpSP/Gambatte cores on any partition and replaces them, keeping a backup you can bring back at any time with
 **Restore system cores**. If they are already ours it says *"Cores already installed."*
+Since v0.8.2 every install, update and app start also removes **leftover copies of older PixelTether versions**
+(an older info folder, another cores folder, temporary files of an interrupted install, core copies in the
+updater's `.bak`), so exactly one gpSP and one Gambatte PixelTether core remain. Only files proven to be ours are
+removed (our file names plus the PixelTether marker inside); stock and foreign cores are never touched, and every
+removal is logged in `cores.log`. *Diagnostics* shows **Cores installed: N** and lists any duplicate it finds.
+Each core also has **its own version** (*"Cores: gpSP 1.0.0 OK / Gambatte 1.0.0 OK"* in *Status & diagnostics*).
+*Check for update* finds new core versions too and then downloads **only the changed cores** (*"Only cores: Gambatte
+1.0.1, 480 KB. Update?"*), with the same checks as app updates; a modified or corrupt core is fixed with **Repair
+cores**. Core releases are separate GitHub pre-releases (`gpsp-v1.x.y`, `gambatte-v1.x.y`).
 <br clear="right">
 
 **3. Connect the two consoles** (same method on both):
@@ -223,18 +236,36 @@ gpSP/Gambatte cores on any partition and replaces them, keeping a backup you can
 | Method | Best for | How |
 |---|---|---|
 | **Cable** (USB-C) | lowest latency | **Cable** on both, then the 3 steps below. Charge-only cables do not work. **Never connect two ports that are both giving power.** |
-| **Wi-Fi Direct** | default, no router | Open **Wi-Fi** on both consoles: they look for each other and show themselves by themselves (no "search" or "wait" to choose). Pick **Found: &lt;name&gt;** on one console; the other one asks *"&lt;name&gt; wants to link. Accept? A=Yes B=No"*. **Yes** links them (accepting is the consent, the session key is still agreed by authenticated pairing); **No** shows *"&lt;name&gt; declined"* on the first one. No answer in 60 s: *"&lt;name&gt; did not answer"*. Manual search / wait stay under **Advanced**. (Not real Wi-Fi P2P: one console briefly runs a PixelTether access point.) |
+| **Wi-Fi Direct** | default, no router | Open **Wi-Fi** on both consoles. On one choose **Create room**: it waits showing *"Waiting... I'm &lt;name&gt;"* (Pixelthe looks around) until the other one joins or you press **B**. On the other choose **Search rooms**: the rooms nearby appear by themselves as floating Pixelthes, one per room; pick **Join &lt;name&gt;**. The room asks *"&lt;name&gt; wants to link. Accept? A=Yes B=No"*. **Yes** links them (accepting is the consent, the session key is still agreed by authenticated pairing); **No** shows *"&lt;name&gt; declined"* on the other one; no answer in 60 s: *"&lt;name&gt; did not answer"*. No code to type. Radios that cannot run an access point (join-only) go straight to **Search rooms**. (Not real Wi-Fi P2P: the room is a PixelTether access point on 2.4 GHz channel 6, or the channel NetworkManager picks when it refuses that one.) |
 | **SoftAP** (local hotspot) | no Wi-Fi Direct | Console 1: **Start SoftAP (host)**. Console 2: **Join the other console's SoftAP**. |
 | **LAN** | same home Wi-Fi | **Start LAN connection** on both. |
 
 R36S: it has no built-in Wi-Fi. Wi-Fi links need a USB Wi-Fi adapter in its OTG port (see *R36S* below).
 
+**Connection mode.** As soon as two consoles are linked over Wi-Fi, each one asks for its mode: **Normal** (no change),
+**Optimized** (default: game packets first, no background scans, Wi-Fi power saving untouched) or **Turbo** (also turns
+power saving off: more battery, restored when you disconnect). **B keeps the highlighted mode.** Not asked for USB.
+
+**Wi-Fi band.** *Status & diagnostics > Wi-Fi band*: **2.4 GHz** (default, the most compatible) or **5 GHz** for the
+rooms this console creates. 5 GHz usually has less interference and latency, but a shorter range through walls. It is
+offered only when the radio and its Wi-Fi region allow a room there (checked read-only, the region is never changed);
+otherwise the row is greyed out with the reason. If a 5 GHz room does not start, it opens on 2.4 GHz and says so.
+*Search rooms* finds rooms on both bands and shows the band of each. Some consoles only see 2.4 GHz: if the other
+console cannot find your room, switch back to 2.4 GHz.
+
 <p align="center">
-  <img src="docs/screenshots/en_wifi_peers.png" width="260" alt="Consoles found">
+  <img src="docs/screenshots/v082/640x480_en_wifi_room_host.png" width="260" alt="Room waiting: Pixelthe looks around">
+  <img src="docs/screenshots/v082/640x480_en_wifi_rooms_found.png" width="260" alt="Rooms found, one floating Pixelthe per room">
   <img src="docs/screenshots/en_pairing.png" width="260" alt="Pairing code">
   <img src="docs/screenshots/en_usb_connected.png" width="260" alt="USB Direct connected">
 </p>
-<p align="center"><i>Consoles found · pairing code · USB Direct connected</i></p>
+<p align="center"><i>Room waiting · rooms found · pairing code · USB Direct connected</i></p>
+<p align="center">
+  <img src="docs/screenshots/v082/640x480_en_link_mode_popup.png" width="260" alt="Connection mode popup after a Wi-Fi link">
+  <img src="docs/screenshots/v082/640x480_en_wifi_rooms_bands.png" width="260" alt="Rooms with their band">
+  <img src="docs/screenshots/v082/640x480_en_tools_band_region.png" width="260" alt="Wi-Fi band row, 5 GHz not allowed here">
+</p>
+<p align="center"><i>Connection mode · rooms with their band · Wi-Fi band (5 GHz not allowed in this region)</i></p>
 
 #### Cable usage
 
@@ -302,8 +333,8 @@ for muOS devices come from the muOS Device Link documentation.
 > as USB-C with negotiation is never flagged.
 
 <p align="center">
-  <img src="docs/screenshots/v081/320x240_en_cable_popup_r36s.png" width="320" alt="R36S cable popup at 320x240">
-  <img src="docs/screenshots/v081/640x480_en_cable_popup_otg.png" width="320" alt="OTG to OTG warning popup at 640x480">
+  <img src="docs/screenshots/v082/320x240_en_cable_popup_r36s.png" width="320" alt="R36S cable popup at 320x240">
+  <img src="docs/screenshots/v082/640x480_en_cable_popup_otg.png" width="320" alt="OTG to OTG warning popup at 640x480">
 </p>
 
 | R36S | |
@@ -630,7 +661,7 @@ Lee esto antes de enchufar un cable a una R36S (o a un clon):
 </p>
 <p align="center">
   <img src="docs/screenshots/v081/640x480_es_main_risky.png" width="300" alt="Menú principal: insignia de precaución en Cable">
-  <img src="docs/screenshots/v081/640x480_es_cable_popup_rk3326.png" width="300" alt="Ventana de aviso del cable con un Pixelthe asustado">
+  <img src="docs/screenshots/v082/640x480_es_cable_popup_rk3326.png" width="300" alt="Ventana de aviso del cable con un Pixelthe asustado">
 </p>
 <p align="center"><i>Dibujado por el código real de la interfaz con una consola simulada (no son fotos de una R36S real).</i></p>
 
@@ -656,10 +687,13 @@ Tiene tres partes:
 
 **Pixelthe** es la mascota de PixelTether: la consolita morada y contenta que salta encima del aviso de
 actualización. Te saluda en la pantalla *Estado de la conexión* cuando no hay enlace, salta cuando hay una
-actualización y se asusta (ojos abiertos, gota de sudor) cuando un cable podría dañar tus puertos. Todos los dibujos
+actualización, flota encima de cada sala Wi-Fi encontrada (y mira a los lados mientras tu sala espera) y se asusta
+(ojos abiertos, gota de sudor, grande, junto al texto) cuando un cable podría dañar tus puertos. Todos los dibujos
 de Pixelthe de este README los hace el propio código de la app ([`ui/buddy.py`](src/app/pixeltether/ui/buddy.py)) con
 [`tools/render_gifs.py`](tools/render_gifs.py).
 <br clear="left">
+
+<p align="center"><img src="assets/wifi-rooms.gif" width="320" alt="Wi-Fi rooms: floating Pixelthes / Pixelthes flotando"></p>
 
 ### Pensado para portátiles como estas
 <p>
@@ -681,10 +715,10 @@ Los archivos están en **[Releases](../../releases)**:
 | Archivo | Para |
 |---|---|
 | `pixeltether.zip` | app para PortMaster (la mayoría de firmwares). Incluye los dos cores. |
-| `PixelTether-v0.8.1.muxapp` | app para muOS. Incluye los dos cores. |
-| `PixelTether-v0.8.1-gpSP-core.zip` | solo el core de enlace gpSP (aarch64 + armhf), para instalar a mano |
-| `PixelTether-v0.8.1-Gambatte-core.zip` | solo el core de enlace Gambatte (aarch64 + armhf), para instalar a mano |
-| `PixelTether-v0.8.1-Source.zip` | copia del código fuente |
+| `PixelTether-v0.8.2.muxapp` | app para muOS. Incluye los dos cores. |
+| `PixelTether-v0.8.2-gpSP-core.zip` | solo el core de enlace gpSP (aarch64 + armhf), para instalar a mano |
+| `PixelTether-v0.8.2-Gambatte-core.zip` | solo el core de enlace Gambatte (aarch64 + armhf), para instalar a mano |
+| `PixelTether-v0.8.2-Source.zip` | copia del código fuente |
 
 Las sumas de verificación están en las notas de la versión.
 
@@ -694,7 +728,8 @@ el Wi-Fi ni cambia tu red); no dice nada si ya estás al día o sin conexión. C
 consolita salta contenta encima de *Nueva versión X.Y.Z disponible. ¿Actualizar?* (A = actualizar, B = más tarde).
 La actualización descarga el mismo `pixeltether.zip` (PortMaster) o `.muxapp` (muOS) de esta página, lo comprueba
 (tamaño, SHA-256 de GitHub cuando GitHub lo da, integridad del zip, estructura y versión), conserva tus ajustes y
-registros, guarda la versión anterior en una carpeta `.bak` dentro de la carpeta de la app y reinicia la app. Si
+registros, guarda la versión anterior en una carpeta `.bak` dentro de la carpeta de la app (desde la v0.8.2 sin sus
+cores, para que ningún firmware encuentre ahí una segunda copia) y reinicia la app. Si
 algo falla, la versión instalada queda como estaba. Nunca instala cores por su cuenta: si la versión nueva trae
 cores de enlace nuevos, ofrece el paso habitual *Instalar cores* después de reiniciar. El paquete no está firmado:
 la comprobación garantiza que llegó entero desde las versiones de GitHub de este proyecto, no quién lo compiló. Las
@@ -710,7 +745,7 @@ La app detecta sola el firmware e instala los cores de enlace donde los carga el
 
 | Firmware | Instalar la app | Dónde van los cores de enlace | Estado |
 |---|---|---|---|
-| **muOS** | Copia `PixelTether-v0.8.1.muxapp` a la SD (carpeta `ARCHIVE`) y después *Aplicaciones > Archive Manager* para instalarlo. | `/opt/muos/share/core`, más un manifiesto de cores de muOS para que el core salga en la lista | informe de campo (RG35XX-H) |
+| **muOS** | Copia `PixelTether-v0.8.2.muxapp` a la SD (carpeta `ARCHIVE`) y después *Aplicaciones > Archive Manager* para instalarlo. | `/opt/muos/share/core`, más un manifiesto de cores de muOS para que el core salga en la lista | informe de campo (RG35XX-H) |
 | **ArkOS** | PortMaster: copia `pixeltether.zip` a `/roms/ports/PortMaster/autoinstall/` (o `/roms2/...` con dos tarjetas) y abre PortMaster; o descomprímelo en `/roms/ports/`. | `/home/ark/.config/retroarch/cores` (`retroarch32` en sistemas de 32 bits) | sin probar |
 | **dArkOS** | como ArkOS | como ArkOS | informe de campo (RG353V) |
 | **ROCKNIX** | PortMaster: `pixeltether.zip` a `/storage/roms/ports/PortMaster/autoinstall/`, o descomprímelo en `/storage/roms/ports/`. | `/storage/cores` (RetroArch los carga por la superposición `/tmp/cores`) | sin probar |
@@ -766,8 +801,8 @@ Consolas de las que ya tenemos informes de campo:
   <img src="docs/screenshots/es_menu.gif" width="400" alt="Animación del menú principal">
 </p>
 
-*USB Direct: dos consolas esperan el cable y se unen al conectarlo · Wi-Fi Direct: búsqueda, consolas flotando
-con nombre corto, código de emparejamiento, conectado · Menú principal: las listas largas siguen bajando.*
+*USB Direct: dos consolas esperan el cable y se unen al conectarlo · Wi-Fi Direct: *Buscar salas*, las salas
+aparecen como Pixelthes flotando, unirse a una, conectado · Menú principal: las listas largas siguen bajando.*
 Estas animaciones las dibuja el código real de la interfaz (`ui/view.py`) a 640x480 con una conexión **simulada**
 ([`tools/render_gifs.py`](src/app/pixeltether/tools/render_gifs.py)); no son grabaciones de una consola real.
 La misma interfaz se adapta a cualquier pantalla de 320x240 a 1920x1080, en español o inglés.
@@ -790,6 +825,17 @@ Abre **PixelTether** → **Cores**. La app copia los cores gpSP y Gambatte Pixel
 a los cores de RetroArch. Alternativa, en la misma pantalla: **Reemplazar cores del sistema** busca los cores
 gpSP/Gambatte del sistema en cualquier partición y los reemplaza, guardando una copia que puedes devolver cuando
 quieras con **Restaurar cores del sistema**. Si ya son los nuestros responde *"Cores ya instalados."*
+Desde la v0.8.2 cada instalación, actualización e inicio de la app borra además **copias sobrantes de versiones
+anteriores de PixelTether** (una carpeta de info antigua, otra carpeta de cores, temporales de una instalación
+interrumpida, copias de cores en el `.bak` del actualizador), así que queda exactamente un core gpSP y uno Gambatte de
+PixelTether. Solo se borran archivos que se demuestra que son nuestros (nuestros nombres de archivo y la marca
+PixelTether dentro); los cores del sistema y los ajenos nunca se tocan, y cada borrado queda en `cores.log`.
+*Diagnóstico* muestra **Cores instalados: N** y lista cualquier duplicado que encuentre.
+Cada core tiene además **su propia versión** (*"Cores: gpSP 1.0.0 OK / Gambatte 1.0.0 OK"* en *Diagnóstico y
+estado*). *Buscar actualización* encuentra también versiones nuevas de los cores y entonces descarga **solo los cores
+que cambiaron** (*"Solo cores: Gambatte 1.0.1, 480 KB. ¿Actualizar?"*), con las mismas comprobaciones que las
+actualizaciones de la app; un core modificado o dañado se arregla con **Reparar cores**. Los releases de cores son
+pre-releases aparte en GitHub (`gpsp-v1.x.y`, `gambatte-v1.x.y`).
 <br clear="right">
 
 **3. Conecta las dos consolas** (el mismo método en las dos):
@@ -797,18 +843,37 @@ quieras con **Restaurar cores del sistema**. Si ya son los nuestros responde *"C
 | Método | Mejor para | Cómo |
 |---|---|---|
 | **Cable** (USB-C) | menor latencia | **Cable** en las dos, y luego los 3 pasos de abajo. Los cables solo de carga no sirven. **Nunca conectes dos puertos que estén dando energía.** |
-| **Wi-Fi Direct** | por defecto, sin router | Abre **Wi-Fi** en las dos consolas: se buscan y se muestran solas (no hay que elegir "buscar" o "esperar"). Elige **Encontrada: &lt;nombre&gt;** en una consola; la otra pregunta *"&lt;nombre&gt; quiere enlazar. ¿Aceptar? A=Sí B=No"*. **Sí** las enlaza (aceptar es el consentimiento; la clave de sesión se sigue acordando con el emparejamiento autenticado); **No** muestra *"&lt;nombre&gt; rechazó el enlace"* en la primera. Sin respuesta en 60 s: *"&lt;nombre&gt; no respondió"*. Buscar / esperar a mano siguen en **Avanzado**. (No es Wi-Fi P2P real: una consola levanta un momento un punto de acceso de PixelTether.) |
+| **Wi-Fi Direct** | por defecto, sin router | Abre **Wi-Fi** en las dos consolas. En una elige **Crear sala**: espera mostrando *"Esperando... soy &lt;nombre&gt;"* (Pixelthe mira a los lados) hasta que la otra se una o pulses **B**. En la otra elige **Buscar salas**: las salas cercanas aparecen solas como Pixelthes flotando, uno por sala; elige **Unirse a &lt;nombre&gt;**. La sala pregunta *"&lt;nombre&gt; quiere enlazarse. ¿Aceptar? A=Sí B=No"*. **Sí** las enlaza (aceptar es el consentimiento; la clave de sesión se sigue acordando con el emparejamiento autenticado); **No** muestra *"&lt;nombre&gt; rechazó el enlace"* en la otra; sin respuesta en 60 s: *"&lt;nombre&gt; no respondió"*. Sin códigos que escribir. Las radios que no pueden crear un punto de acceso (solo unirse) van directas a **Buscar salas**. (No es Wi-Fi P2P real: la sala es un punto de acceso de PixelTether en el canal 6 de 2,4 GHz, o en el que elija NetworkManager si rechaza ese.) |
 | **SoftAP** (punto de acceso local) | sin Wi-Fi Direct | Consola 1: **Iniciar SoftAP (anfitrión)**. Consola 2: **Unirse al SoftAP de la otra consola**. |
 | **LAN** | misma Wi-Fi de casa | **Iniciar conexión LAN** en las dos. |
 
 R36S: no tiene Wi-Fi integrado. Para enlazar por Wi-Fi necesita un adaptador Wi-Fi USB en su puerto OTG (ver *R36S* más abajo).
 
+**Modo de conexión.** En cuanto dos consolas se enlazan por Wi-Fi, cada una pregunta su modo: **Normal** (sin
+cambios), **Optimizado** (por defecto: primero los paquetes del juego, sin búsquedas de fondo, ahorro de energía del
+Wi-Fi intacto) o **Turbo** (además quita el ahorro de energía: más batería, se restaura al desconectar). **B deja el
+modo marcado.** Con USB no se pregunta.
+
+**Banda Wi-Fi.** *Diagnóstico y estado > Banda Wi-Fi*: **2.4 GHz** (por defecto, la más compatible) o **5 GHz** para
+las salas que crea esta consola. 5 GHz suele tener menos interferencias y latencia, pero menos alcance a través de
+paredes. Solo se ofrece si la radio y su región Wi-Fi permiten una sala ahí (se comprueba sin cambiar nada; la región
+nunca se cambia); si no, la fila sale en gris con el motivo. Si una sala en 5 GHz no arranca, se abre en 2.4 GHz y lo
+dice. *Buscar salas* encuentra salas en las dos bandas y muestra la banda de cada una. Hay consolas que solo ven
+2.4 GHz: si la otra consola no encuentra tu sala, vuelve a 2.4 GHz.
+
 <p align="center">
-  <img src="docs/screenshots/es_wifi_peers.png" width="260" alt="Consolas encontradas">
+  <img src="docs/screenshots/v082/640x480_es_wifi_room_host.png" width="260" alt="Sala esperando: Pixelthe mira a los lados">
+  <img src="docs/screenshots/v082/640x480_es_wifi_rooms_found.png" width="260" alt="Salas encontradas, un Pixelthe flotando por sala">
   <img src="docs/screenshots/es_pairing.png" width="260" alt="Código de emparejamiento">
   <img src="docs/screenshots/es_usb_connected.png" width="260" alt="USB Direct conectado">
 </p>
-<p align="center"><i>Consolas encontradas · código de emparejamiento · USB Direct conectado</i></p>
+<p align="center"><i>Sala esperando · salas encontradas · código de emparejamiento · USB Direct conectado</i></p>
+<p align="center">
+  <img src="docs/screenshots/v082/640x480_es_link_mode_popup.png" width="260" alt="Ventana de modo de conexión tras enlazar por Wi-Fi">
+  <img src="docs/screenshots/v082/640x480_es_wifi_rooms_bands.png" width="260" alt="Salas con su banda">
+  <img src="docs/screenshots/v082/640x480_es_tools_band_region.png" width="260" alt="Fila de banda Wi-Fi, 5 GHz no permitido aquí">
+</p>
+<p align="center"><i>Modo de conexión · salas con su banda · banda Wi-Fi (5 GHz no permitido en esta región)</i></p>
 
 #### Uso del cable
 
@@ -878,8 +943,8 @@ puertos de los equipos muOS vienen de la documentación de Device Link de muOS.
 > negociación*). Una consola cuyo puerto se detecta como USB-C con negociación nunca se marca.
 
 <p align="center">
-  <img src="docs/screenshots/v081/320x240_es_cable_popup_r36s.png" width="320" alt="Ventana del cable de la R36S a 320x240">
-  <img src="docs/screenshots/v081/640x480_es_cable_popup_otg.png" width="320" alt="Aviso OTG con OTG a 640x480">
+  <img src="docs/screenshots/v082/320x240_es_cable_popup_r36s.png" width="320" alt="Ventana del cable de la R36S a 320x240">
+  <img src="docs/screenshots/v082/640x480_es_cable_popup_otg.png" width="320" alt="Aviso OTG con OTG a 640x480">
 </p>
 
 | R36S | |

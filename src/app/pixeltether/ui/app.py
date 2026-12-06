@@ -15,6 +15,7 @@ EXIT_NOTICE_SECONDS = 1.5
 EXIT_TEARDOWN_SECONDS = 40.0
 STATUS_POLL_SECONDS = 1.0
 LIVE_STATES = ("connected", "connecting", "searching", "pairing", "waiting_usb")
+WIFI_TRANSPORTS = ("wifi-direct", "hotspot", "lan")     # the connection-mode popup: Wi-Fi links only, never USB
 
 
 class Dialog(object):
@@ -56,6 +57,9 @@ class App(object):
         self.update_auto_result = None
         self.pending_update = None
         self._post_update = update.take_flag()
+        self._status_seen = False           # the first status read (a link that already existed) asks nothing
+        self._mode_pending = None           # a Wi-Fi link just came up: offer the connection mode once
+        self._mode_asked = None
         self.refresh_status()
 
     # -- helpers ----------------------------------------------------------------------
@@ -164,12 +168,32 @@ class App(object):
         if st.get("state") != self.status.get("state"):
             log.info("link state: %s -> %s%s", self.status.get("state"), st["state"],
                      (" error=" + ptlog.clip(st.get("error"))) if st.get("error") else "")
+            if st["state"] == "connected" and self._status_seen and st.get("transport") in WIFI_TRANSPORTS:
+                key = (st.get("transport"), st.get("peer_ip"), st.get("since"))
+                if key != self._mode_asked:
+                    self._mode_pending = key
+        if st["state"] != "connected":
+            self._mode_pending = None
+        self._status_seen = True
         self.status = st
         self._next_status = self.now() + STATUS_POLL_SECONDS
 
     @property
     def connected(self):
         return self.status.get("state") == "connected"
+
+    def _watch_link_mode(self):
+        """Both consoles are linked over Wi-Fi: the "Connection mode" popup (Normal / Optimized / Turbo), once
+        per link, when nothing else is on screen. Each console chooses for itself."""
+        if not self._mode_pending or self.dialog or self.screen.busy:
+            return
+        if isinstance(self.screen, PairScreen) or self.exit_at is not None:
+            return
+        from .screens import LinkModeScreen
+        self._mode_asked, self._mode_pending = self._mode_pending, None
+        if not isinstance(self.screen, LinkModeScreen):
+            log.info("wifi link up (%s): connection mode offered", self._mode_asked[0])
+            self.push(LinkModeScreen())
 
     def _watch_usb_warning(self):
         """status.usb_warning (e.g. msg.usb_both_powered): one warn dialog per occurrence."""
@@ -337,6 +361,32 @@ class App(object):
                 log.info("board: %s", ptlog.clip(self.board))
         self.worker.submit(["board"], cb, 15.0)
 
+        def tidied(res):            # older PixelTether core copies (previous versions) go once per start
+            if res.ok and isinstance(res.data, dict):
+                n = len(res.data.get("removed") or []) + len(res.data.get("bak_removed") or [])
+                if n:
+                    log.info("cores tidy: removed %d leftover core/info file(s) of older versions", n)
+            elif not res.ok:
+                log.info("cores tidy: %s", ptlog.clip(res.error))
+        self.worker.submit(["cores", "tidy"], tidied, 60.0)
+        self.refresh_cores_check()
+
+    cores_check = None              # last `cores check` reply (offline: installed cores vs the app's copies)
+    update_info = None              # last update check reply (online: core releases, app version)
+
+    def refresh_cores_check(self):
+        """Offline check of the installed cores against the app's copies (at start and after core changes)."""
+        def checked(res):
+            if res.ok and isinstance(res.data, dict):
+                self.cores_check = res.data
+                bad = {k: v.get("state") for k, v in (res.data.get("cores") or {}).items()
+                       if isinstance(v, dict) and v.get("needs_repair")}
+                if bad:
+                    log.info("cores check: repair offered for %s", bad)
+            else:
+                log.info("cores check: %s", ptlog.clip(res.error))
+        self.worker.submit(["cores", "check"], checked, 60.0)
+
     def tick(self):
         self.worker.poll()
         self._ask_board()
@@ -345,6 +395,7 @@ class App(object):
             self.refresh_status()
         self._watch_pairing()
         self._watch_usb_warning()
+        self._watch_link_mode()
         if self._post_update and not self.dialog:
             flag, self._post_update = self._post_update, None
             update.after_update(self, flag)

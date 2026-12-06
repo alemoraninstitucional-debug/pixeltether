@@ -33,6 +33,11 @@ except ImportError:  # run as a script
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import firmware
     import retroarch
+try:
+    from . import corecatalog, coreversion
+except ImportError:
+    import corecatalog
+    import coreversion
 
 PACKAGE_VERSION = "0.8"
 CORES = {
@@ -56,6 +61,27 @@ RO_FSTYPES = ("squashfs", "erofs", "iso9660", "cramfs")
 # per-core RetroArch ABI forced by the firmware launcher (docs/COMPATIBILITY.md: runemu.sh, not run on a device)
 CORE_ARCH_PREF = {"rocknix": {"gpsp": "armhf"}, "unofficialos": {"gpsp": "armhf"}}
 LAUNCH_NOTE = "config-level verification only; a real launch cannot be verified here"
+# the built-in tables; Ctx() puts them back and adds the downloaded cores of its app (backend/corecatalog.py)
+_BUILTIN = copy.deepcopy((CORES, SYSTEM_CORE, PLAYLISTS, ES_EXT, MUOS_FOLDER_RE))
+REPLACEABLE = ("gambatte", "gpsp")          # stock-name Replace / install-missing: built-in cores only
+OUR_NAME_RE = re.compile(r"^\.?[a-z0-9][a-z0-9_-]{0,23}_pixeltether")
+
+
+def _ours_name(fn):
+    """Our naming convention (<id>_pixeltether...): PixelTether's own files, built-in or downloaded cores."""
+    return bool(OUR_NAME_RE.match(fn.lower()))
+
+
+def load_catalog(app_dir):
+    """Reset the core tables to the built-in cores, then add the downloaded ones (cores/catalog/<id>.json,
+    validated) whose files this app carries. Returns the added ids."""
+    for tbl, orig in zip((CORES, SYSTEM_CORE, PLAYLISTS, ES_EXT, MUOS_FOLDER_RE), _BUILTIN):
+        tbl.clear()
+        tbl.update(copy.deepcopy(orig))
+    try:
+        return corecatalog.merge_into(sys.modules[__name__], app_dir)
+    except Exception:            # a broken catalog never breaks the built-in cores
+        return []
 
 
 class CoreError(Exception):
@@ -253,6 +279,7 @@ class Ctx:
         self.app_dir = app_dir
         self.conf = _conf_dir(app_dir)
         self.arch_hint = arch
+        self.catalog = load_catalog(app_dir)
         self.fw = firmware.detect(root)
         self.ra = retroarch.detect(root, fw=self.fw, app_dir=app_dir,
                                    proc_root=os.environ.get("PIXELTETHER_PROC_ROOT"))
@@ -669,6 +696,243 @@ def older_ours(path, kind):
         return False
 
 
+# ------------------------------------------------------------------ leftovers of older versions (v0.8.2)
+# Our own core / info files in a core or info folder that the current install does not use: older builds left
+# where an earlier version put them (v0.7 wrote the muOS .info to /opt/muos/share/info/core_info, v0.8 writes it to
+# /opt/muos/share/emulator/retroarch/info: the v0.7 copy stayed), copies a changed target folder left behind, and
+# interrupted temp files. A file is removed only when it is provably ours: our name pattern AND (a sha the
+# manifest recorded / the package ships, or older_ours(): ELF + "PixelTether" marker, .info with the marker).
+# Stock-named files (Replace) are never looked at here; foreign files are reported, never touched.
+OUR_FILE_RE = re.compile(r"^\.?([a-z0-9][a-z0-9_-]{0,23}?)_pixeltether[0-9A-Za-z_.-]*?\.(so|info)"
+                         r"(\.pt-(?:tmp|old|rm)\d+)?$")
+KNOWN_INFO_DIRS = ("/opt/muos/share/info/core_info", "/opt/muos/share/emulator/retroarch/info",
+                   "/usr/share/libretro/info", "/usr/lib/libretro", "/opt/retroarch/info",
+                   "/home/ark/.config/retroarch/cores", "/home/ark/.config/retroarch32/cores",
+                   "/storage/.config/retroarch/cores", "/userdata/cores", "/tmp/cores")
+
+
+def _tidy_dirs(ctx):
+    """Every core / info folder this firmware or an earlier version could have used (flat listings only)."""
+    out = []
+
+    def add(lex):
+        if lex:
+            p = os.path.realpath(ctx.full(lex))
+            if os.path.isdir(p) and p not in out:
+                out.append(p)
+    for d in _scan_dirs(ctx, ctx.mounts()):        # (already real paths under the root)
+        if d not in out:
+            out.append(d)
+    for ra in [ctx.ra] + [ctx.ra_for(k) for k in sorted(CORES)]:
+        add(ra.get("libretro_info_path"))
+        for c in ra.get("candidates", []):
+            add(c.get("libretro_info_path"))
+    add(ctx.fw.get("core_info_dir"))
+    for d in ctx.fw.get("core_info_dirs") or []:
+        add(d)
+    for d in KNOWN_INFO_DIRS:
+        add(d)
+    add(OVL_SRC)
+    return out
+
+
+def _view_of_installed(ctx, real, sha, installed_shas, mounts):
+    """A file that shows an installed file through an overlay / tmpfs mount (Knulli, ROCKNIX): same name and
+    content as the installed one on another mount. Never a duplicate: removing it would remove the install."""
+    if sha not in installed_shas:
+        return False
+    d = describe(real, mounts) if mounts else None
+    return bool(d and d["fstype"] in ("overlay", "tmpfs"))
+
+
+def census(ctx, keys=None):
+    """Our core / info files in every core and info folder: installed (the manifest's current entries), leftovers
+    (ours, unused: removable) and foreign (our name but not provably ours: never touched)."""
+    keys = sorted(keys or CORES)
+    man = ctx.manifest()
+    mounts = ctx.mounts()
+    installed, inst_sha = {}, set()
+    for e in man["entries"]:
+        real = os.path.realpath(ctx.full(e["path"]))
+        if os.path.isfile(real) and not os.path.islink(ctx.full(e["path"])) and _sha256(real) == e["sha256"]:
+            installed[real] = e
+            inst_sha.add(e["sha256"])
+    known_sha = set(inst_sha) | set(_shipped(ctx.app_dir))
+    for h in man.get("history") or []:
+        known_sha.update(x for x in (h.get("sha256s") or []) if isinstance(x, str))
+    recorded = {os.path.realpath(ctx.full(e["path"])) for e in man["entries"]}
+    out = {"installed": [], "leftovers": [], "foreign": [], "views": [], "modified": []}
+    for d in _tidy_dirs(ctx):
+        try:
+            names = sorted(os.listdir(d))
+        except OSError:
+            continue
+        for fn in names:
+            m = OUR_FILE_RE.match(fn)
+            if not m or m.group(1).lower() not in keys:
+                continue
+            p = os.path.join(d, fn)
+            if os.path.islink(p) or not os.path.isfile(p):
+                continue
+            real = os.path.realpath(p)
+            kind = "core" if m.group(2).lower() == "so" else "info"
+            item = {"path": real, "core": m.group(1).lower(), "kind": kind}
+            if real in installed:
+                out["installed"].append(item)
+                continue
+            if real in recorded:            # our install path, changed since: `cores check` reports it, repair
+                out["modified"].append(item)
+                continue
+            try:
+                sha = _sha256(real)
+            except OSError:
+                continue
+            if _view_of_installed(ctx, real, sha, inst_sha, mounts):
+                out["views"].append(item)
+                continue
+            if sha in known_sha or older_ours(real, kind):
+                dd = describe(real, mounts) if mounts else None
+                item["removable"] = not (dd and (dd["ro"] or dd["fstype"] in RO_FSTYPES)) and _can_write(d)
+                out["leftovers"].append(item)
+            else:
+                out["foreign"].append(item)
+    seen = set()
+    for k in ("installed", "leftovers", "foreign", "views", "modified"):   # one entry per file (folders may alias)
+        out[k] = [x for x in out[k] if not (x["path"] in seen or seen.add(x["path"]))]
+    out["count"] = len([x for x in out["installed"] + out["leftovers"] + out["modified"] if x["kind"] == "core"])
+    out["bak_cores"] = _bak_cores(ctx)
+    return out
+
+
+def _bak_cores(ctx):
+    """Core / info copies inside <app>/.bak (the updater's previous version): ours by location."""
+    bak = os.path.join(ctx.app_dir, ".bak")
+    found = []
+    if os.path.isdir(bak) and not os.path.islink(bak):
+        for base, dirs, files in os.walk(bak, followlinks=False):
+            found += [os.path.join(base, f) for f in sorted(files) if f.endswith((".so", ".info"))]
+    return found
+
+
+def tidy(ctx, keys=None):
+    """Remove our leftovers (census) and the core copies in <app>/.bak. Journaled: a crash or error rolls the
+    renames back; each removal is logged. Running it again changes nothing."""
+    recover(ctx)
+    c = census(ctx, keys)
+    removed, skipped = [], []
+    txn = Txn(ctx)
+    pid = os.getpid()
+    try:
+        for it in c["leftovers"]:
+            if not it.get("removable"):
+                skipped.append({"path": it["path"], "reason": "read_only"})
+                continue
+            tmp = it["path"] + ".pt-rm%d" % pid
+            txn.undo({"op": "rename", "src": tmp, "dst": it["path"]})
+            os.rename(it["path"], tmp)
+            txn.cleanup(tmp)
+            removed.append(it["path"])
+            ctx.log("cores tidy: removed leftover %s %s %s (older PixelTether copy, not the installed one)"
+                    % (it["core"], it["kind"], it["path"]))
+        txn.commit()
+    except BaseException as exc:
+        txn.rollback()
+        ctx.log("cores tidy failed (%s): rolled back" % exc)
+        if isinstance(exc, OSError):
+            raise CoreError("msg.permission_denied" if exc.errno in (errno.EACCES, errno.EPERM) else
+                            "msg.core_install_failed", str(exc))
+        raise
+    bak_removed = []
+    for p in c["bak_cores"]:
+        try:
+            os.unlink(p)
+            bak_removed.append(p)
+        except OSError as e:
+            skipped.append({"path": p, "reason": str(e)[:80]})
+    if bak_removed:
+        ctx.log("cores tidy: removed %d core/info copies from the previous version kept in %s"
+                % (len(bak_removed), os.path.join(ctx.app_dir, ".bak")))
+    return {"removed": removed, "bak_removed": bak_removed, "skipped": skipped, "foreign": c["foreign"],
+            "installed": c["installed"], "count": c["count"] - len([p for p in removed if p.endswith(".so")])}
+
+
+CHECK_REPAIR = ("missing", "corrupt", "modified", "outdated", "differs")
+
+
+def check(ctx, keys=None):
+    """Offline check of the installed PixelTether cores against the ones the app carries (cheap: a few sha256).
+    Per core: bundled / installed version (the "PixelTether-core <id> X.Y.Z" string) and a state:
+    ok, not_installed, missing (recorded, file gone), corrupt (changed since install and no readable version /
+    not an ELF), modified (changed since install), outdated (as installed, older than the app's copy),
+    differs (as installed, not the app's copy), plus duplicates (older copies, see census). Never writes."""
+    keys = sorted(keys or CORES)
+    man = ctx.manifest()
+    cen = census(ctx, keys)
+    out = {}
+    for key in keys:
+        spec = CORES[key]
+        try:
+            src = os.path.join(ctx.src_dir(key), spec["file"])
+        except (TypeError, CoreError):
+            src = None
+        bver = bsha = None
+        if src and os.path.isfile(src):
+            v = coreversion.so_version(src, key)
+            bver, bsha = (v[1] if v else None), _sha256(src)
+        item = {"core": key, "name": spec.get("name") or coreversion.label(key), "bundled": bver,
+                "installed": None, "state": "not_installed", "path": None, "builtin": key in corecatalog.BUILTIN_IDS}
+        ents = [e for e in man["entries"] if e["core"] == key]
+        core_e = next((e for e in ents if e["kind"] == "core"), None)
+        if core_e:
+            real = os.path.realpath(ctx.full(core_e["path"]))
+            item["path"] = core_e["path"]
+            if not os.path.isfile(real):
+                item["state"] = "missing"
+            else:
+                sha = _sha256(real)
+                v = coreversion.so_version(real, key)
+                item["installed"] = v[1] if v else None
+                try:
+                    with open(real, "rb") as f:
+                        elf = f.read(4) == b"\x7fELF"
+                except OSError:
+                    elf = False
+                if sha == bsha:
+                    item["state"] = "ok"
+                elif sha != core_e["sha256"]:
+                    item["state"] = "corrupt" if (not elf or v is None) else "modified"
+                elif bver and (v is None or coreversion.parse(v[1]) < coreversion.parse(bver)):
+                    item["state"] = "outdated"
+                else:
+                    item["state"] = "differs"
+            for ie in (e for e in ents if e["kind"] == "info"):
+                rp = os.path.realpath(ctx.full(ie["path"]))
+                if item["state"] == "ok" and (not os.path.isfile(rp) or _sha256(rp) != ie["sha256"]):
+                    item["state"] = "modified"
+        item["duplicates"] = sorted(x["path"] for x in cen["leftovers"] if x["core"] == key)
+        item["needs_repair"] = item["state"] in CHECK_REPAIR or bool(item["duplicates"])
+        out[key] = item
+    res = {"cores": out, "needs_repair": any(i["needs_repair"] for i in out.values()),
+           "bak_cores": cen["bak_cores"], "count": cen["count"]}
+    ctx.log("cores check: %s" % ", ".join("%s %s (app %s) %s%s" % (k, i["installed"] or "-", i["bundled"] or "-",
+                                                                  i["state"], " +%d dup" % len(i["duplicates"])
+                                                                  if i["duplicates"] else "")
+                                         for k, i in sorted(out.items())))
+    return res
+
+
+def cmd_check(ctx):
+    return check(ctx)
+
+
+def cmd_census(ctx):
+    return census(ctx)
+
+
+def cmd_tidy(ctx):
+    return tidy(ctx)
+
+
 def cmd_install(ctx, name=None, update=False):
     recover(ctx)
     keys = [_spec(name)[0]] if name else sorted(CORES)
@@ -714,6 +978,9 @@ def cmd_install(ctx, name=None, update=False):
                 if ent is None or _sha256(dest) != ent["sha256"]:
                     if _sha256(dest) == _sha256(os.path.join(src, fn)):
                         ctx.log("cores install: %s is already this build (not in the manifest yet): recorded" % rel)
+                        same = False
+                    elif ent is not None and not update:       # install = the one-action repair; update refuses
+                        ctx.log("cores install: %s changed since we installed it (modified or corrupt): replaced" % rel)
                         same = False
                     elif older_ours(dest, kind):
                         ctx.log("cores install: %s is an older PixelTether build: updated" % rel)
@@ -790,6 +1057,7 @@ def cmd_install(ctx, name=None, update=False):
                     "entries": sorted(entries, key=lambda e: (e["core"], e["kind"]))})
         man["history"].append({"at": int(time.time()), "action": "update" if update else "install",
                                "cores": changed, "unchanged": unchanged,
+                               "sha256s": sorted({p[6] for p in staged}),
                                "versions": {k: probes[k].get("library_version") for k in probes},
                                "previous": {k: prev.get(k) for k in keys}})
         _save_json(ctx.manifest_path, man)
@@ -804,6 +1072,11 @@ def cmd_install(ctx, name=None, update=False):
                 exc.errno, "msg.core_install_failed")
             raise CoreError(k2, str(exc))
         raise
+    try:                                # one core + one info per core: older copies of ours go (never fatal)
+        td = tidy(ctx)
+    except Exception as e:
+        ctx.log("cores tidy after install failed: %s" % (getattr(e, "detail", None) or e))
+        td = {"removed": [], "bak_removed": []}
     sup = default_support(ctx)
     ci = ctx.core_install()
     warnings = list(t["warnings"]) + reg_warn
@@ -826,7 +1099,8 @@ def cmd_install(ctx, name=None, update=False):
            "needs_frontend_restart": bool(registered and ci.get("frontend_restart")),
            "install_plan": install_plan(ctx, t),
            "default_supported": sup["supported"], "default_support": sup,
-           "default_mapping": {s: SYSTEM_CORE[s] for s in ("gb", "gbc", "gba") if SYSTEM_CORE[s] in keys}}
+           "default_mapping": {s: SYSTEM_CORE[s] for s in sorted(SYSTEM_CORE) if SYSTEM_CORE[s] in keys}}
+    res["leftovers_removed"] = td["removed"] + td["bak_removed"]
     res.update(_auto_default(ctx, keys))
     res["ask_default"] = False          # decided here: the UI no longer asks
     return res
@@ -916,6 +1190,11 @@ def cmd_uninstall(ctx, name=None):
     man["entries"] = rest
     man["history"].append({"at": int(time.time()), "action": "uninstall", "cores": keys})
     _save_json(ctx.manifest_path, man)
+    try:                                # copies of ours from older versions go too
+        leftovers = tidy(ctx, keys)
+        removed += leftovers["removed"]
+    except Exception as e:
+        ctx.log("cores tidy after uninstall failed: %s" % (getattr(e, "detail", None) or e))
     if boot:
         try:
             os.rmdir(ctx.full(OVL_SRC))                 # only when empty: never delete anything we do not own
@@ -1159,8 +1438,7 @@ class EsAdapter(Adapter):
                 data = None
             if isinstance(data, dict):
                 data["default_core_path"] = newpath
-                data["default_core_name"] = {"gpsp": "PixelTether Link (gpSP)",
-                                             "gambatte": "PixelTether Link (Gambatte)"}[key]
+                data["default_core_name"] = CORES[key]["label"]
                 changes.append({"type": "file", "target": ptarget, "new": _enc(json.dumps(data, indent=2) + "\n"),
                                 "mode": None})
         return changes
@@ -1683,10 +1961,10 @@ def ovl_apply(op, root="/"):
         os.makedirs(up, exist_ok=True)
         os.makedirs(wk, exist_ok=True)
         for fn in os.listdir(up):                       # stale copies of cores uninstalled meanwhile
-            if fn.startswith(OUR_PREFIXES):
+            if _ours_name(fn):
                 os.unlink(os.path.join(up, fn))
         for fn in sorted(os.listdir(src)):
-            if fn.endswith("_libretro" + ext) and fn.startswith(OUR_PREFIXES):
+            if fn.endswith("_libretro" + ext) and _ours_name(fn):
                 shutil.copyfile(os.path.join(src, fn), os.path.join(up, fn))
                 os.chmod(os.path.join(up, fn), 0o644)
         opts = _ovl_opts(n, t)
@@ -1708,7 +1986,7 @@ def _ovl_sync(src, merged, ext):
     the same dir, 0644). Returns the refreshed names. Only our prefixed names are ever written."""
     out = []
     for fn in sorted(os.listdir(src)):
-        if not (fn.endswith("_libretro" + ext) and fn.startswith(OUR_PREFIXES)):
+        if not (fn.endswith("_libretro" + ext) and _ours_name(fn)):
             continue
         s, d = os.path.join(src, fn), os.path.join(merged, fn)
         want = _sha256(s)
@@ -1992,7 +2270,7 @@ def cmd_set_default(ctx, system=None, name=None, only=None):
     ad.check(ctx)
     man = ctx.manifest()
     if system is None:
-        jobs = [(s, SYSTEM_CORE[s]) for s in ("gb", "gbc", "gba")]
+        jobs = [(s, SYSTEM_CORE[s]) for s in sorted(SYSTEM_CORE)]
         if only is not None:
             jobs = [j for j in jobs if j[1] in only]
     else:
@@ -2322,7 +2600,7 @@ def _eval_hit(ctx, real, key, mounts, shipped, app_real, app_dev, current=None):
         item["detail"] = str(e)
         return item
     low = item["name"].lower()
-    if (low.startswith(OUR_PREFIXES) or _within(real, app_real) or item["sha256"] in shipped):
+    if (_ours_name(low) or _within(real, app_real) or item["sha256"] in shipped):
         item["is_ours"], item["reason"] = True, "ours"
         item["current"] = current is None or item["sha256"] in current or _within(real, app_real)
         if not item["current"]:                       # an older build of ours: can it be updated in place?
@@ -2544,7 +2822,7 @@ def folder_cores(ctx, folder, rc=None):
     current = _shipped(ctx.app_dir)
     older = {e.get("our_sha256") for e in _rload(rc or _rconf(ctx))["entries"]}
     out = {}
-    for k in sorted(CORES):
+    for k in REPLACEABLE:
         p = os.path.join(folder, CORES[k]["stock"])
         if not os.path.lexists(p):
             out[k] = "missing"
@@ -2580,9 +2858,9 @@ def cmd_install_missing(ctx):
         raise CoreError("msg.core_dir_not_found", why)
     ctx.log("install-missing: cores folder %s (%s)" % (folder, why))
     st = folder_cores(ctx, folder, rc)
-    missing = [k for k in sorted(CORES) if st[k] == "missing"]
+    missing = [k for k in REPLACEABLE if st[k] == "missing"]
     res = {"folder": folder, "why": why, "cores": st, "installed": [], "present": [
-        {"core": k, "path": os.path.join(folder, CORES[k]["stock"]), "state": st[k]} for k in sorted(CORES)
+        {"core": k, "path": os.path.join(folder, CORES[k]["stock"]), "state": st[k]} for k in REPLACEABLE
         if st[k] != "missing"]}
     if not missing:
         return res
@@ -2889,7 +3167,7 @@ def _eid(real, sha):
 
 def cmd_replace(ctx, core=None):
     """Replace every validated stock gpSP/Gambatte core by ours. Idempotent; all-or-nothing per run."""
-    if core is not None and core not in CORES:
+    if core is not None and core not in REPLACEABLE:
         raise CoreError("msg.core_unknown", core)
     rc = _rconf(ctx)
     _recover_replace(ctx, rc)
@@ -3067,7 +3345,7 @@ def _refresh_install_manifest(ctx, real, sha):
 
 def _is_ours_installed(rc, f):
     """A stock-named file that already holds our core (shipped sha or the sha recorded for the path)."""
-    return not f["name"].lower().startswith(OUR_PREFIXES)
+    return not _ours_name(f["name"])
 
 
 def _entry_state(e):
@@ -3187,6 +3465,7 @@ def main(argv, root=None, app_dir=None, arch=None, out=None):
             out.write(json.dumps(res, sort_keys=True) + "\n")
             return 0
         table = {"info": (cmd_info, 0, 0), "list": (cmd_info, 0, 0), "install": (cmd_install, 0, 1),
+                 "census": (cmd_census, 0, 0), "tidy": (cmd_tidy, 0, 0), "check": (cmd_check, 0, 0),
                  "update": (cmd_update, 0, 1), "uninstall": (cmd_uninstall, 0, 1),
                  "set-default": (cmd_set_default, 0, 2), "restore": (cmd_restore, 0, 1),
                  "restore-default": (cmd_restore, 1, 1)}

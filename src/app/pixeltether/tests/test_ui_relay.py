@@ -17,7 +17,7 @@ class Relay(UITestCase):
         self.scenario({"diag full": {"reply": {"summary": summary, "raw": "x"}}})
         app = self.make_app(lang=lang)
         self.goto(app, "usbdiag")
-        return [(r.text, r.tone) for r in app.screen.rows(app) if r.kind == "text"]
+        return [(r.text, r.tone) for r in app.screen.rows(app) if r.kind == "text" and not r.text.startswith(("OK Cores", "NO Cores"))]
 
     def test_diag_relay_row_and_net_row_is_only_information(self):
         for lang, net, relay, verdict in (
@@ -79,7 +79,7 @@ class Relay(UITestCase):
             self.scenario({"diag full": {"reply": {"summary": DARKOS, "wifi": wifi, "raw": "x"}}})
             app = self.make_app()
             self.goto(app, "usbdiag")
-            rows = [(r.text, r.tone) for r in app.screen.rows(app) if r.kind == "text"]
+            rows = [(r.text, r.tone) for r in app.screen.rows(app) if r.kind == "text" and not r.text.startswith(("OK Cores", "NO Cores"))]
             self.assertEqual(rows[-1], (want, tone))
             self.assertEqual([r.id for r in app.screen.rows(app) if r.kind == "item"], ["save", "again"])
 

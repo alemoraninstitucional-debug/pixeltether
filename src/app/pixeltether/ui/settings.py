@@ -79,6 +79,37 @@ class Settings:
         self.data["version"] = VERSION
         return save(self.data, self.path)
 
+    WIFI_BANDS = ("2.4", "5")
+
+    @property
+    def wifi_band(self):
+        """Band of the rooms this console creates (Diagnostics > Wi-Fi band). Default 2.4 GHz (most compatible)."""
+        b = self.data.get("wifi_band")
+        return b if b in self.WIFI_BANDS else "2.4"
+
+    def set_wifi_band(self, band):
+        if band not in self.WIFI_BANDS:
+            return False
+        self.data["wifi_band"] = band
+        self.data["version"] = VERSION
+        return save(self.data, self.path)
+
+    LINK_MODES = ("normal", "low_latency", "turbo")
+
+    @property
+    def link_mode(self):
+        """Last Wi-Fi connection mode chosen (popup after a Wi-Fi link / Status). Default: Optimized.
+        "auto" (v0.8.1 and older) means Optimized."""
+        m = self.data.get("link_mode")
+        return m if m in self.LINK_MODES else "low_latency"
+
+    def set_link_mode(self, mode):
+        if mode not in self.LINK_MODES:
+            return False
+        self.data["link_mode"] = mode
+        self.data["version"] = VERSION
+        return save(self.data, self.path)
+
     def set_language(self, lang):
         if lang not in LANGUAGES:
             return False

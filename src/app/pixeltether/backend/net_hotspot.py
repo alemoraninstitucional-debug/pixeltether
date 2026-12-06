@@ -227,9 +227,21 @@ def setup_host(ctx, ssid, pw, allow_main=False, engine=None, virtual=True):
             nc.netmgr_pause(ctx.journal, AP_IFACE)
     else:
         ap_if = _take_station_iface(ctx, base, engine or "hostapd")
-    pid = _start_ap(ctx, ap_if, ssid, pw, 2, engine)
-    if not pid and broker.band5_allowed() is True:     # never on 5 GHz with country 00 / no-IR / unknown domain
+    want5 = getattr(ctx, "band_wish", None) == "5"
+    ok5 = 36 in broker.band5_room()["channels"]          # channel 36: usable, not no-IR / DFS, real country
+    pid, band = None, None
+    if want5 and ok5:                                    # Diagnostics > Wi-Fi band = 5 GHz: tried first
         pid = _start_ap(ctx, ap_if, ssid, pw, 5, engine)
+        band = "5" if pid else None
+        if not pid:
+            ptlog.log("5 GHz room did not start: falling back to 2.4 GHz")
+    if not pid:
+        pid = _start_ap(ctx, ap_if, ssid, pw, 2, engine)
+        band = "2.4" if pid else None
+    if not pid and not want5 and broker.band5_allowed() is True:   # never on 5 GHz with country 00 / no-IR
+        pid = _start_ap(ctx, ap_if, ssid, pw, 5, engine)
+        band = "5" if pid else None
+    ctx.room_band = band
     if not pid:
         raise PTError("msg.softap_unsupported", "AP process did not start")
     verify_ap(ctx, ssid)               # the AP must really exist before an address goes anywhere
@@ -241,6 +253,11 @@ def setup_host(ctx, ssid, pw, allow_main=False, engine=None, virtual=True):
 
 def scan_ssids(wait=4.0):
     """SSIDs starting with PixelTether- seen by the station supplicant."""
+    return [s for s, _f in scan_rooms(wait)]
+
+
+def scan_rooms(wait=4.0):
+    """[(ssid, MHz or None)] of PixelTether- SSIDs seen by the station supplicant (SCAN_RESULTS column 2)."""
     ctrl = nc.find_sta_ctrl()
     if not ctrl:
         raise PTError("msg.softap_unsupported", "no station supplicant")
@@ -248,11 +265,12 @@ def scan_ssids(wait=4.0):
         c.cmd("SCAN")
         time.sleep(wait)
         out = c.cmd("SCAN_RESULTS")
-    found = []
+    found, seen = [], set()
     for line in out.splitlines()[1:]:
         cols = line.split("\t")
-        if len(cols) >= 5 and cols[4].startswith(contract.P2P_NAME_PREFIX) and cols[4] not in found:
-            found.append(cols[4])
+        if len(cols) >= 5 and cols[4].startswith(contract.P2P_NAME_PREFIX) and cols[4] not in seen:
+            seen.add(cols[4])
+            found.append((cols[4], int(cols[1]) if cols[1].isdigit() else None))
     return found
 
 

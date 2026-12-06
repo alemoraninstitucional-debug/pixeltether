@@ -243,6 +243,7 @@ class NmcliTests(WfdBase):
         self.assertEqual((link["extra"]["ssid"], link["extra"]["mode"]), (HOST_SSID, "nmcli-ap"))
         log = self.fe.log_text()
         self.assertIn("nmcli connection add type wifi ifname wlan0 con-name %s ssid %s 802-11-wireless.mode ap "
+                      "802-11-wireless.band bg 802-11-wireless.channel 6 "
                       "802-11-wireless-security.key-mgmt wpa-psk 802-11-wireless-security.psk %s "
                       "ipv4.method manual ipv4.addresses 192.168.77.1/24" % (HOST_SSID, HOST_SSID, net_wfd.psk_for(HOST_SSID)), log)
         self.assertIn("connection.autoconnect no", log)
@@ -261,7 +262,7 @@ class NmcliTests(WfdBase):
     def test_scan_then_join_with_fixed_guest_address_and_restore(self):
         self.fe.write_state("nm", "ssids", "HomeWifi\n%s\n\n" % HOST_SSID)
         peers = net_wfd.scan()
-        self.assertEqual(peers, [{"addr": "ap:" + HOST_SSID, "name": "Rocknix-1234"}])
+        self.assertEqual(peers, [{"addr": "ap:" + HOST_SSID, "name": "Rocknix-1234", "band": "2.4"}])
         ctx, j = self.ctx()
         link = net_wfd.setup_connect(ctx, peers[0]["addr"])
         self.assertEqual((link["transport"], link["role"], link["iface"]), ("wifi-direct", "guest", "wlan0"))
@@ -512,7 +513,7 @@ class HostapdTests(WfdBase):
         j.undo_all()
 
     def test_scan_via_supplicant(self):
-        self.assertEqual(net_wfd.scan(), [{"addr": "ap:PixelTether-ab12", "name": "ab12"}])
+        self.assertEqual(net_wfd.scan(), [{"addr": "ap:PixelTether-ab12", "name": "ab12", "band": "5"}])
 
 
 class P2pMergeTests(WfdBase):
@@ -524,9 +525,9 @@ class P2pMergeTests(WfdBase):
         self.wpa(modes="AP P2P")
         peers = net_wfd.scan(duration=2)
         self.assertIn({"addr": "02:00:00:00:00:02", "name": "PixelTether-000002"}, peers)
-        self.assertIn({"addr": "ap:" + HOST_SSID, "name": "Rocknix-1234"}, peers)
+        self.assertIn({"addr": "ap:" + HOST_SSID, "name": "Rocknix-1234", "band": "2.4"}, peers)
         for p in peers:
-            self.assertEqual(set(p), {"addr", "name"})
+            self.assertLessEqual(set(p), {"addr", "name", "band"})
 
 
 class CliEndToEnd(CliBase):
@@ -561,7 +562,7 @@ class CliEndToEnd(CliBase):
     def test_scan_connect_guest_reaches_connected(self):
         self.fe.write_state("nm", "ssids", HOST_SSID + "\n")
         d, code = call("wifi-direct", "scan")
-        self.assertEqual((code, d["peers"]), (0, [{"addr": "ap:" + HOST_SSID, "name": "Rocknix-1234"}]))
+        self.assertEqual((code, d["peers"]), (0, [{"addr": "ap:" + HOST_SSID, "name": "Rocknix-1234", "band": "2.4"}]))
         self.echo()
         d, code = call("wifi-direct", "connect", "ap:" + HOST_SSID)
         self.assertEqual((code, d["started"]), (0, True), d)

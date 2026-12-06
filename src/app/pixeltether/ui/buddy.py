@@ -4,7 +4,9 @@ sparkles). Named "Pixelthe" in the texts; also drawn by tools/render_gifs.py for
 Shown above "New version X.Y.Z available. Update?" (mode happy), during the download/install with a
 progress bar (mode working: a small hop and a focused face) and after a successful install (mode success:
 an extra-high jump with more sparkles). Mode scared (cable warnings): wide eyes, a small "o" mouth, a sweat
-drop sliding down and a slight shiver, no jump. Pixel art in the palette of art.py, drawn with Canvas.rect only.
+drop sliding down and a slight shiver, no jump. Mode float (Wi-Fi rooms found): bobs gently up and down in
+the air with a couple of sparkles. Mode look (host waiting for a room guest): a small bob while the eyes
+glance left and right. Pixel art in the palette of art.py, drawn with Canvas.rect only.
 Everything is time-based (seconds since t0), so the speed does not depend on the frame rate. Sprite runs
 are precomputed at import: a frame only does arithmetic and rect calls.
 """
@@ -81,7 +83,39 @@ FACES = {
         "...XXXX...",
         "..........",
     ],
+    # look: waiting for a room, the eyes glance left, centre, right (chosen by time in draw)
+    "look_l": [
+        "..........",
+        "..........",
+        "XX....XX..",
+        "XX....XX..",
+        ".P......P.",
+        "..........",
+        "...XXXX...",
+        "..........",
+    ],
+    "look_c": [
+        "..........",
+        "..........",
+        ".XX....XX.",
+        ".XX....XX.",
+        ".P......P.",
+        "..........",
+        "...XXXX...",
+        "..........",
+    ],
+    "look_r": [
+        "..........",
+        "..........",
+        "..XX....XX",
+        "..XX....XX",
+        ".P......P.",
+        "..........",
+        "...XXXX...",
+        "..........",
+    ],
 }
+FACES["float"] = FACES["happy"]
 
 W, H = len(GRID[0]), len(GRID)
 BODY = art.BODY[1]
@@ -95,7 +129,10 @@ BAR_FG = art.WIFI
 BAR_EDGE = art.mix(art.BG1, art.WHITE, 0.3)
 
 # motion per mode: (period s, jump height in units, sparkles)
-MOTION = {"happy": (1.25, 9.0, 3), "working": (0.8, 2.5, 0), "success": (0.9, 18.0, 4), "scared": (0.9, 0.0, 0)}
+MOTION = {"happy": (1.25, 9.0, 3), "working": (0.8, 2.5, 0), "success": (0.9, 18.0, 4), "scared": (0.9, 0.0, 0),
+          "float": (2.4, 4.0, 2), "look": (2.8, 2.0, 0)}
+FLOATING = ("float", "look")   # gentle sine bob in the air, no squash (rooms list / waiting host)
+LOOK_ORDER = ("look_c", "look_l", "look_c", "look_r")
 DROP = art.mix(art.WIFI, art.WHITE, 0.45)      # sweat drop (scared)
 GAP_BAR = 3            # units between the shadow and the progress bar
 BAR_UNITS = 3
@@ -126,6 +163,8 @@ def motion(t, mode):
     """(height 0..1 of the jump, squash: x scale, y scale) at t seconds."""
     period, _, _ = MOTION.get(mode, MOTION["happy"])
     p = (t % period) / period
+    if mode in FLOATING:                       # floating: smooth up/down, always in the air, no squash
+        return 0.5 - 0.5 * math.cos(2.0 * math.pi * p), 1.0, 1.0
     air = 0.72
     if p < air:
         q = p / air
@@ -173,10 +212,12 @@ def _spark(c, x, y, u, k, color):
         c.rect(x, y + u, u, a * u, color)
 
 
-def draw(c, cx, top, gh, u, t, mode="happy", progress=None, has_bar=False, w=None):
+def draw(c, cx, top, gh, u, t, mode="happy", progress=None, has_bar=False, w=None, sparkles=None):
     """Draw the buddy centred on cx inside the band [top, top + gh). progress: None (no bar), 0..1, or -1
-    (bar with an unknown amount: a sliding block)."""
+    (bar with an unknown amount: a sliding block). sparkles: override the mode's sparkle count."""
     _, jump, nspark = MOTION.get(mode, MOTION["happy"])
+    if sparkles is not None:
+        nspark = sparkles
     bar_h = (GAP_BAR + BAR_UNITS) * u if has_bar else 0
     room = gh // u - H - 3 - (GAP_BAR + BAR_UNITS if has_bar else 0)
     jump = max(0.0, min(jump, float(room)))
@@ -196,7 +237,10 @@ def draw(c, cx, top, gh, u, t, mode="happy", progress=None, has_bar=False, w=Non
     _blit(c, RUNS, x0, y0, cw, chh, COLORS)
     fx = x0 + int(LCD_AT[0] * cw)
     fy = y0 + int(LCD_AT[1] * chh)
-    _blit(c, FACE_RUNS.get(mode, FACE_RUNS["happy"]), fx, fy, cw, chh, COLORS)
+    face = mode
+    if mode == "look":                                # glance around: centre, left, centre, right
+        face = LOOK_ORDER[int(t / 0.9) % len(LOOK_ORDER)]
+    _blit(c, FACE_RUNS.get(face, FACE_RUNS["happy"]), fx, fy, cw, chh, COLORS)
     if mode == "scared":                              # sweat drop sliding down beside the head
         p = (t % MOTION["scared"][0]) / MOTION["scared"][0]
         dx_, dy_ = x0 + int(bw) + u // 2, y0 + 2 * u + int(p * 5 * u)

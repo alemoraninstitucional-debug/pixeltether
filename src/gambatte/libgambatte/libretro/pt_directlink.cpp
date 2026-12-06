@@ -1,5 +1,8 @@
 /* PixelTether "Direct Link Auto" for Gambatte. See pt_directlink.h. GPLv2. */
 #include "pt_directlink.h"
+
+/* the core-version string the updater reads from the .so (also logged at connect) */
+const char pt_gb_core_id[] __attribute__((used)) = PT_GB_CORE_ID;
 #include "pt_muos_link.h"
 
 #if defined(PT_DIRECTLINK)
@@ -896,6 +899,7 @@ void PtLink::becomeLinked()
 	linked_at_ms_ = last_stats_ms_ = pt_now_ms();
 	transfers_ = unanswered_ = 0;
 	pt_glog(RETRO_LOG_INFO, "PixelTether link: connected\n");
+	pt_link_note("core: %s", pt_gb_core_id);
 	pt_link_note("identity, this console: core=gambatte-pt%s rom=%s size=%zu sha256=%s",
 	             PT_GB_APP_VERSION, g_id_rom.c_str(), g_id_size, g_id_sha.c_str());
 	pt_link_note("options, this console: %s", opts_.empty() ? "?" : opts_.c_str());

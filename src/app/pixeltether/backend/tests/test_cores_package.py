@@ -90,7 +90,7 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(rd(legacy), rd(os.path.join(self.d1, "pixeltether.zip")))
         z = zipfile.ZipFile(legacy)
         for n in z.namelist():
-            if n.endswith((".so", ".png")) or n.endswith("backend/cores.py"):
+            if n.endswith((".so", ".png")) or n.endswith(("backend/cores.py", "backend/corecatalog.py")):
                 continue
             self.assertIsNone(re.search(rb"nintendo|game[ _-]?boy", z.read(n), re.I), n)
 

@@ -16,7 +16,7 @@ ALLOWED = {"src/gpsp/bios/open_gba_bios.bin"}
 INTERNAL_FILES = {
     "AGENTS.md", "BLOCKERS.md", "CHECKPOINT.md", "CLAUDE.md", "CONTINUITY.md", "DECISIONS.md", "ESTADO-REAL.md",
     "INTERFACES.md", "MODEL-USAGE.md", "ROADMAP.md", "TASKS.md", "TASKS.json", "TASKS-v0.8.md",
-    "docs/AUDITORIA-INICIAL.md", "docs/V07-CONTRACT.md",
+    "docs/AUDITORIA-INICIAL.md", "docs/V07-CONTRACT.md", "docs/ROADMAP.md",
     "packaging/RELEASE-NOTES-v0.7.md",
     "tools/v07_peek.sh", "tools/v07_audit.sh", "tools/v07_extract.sh", "tools/deliver.sh", "tools/publish_github.sh",
     "tools/run_gambatte_v07_all.sh", "tools/commit_gambatte_v07.sh", "tools/commit_gambatte_session.sh",

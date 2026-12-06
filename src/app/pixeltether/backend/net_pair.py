@@ -10,7 +10,9 @@ the same key can confirm; an active man-in-the-middle ends up with different key
 sides and therefore different codes on the two screens.
 
 Wire (UDP, same port 47771 as the echo; datagram = b"PTC7" + compact JSON):
-  {"t":"h","p":"pt7","n":<16 hex>,"k":<hex of g^x>}   hello (sent every 0.5 s until paired)
+  {"t":"h","p":"pt7","n":<16 hex>,"k":<hex of g^x>[,"nm":<name>]}   hello (sent every 0.5 s until paired;
+                                                      "nm" = the sender's console name, v0.8.2+, shown in
+                                                      "<name> wants to link"; older peers ignore it)
   {"t":"c","m":<32 hex>}                              confirm  (HMAC "confirm")
   {"t":"r","m":<32 hex>}                              reject   (HMAC "reject")
 A hello with another protocol id -> msg.version_mismatch. Nothing here is ever passed to a
@@ -22,6 +24,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 
 import contract
 
@@ -41,6 +44,13 @@ P = int(
 Q = (P - 1) // 2
 G = 2
 PUB_LEN = 256
+NAME_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z _.-]{0,23}$")     # a console name as shown on screen
+
+
+def clean_name(n):
+    """A peer's console name from its hello: short printable ASCII only, otherwise None (never trusted
+    for anything but display)."""
+    return n if isinstance(n, str) and NAME_RE.fullmatch(n) else None
 
 
 def hkdf_sha256(ikm, salt, info, length=32):
@@ -81,8 +91,10 @@ class Pairing:
     only for transports that are already authenticated: WPA2 Wi-Fi Direct group, USB cable);
     the code is still displayed."""
 
-    def __init__(self, auto=False, rng=os.urandom, local_confirm_required=True):
+    def __init__(self, auto=False, rng=os.urandom, local_confirm_required=True, name=None):
         self.auto = auto
+        self.name = clean_name(name)
+        self.peer_name = None
         self.x = int.from_bytes(rng(32), "big") | (1 << 255)      # 256-bit exponent
         self.pub = pow(G, self.x, P)
         self.nonce = rng(8).hex()
@@ -102,7 +114,10 @@ class Pairing:
         return MAGIC + json.dumps(obj, separators=(",", ":")).encode()
 
     def hello(self):
-        return self._frame({"t": "h", "p": contract.PROTO, "n": self.nonce, "k": "%0*x" % (PUB_LEN * 2, self.pub)})
+        h = {"t": "h", "p": contract.PROTO, "n": self.nonce, "k": "%0*x" % (PUB_LEN * 2, self.pub)}
+        if self.name:
+            h["nm"] = self.name
+        return self._frame(h)
 
     def tick(self):
         """Datagrams to (re)send now. Called about every 0.5 s while not finished."""
@@ -170,6 +185,7 @@ class Pairing:
             self._fail("msg.pair_rejected")
             return []
         self.peer_nonce, self.peer_pub = n, y
+        self.peer_name = clean_name(m.get("nm"))
         self.session_id = session_id_for(self.nonce, n)
         self.key = derive(pow(y, self.x, P), self.session_id)
         self.code = pair_code(self.key)
@@ -214,7 +230,7 @@ class Pairing:
         """The `pair` block of status.json (public: the code is shown on screen, never the key)."""
         return {"state": self.state, "code": self.code, "local_confirmed": self.local_ok,
                 "authenticated": self.auto, "seconds_left": seconds_left, "error": self.error,
-                "peer_confirmed": self.peer_ok}
+                "peer_confirmed": self.peer_ok, "peer_name": self.peer_name}
 
     def key_hex(self):
         return self.key.hex() if self.key else None

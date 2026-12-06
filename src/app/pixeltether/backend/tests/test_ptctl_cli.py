@@ -17,7 +17,7 @@ import ptctl  # noqa: E402
 from fakes import EchoPeer, FakeEnv, free_port, wait_for  # noqa: E402
 
 PEER = "02:00:00:00:00:02"
-FIELDS = {"version", "state", "transport", "role", "iface", "local_ip", "peer_ip", "peer_name", "since",
+FIELDS = {"room_band", "room_band_note", "version", "state", "transport", "role", "iface", "local_ip", "peer_ip", "peer_name", "since",
           "rtt_ms", "jitter_ms", "loss_pct", "rom_share", "message", "daemon_pid", "updated", "capabilities",
           "session_key", "paired", "pair_code", "profile", "qos", "protection", "pair", "usb_via", "device_name", "usb_power", "usb_warning", "stale",
           "usb_attach", "usb_detected", "usb_detect_why", "peer_kind", "usb_hint"}
@@ -184,7 +184,7 @@ class SessionTests(CliBase):
         self.assertEqual(code, 0)
         # real P2P peers first-class, merged with the PixelTether access point the supplicant also sees
         self.assertEqual(d["peers"], [{"addr": PEER, "name": "PixelTether-000002"},
-                                      {"addr": "ap:PixelTether-ab12", "name": "ab12"}])
+                                      {"addr": "ap:PixelTether-ab12", "name": "ab12", "band": "5"}])
 
     def test_connect_diag_rom_share_disconnect_cycle(self):
         w = self.wpa()

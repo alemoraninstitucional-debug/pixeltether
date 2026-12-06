@@ -281,9 +281,10 @@ class SessionServiceTests(Base):
         env = self.inst("a")
         p = self.start_connected(env, iface="wlan0")
         st = self.status(env)
-        self.assertEqual((st["profile"], st["qos"]), ("auto", True))     # default for non-USB transports
-        self.assertEqual(self.fe.power_save(), "off")
-        self.assertEqual(rpc(env, "profile.get"), {"profile": "auto", "session_active": False})
+        self.assertEqual((st["profile"], st["qos"]), ("low_latency", True))   # Optimized: default for Wi-Fi
+        self.assertEqual(self.fe.power_save(), "on")                      # Optimized never touches it
+        self.assertEqual(rpc(env, "profile.get"), {"profile": "low_latency", "pref": "low_latency",
+                                                   "session_active": False})
         r = rpc(env, "profile.set", {"profile": "normal"})
         self.assertEqual((r["profile"], r["applied"], r["failed"]), ("normal", [], []))
         self.assertEqual(self.fe.power_save(), "on")
@@ -306,8 +307,11 @@ class SessionServiceTests(Base):
         self.fe.set_power_save("on")
         env = self.inst("a", FAKE_PS_STUCK="1")
         self.start_connected(env, iface="wlan0")
-        r = rpc(env, "profile.set", {"profile": "low_latency"})
-        self.assertEqual((r["applied"], r["failed"]), ([], ["power_save"]))
+        r = rpc(env, "profile.set", {"profile": "turbo"})
+        self.assertEqual((r["applied"], r["failed"]), (["keepalive"], ["power_save"]))
+        r = rpc(env, "profile.set", {"profile": "auto"})                 # legacy name: Optimized
+        self.assertEqual((r["profile"], r["failed"]), ("low_latency", []))
+        self.assertEqual(rpc(env, "profile.get")["pref"], "low_latency")
 
     def test_diag_through_rpc_with_progress_and_cancel(self):
         env = self.inst("a")

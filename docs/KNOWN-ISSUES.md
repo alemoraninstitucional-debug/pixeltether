@@ -1,10 +1,10 @@
-# PixelTether v0.8.1 — Known issues
+# PixelTether v0.8.2 — Known issues
 
 Evidence labels used in this repository: **local** (x86_64 PC), **QEMU** (ARM user-mode emulation),
 **loopback** (two consoles simulated on one machine with real sockets), **fake firmware tree**, **physical**
-(a real console). v0.8.1 is a pre-release: field reports from three consoles (RG353V / dArkOS,
+(a real console). v0.8.2 is a pre-release: field reports from three consoles (RG353V / dArkOS,
 Miyoo Flip / Knulli, RG35XX-H / muOS) are coming in (all with v0.8.0), but no item below is confirmed fixed on a
-physical console unless it says so. Nothing new in v0.8.1 has run on a physical console yet.
+physical console unless it says so. Nothing new in v0.8.1 or v0.8.2 has run on a physical console yet.
 
 ## Hardware coverage
 - Being tested on RG353V (dArkOS), Miyoo Flip (Knulli) and RG35XX-H (muOS). Every other device is untested.
@@ -81,6 +81,22 @@ physical console unless it says so. Nothing new in v0.8.1 has run on a physical 
 ## Wi-Fi
 - "Fake Wi-Fi Direct" (one console starts an access point, the other joins) depends on the firmware's network tools
   (nmcli, connman, iwd or hostapd); radios without an AP + station combination use the station interface directly.
+- Rooms (v0.8.2): the room asks NetworkManager for 2.4 GHz channel 6; when NetworkManager refuses (for example the
+  radio is already tied to another channel by the home Wi-Fi), it retries once without a fixed channel. The room flow,
+  the consent question and the timeouts are tested with fakes only; timings were measured only on virtual radios
+  (mac80211_hwsim in two network namespaces), never on a console.
+- A console that cannot run an access point (join-only) can only search rooms: the other console must create the room.
+- Wi-Fi band (v0.8.2): whether 5 GHz is offered comes from a read-only check of `iw list` and `iw reg get` (5 GHz
+  frequencies and AP mode listed, a real country, one of channels 36-48 without no-IR / radar / passive / DFS). It was
+  tested with captured-style fixtures only; whether a given handheld's driver really starts a 5 GHz access point is
+  unknown until someone tries (the room then falls back to 2.4 GHz and says so). Many handheld regulatory domains are
+  the world domain 00, where 5 GHz rooms are never offered. ConnMan and iwd cannot choose the band: the room opens on
+  whatever band they use and the screen says the band could not be chosen. Some radios only receive 2.4 GHz; such a
+  console never sees a 5 GHz room, and it cannot know that one exists (the hint only appears after 15 s without rooms).
+- Connection mode (v0.8.2): Optimized no longer turns Wi-Fi power saving off; only Turbo does. Whether power saving
+  hurts the link on a given console is not measured yet; if the game stutters over Wi-Fi, try Turbo and tell us.
+- Both consoles should run v0.8.2. Older versions do not send their name while pairing, so a room joined by one asks
+  *"Another console wants to link"*; older versions have no rooms (they use the v0.8.1 automatic search).
 
 ## In-app updater
 - Tested with a fake GitHub API and fake downloads only (local); never run against the real release on a console.
@@ -89,11 +105,23 @@ physical console unless it says so. Nothing new in v0.8.1 has run on a physical 
 - Consoles without a certificate store for Python fall back to curl or GNU wget; BusyBox wget is never used
   (it does not verify certificates), so such a console shows "cannot make a secure connection" and changes nothing.
 - The app folder must be writable and on one filesystem with its parent (staging and `.bak` live next to it).
+- Core-only updates (v0.8.2) were tested with a fake release list and fake core zips only (local): every combination,
+  a simulated later core release and a new `snes` test core on simulated muOS / ArkOS / Knulli trees. No core release
+  exists yet on GitHub; the first real one will be the first real test.
+- The GitHub release list is read 100 per page, at most 5 pages (500 releases); app releases are told apart from core
+  releases by the tag (`v*` vs `<id>-vX.Y.Z`), never by "latest".
 
 ## Core installer
 - Read-only system partitions (Knulli and ROCKNIX squashfs, some stock firmwares) cannot have their cores replaced;
   PixelTether never remounts. It installs its own named core instead, where the firmware allows it.
 - After a firmware update replaces a core, "Restore system cores" refuses to overwrite the new file.
+- Duplicate cores from older versions (v0.8.2 cleanup): the causes were reproduced in a simulated muOS tree with the
+  real released v0.7 / v0.8.0 / v0.8.1 backends, not on a console; what a given firmware's core picker counted is
+  unconfirmed. The cleanup removes only files proven to be ours (our file name plus the PixelTether marker inside,
+  or the SHA-256 of a version we installed or shipped); a file with our name but without that proof is never removed
+  and is listed in *Diagnostics* as not ours. Read-only folders are listed, not cleaned.
+- v0.6 leftovers could not be reproduced (its installer needs another package layout); the cleanup treats them by
+  file name and marker like the others.
 
 ## Packaging
 - PortMaster `port.json` has not been validated with the official PortMaster tooling.

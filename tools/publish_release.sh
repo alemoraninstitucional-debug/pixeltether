@@ -1,7 +1,8 @@
 #!/bin/bash
 # Push the clean source export to GitHub (keeping history) and publish release v$VER.0 with exactly
 # five assets: gpSP core zip, Gambatte core zip, pixeltether.zip (PortMaster), .muxapp (muOS), Source zip.
-# Checksums go into the release notes. Older releases are left untouched.
+# Checksums, the bundled core versions and the component manifest go into the release notes. Older releases
+# and core releases (<id>-vX.Y.Z, tools/publish_core.sh) are left untouched.
 # Versioning (from v0.8.0 on): every publish is a NEW version taken from packaging/build_package.py VERSION
 # ("0.8" reads as 0.8.0 -> tag v0.8.0; "0.8.1" -> v0.8.1). An existing tag or release is never overwritten:
 # the script refuses before touching the repository. Each version needs its own CHANGELOG entry and
@@ -40,9 +41,14 @@ git push -q origin main
 git log --oneline | head -3
 # --- release notes = notes file + checksums
 NOTES=$V/tmp/release-notes-$TAG.md
-{ cat "$V/packaging/RELEASE-NOTES-v$VER.md"; printf '\n## SHA-256\n```\n'; cat "$D/SHA256SUMS"; printf '```\n'; } > "$NOTES"
+# + the bundled core versions and the component manifest the in-app updater reads (v0.8.2+)
+{ cat "$V/packaging/RELEASE-NOTES-v$VER.md"; printf '\n## SHA-256\n```\n'; cat "$D/SHA256SUMS"; printf '```\n';
+  if [ -f "$D/components-app.json" ]; then
+    printf '\n## Bundled cores\n'
+    python3 -c "import json,sys;m=json.load(open(sys.argv[1]));print(', '.join('%s %s'%(k,v['version']) for k,v in sorted(m['cores'].items())))" "$D/components-app.json"
+    printf '\n'; python3 "$V/packaging/components.py" notes "$D/components-app.json"; fi; } > "$NOTES"
 cd "$A"
-gh release create "$TAG" -R "$REPO" --prerelease --title "PixelTether v$SEMVER (pre-release, in testing)" \
+gh release create "$TAG" -R "$REPO" --prerelease --latest --title "PixelTether v$SEMVER (pre-release, in testing)" \
   --notes-file "$NOTES" $ASSETS
 gh release view "$TAG" -R "$REPO" --json url,isPrerelease,assets --jq '.url, (.assets[] | "\(.name) \(.size)")'
 # verify: download what GitHub serves and check it

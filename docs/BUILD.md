@@ -52,14 +52,14 @@ Logs go to `logs/`.
 ```
 bash scripts/package_all.sh
 ```
-Writes `dist/v0.8.1/`: `pixeltether.zip` (PortMaster), `PixelTether-v0.8.1-Universal.muxapp` (muOS) and `SHA256SUMS`;
-`dist/v0.8.1/release/` holds the five release assets: `pixeltether.zip`, `PixelTether-v0.8.1.muxapp`,
-`PixelTether-v0.8.1-gpSP-core.zip`, `PixelTether-v0.8.1-Gambatte-core.zip` and `PixelTether-v0.8.1-Source.zip`. Every
+Writes `dist/v0.8.2/`: `pixeltether.zip` (PortMaster), `PixelTether-v0.8.2-Universal.muxapp` (muOS) and `SHA256SUMS`;
+`dist/v0.8.2/release/` holds the five release assets: `pixeltether.zip`, `PixelTether-v0.8.2.muxapp`,
+`PixelTether-v0.8.2-gpSP-core.zip`, `PixelTether-v0.8.2-Gambatte-core.zip` and `PixelTether-v0.8.2-Source.zip`. Every
 archive is re-extracted and checked for forbidden content (games, BIOS,
 `session.json`). The packager refuses a core that needs a newer glibc than its variant (`packaging/variants.json`).
 
 ## 5. Patched cores as patches
 `src/gpsp` and `src/gambatte` are git repositories whose first commit is the upstream snapshot.
 `git format-patch <upstream-commit>..HEAD` regenerates the PixelTether patch series (also stored in `patches/`).
-Note: the v0.8 and v0.8.1 changes are not committed in those repositories yet, so `patches/` stops at v0.7;
+Note: the v0.8, v0.8.1 and v0.8.2 changes are not committed in those repositories yet, so `patches/` stops at v0.7;
 the full sources are in `src/`.

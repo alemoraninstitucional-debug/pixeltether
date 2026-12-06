@@ -954,10 +954,10 @@ def blank_status():
             "jitter_ms": None, "loss_pct": None, "rom_share": True, "message": None,
             "daemon_pid": None, "updated": time.time(),
             # v0.7 (contract sections 2 and 3)
-            "usb_via": None, "usb_power": None, "usb_warning": None, "usb_hint": None, "usb_attach": None, "usb_detected": None, "usb_detect_why": None, "peer_kind": None, "paired": False, "pair_code": None, "profile": "normal", "qos": False,
+            "usb_via": None, "usb_power": None, "usb_warning": None, "usb_hint": None, "usb_attach": None, "usb_detected": None, "usb_detect_why": None, "peer_kind": None, "paired": False, "pair_code": None, "profile": "normal", "qos": False, "room_band": None, "room_band_note": None,
             "protection": {"applied": False, "suspended": [], "refused": []},
             "pair": {"state": "none", "code": None, "local_confirmed": False, "authenticated": False,
-                     "seconds_left": None, "error": None, "peer_confirmed": False}}
+                     "seconds_left": None, "error": None, "peer_confirmed": False, "peer_name": None}}
 
 
 def rom_share_flag():

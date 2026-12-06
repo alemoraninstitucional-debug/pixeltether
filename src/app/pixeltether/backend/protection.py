@@ -68,7 +68,7 @@ def _libs(ctx):
     libs = {}
     for e in man["entries"]:
         if e["kind"] == "core":
-            libs[e["core"]] = e.get("library_name") or DEFAULT_LIBS[e["core"]]
+            libs[e["core"]] = e.get("library_name") or DEFAULT_LIBS.get(e["core"], e["core"])
     for k, v in DEFAULT_LIBS.items():
         libs.setdefault(k, v)
     return libs

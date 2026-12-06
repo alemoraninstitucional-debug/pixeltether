@@ -71,7 +71,12 @@ tile, warning popup with a scared Pixelthe) and the USB diagnostics (*Port type*
 - `firmware.py`, `retroarch.py`: firmware detection and per-firmware adapters.
 - `updater.py`: in-app updater (`ptctl update check|apply`): GitHub releases list, semantic version compare,
   verified download, staging + swap + rollback inside the app's own folder, `.bak/` with the previous version.
-  The UI exits with code 77 and the launchers start it once more.
+  The UI exits with code 77 and the launchers start it once more. Since v0.8.2 it also reads core releases
+  (`<id>-vX.Y.Z`, paged list, never "latest") and updates only the changed cores (`apply_cores`, same checks,
+  journaled swap) without a restart; `coreversion.py` / `corecatalog.py` hold the version strings, manifests and the
+  data-driven core catalog (see COMPATIBILITY.md).
+- `net_profile.py`: Wi-Fi connection modes (Normal / Optimized / Turbo), offered by the UI right after a Wi-Fi link.
+  `broker.band5_room()`: read-only 5 GHz room capability (Wi-Fi band setting).
 
 ## Logs
 - App: `pixeltether.log`, `backend.log` in the app folder; anonymised report `pixeltether-diag.txt`.

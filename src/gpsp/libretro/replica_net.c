@@ -624,9 +624,13 @@ static void consume_msg(uint32_t len)
 
 /* ---- HELLO ------------------------------------------------------------ */
 
+/* the core-version string the updater reads from the .so; logged at every HELLO so it is never dropped */
+const char pt_core_id[] __attribute__((used)) = PT_CORE_ID;
+
 static void build_hello(struct hello *h)
 {
   memset(h, 0, sizeof(*h));
+  logf_("core: %s", pt_core_id);
   h->proto = RP_PROTO;
   h->state_size = (unsigned)retro_gpsp_twin_state_size();
   h->nonce = rp.nonce;

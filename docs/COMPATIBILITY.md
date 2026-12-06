@@ -1,4 +1,4 @@
-# PixelTether v0.8.1 - firmware compatibility, core install and packaging
+# PixelTether v0.8.2 - firmware compatibility, core install and packaging
 
 v0.8.1 adds read-only board facts (`backend/board.py`, `ptctl board`): the OTG port type (`usb-c` / `legacy` /
 `unknown`) and the RK3326 legacy-port family (R36S family, RG351, ODROID-GO Advance / Super, RGB10 / RGB20 /
@@ -104,8 +104,8 @@ behaviour but was **not tested against a real RetroArch**.
 
 ## 5. Packaging
 
-- `packaging/build_package.py` (via `scripts/package_all.sh`) produces, in `dist/v0.8.1/`: `pixeltether.zip` (PortMaster),
-  `PixelTether-v0.8.1-Universal.muxapp`, `SHA256SUMS`, `BUILD-NOTES.txt`, and in `dist/v0.8.1/release/` the five release
+- `packaging/build_package.py` (via `scripts/package_all.sh`) produces, in `dist/v0.8.2/`: `pixeltether.zip` (PortMaster),
+  `PixelTether-v0.8.2-Universal.muxapp`, `SHA256SUMS`, `BUILD-NOTES.txt`, and in `dist/v0.8.2/release/` the five release
   assets (both apps, the two core zips, the Source zip). Reproducible (fixed mtimes, sorted entries).
 - Layout per section 1. The default variant is taken from `build/<core>-<arm64|armhf>/`; other variants from
   `build/<core>-<arch>-<variant>/`. `bin/<arch>/pt_probe` is taken from `build/probe/<arch>/pt_probe` (or
@@ -116,6 +116,30 @@ behaviour but was **not tested against a real RetroArch**.
 - The PortMaster launcher exports `PT_ESUDO` = PortMaster's `$ESUDO` and sets it empty when already root; neither
   launcher calls `sudo`. muOS runs as root: `PT_ESUDO=""`.
 - Nothing is built or published by the packager; ROM/BIOS-like file names abort the build.
+
+### Core versions, core releases and the component manifest (v0.8.2)
+
+- Each core has its own version (`PT_CORE_VERSION` in `src/gpsp/libretro/pt_version.h`, `PT_GB_CORE_VERSION` in
+  `src/gambatte/libgambatte/libretro/pt_directlink.h`), compiled into the `.so` as `PixelTether-core <id> X.Y.Z` and
+  written as the `.info` `display_version`. The app package carries `cores/components.json`:
+  `{"schema": 1, "kind": "app", "app": "0.8.2", "cores": {"<id>": {"version", "files": {"<arch>": {"so": {"sha256",
+  "size"}, "info": {...}}}}}}`.
+- Core releases: tag `<id>-vX.Y.Z`, pre-release, never *Latest*, two assets (`PixelTether-<id>-vX.Y.Z-core.zip`,
+  `...-Source.zip`). The **core manifest** (`kind: core`: `core`, `version`, `min_app`, `asset`, `so`, `info`,
+  `name`, `label`, `stock`, `capability`, `systems`, `playlists`, `es_ext`, `muos_folders`, per-arch `files`) is in
+  the release notes as a ```` ```json pixeltether-components ```` block, with a copy as `components.json` inside the
+  zip. Why the notes: the updater already downloads the release list to find updates, so the manifest costs no extra
+  request and is known before anything is downloaded (sizes, `min_app`, capability can refuse an update without a
+  download); the zip itself is then checked against the API's SHA-256 digest of the asset and every file inside
+  against the manifest.
+- Validation (`backend/corecatalog.py`): schema 1; ids `^[a-z0-9][a-z0-9_-]{0,23}$`; `so` / `info` must be exactly
+  `<id>_pixeltether_libretro.so/.info`; asset name fixed; no `/`, `\` or `..` anywhere a file name goes; systems from
+  an allowlist (unknown ones dropped and reported); at most 16 entries per list; file sizes up to 64 MiB; manifest up
+  to 64 KiB; capability one of `link-serial`, `link-ir`, `rfu` (self-contained in the core; `netplay-lockstep` is
+  known but needs a newer app). Nothing from a manifest is ever executed.
+- Reserved ids, not shown to users until a core release exists: `nes`, `snes`, `neogeo`, `n64`. A new core lands in
+  `<app>/cores/catalog/<id>.json` and its files in the default variant folder; `cores install` then installs and
+  assigns it like gpSP and Gambatte. A catalog entry can never replace a built-in core.
 
 ## 6. Open items
 

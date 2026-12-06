@@ -227,11 +227,11 @@ class NewNameAndPeers(UITestCase):
 
     def test_mac_tail_only_for_duplicate_names(self):
         from ui.screens import TransportScreen
-        app = self.make_app()
         scr = TransportScreen("wifi-direct")
-        scr.peers = [{"name": "blue1", "mac_tail": "a1b2"}, {"name": "blue1", "mac_tail": "c3d4"},
-                     {"name": "red", "mac_tail": "ffff"}]
-        self.assertEqual(scr.peer_names(), ["blue1 (a1b2)", "blue1 (c3d4)", "red"])
+        scr.found = {"a1b2": {"name": "blue1", "mac_tail": "a1b2", "addr": "x", "seen": 0},
+                     "c3d4": {"name": "blue1", "mac_tail": "c3d4", "addr": "y", "seen": 0},
+                     "ffff": {"name": "red", "mac_tail": "ffff", "addr": "z", "seen": 0}}
+        self.assertEqual([n for _i, n in scr.room_names()], ["blue1 (a1b2)", "blue1 (c3d4)", "red"])
 
     def test_give_power_stays_enabled_when_caps_say_no_transmit(self):
         from test_ui_usbroles import caps, power, sc
@@ -366,9 +366,9 @@ class FieldLogFixes(UITestCase):
             app = self.make_app(lang=lang)
             self.goto(app, "usbdiag")
             self.assertIn("diag full", self.calls())
-            texts = [r.text for r in app.screen.rows(app) if r.kind == "text"]
+            texts = [r.text for r in app.screen.rows(app) if r.kind == "text" and not r.text.startswith(("OK Cores", "NO Cores"))]
             self.assertEqual(texts, want[lang])
-            tones = [r.tone for r in app.screen.rows(app) if r.kind == "text"]
+            tones = [r.tone for r in app.screen.rows(app) if r.kind == "text" and not r.text.startswith(("OK Cores", "NO Cores"))]
             self.assertEqual(set(tones), {"ok"})
             app.screen.sel_id = "save"
             self.press(app, A)
@@ -388,7 +388,7 @@ class FieldLogFixes(UITestCase):
                                                               "vbus_out": True, "reason": "no UDC after device role"}}}})
         app = self.make_app()
         self.goto(app, "usbdiag")
-        texts = [r.text for r in app.screen.rows(app) if r.kind == "text"]
+        texts = [r.text for r in app.screen.rows(app) if r.kind == "text" and not r.text.startswith(("OK Cores", "NO Cores"))]
         self.assertIn("NO UDC: none", texts)
         self.assertIn("NO Config: missing", texts)
         self.assertIn("? Device Link: unknown", texts)

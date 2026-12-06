@@ -16,13 +16,13 @@ python3 "$V/packaging/build_package.py" --root "$V" --dist "$D" --no-legacy-name
 core_zip() {   # $1 = gpsp|gambatte  $2 = asset label
   local name=$1 label=$2 c=$S/core-$1/PixelTether-v$VER-$2-core
   mkdir -p "$c/aarch64" "$c/armhf"
-  case $name in
-    gpsp)     cp "$V/build/gpsp-arm64/gpsp_libretro.so" "$c/aarch64/gpsp_pixeltether_libretro.so"
-              cp "$V/build/gpsp-armhf/gpsp_libretro.so" "$c/armhf/gpsp_pixeltether_libretro.so" ;;
-    gambatte) cp "$V/build/gambatte-arm64-buster/gambatte_pixeltether_libretro.so" "$c/aarch64/"
-              cp "$V/build/gambatte-armhf-buster/gambatte_pixeltether_libretro.so" "$c/armhf/" ;;
-  esac
-  cp "$V/packaging/cores-info/${name}_pixeltether_libretro.info" "$c/"
+  # the same files the app packages carry (versioned .so, .info with the core's display_version)
+  local T=$V/build/package-stage/apptree/cores DV
+  DV=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['default'])" "$T/variants.json")
+  cp "$T/aarch64/$DV/${name}_pixeltether_libretro.so" "$c/aarch64/"
+  cp "$T/armhf/$DV/${name}_pixeltether_libretro.so" "$c/armhf/"
+  cp "$T/aarch64/$DV/${name}_pixeltether_libretro.info" "$c/"
+  python3 "$V/packaging/components.py" core "$name" "$c" "$VER" "PixelTether-v$VER-$label-core.zip" "$c/components.json"
   cp "$V/licenses/NOTICE.txt" "$V/licenses/GPL-2.0.txt" "$c/"
   printf 'PixelTether v%s %s link core (glibc >= 2.28).\naarch64/ = 64-bit firmwares, armhf/ = 32-bit RetroArch.\nCopy the .so of your architecture and the .info file into RetroArch cores/info folders,\nor simply use the PixelTether app (PortMaster / muOS), which already includes and installs it.\nSource: PixelTether-v%s-Source.zip / the GitHub repository.\n' \
     "$VER" "$label" "$VER" > "$c/README.txt"

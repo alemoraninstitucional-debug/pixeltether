@@ -147,7 +147,7 @@ class RK3326Family(UITestCase):
         return app
 
     def test_auto_cable_warns_first(self):
-        for lang, part in (("en", "possibly damage the ports"), ("es", "posiblemente dañar los puertos")):
+        for lang, part in (("en", "damage the ports"), ("es", "dañar los puertos")):
             self.scenario(rk_caps())
             app = self.open_usb(lang)
             texts = [r.text for r in app.screen.rows(app) if r.kind == "text"]

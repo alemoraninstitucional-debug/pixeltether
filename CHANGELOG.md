@@ -1,5 +1,151 @@
 # Changelog
 
+## v0.8.2 — 2026-12-05 (pre-release, AI-generated, being tested on real consoles)
+
+Wi-Fi rooms, a floating Pixelthe, a bigger scared popup, the duplicate-cores cleanup, versioned cores with their own
+updater, a connection-mode popup after a Wi-Fi link and a Wi-Fi band choice. Everything below was checked locally (PC,
+fakes, simulated firmware trees, virtual radios), not on hardware.
+
+### Wi-Fi: explicit roles ("rooms") are the default
+- Wi-Fi Direct opens on a role choice: **Create room (be found)** / **Search rooms** (ES: *Crear sala* / *Buscar
+  salas*). The v0.8.1 automatic mode (both consoles searching and announcing in turns) and its tests are removed.
+- **Create room**: `ptctl wifi-direct listen --ask`. The access point stays up until a console joins or the user
+  presses B (the room is relaunched 1 s after each attempt ends; 3 quick failures within 10 s stop it). The screen
+  shows *"Waiting... I'm <name>"* with the hint *"On the other console choose Search rooms."* When someone joins, the
+  room asks *"<name> wants to link. Accept? A=Yes B=No"*: the pairing is non-automatic on the room only (`ask` in the
+  linkd request); B sends the authenticated decline.
+- **Search rooms**: scans continuously (1 s between scans), the list fills live, a room disappears 45 s after its
+  last sighting, the first room found is selected. Joining is the guest's consent (automatic pairing); no answer in
+  60 s shows *"<name> did not answer."* and stops the attempt. No code screen.
+- The console name travels in the pairing hello (`nm`, checked against `^[0-9A-Za-z][0-9A-Za-z _.-]{0,23}$`); older
+  peers ignore it and are shown as *"Another console"*.
+- Join-only radios (no access point): *Create room* is disabled with the reason, and the screen goes straight to the
+  search.
+- The room's NetworkManager access point asks for 2.4 GHz channel 6 (`802-11-wireless.band bg`,
+  `802-11-wireless.channel 6`: never DFS, allowed in every regulatory domain); when NetworkManager refuses, one
+  retry without a fixed channel. Station connections never set a channel. Fixed IPs unchanged (192.168.77.1/.2).
+  Wi-Fi power save is no longer switched off by default: see *Connection mode* below.
+- Every step is in the app log (`wifi room: ...`, `pairing: asking the user ...`).
+- Measured on virtual radios only (mac80211_hwsim, two network namespaces, hostapd 2.10 + wpa_supplicant 2.10 on
+  channel 6 / 2437 MHz, 5 runs): access point up in 25-42 ms; a full scan found the room in 3.7-4.3 s; WPA2 join
+  4.0 s; ping RTT avg 0.04 ms. These numbers show software/protocol time, not real radios.
+
+### Floating Pixelthe
+- `ui/buddy.py`: new modes `float` (slow sine bob, two sparkles) and `look` (looks left / right).
+- *Search rooms* draws one floating Pixelthe per room with its name, the selected one on a glow panel with sparkles;
+  with no rooms yet, and on the room's waiting screen, Pixelthe looks around. 640x480 and 320x240, EN/ES.
+
+### Bigger scared popup
+- The cable warning's scared Pixelthe is 3-4x bigger: beside the text at 640x480 (112-128 px wide, was 32 px on
+  some layouts), above it at 320x240 in one panel. The warning texts are shorter (EN/ES). The no-cut test covers both
+  layouts.
+
+### Duplicate cores from older versions (field report: "six cores after a few updates")
+- Cause, reproduced in a simulated muOS tree with the real released v0.7 / v0.8.0 / v0.8.1 backends (not on a
+  console): (a) v0.7 wrote its `.info` files to `/opt/muos/share/info/core_info`, v0.8.0+ to
+  `/opt/muos/share/emulator/retroarch/info`, and nothing removed the old ones: after v0.7 → v0.8.x the firmware tree
+  held 2 `.so` + 4 `.info` of ours; (b) the installer forgot older install paths without deleting the files;
+  (c) the in-app updater kept the previous version, cores included, in `<app>/.bak` (8 core / info files). muOS's
+  core list itself cannot hold our entries twice (its manifests are keyed by core id; read-only review), so what a
+  given console's picker counted is unconfirmed.
+- New `cores tidy` (after every install / uninstall and once per app start) and `cores census` (read-only). They look
+  in every core and info folder of every firmware profile, plus the folders older versions used. A file is removed
+  only when it is provably ours: our file name **and** (the SHA-256 of a version we installed or shipped, recorded in
+  the install history, or an ELF / `.info` with the PixelTether marker). Stock cores (`gpsp_libretro.so`...) are not
+  even looked at; a file with our name but without the proof is left alone and reported. Overlay / tmpfs views of the
+  installed core (Knulli) are not removed. Removals are journaled (rename, then delete; rolled back on error) and each
+  one is logged in `cores.log`. Read-only folders are reported, not cleaned. Running it twice changes nothing.
+- The updater strips cores from `<app>/.bak` after a successful update (logged); uninstall removes every file of
+  ours, leftovers included.
+- *Diagnostics* shows **Cores installed: N** (*Cores instalados: N*) and lists duplicates and files that are not ours.
+- Tests: muOS / ArkOS / Knulli trees with leftovers of 0.6, 0.7, 0.8.0 and 0.8.1 (old info folder, another cores
+  folder, temp file of an interrupted install, `.bak` copies, a foreign file with our name, a stock core): after the
+  install exactly one core + one info per core remain, foreign and stock files are byte-identical, a second run
+  changes nothing, a failure mid-tidy rolls back. The v0.6 installer itself could not be replayed (it needs another
+  package layout), so its leftovers are seeded by name and marker.
+
+### Versioned cores and a core updater
+- Each core has its own semantic version, starting at **1.0.0**: the string `PixelTether-core <id> X.Y.Z` is compiled
+  into the `.so` (`pt_version.h` / `pt_directlink.h`) and is the `.info` `display_version`. The packager refuses a
+  stale build (embedded version different from the source) and writes `cores/components.json` (app manifest: core
+  versions, per-architecture SHA-256 and size). The app release notes list the bundled core versions.
+- Core releases are separate GitHub pre-releases, never marked *Latest*: tag `<id>-vX.Y.Z` (e.g. `gambatte-v1.1.0`),
+  title *"Gambatte 1.1.0 — core for PixelTether 0.8.x"*, exactly two assets (core zip + source zip), the component
+  manifest in the notes (`json pixeltether-components` block) and a copy inside the zip. `scripts/package_core.sh`
+  builds them, `tools/publish_core.sh` publishes them (refuses an existing tag, needs a CHANGELOG `## <id>-vX.Y.Z`
+  section, never touches app releases).
+- The updater lists releases page by page (100 per page, at most 5 pages; never relies on "latest"), considers only
+  `v*` tags for the app and `<id>-vX.Y.Z` tags for cores, and picks per core the newest version whose `min_app` is at
+  most the installed app. A core-only update downloads **only the changed core zip(s)** (*"Only cores: Gambatte
+  1.0.1, 480 KB. Update?"* / *"Solo cores: ..."*, with Pixelthe); an app update keeps the app flow and never downloads
+  cores separately. Same safety as the app updater: size limit, SHA-256 of the API digest, zip test, safe paths, one
+  top folder, per-file SHA-256 / size from the manifest, ELF check and embedded version, staging, journaled swap with
+  rollback, TLS always verified, no personal data in requests. After a core update the usual core install runs (no
+  restart).
+- Data-driven catalog: a core release may bring a core this app has never heard of (id, name, file names, systems,
+  playlists, ROM folder patterns, ES extensions, `min_app`, capability). It is validated strictly (schema, ids
+  `[a-z0-9_-]`, file names fixed to `<id>_pixeltether_libretro.so/.info`, no paths, a systems allowlist where unknown
+  systems are ignored, size limits, nothing in a manifest is ever executed), offered as *"New core available: SNES
+  (1.0.0)"*, and installed / assigned through the same safe install path. A capability this app does not support
+  (e.g. `netplay-lockstep`) shows *"... requires updating PixelTether"* and is never downloaded. Ids `nes`, `snes`,
+  `neogeo`, `n64` are reserved (not shown to users until a release exists). Built-in cores can never be overridden
+  by a catalog entry.
+- `cores check` (offline, at start and after core changes): per core *ok / outdated / modified / corrupt / missing /
+  differs / not installed* plus duplicates. Status & diagnostics shows *"Cores: gpSP 1.0.0 OK / Gambatte 1.0.0 !
+  update 1.0.1"* (the font has no check / warning glyphs, hence OK / !) and a **Repair cores** item that runs the
+  normal install (a modified or corrupt installed copy of ours is replaced by `install`; `update` still refuses it).
+- Tests (local, fakes): only gpSP newer, only Gambatte newer, newest of several wins, everything current, app newer
+  with the same cores, core tags never change the app offer, paging, offline, corrupt download and a failure mid-swap
+  (rollback, tree byte-identical), `min_app` too new, unknown capability refused without a download, malicious
+  manifests (path traversal, absolute paths, huge size, bad id / arch / sha, over 64 KiB) rejected, a fake `snes`
+  core installed and assigned on simulated muOS / ArkOS / Knulli trees through the 0.8.2 updater with no app change,
+  and `cores check` for every state.
+
+### Connection mode after a Wi-Fi link
+- As soon as both consoles are linked over Wi-Fi (rooms, SoftAP, LAN; never USB) a small **Connection mode** popup
+  (*Modo de conexión*) offers **Normal** / **Optimized** / **Turbo**. The cursor starts on the last mode chosen
+  (Optimized the first time); A applies the highlighted mode, **B also keeps the highlighted mode**. Each console
+  chooses for itself; the mode can still be changed in Status & diagnostics. The choice is saved in the app settings.
+- Normal: no change. **Optimized** (default): game-packet QoS marking and background scans suspended; Wi-Fi power
+  saving is **not** touched any more (v0.8.1's *Low latency* / *auto* turned it off). **Turbo**: Optimized + Wi-Fi
+  power saving off (broker operation, read back, journaled, restored on disconnect and by crash recovery) + 0.5 s
+  keepalive; it asks first, because it uses more battery.
+- *Automatic* is gone from the UI; a stored `auto` (v0.8.1) means Optimized. The fixed channel 6 of the room is not
+  part of the modes.
+- Tests: the popup only after a Wi-Fi link (rooms, SoftAP, LAN) and never after USB or for a link that already
+  existed at start, once per link, Optimized by default, B keeps the highlighted option, Turbo confirmation, the choice
+  persisted across launches, `auto` migrated; backend: Optimized never touches power saving, Turbo turns it off and
+  it is restored on disconnect and after a simulated crash (journal only).
+
+### Wi-Fi band (2.4 / 5 GHz)
+- *Status & diagnostics* has a **Wi-Fi band: 2.4 GHz / 5 GHz** row (*Banda Wi-Fi*). Default 2.4 GHz, the most
+  compatible; the choice is saved. 5 GHz usually has less interference and latency but a shorter range through walls.
+- Before 5 GHz is saved, `ptctl wifi band` checks read-only (`iw list`, `iw reg get`) that the radio lists 5 GHz and
+  AP mode and that at least one of channels 36 / 40 / 44 / 48 is usable: not no-IR, not radar / DFS, not passive or
+  disabled, covered by a regulatory rule without NO-IR / PASSIVE-SCAN / DFS, and a real country (never the world
+  domain 00 / 99). Otherwise the row is disabled with the reason: *"Your Wi-Fi does not support 5 GHz"* / *"Tu Wi-Fi
+  no soporta 5 GHz"*, *"Your Wi-Fi region does not allow creating a room on 5 GHz"* / *"Tu región Wi-Fi no permite
+  crear una sala en 5 GHz"*. The regulatory domain is never changed.
+- A room created with 5 GHz uses the first usable of 36-48 (NetworkManager `band a`, re-checked inside the broker; the
+  hostapd / wpa_supplicant fallback uses channel 36 only when allowed). If 5 GHz does not start, the room falls back
+  to 2.4 GHz channel 6 by itself, says so on screen (*"Room on 2.4 GHz (5 GHz: radio refused)."*) and in the log; the
+  link is never failed because of the band. ConnMan / iwd cannot choose the band: reported as such.
+- The searcher scans every band its radio supports, so it finds 2.4 and 5 GHz rooms whatever its own setting; the
+  room list shows the band from the scan frequency (*"Join blue123  5 GHz"*). A host on 5 GHz shows *"Some consoles
+  only see 2.4 GHz: if they cannot find you, change the band in Diagnostics."*; a 2.4-only searcher that finds
+  nothing for 15 s is told to set the other console to 2.4 GHz.
+- Tests: capability matrix (no 5 GHz radio, no AP mode, world domain 00, no country, no-IR only, DFS rule, some
+  channels blocked, iw missing, OK), channels never DFS / no-IR (only 36-48 accepted by the broker), fallback to
+  2.4 GHz, the setting persisted, the searcher sees both bands with the badge, ptctl arguments. Not tested on real
+  radios: whether a given handheld's driver really starts a 5 GHz AP is unknown until someone tries.
+
+### Other
+- App version 0.8.2 everywhere (gpSP session log `build=gpsp-pt0.8.2`); the cores now carry their own version (see
+  below), so their `.info` `display_version` is the core version (1.0.0), not the app version. Link compatibility
+  labels unchanged on purpose.
+- Docs: README (EN/ES), MANUAL, KNOWN-ISSUES, release notes; new previews in `docs/screenshots/v082/`, Wi-Fi
+  animations and `assets/wifi-rooms.gif`.
+
 ## v0.8.1 — 2026-12-05 (pre-release, AI-generated, being tested on real consoles)
 
 Fix release from the first field reports. Field result (physical, v0.8.0): gpSP link play worked between an RG353V

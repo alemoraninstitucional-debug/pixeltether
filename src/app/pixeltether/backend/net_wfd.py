@@ -266,7 +266,26 @@ def _fail(what, out):
 def _host_nmcli(ctx, iface, ssid, psk):
     prev = broker.nm_active_wifi(iface)
     ctx.journal.add("nm_ap", iface=iface, ssid=ssid, prev=prev)
-    rc, out = broker.nm_ap_up(iface, ssid, psk)
+    rc, out = 1, ""
+    if getattr(ctx, "band_wish", None) == "5":          # Diagnostics > Wi-Fi band = 5 GHz
+        info = broker.band5_room()
+        if info["ok"]:
+            ch = info["channels"][0]
+            rc, out = broker.nm_ap_up(iface, ssid, psk, ch)
+            if rc:
+                ctx.room_band_note = "failed"
+                ctx.log("wifi room: 5 GHz (channel %d) did not start (%s): falling back to 2.4 GHz"
+                        % (ch, (out or "").strip()[:80]))
+            else:
+                ctx.room_band = "5"
+                ctx.log("wifi room: on 5 GHz channel %d" % ch)
+        else:
+            ctx.room_band_note = info["reason"]
+            ctx.log("wifi room: 5 GHz not possible here (%s): 2.4 GHz" % info["reason"])
+    if rc:
+        rc, out = broker.nm_ap_up(iface, ssid, psk)
+        if not rc:
+            ctx.room_band = "2.4"
     if rc:
         raise _fail("nmcli", out)
     net_hotspot.verify_ap(ctx, ssid)
@@ -413,9 +432,11 @@ def prepare_wifi(journal, log=None):
         log("wifi prepare: %s" % e)
 
 
-def listen(ctx, call=None):
+def listen(ctx, call=None, band=None):
     """Host entry point (linkd, which prepared Wi-Fi first: radio on, network left). `call`: the id of
-    the console this one asks to link (carried in the SSID)."""
+    the console this one asks to link (carried in the SSID). band: "5" = try a 5 GHz room first (Diagnostics >
+    Wi-Fi band); it falls back to 2.4 GHz by itself, never fails the link because of the band."""
+    ctx.band_wish = "5" if band == "5" else None
     return _listen_ap(ctx, call)
 
 
@@ -453,6 +474,7 @@ def setup_listen(ctx, call=None):
     for mode, iface in host_attempts(backends):
         ctx.check()
         mark = len(ctx.journal.ops)
+        ctx.room_band, ctx.room_band_note = None, None
         try:
             link_if = HOSTERS[mode](ctx, iface, ssid, psk)
         except (PTError, broker.BrokerError) as e:
@@ -462,6 +484,12 @@ def setup_listen(ctx, call=None):
             errors.append("%s: %s" % (mode, e))
             ctx.journal.undo_since(mark)
             continue
+        wish = getattr(ctx, "band_wish", None)
+        if wish == "5" and ctx.room_band != "5":
+            note = ctx.room_band_note or ("backend" if ctx.room_band is None else "failed")
+            ctx.room_band_note = note
+            ctx.log("wifi room: asked for 5 GHz, room is on %s (%s)" % (ctx.room_band or "the backend's band", note))
+        ctx.status(room_band=ctx.room_band, room_band_note=ctx.room_band_note if wish else None)
         ctx.status(state="connecting", message="msg.connecting")
         clear_ap_unsupported()
         return {"transport": "wifi-direct", "role": "host", "iface": link_if, "local_ip": contract.HOST,
@@ -558,15 +586,35 @@ def setup_connect(ctx, addr):
 
 
 # ================================================================== scan
+SCAN_FREQ = {}          # ssid -> MHz of the last scan that saw it (the band badge in the room list)
+
+
+def band_of(mhz):
+    if not mhz:
+        return None
+    return "5" if 4900 <= mhz < 5900 else "2.4" if 2400 <= mhz < 2500 else None
+
+
+def _keep(rooms):
+    """[(ssid, MHz)] -> [ssid], the frequencies remembered in SCAN_FREQ."""
+    out = []
+    for ssid, mhz in rooms:
+        if mhz:
+            SCAN_FREQ[ssid] = mhz
+        out.append(ssid)
+    return out
+
+
 def _scan_ssids():
     """PixelTether SSIDs in range, asking each detected backend in turn (first one that finds some wins)."""
+    SCAN_FREQ.clear()                     # only this scan's frequencies (the band badge)
     wait = _f("PT_WFD_SCAN_WAIT", 3)
     tried_wpa = False
     for mode, iface in detect_backends():
         found = []
         try:
             if mode == "nmcli-ap":
-                found = broker.nm_list_ssids(iface)
+                found = _keep(broker.nm_list_rooms(iface))
             elif mode == "connman-ap":
                 broker.cm_enable_wifi()
                 broker.cm_scan()
@@ -576,9 +624,9 @@ def _scan_ssids():
                 found = broker.iwd_scan(iface)
             elif mode == "hostapd":
                 tried_wpa = True
-                found = net_hotspot.scan_ssids(wait=wait) if nc.find_sta_ctrl() else []
+                found = _keep(net_hotspot.scan_rooms(wait=wait)) if nc.find_sta_ctrl() else []
                 if not found:
-                    found = broker.iw_scan_ssids(iface)
+                    found = _keep(broker.iw_scan_rooms(iface))
         except (PTError, broker.BrokerError, OSError):
             found = []
         if found:
@@ -587,7 +635,7 @@ def _scan_ssids():
             time.sleep(wait)
     if not tried_wpa and nc.find_sta_ctrl():
         try:
-            return net_hotspot.scan_ssids(wait=wait)
+            return _keep(net_hotspot.scan_rooms(wait=wait))
         except (PTError, OSError):
             pass
     return []
@@ -608,6 +656,8 @@ def scan(duration=None, ctx=None):
         if a not in seen and ssid_of_addr(a):
             seen.add(a)
             peer = {"addr": a, "name": display_name(ssid)}
+            if band_of(SCAN_FREQ.get(ssid)):
+                peer["band"] = band_of(SCAN_FREQ.get(ssid))     # "5" | "2.4": the badge in the room list
             if split_call(ssid)[1]:          # "<name> asks <id> to link" (automatic Wi-Fi search)
                 peer.update(id=peer_id(ssid), calling=split_call(ssid)[1])
             if mac_tail_of(ssid):

@@ -1,4 +1,4 @@
-# PixelTether v0.8.1 — Manual
+# PixelTether v0.8.2 — Manual
 
 **Plug & Play & Transfer** · For GB/GBC/GBA games · English first, [Español abajo](#español)
 
@@ -18,15 +18,30 @@ Wi-Fi. It has the **PixelTether app** (connects the consoles, installs the cores
 **Pixelthe**, greets you on the Connection status screen and warns you about risky cables.
 
 ### 2. Install
-- **muOS**: install `PixelTether-v0.8.1.muxapp` from *Applications > Archive Manager*.
+- **muOS**: install `PixelTether-v0.8.2.muxapp` from *Applications > Archive Manager*.
 - **PortMaster firmwares** (ArkOS, dArkOS, ROCKNIX, Knulli, AmberELEC, UnofficialOS...): copy `pixeltether.zip` into
   PortMaster's `autoinstall` folder, or unzip it into the ports folder. Paths per firmware:
   [README > Install by firmware](../README.md#install-by-firmware).
-- Then open **Cores > Install / update cores** in the app on both consoles.
+- Then open **Cores > Install / update cores** in the app on both consoles. Leftover copies of older PixelTether
+  versions are removed by themselves (only ours, never stock cores); *Diagnostics* shows **Cores installed: N**.
+- Each core has its own version (*Status & diagnostics*: *"Cores: gpSP 1.0.0 OK / Gambatte 1.0.0 OK"*). *Check for
+  update* also finds new core versions and then downloads only those cores (*"Only cores: ..."*); after it the cores
+  are installed into RetroArch as usual. If a core is marked **!**, **Repair cores** puts the right copy back.
 
 ### 3. Connect two consoles
 Choose the same method on both: **Wi-Fi** (Wi-Fi Direct style, no router), **Cable** (USB-C, lowest latency),
 **AP & LAN** (local hotspot or the same home Wi-Fi).
+- **Wi-Fi:** on one console **Create room** (it waits: *"Waiting... I'm <name>"*), on the other **Search rooms**
+  and pick **Join <name>** (each room is a floating Pixelthe). The room asks *"<name> wants to link. Accept?"*:
+  A = yes, B = no. B on the room closes it.
+- **Connection mode** (after any Wi-Fi link, not USB): **Normal** (no change), **Optimized** (default: game packets
+  first, no background scans, power saving untouched) or **Turbo** (also Wi-Fi power saving off: more battery; asks
+  first). A or B keeps the highlighted mode; change it later in *Status & diagnostics > Network optimization*.
+- **Wi-Fi band** (*Status & diagnostics*): 2.4 GHz (default, most compatible) or 5 GHz (usually less interference and
+  latency, shorter range through walls) for the rooms this console creates. If 5 GHz is greyed out, the reason is
+  shown (*"Your Wi-Fi does not support 5 GHz"* or *"Your Wi-Fi region does not allow creating a room on 5 GHz"*).
+  *Search rooms* finds rooms on both bands and shows the band. Some consoles only see 2.4 GHz: if the other console
+  cannot find your 5 GHz room, set 2.4 GHz.
 - **Cable:** OTG port of the console that gives power → DC (charging) port of the other. **Never OTG to OTG.** A
   popup with a scared Pixelthe reminds you every time (A = continue, B = back).
 - **R36S and RK3326 consoles with a legacy port** (yellow ⚠ badge on the Cable tile): never port to port with another
@@ -60,15 +75,33 @@ enlace: **gpSP PixelTether** (GBA, *Two local GBAs*) y **Gambatte PixelTether** 
 mascota, **Pixelthe**, te saluda en la pantalla de Estado de la conexión y te avisa de los cables peligrosos.
 
 ### 2. Instalar
-- **muOS**: instala `PixelTether-v0.8.1.muxapp` desde *Aplicaciones > Archive Manager*.
+- **muOS**: instala `PixelTether-v0.8.2.muxapp` desde *Aplicaciones > Archive Manager*.
 - **Firmwares con PortMaster** (ArkOS, dArkOS, ROCKNIX, Knulli, AmberELEC, UnofficialOS...): copia `pixeltether.zip`
   a la carpeta `autoinstall` de PortMaster, o descomprímelo en la carpeta de ports. Rutas por firmware:
   [README > Instalación por firmware](../README.md#instalación-por-firmware).
-- Después abre **Cores > Instalar / actualizar cores** en la app en las dos consolas.
+- Después abre **Cores > Instalar / actualizar cores** en la app en las dos consolas. Las copias sobrantes de
+  versiones anteriores de PixelTether se borran solas (solo las nuestras, nunca los cores del sistema); *Diagnóstico*
+  muestra **Cores instalados: N**.
+- Cada core tiene su propia versión (*Diagnóstico y estado*: *"Cores: gpSP 1.0.0 OK / Gambatte 1.0.0 OK"*). *Buscar
+  actualización* encuentra también versiones nuevas de los cores y entonces descarga solo esos cores (*"Solo cores:
+  ..."*); después se instalan en RetroArch como siempre. Si un core sale marcado con **!**, **Reparar cores** vuelve a
+  poner la copia correcta.
 
 ### 3. Conectar dos consolas
 Elige el mismo método en las dos: **Wi-Fi** (estilo Wi-Fi Direct, sin router), **Cable** (USB-C, menor latencia),
 **AP y LAN** (punto de acceso local o la misma Wi-Fi de casa).
+- **Wi-Fi:** en una consola **Crear sala** (espera: *"Esperando... soy <nombre>"*), en la otra **Buscar salas** y
+  elige **Unirse a <nombre>** (cada sala es un Pixelthe flotando). La sala pregunta *"<nombre> quiere enlazarse.
+  ¿Aceptar?"*: A = sí, B = no. B en la sala la cierra.
+- **Modo de conexión** (tras cualquier enlace Wi-Fi, no USB): **Normal** (sin cambios), **Optimizado** (por defecto:
+  primero los paquetes del juego, sin búsquedas de fondo, ahorro de energía intacto) o **Turbo** (además quita el
+  ahorro de energía del Wi-Fi: más batería; pregunta antes). A o B deja el modo marcado; se cambia después en
+  *Diagnóstico y estado > Optimización de red*.
+- **Banda Wi-Fi** (*Diagnóstico y estado*): 2.4 GHz (por defecto, la más compatible) o 5 GHz (suele tener menos
+  interferencias y latencia, menos alcance a través de paredes) para las salas que crea esta consola. Si 5 GHz sale
+  en gris, se muestra el motivo (*"Tu Wi-Fi no soporta 5 GHz"* o *"Tu región Wi-Fi no permite crear una sala en
+  5 GHz"*). *Buscar salas* encuentra salas en las dos bandas y muestra la banda. Hay consolas que solo ven 2.4 GHz:
+  si la otra consola no encuentra tu sala en 5 GHz, pon 2.4 GHz.
 - **Cable:** puerto OTG de la consola que da energía → puerto DC (carga) de la otra. **Nunca OTG con OTG.** Una
   ventana con un Pixelthe asustado lo recuerda cada vez (A = continuar, B = atrás).
 - **R36S y consolas RK3326 con puerto heredado** (insignia amarilla ⚠ en el icono Cable): nunca puerto a puerto con

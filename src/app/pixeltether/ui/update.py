@@ -60,7 +60,8 @@ def poll_auto(app):
             d = res.data or {}
             log.info("automatic update check: installed %s, newest %s, build %s", d.get("current"),
                      d.get("latest"), d.get("build_id"))
-            if d.get("update") and d.get("latest") not in app.update_declined and not app.update_offered:
+            app.update_info = d
+            if d.get("update") and offer_key(d) not in app.update_declined and not app.update_offered:
                 app.pending_update = d
     d = getattr(app, "pending_update", None)
     if d and not app.dialog and not app.screen.busy and app.exit_at is None and not app.quit:
@@ -75,6 +76,7 @@ def manual_check(app, screen):
             app.info(app.error_text(res))
             return
         d = res.data or {}
+        app.update_info = d
         if d.get("update"):
             offer(app, d, manual=True)
         else:
@@ -82,14 +84,38 @@ def manual_check(app, screen):
     screen.job(app, ["update", "check"], "update.checking", cb, 60.0)
 
 
+def fmt_size(n):
+    n = int(n or 0)
+    return "%d KB" % max(1, (n + 512) // 1024) if n < (1 << 20) else "%.1f MB" % (n / 1048576.0)
+
+
+def cores_list(app, d):
+    """"Gambatte 1.0.1, SNES 1.0.0 (new)" for a core-only update."""
+    out = []
+    for u in d.get("core_updates") or []:
+        s = "%s %s" % (u.get("name") or u.get("core"), u.get("version"))
+        out.append(s + (" " + app.tr("update.new_core") if u.get("new") else ""))
+    return ", ".join(out)
+
+
+def offer_key(d):
+    if d.get("kind") == "cores":
+        return "cores:" + ",".join("%s-%s" % (u.get("core"), u.get("version")) for u in d.get("core_updates") or [])
+    return d.get("latest")
+
+
 def offer(app, d, manual=False):
     latest = d.get("latest") or "?"
+    key = offer_key(d)
     app.update_offered = True
-    text = app.tr("update.available", version=latest, date=d.get("date") or "?")
+    if d.get("kind") == "cores":         # only the changed cores are downloaded, the app stays as it is
+        text = app.tr("update.cores_only", list=cores_list(app, d), size=fmt_size(d.get("download_bytes")))
+    else:
+        text = app.tr("update.available", version=latest, date=d.get("date") or "?")
 
     def no():
-        app.update_declined.add(latest)
-        log.info("update to %s declined%s", latest, " (manual check)" if manual else "")
+        app.update_declined.add(key)
+        log.info("update %s declined%s", key, " (manual check)" if manual else "")
     # the bouncing console above the text (A = update, B = later); animated only while this dialog is open
     app.ask(text, lambda: start_apply(app), yes_no=True, on_no=no,
             art={"kind": "buddy", "mode": "happy", "t0": app.now()})
@@ -115,6 +141,15 @@ def apply_done(app, screen, res):
     d = res.data or {}
     if not d.get("installed"):
         app.info(app.tr("update.up_to_date", version=d.get("current") or "?"))
+        return
+    if d.get("kind") == "cores":         # no restart: the new cores go into RetroArch with the usual install
+        log.info("core update installed in the app: %s -> %s (verified: %s)", d.get("from"), d.get("to"),
+                 d.get("verified"))
+        if app.screen is screen:
+            app.pop()
+        app.update_info = None
+        from .screens import CoresActionScreen
+        app.push(CoresActionScreen("install"))
         return
     log.info("update installed: %s -> %s (verified: %s)", d.get("from"), d.get("to"), d.get("verified"))
     screen.succeeded(app, d.get("to") or "?")        # happy high jump, then App.restart_for_update

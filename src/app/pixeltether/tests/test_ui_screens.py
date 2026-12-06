@@ -140,11 +140,11 @@ class NetworkOptimization(ScreenCase):
         self.open(app, "optimize")
         self.assertEqual(self.calls(), ["profile get"])
         items = [r.text for r in app.screen.rows(app) if r.kind == "item"]
-        self.assertEqual(items, ["Normal  *", "Low Latency", "Experimental Turbo", "Automatic"])
+        self.assertEqual(items, ["Normal  *", "Optimized", "Turbo"])          # "auto" is hidden (= Optimized)
         app = self.make_app(lang="es")
         self.open(app, "optimize")
         items = [r.text for r in app.screen.rows(app) if r.kind == "item"]
-        self.assertEqual(items, ["Normal  *", "Baja latencia", "Turbo experimental", "Automático"])
+        self.assertEqual(items, ["Normal  *", "Optimizado", "Turbo"])
 
     def test_set_profile_shows_applied_unsupported_failed(self):
         self.scenario({"profile set": {"reply": {"profile": "low_latency", "applied": ["a=1"],
@@ -156,15 +156,15 @@ class NetworkOptimization(ScreenCase):
         kv = self.kvs(app)
         self.assertEqual((kv["Applied"], kv["Unsupported"], kv["Failed"]), ("a=1", "tx_power", "rts"))
         self.assertIn("Some network settings could not be applied.", self.texts(app))
-        self.assertEqual(kv["Current profile"], "Low Latency")
+        self.assertEqual(kv["Current mode"], "Optimized")
 
     def test_turbo_warns_and_needs_confirmation(self):
         app = self.make_app()
         self.open(app, "optimize")
-        self.assertIn("Experimental Turbo uses more power.", self.texts(app))
+        self.assertIn("Turbo turns Wi-Fi power saving off: more battery use.", self.texts(app))
         self.press(app, DOWN, DOWN, A)
         self.assertEqual(app.dialog.kind, "confirm")
-        self.assertIn("uses more power", app.dialog.text)
+        self.assertIn("battery drains faster", app.dialog.text)
         self.press(app, B)
         self.assertEqual(self.calls(), ["profile get"])
         self.press(app, A, A)
@@ -463,7 +463,7 @@ class StatusV07(ScreenCase):
         app = self.make_app()
         self.open(app, "status")
         kv = self.kvs(app)
-        self.assertEqual(kv["Profile"], "Experimental Turbo")
+        self.assertEqual(kv["Connection mode"], "Turbo")
         self.assertEqual(kv["Session"], "01234567")
         self.assertEqual(kv["Cable Link protection"], "Active")
         self.assertEqual(kv["Suspended settings"], "rewind_enable")
@@ -476,7 +476,7 @@ class StatusV07(ScreenCase):
         app = self.make_app(lang="es")
         self.open(app, "status")
         kv = self.kvs(app)
-        self.assertEqual(kv["Perfil"], "Automático")
+        self.assertEqual(kv["Modo de conexión"], "Optimizado")           # v0.8.1 "auto" = Optimized
         self.assertEqual(kv["Protección Cable Link"], "Inactiva")
         self.assertEqual(kv["Ajustes rechazados"], "savestate_auto_load")
         self.assertIn("La protección Cable Link rechazó algunos ajustes.", self.texts(app))
@@ -485,7 +485,7 @@ class StatusV07(ScreenCase):
         app = self.make_app()
         self.open(app, "status")
         kv = self.kvs(app)
-        self.assertEqual((kv["Profile"], kv["Session"]), ("-", "-"))
+        self.assertEqual((kv["Connection mode"], kv["Session"]), ("-", "-"))
         self.assertEqual(kv["Cable Link protection"], "Inactive")
 
 

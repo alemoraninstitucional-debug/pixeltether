@@ -75,13 +75,13 @@ class ValidatorTests(unittest.TestCase):
             "usb_prepare_configfs", "iface_add_ap", "iface_del", "start_hostapd", "start_ap_supplicant",
             "netmgr_set_managed", "get_power_save",
             # Wi-Fi Direct access-point fallback
-            "nm_wifi_device", "nm_active_wifi", "nm_ap_up", "nm_wifi_join", "nm_conn", "nm_list_ssids", "nm_our_profiles",
+            "nm_wifi_device", "nm_active_wifi", "nm_ap_up", "nm_wifi_join", "nm_conn", "nm_list_ssids", "nm_list_rooms", "nm_our_profiles",
             "cm_wifi_present", "cm_enable_wifi", "cm_services", "cm_scan", "cm_tether", "cm_connect",
             "cm_disconnect", "cm_provision", "cm_unprovision", "iwd_devices", "iwd_ap_start", "iwd_ap_stop",
             "iwd_join", "iwd_connected", "iwd_disconnect", "iwd_forget", "iwd_reconnect", "iwd_scan",
-            "iface_set_managed", "iw_scan_ssids", "cm_powered", "rfkill_wifi_blocked", "rfkill_wifi", "nm_radio_state",
+            "iface_set_managed", "iw_scan_ssids", "iw_scan_rooms", "cm_powered", "rfkill_wifi_blocked", "rfkill_wifi", "nm_radio_state",
             "nm_radio", "nm_dev_disconnect", "cm_disable_wifi", "cm_tethering", "iw_aps", "iw_supports_ap",
-            "iw_ap_concurrency", "reg_country", "band5_allowed", "iw_wiphys", "iw_dev_phys",   # read-only
+            "iw_ap_concurrency", "reg_country", "band5_allowed", "band5_room", "iw_wiphys", "iw_dev_phys",   # read-only
             "usb_role_read", "usb_role_write", "proc_signal", "usb_udc_write",
             "mulink_modprobe", "mulink_mount_ffs", "mulink_umount_ffs", "usb_devnode",
             "usb_modprobe", "configfs_mount", "configfs_umount", "configfs_mounted"})
