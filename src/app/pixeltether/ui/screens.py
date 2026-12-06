@@ -737,6 +737,7 @@ class TransportScreen(Screen):
     SCAN_GAP_S = 1.0               # pause between two scans (each scan itself takes a few seconds)
     RELAUNCH_S = 1.0               # host: the room opens again this long after an attempt ended
     QUICK_FAIL_S = 10.0            # host: the room ended this soon after opening ...
+    START_GRACE_S = 25.0           # host: a room that is still coming up (one took 18 s) is not judged before
     QUICK_FAILS = 3                # ... this many times in a row: stop and show why
 
     def _rooms_init(self):
@@ -744,7 +745,8 @@ class TransportScreen(Screen):
         self.joining = None        # id of the room being joined (guest)
         self.join_until = 0.0
         self.next_scan = 0.0
-        self.host_since = None     # host: when the current listen was started (None: not running)
+        self.host_since = None     # host: when the current listen returned (None: not running)
+        self.host_live = False     # host: the daemon of this listen has shown a live state
         self.relaunch_at = None
         self.quick_fails = 0
         self.asked = None          # host: pairing attempt already asked about (code)
@@ -801,6 +803,7 @@ class TransportScreen(Screen):
 
     def _host_listen(self, app):
         self.host_since = app.now()
+        self.host_live = False
         self.relaunch_at = None
 
         def cb(res):
@@ -818,10 +821,12 @@ class TransportScreen(Screen):
                     self._search_start(app)
                 return
             ptlog_info("wifi room: open, access point up, waiting for a guest")
+            # v0.8.4: judged from now on (listen itself takes seconds; the status read before it was stale)
+            self.host_since, self.host_live = app.now(), False
             app.refresh_status()
+        # v0.8.4: rooms always use 2.4 GHz (every guest radio and country can use channels 1/6/11);
+        # the Diagnostics 5 GHz choice no longer applies to rooms
         args = ["wifi-direct", "listen", "--ask"]
-        if app.settings.wifi_band == "5":
-            args += ["--band", "5"]                # falls back to 2.4 GHz by itself (said on screen and in the log)
         self._wsubmit(app, args, cb, 60.0)
 
     def _host_tick(self, app):
@@ -853,8 +858,14 @@ class TransportScreen(Screen):
             if now >= self.relaunch_at:
                 self._host_listen(app)
             return
-        if st in ("error", "idle") and self.host_since is not None and now - self.host_since > 0.5:
-            why = app.status.get("message") or st
+        if st not in ("error", "idle"):
+            self.host_live = True                  # connecting / searching / pairing: healthy, keep waiting
+            return
+        msg = app.status.get("message")
+        fresh_error = st == "error" and msg not in (None, "msg.disconnected")
+        if self.host_since is not None and now - self.host_since > 1.0 and (
+                self.host_live or fresh_error or now - self.host_since > self.START_GRACE_S):
+            why = msg or st
             quick = now - self.host_since < self.QUICK_FAIL_S and self.asked is None
             self.quick_fails = self.quick_fails + 1 if quick else 0
             if self.quick_fails >= self.QUICK_FAILS:
@@ -2897,7 +2908,7 @@ class WifiScreen(Screen):
         rows = [item("wifi-band", t("band.row", band=t(BAND_BADGE[cur])), not blocked, icon="wifi-direct")]
         if self.band5 is not None and not b.get("ok"):
             rows.append(text(t(BAND_WHY.get(b.get("reason"), "band.why_unknown"), cc=b.get("country") or "?"), "warn"))
-        elif self.band5 is not None and cur == "5" and "pending_country" in b:
+        elif False:                       # v0.8.4: no "pending country" line (rooms are 2.4 GHz)
             if b.get("pending_country"):
                 rows.append(text(t("band.pending", cc=b["pending_country"],
                                    source=t(COUNTRY_SRC.get(b.get("pending_source"), "country.src_learned")))))

@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.8.4 — 2026-12-06 (pre-release, AI-generated, being tested on real consoles)
+
+Hotfix for Wi-Fi rooms (field logs: RG35XX-H muOS, Miyoo Flip Knulli, RG353V dArkOS). Checked on PC (test suite,
+fake backends), not on hardware.
+
+- Room torn down right after opening: the room screen judged the attempt from when `listen` was sent and read the
+  stale idle status after it returned (4-18 s later), re-issued `listen`, and the new start stopped the room that was
+  still coming up. Now judged from when `listen` returned; connecting/searching/pairing are healthy; idle only after a
+  live state or 25 s; `wifi-direct listen --ask` keeps an alive listen that is still starting.
+- Join: muOS has no station supplicant: the app starts its own temporary wpa_supplicant (nl80211, else wext; private
+  control directory; stopped and removed when the link ends). ConnMan "In progress" is not a failure.
+- Rooms are 2.4 GHz only (channel 6); the Wi-Fi country no longer affects rooms.
+- One country list in ISO-code order on every console and language; no "pending country" line.
+- Join-only chips: "This chip can only join"; the wpa_supplicant access point is tried even when `iw list` shows no
+  AP mode (out-of-tree Realtek drivers), then verified.
+
 ## v0.8.3 — 2026-12-06 (pre-release, AI-generated, being tested on real consoles)
 
 Automatic Wi-Fi country for 5 GHz rooms, *Status & diagnostics* renamed **Settings & status**, and a new **Wi-Fi**

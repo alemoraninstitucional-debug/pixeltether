@@ -37,5 +37,5 @@ def name(code, lang):
 
 
 def sorted_for(lang):
-    return sorted(COUNTRIES, key=lambda c: (c[2] if lang == "es" else c[1]).lower()
-                  .translate(str.maketrans("áéíóúü", "aeiouu")))
+    """v0.8.4: the same static list in the same order everywhere (ISO code), whatever the language."""
+    return sorted(COUNTRIES, key=lambda c: c[0])

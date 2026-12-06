@@ -543,6 +543,15 @@ def cmd_wifi_direct(args):
     if sub == "stop":                   # automatic search: end one announcement, keep the Wi-Fi preparation
         _u, _e, hard = stop_daemon_and_restore(keep_wifi_prep=True)
         return ({"stopped": True}, 0) if not hard else err("msg.restore_failed", "; ".join(hard))
+    if sub == "listen" and "--ask" in flags:
+        band = None                    # v0.8.4: rooms are 2.4 GHz only (reliability over speed)
+        alive, pid = linkd.daemon_alive()
+        st = nc.read_status()
+        prev = nc.read_json(nc.spath("request.json"), {}) or {}
+        if alive and prev.get("action") == "listen" and prev.get("ask") and st["state"] not in ("connected", "error"):
+            ptlog.log("listen: the room is already %s (daemon %s alive): kept, not restarted"
+                      % (st["state"] or "starting", pid))
+            return {"started": False, "pid": pid, "already": True}, 0
     if sub in ("scan", "connect", "listen"):
         # (Wi-Fi to Wi-Fi: the radio-on / network-left preparation stays, no reconnect in between)
         r = stop_stale_session(keep_wifi_prep=True)            # a session that is not connected is stopped first

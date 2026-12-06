@@ -533,7 +533,7 @@
   "wifi.create_room": "Crear sala (que te encuentren)",
   "wifi.search_rooms": "Buscar salas",
   "wifi.rooms_intro": "Una consola crea una sala y la otra la busca y se une.",
-  "wifi.create_unsupported": "Esta consola no puede crear una sala (aquí no se puede crear un punto de acceso): busca la sala de la otra consola.",
+  "wifi.create_unsupported": "Este chip solo puede unirse: busca la sala de la otra consola.",
   "wifi.host_waiting": "Esperando... soy {name}",
   "wifi.host_hint": "En la otra consola elige Buscar salas.",
   "wifi.close_room": "Cerrar la sala",

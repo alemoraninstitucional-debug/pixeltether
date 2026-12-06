@@ -533,7 +533,7 @@
   "wifi.create_room": "Create room (be found)",
   "wifi.search_rooms": "Search rooms",
   "wifi.rooms_intro": "One console creates a room, the other searches for it and joins.",
-  "wifi.create_unsupported": "This console cannot create a room (no hotspot possible here): search for the other console's room.",
+  "wifi.create_unsupported": "This chip can only join: search for the other console's room.",
   "wifi.host_waiting": "Waiting... I'm {name}",
   "wifi.host_hint": "On the other console choose Search rooms.",
   "wifi.close_room": "Close the room",

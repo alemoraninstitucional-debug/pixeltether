@@ -235,7 +235,7 @@ class JoinOnly(UITestCase):
             "usb_gadget": True, "usb_host_net": False, "lan": True, "firmware": "muos", "notes": []}
 
     def test_create_disabled_with_the_reason_and_search_starts(self):
-        for lang, why in (("en", "This console cannot create a room"), ("es", "Esta consola no puede crear una sala")):
+        for lang, why in (("en", "This chip can only join"), ("es", "Este chip solo puede unirse")):
             self.scenario({"caps": {"reply": self.CAPS}})
             app = self.make_app(lang=lang)
             app.push(TransportScreen("wifi-direct"))

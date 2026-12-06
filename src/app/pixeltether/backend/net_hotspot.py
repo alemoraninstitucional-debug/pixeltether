@@ -162,8 +162,8 @@ def _take_station_iface(ctx, base, engine="hostapd"):
     if engine == "wpa_supplicant":
         if not nc.which("wpa_supplicant"):
             raise PTError("msg.softap_unsupported", "wpa_supplicant not found")
-        if not broker.iw_supports_ap():
-            raise PTError("msg.softap_unsupported", "iw list: the driver lists no AP interface mode")
+        if not broker.iw_supports_ap():           # out-of-tree drivers often list none: try, verify_ap decides
+            ptlog.log("iw list shows no AP mode: trying the wpa_supplicant AP anyway (verified afterwards)")
     connman = broker.cm_wifi_present()
     if connman:                       # ConnMan owns wlan0: switch its Wi-Fi off (journaled), back on at restore
         ctx.journal.add("cm_wifi")
@@ -285,11 +285,44 @@ def scan_rooms(wait=4.0):
     return found
 
 
+def _own_station(ctx):
+    """v0.8.4: no station supplicant runs (muOS): start our own on the station interface, private control
+    directory under the state dir, journaled (killed and its files removed on any exit). Driver nl80211,
+    else wext (out-of-tree Realtek drivers). Returns its control socket path."""
+    if not nc.which("wpa_supplicant"):
+        raise PTError("msg.peer_not_found", "no station supplicant and no wpa_supplicant binary")
+    iface = _station_iface()
+    if not iface:
+        raise PTError("msg.peer_not_found", "no wireless interface")
+    cdir, conf, pidf = nc.spath("sta"), nc.spath("sta.conf"), nc.spath("sta.pid")
+    ctx.journal.add("rm", path=conf)
+    ctx.journal.add("rm", path=pidf)
+    _write_private(conf, "ctrl_interface=%s\nupdate_config=0\n" % cdir)
+    rc, out = broker.start_sta_supplicant(iface, conf, pidf)
+    if rc:
+        raise PTError("msg.peer_not_found", "wpa_supplicant (station): " + (out or "")[:100])
+    path = os.path.join(cdir, iface)
+    end = time.monotonic() + 6
+    pid = None
+    while time.monotonic() < end:
+        try:
+            pid = int(open(pidf).read().strip())
+        except (OSError, ValueError):
+            pid = None
+        if pid and os.path.exists(path):
+            break
+        ctx.sleep(0.3)
+    if pid:
+        ctx.journal.add("kill", pid=pid, name="wpa_supplicant")
+    if not pid or not os.path.exists(path):
+        raise PTError("msg.peer_not_found", "own station supplicant did not come up on %s" % iface)
+    ptlog.log("join: own station wpa_supplicant on %s (pid %d)" % (iface, pid))
+    return path
+
+
 def setup_guest(ctx, ssid, pw):
     _check(ssid, pw)
-    ctrl = nc.find_sta_ctrl()
-    if not ctrl:
-        raise PTError("msg.softap_unsupported", "no station supplicant control socket")
+    ctrl = nc.find_sta_ctrl() or _own_station(ctx)
     iface = nc.ctrl_iface(ctrl)
     ctx.status(state="connecting", message="msg.connecting")
     with Ctrl(ctrl) as c:

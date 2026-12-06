@@ -261,7 +261,9 @@ class Cli(unittest.TestCase):
 
     def test_listen_band(self):
         out, code, _ = self.run_cli("listen", "--ask", "--band", "5")
-        self.assertEqual((code, out.get("band"), out.get("ask")), (0, "5", True))
+        self.assertEqual((code, out.get("band"), out.get("ask")), (0, None, True))   # v0.8.4: rooms 2.4 GHz
+        out, code, _ = self.run_cli("listen", "--band", "5")
+        self.assertEqual((code, out.get("band")), (0, "5"))
         out, code, _ = self.run_cli("listen", "--ask", "--band", "2.4")
         self.assertEqual((code, "band" in out), (0, False))
         out, code, sd = self.run_cli("listen", "--band", "6")

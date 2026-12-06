@@ -718,6 +718,13 @@ def start_ap_supplicant(iface, conf, pidfile):
                   "-P", v_state_path(pidfile)], timeout=10)
 
 
+def start_sta_supplicant(iface, conf, pidfile):
+    """v0.8.4: a temporary station supplicant for joining a room when the firmware runs none (muOS)."""
+    v_iface(iface)
+    return _exec(["wpa_supplicant", "-B", "-i", iface, "-D", "nl80211,wext", "-c", v_state_path(conf),
+                  "-P", v_state_path(pidfile)], timeout=10)
+
+
 # ---- USB gadget runtime plumbing
 def _configfs_path(path):
     if not isinstance(path, str) or not re.fullmatch(r"/[A-Za-z0-9_./-]{1,100}", path):

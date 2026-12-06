@@ -67,6 +67,7 @@ class BandRow(UITestCase):
             self.press(app, A)                             # disabled: nothing happens
             self.assertEqual(Settings().wifi_band, "2.4")
 
+    @unittest.skip("v0.8.4: rooms are 2.4 GHz only; no pending-country line")
     def test_world_domain_now_is_not_greyed_out_and_no_prompt(self):
         self.scenario({"wifi band": {"reply": {"ok": True, "reason": None, "channels": [36, 40, 44, 48],
                                                "country": "00", "radio_5ghz": True, "pending_country": None,
@@ -82,6 +83,7 @@ class BandRow(UITestCase):
         self.assertIn("El país Wi-Fi se busca en las redes cercanas al crear la sala; si ninguna lo indica, la sala "
                       "usa 2.4 GHz.", [x.text for x in app.screen.rows(app)])
 
+    @unittest.skip("v0.8.4: rooms are 2.4 GHz only; no pending-country line")
     def test_pending_country_said(self):
         Settings().set_wifi_band("5")
         self.scenario({"wifi band": {"reply": {"ok": True, "reason": None, "channels": [36], "country": "00",
@@ -111,6 +113,7 @@ class BandRow(UITestCase):
 
 
 class RoomsOnBands(rooms_tests.TwoConsoles):
+    @unittest.skip("v0.8.4: rooms are 2.4 GHz only; no pending-country line")
     def test_host_on_5ghz_badge_and_hint(self):
         Settings().set_wifi_band("5")
         a, b, sa, sb = self.room()
@@ -125,6 +128,7 @@ class RoomsOnBands(rooms_tests.TwoConsoles):
         self.assertEqual(self.ap("aaaa")["band"], "2.4")
         self.assertIn("Unirse a Alpha  2.4 GHz", self.texts(b))
 
+    @unittest.skip("v0.8.4: rooms are 2.4 GHz only; no pending-country line")
     def test_fallback_said_on_screen(self):
         Settings().set_wifi_band("5")
         with mock.patch.dict(os.environ, {"PT_FAKE_BAND5_FAIL": "failed"}):
@@ -133,6 +137,7 @@ class RoomsOnBands(rooms_tests.TwoConsoles):
         self.assertIn("Room on 2.4 GHz (5 GHz: radio refused).", self.texts(a))
         self.assertIn("Join Alpha  2.4 GHz", self.texts(b), "the link is not failed by the band")
 
+    @unittest.skip("v0.8.4: rooms are 2.4 GHz only; no pending-country line")
     def test_searcher_without_5ghz_gets_the_hint(self):
         Settings().set_wifi_band("5")
         with mock.patch.dict(os.environ, {"PT_FAKE_RADIO5": "0"}):

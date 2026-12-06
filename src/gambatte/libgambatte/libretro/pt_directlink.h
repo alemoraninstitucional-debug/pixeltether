@@ -67,7 +67,7 @@
 #define PT_SQ_CAP 16              /* cable frames read while waiting for infrared data */
 #define PT_ID_MAX_TEXT 768
 #define PT_STATS_MS 30000
-#define PT_GB_APP_VERSION "0.8.3"       /* PixelTether release of this core (checked by build_package.py) */
+#define PT_GB_APP_VERSION "0.8.4"       /* PixelTether release of this core (checked by build_package.py) */
 /* This core's own version (v0.8.2+), independent of the app version; embedded as "PixelTether-core gambatte X.Y.Z"
  * (read by backend/coreversion.py, checked by build_package.py). Bump it whenever the core changes. */
 #define PT_GB_CORE_VERSION "1.1.0"

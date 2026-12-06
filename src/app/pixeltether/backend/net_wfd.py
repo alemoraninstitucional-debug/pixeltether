@@ -450,7 +450,8 @@ def prepare_wifi(journal, log=None):
             if ctrl:
                 with nc.Ctrl(ctrl) as c:
                     if "wpa_state=COMPLETED" in c.cmd("STATUS"):
-                        journal.add("wifi_assoc", tool="wpa", ctrl=ctrl, iface=iface)
+                        # the interface of THAT supplicant (not the room's second radio)
+                        journal.add("wifi_assoc", tool="wpa", ctrl=ctrl, iface=nc.ctrl_iface(ctrl))
                         c.cmd("DISCONNECT")
     except (broker.BrokerError, OSError) as e:
         log("wifi prepare: %s" % e)
@@ -554,9 +555,9 @@ def _join_connman(ctx, iface, ssid, psk):
             ctx.sleep(1.5)
     _set_op_field(ctx.journal, service=service)
     rc, out = broker.cm_connect(service)
-    if rc and "already" not in out.lower():
+    if rc and "already" not in out.lower() and "in progress" not in out.lower():   # autoconnect started it
         raise PTError("msg.peer_not_found", "connmanctl: " + out[:100])
-    _wait_ip(ctx, iface, contract.GUEST, min(8.0, _f("PT_JOIN_TIMEOUT", 30)))
+    _wait_ip(ctx, iface, contract.GUEST, _f("PT_JOIN_TIMEOUT", 30))
     _ensure_ip(ctx, iface, contract.GUEST, contract.HOST, False)
     return iface
 
@@ -585,8 +586,12 @@ def setup_connect(ctx, addr):
     psk = psk_for(ssid)
     ctx.status(state="searching", message="msg.searching")
     backends = list(detect_backends())
-    if not any(m == "hostapd" for m, _ in backends) and nc.find_sta_ctrl():
-        backends.append(("hostapd", nc.ctrl_iface(nc.find_sta_ctrl())))      # supplicant socket join
+    if not any(m == "hostapd" for m, _ in backends):
+        ctrl = nc.find_sta_ctrl()
+        if ctrl:
+            backends.append(("hostapd", nc.ctrl_iface(ctrl)))                # supplicant socket join
+        elif nc.which("wpa_supplicant"):
+            backends.append(("hostapd", None))      # v0.8.4: our own station supplicant (muOS runs none)
     if not backends:
         raise PTError("msg.p2p_unsupported", "no access-point backend")
     errors = []
