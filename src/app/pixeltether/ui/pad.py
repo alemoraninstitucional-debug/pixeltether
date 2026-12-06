@@ -36,6 +36,7 @@ class Pad(object):
         self.devices = {}          # SDL instance id -> {"guid", "name", "controller": bool, "type": int}
         self.active = None         # instance id of the device used last
         self.capturing = False     # Controls screen waits for a face button (mapper emits CAPTURE)
+        self.raw_keys = False      # on-screen keyboard shown: the mapper emits START / SELECT of their own
         self.last_capture = None   # {"kind", "id", "which"}
         self.bindings = None       # {"a": binding, "b": binding} when calibrated
         self.guid = None

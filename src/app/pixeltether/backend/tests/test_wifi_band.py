@@ -58,10 +58,11 @@ class CapabilityMatrix(unittest.TestCase):
 
     def test_world_domain_00(self):
         r = self.check(iw(), REG_00)
-        self.assertEqual((r["ok"], r["reason"], r["channels"]), (False, "region", []))
+        self.assertEqual((r["ok"], r["reason"], r["channels"]), (False, "world", []))
+        self.assertEqual(r["radio_channels"], [36, 40, 44, 48], "what a real country could allow")
 
     def test_no_country_at_all(self):
-        self.assertEqual(self.check(iw(), "global\n")["reason"], "region")
+        self.assertEqual(self.check(iw(), "global\n")["reason"], "world")
 
     def test_no_ir_only(self):
         noir = {36: " (no IR)", 40: " (no IR)", 44: " (no IR)", 48: " (no IR)"}
@@ -158,7 +159,12 @@ class Fallback(unittest.TestCase):
             calls.append(channel5)
             return results.pop(0)
         ctx = Ctx(wish)
+        import wifi_country
+        fix = {"before": "ES", "after": "ES", "country": None, "source": "current", "applied": False,
+               "reason": None, "detail": ""}
         with mock.patch.object(broker, "nm_active_wifi", return_value=None), \
+                mock.patch.object(wifi_country, "phy_of", return_value="phy0"), \
+                mock.patch.object(wifi_country, "ensure_for_room", return_value=fix), \
                 mock.patch.object(broker, "band5_room", return_value=info), \
                 mock.patch.object(broker, "nm_ap_up", side_effect=up), \
                 mock.patch.object(net_wfd.net_hotspot, "verify_ap"), \
@@ -265,8 +271,12 @@ class Cli(unittest.TestCase):
     def test_wifi_band_is_read_only(self):
         import ptctl
         with mock.patch.object(broker, "band5_room", return_value={"ok": False, "reason": "region", "channels": [],
-                                                                   "country": "00", "radio_5ghz": True}):
+                                                                   "country": "00", "radio_5ghz": True}), \
+                mock.patch.object(net_wfd, "room_iface", return_value=("wlan0", "nmcli-ap", "wlan0")), \
+                mock.patch.object(broker, "_exec", return_value=(1, "")), \
+                mock.patch.object(broker, "reg_set") as rs:
             out, code = ptctl.cmd_wifi(["band"])
+        self.assertFalse(rs.called)
         self.assertEqual((code, out["reason"]), (0, "region"))
 
 

@@ -59,9 +59,14 @@ class ValidatorTests(unittest.TestCase):
             self.assertEqual(broker.check_wpa_command(c), c)
         for c in ("DISCONNECT", "DISABLE_NETWORK 3"):          # AP on the station interface (hotspot fallback)
             self.assertEqual(broker.check_wpa_command(c), c)
-        bad = ["DISABLE_NETWORK x", "DISCONNECT now", "TERMINATE", "SAVE_CONFIG", "SET country US", "SET device_name a\nTERMINATE",
+        # the user's own networks (Settings & status > Wi-Fi, v0.8.3): saved the firmware's way
+        for c in ("SAVE_CONFIG", "SET_NETWORK 0 key_mgmt NONE", "SET_NETWORK 0 key_mgmt SAE", 'SET_NETWORK 0 psk "a;b c d e f"',
+                  "SET_NETWORK 2 ssid 436166c3a9", 'SET_NETWORK 2 ssid "Casa Perez"', "SET_NETWORK 2 scan_ssid 1"):
+            self.assertEqual(broker.check_wpa_command(c), c)
+        bad = ["DISABLE_NETWORK x", "DISCONNECT now", "TERMINATE", "SAVE_CONFIG now", "SET country US", "SET device_name a\nTERMINATE",
                "P2P_CONNECT 02:00:00:00:00:02 pbc go_intent=10 freq=5260", "P2P_CONNECT x pbc go_intent=10",
-               'SET_NETWORK 0 psk "a;b c d e f"', "P2P_FIND 99999", "SET_NETWORK 0 key_mgmt NONE",
+               'SET_NETWORK 0 psk "short"', 'SET_NETWORK 0 psk "abcdefgh\nTERMINATE"', "P2P_FIND 99999",
+               "SET_NETWORK 0 key_mgmt WPA-EAP", 'SET_NETWORK 0 ssid "a"b"', "SET_NETWORK 0 ssid 4G",
                "P2P_GROUP_REMOVE ../etc", "SET wps_cred_processing 2", "GET_NETWORK 0 psk"]
         for c in bad:
             with self.assertRaises(broker.BrokerError, msg=c):
@@ -82,6 +87,10 @@ class ValidatorTests(unittest.TestCase):
             "iface_set_managed", "iw_scan_ssids", "iw_scan_rooms", "cm_powered", "rfkill_wifi_blocked", "rfkill_wifi", "nm_radio_state",
             "nm_radio", "nm_dev_disconnect", "cm_disable_wifi", "cm_tethering", "iw_aps", "iw_supports_ap",
             "iw_ap_concurrency", "reg_country", "band5_allowed", "band5_room", "iw_wiphys", "iw_dev_phys",   # read-only
+            "reg_set", "nearby_countries", "scan_countries",
+            # the user's own Wi-Fi (Settings & status > Wi-Fi, v0.8.3)
+            "uw_nm_scan", "uw_nm_saved", "uw_nm_connect", "uw_nm_forget", "uw_cm_scan", "uw_cm_provision",
+            "uw_cm_forget", "uw_iwd_scan", "uw_iwd_connect", "uw_iwd_forget", "uw_link", "uw_iw_dump", "uw_dhcp",
             "usb_role_read", "usb_role_write", "proc_signal", "usb_udc_write",
             "mulink_modprobe", "mulink_mount_ffs", "mulink_umount_ffs", "usb_devnode",
             "usb_modprobe", "configfs_mount", "configfs_umount", "configfs_mounted"})

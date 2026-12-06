@@ -95,9 +95,13 @@ class App(object):
             text += " (" + (self.tr(key) if key else det[:120]) + ")"
         return text
 
+    def _sync_keys(self):
+        self.pad.raw_keys = bool(getattr(self.screen, "keyboard", False))
+
     def push(self, screen):
         self.stack.append(screen)
         log.info("screen push: %s (depth %d)", type(screen).__name__, len(self.stack))
+        self._sync_keys()
         screen.on_enter(self)
 
     def pop(self):
@@ -107,6 +111,7 @@ class App(object):
                 gone.on_leave(self)
             log.info("screen pop: %s -> %s (depth %d)", type(gone).__name__,
                      type(self.stack[-1]).__name__, len(self.stack))
+            self._sync_keys()
 
     def ask(self, text, on_yes, yes_no=False, on_no=None, tone=None, hints=None, art=None):
         log.info("dialog confirm: %s", ptlog.clip(text))
@@ -291,6 +296,11 @@ class App(object):
             self.dialog = None
             self.do_exit(teardown=True)         # Start+Select: no question, tear down and quit
             return
+        kb = bool(getattr(self.screen, "keyboard", False)) and not self.dialog
+        if action == inp.START and not kb:
+            action = inp.ACCEPT
+        elif action == inp.SELECT and not kb:
+            return
         if self.dialog:
             d = self.dialog
             if action == inp.ACCEPT:
@@ -310,6 +320,9 @@ class App(object):
                 scr.cancel_busy()
                 if len(self.stack) > 1:
                     self.pop()
+            return
+        if kb:                                  # on-screen keyboard: every button is its own
+            scr.on_key(self, action)
             return
         if action == inp.STOP:
             if hasattr(scr, "on_stop"):

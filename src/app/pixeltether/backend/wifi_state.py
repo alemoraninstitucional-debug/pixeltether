@@ -209,6 +209,21 @@ def restore(log=None):
     return done
 
 
+def set_network(ref, log=None):
+    """Settings & status > Wi-Fi: the network the user joined (ref: the stack's reference, as read_state()
+    gives it) or forgot (None) becomes the baseline network: leaving a room brings the console back to it."""
+    log = log or ptlog.log
+    b = load() or {"state": read_state(), "overrides": {}, "t": int(time.time())}
+    b["state"]["network"] = ref
+    if ref:
+        b["state"]["radio"] = True
+    b.setdefault("overrides", {})["network"] = bool(ref)
+    _save(b)
+    log("settings: Wi-Fi network %s by the user; it is the new baseline (kept on exit)"
+        % ("joined" if ref else "forgotten"))
+    return b
+
+
 def set_item(item, on, log=None):
     """Diagnostics toggle: apply now and make it the baseline of that item (kept on exit)."""
     log = log or ptlog.log

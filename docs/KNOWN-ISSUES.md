@@ -89,8 +89,12 @@ physical console unless it says so. Nothing new in v0.8.1 or v0.8.2 has run on a
 - Wi-Fi band (v0.8.2): whether 5 GHz is offered comes from a read-only check of `iw list` and `iw reg get` (5 GHz
   frequencies and AP mode listed, a real country, one of channels 36-48 without no-IR / radar / passive / DFS). It was
   tested with captured-style fixtures only; whether a given handheld's driver really starts a 5 GHz access point is
-  unknown until someone tries (the room then falls back to 2.4 GHz and says so). Many handheld regulatory domains are
-  the world domain 00, where 5 GHz rooms are never offered. ConnMan and iwd cannot choose the band: the room opens on
+  unknown until someone tries (the room then falls back to 2.4 GHz and says so). v0.8.3: the world domain 00 no longer
+  greys the option out. Before a 5 GHz room the app sets the country learned from the user's network or advertised by
+  the access points nearby (`iw reg set`, journaled, put back at teardown and after a crash) and checks the hosting
+  radio only (two-radio consoles such as the RG35XX-H). Not verified on a console: kernels before 4.15 need crda / a
+  regulatory database for `iw reg set` to take effect, and Realtek out-of-tree drivers may keep their own channel
+  limits; then the room opens on 2.4 GHz with *"Your Wi-Fi did not accept the Wi-Fi country"*. ConnMan and iwd cannot choose the band: the room opens on
   whatever band they use and the screen says the band could not be chosen. Some radios only receive 2.4 GHz; such a
   console never sees a 5 GHz room, and it cannot know that one exists (the hint only appears after 15 s without rooms).
 - Connection mode (v0.8.2): Optimized no longer turns Wi-Fi power saving off; only Turbo does. Whether power saving
@@ -125,3 +129,10 @@ physical console unless it says so. Nothing new in v0.8.1 or v0.8.2 has run on a
 
 ## Packaging
 - PortMaster `port.json` has not been validated with the official PortMaster tooling.
+- Wi-Fi section (v0.8.3): scanning, joining and forgetting networks were tested with fixture outputs of nmcli,
+  connmanctl, iwctl and wpa_supplicant only, never on a console. NetworkManager saves the password through a 0600
+  passwd-file given to `nmcli connection up` (assumed to be stored like any agent-provided secret); ConnMan through a
+  0600 provisioning file (`pixeltether-wifi-<hex>.config`, kept as the saved network); iwd through its own 0600 `.psk`
+  profile; plain wpa_supplicant (muOS) through the control socket, saved with SAVE_CONFIG only when its configuration
+  allows it (`update_config=1`), and a one-shot `udhcpc` / `dhcpcd` lease when nothing else asks for an address.
+  Enterprise (802.1X) and WEP networks are not supported here: use the system's Wi-Fi settings.

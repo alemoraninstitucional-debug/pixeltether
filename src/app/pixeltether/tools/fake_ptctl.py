@@ -110,6 +110,21 @@ DEFAULT = {
                                 "replaced_by_other": [], "discarded": [], "failed": [], "remaining": 0},
     "cores restore-default": {"ok": True}, "cores uninstall": {"ok": True},
     "wifi band": {"ok": True, "reason": None, "channels": [36, 40, 44, 48], "country": "ES", "radio_5ghz": True},
+    "wifi current": {"stack": "nmcli", "supported": True, "iface": "wlan0", "ssid": "Casa", "ip": "192.168.1.40",
+                     "bars": 3, "band": "5", "signal": -58, "saved": True},
+    "wifi scan": {"stack": "nmcli", "supported": True, "iface": "wlan0", "networks": [
+        {"ssid": "Casa", "bars": 3, "band": "5", "secure": True, "security": "psk", "current": True, "saved": True},
+        {"ssid": "Vecino 2.4", "bars": 4, "band": "2.4", "secure": True, "security": "psk", "current": False,
+         "saved": False},
+        {"ssid": "Cafe Libre", "bars": 2, "band": "2.4", "secure": False, "security": "open", "current": False,
+         "saved": False},
+        {"ssid": "Oficina", "bars": 1, "band": "5", "secure": True, "security": "eap", "current": False,
+         "saved": False}]},
+    "wifi country": lambda args: {"wifi_country": (
+        {"mode": "auto" if args[3] == "auto" else "manual", "manual": None if args[3] == "auto" else args[3],
+         "learned": "MX", "nearby": None} if len(args) > 3 and args[2] == "set" else
+        {"mode": "auto", "manual": None, "learned": "MX", "nearby": None, "country": "MX", "source": "learned",
+         "current": "00"})},
     "cores check": {"cores": {
         "gpsp": {"core": "gpsp", "name": "gpSP", "bundled": "1.0.0", "installed": "1.0.0", "state": "ok",
                  "builtin": True, "duplicates": [], "needs_repair": False},
@@ -226,6 +241,22 @@ def main():
     if log:
         with open(log, "a") as f:
             f.write(" ".join(args) + "\n")
+    if args[:2] in (["wifi", "connect"], ["wifi", "forget"]):     # the request arrives on stdin (secrets)
+        try:
+            req = json.loads(sys.stdin.read() or "{}")
+        except ValueError:
+            req = {}
+        if log:
+            with open(log + ".stdin", "a") as f:
+                f.write(json.dumps(req) + "\n")
+        if args[1] == "connect" and req.get("password") == "wrongpass1":
+            print(json.dumps({"error": "msg.wifi_wrong_password", "detail": "nmcli rc 4"}))
+            return 1
+        if args[1] == "connect":
+            print(json.dumps({"connected": True, "ssid": req.get("ssid"), "ip": "192.168.1.41", "saved": True}))
+        else:
+            print(json.dumps({"forgotten": True, "ssid": req.get("ssid")}))
+        return 0
     a = air(args)
     if a is not None:
         print(json.dumps(a))

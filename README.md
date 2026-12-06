@@ -47,7 +47,7 @@ Read this before you plug a cable into an R36S (or a clone):
 - **The app warns you too:** on these consoles the **Cable** tile carries a yellow ⚠ badge, and the cable warning
   opens as a popup with a scared Pixelthe (**A** = continue, **B** = back). The popup appears on every console
   (never OTG to OTG); the badge only on risky ones.
-- **Please send a USB diagnostics report** if you own one: *Status & diagnostics > Diagnostics > Save full report*
+- **Please send a USB diagnostics report** if you own one: *Settings & status > Diagnostics > Save full report*
   (`pixeltether-diag.txt`, anonymised; its checklist includes the detected *Port type*) and post it in the
   [compatibility thread](https://github.com/alemoraninstitucional-debug/pixeltether/issues/1).
 <br clear="right">
@@ -118,7 +118,7 @@ Get the files from **[Releases](../../releases)**:
 
 Checksums are listed in the release notes.
 
-**Updates.** PixelTether can update itself: *Status & diagnostics > Check for update*. It also checks quietly
+**Updates.** PixelTether can update itself: *Settings & status > Check for update*. It also checks quietly
 for about 5 s each time it starts, but only when the console already has internet (it never turns Wi-Fi on or
 changes your network); it says nothing when you are up to date or offline. When a newer version exists, a small
 console jumps happily above *New version X.Y.Z available. Update?* (A = update, B = later). The update downloads
@@ -152,7 +152,7 @@ The app finds the firmware by itself and installs the link cores where that firm
 
 After installing the cores, pick them in RetroArch (*Load Core* or *Set Core Association*) for your GBA / GB / GBC
 games. **Cores > Replace system cores** is the alternative that swaps the system gpSP / Gambatte cores (with a backup
-you can restore). Checking the console's permissions: *Status & diagnostics > Permissions and compatibility*.
+you can restore). Checking the console's permissions: *Settings & status > Permissions and compatibility*.
 
 ### Help make PixelTether work on more consoles
 PixelTether is being tested on only three real consoles so far, so reports from real consoles are the most useful
@@ -166,7 +166,7 @@ Please tell us:
 - what happened.
 
 Attach these files from `ports/pixeltether/`:
-- `pixeltether-diag.txt` (*Status & diagnostics > Diagnostics > Save full report*, or the standalone **PixelTether Diagnostics** port);
+- `pixeltether-diag.txt` (*Settings & status > Diagnostics > Save full report*, or the standalone **PixelTether Diagnostics** port);
 - `pixeltether.log`
 - `backend.log`
 - `log.txt`
@@ -225,7 +225,7 @@ Since v0.8.2 every install, update and app start also removes **leftover copies 
 updater's `.bak`), so exactly one gpSP and one Gambatte PixelTether core remain. Only files proven to be ours are
 removed (our file names plus the PixelTether marker inside); stock and foreign cores are never touched, and every
 removal is logged in `cores.log`. *Diagnostics* shows **Cores installed: N** and lists any duplicate it finds.
-Each core also has **its own version** (*"Cores: gpSP 1.0.0 OK / Gambatte 1.0.0 OK"* in *Status & diagnostics*).
+Each core also has **its own version** (*"Cores: gpSP 1.0.0 OK / Gambatte 1.0.0 OK"* in *Settings & status*).
 *Check for update* finds new core versions too and then downloads **only the changed cores** (*"Only cores: Gambatte
 1.0.1, 480 KB. Update?"*), with the same checks as app updates; a modified or corrupt core is fixed with **Repair
 cores**. Core releases are separate GitHub pre-releases (`gpsp-v1.x.y`, `gambatte-v1.x.y`).
@@ -246,12 +246,24 @@ R36S: it has no built-in Wi-Fi. Wi-Fi links need a USB Wi-Fi adapter in its OTG 
 **Optimized** (default: game packets first, no background scans, Wi-Fi power saving untouched) or **Turbo** (also turns
 power saving off: more battery, restored when you disconnect). **B keeps the highlighted mode.** Not asked for USB.
 
-**Wi-Fi band.** *Status & diagnostics > Wi-Fi band*: **2.4 GHz** (default, the most compatible) or **5 GHz** for the
-rooms this console creates. 5 GHz usually has less interference and latency, but a shorter range through walls. It is
-offered only when the radio and its Wi-Fi region allow a room there (checked read-only, the region is never changed);
-otherwise the row is greyed out with the reason. If a 5 GHz room does not start, it opens on 2.4 GHz and says so.
-*Search rooms* finds rooms on both bands and shows the band of each. Some consoles only see 2.4 GHz: if the other
-console cannot find your room, switch back to 2.4 GHz.
+**Wi-Fi section (v0.8.3).** *Settings & status > Wi-Fi*: switch Wi-Fi on or off, see the current network (name, IP,
+signal), **Search networks** (strongest first, with a padlock, signal bars and the band) and join one. Secured networks
+open an **on-screen keyboard** (D-pad moves, A types, B deletes, X shows / hides the password, Y switches abc / ABC /
+123 / #+=, Start confirms, Select cancels). Hidden networks: *Other network...*. **Forget network** removes a saved one.
+Networks are saved the firmware's own way (NetworkManager, ConnMan, iwd or wpa_supplicant), so the system's Wi-Fi
+settings see them; the password never appears in a command line or a log. A network joined here is the one the console
+goes back to after a room. Where the firmware's Wi-Fi tool is not supported the screen says *"Use your system's Wi-Fi
+settings"*.
+
+**Wi-Fi band.** *Settings & status > Wi-Fi > Wi-Fi band*: **2.4 GHz** (default, the most compatible) or **5 GHz** for
+the rooms this console creates. 5 GHz usually has less interference and latency, but a shorter range through walls. It
+is greyed out only when the radio cannot host a room on 5 GHz. The Wi-Fi country is handled **automatically**: many
+consoles fall back to the world region (00) when they leave your network to create a room, which forbids 5 GHz; the
+app then sets the country it learned from your Wi-Fi network, or the one the access points nearby advertise, only for
+the room (put back when the room closes), and never uses radar (DFS) channels. If no country can be determined, the
+room opens on 2.4 GHz and says why. An optional override is under *Wi-Fi > Advanced > Wi-Fi country*. *Search rooms*
+finds rooms on both bands and shows the band of each. Some consoles only see 2.4 GHz: if the other console cannot find
+your room, switch back to 2.4 GHz.
 
 <p align="center">
   <img src="docs/screenshots/v082/640x480_en_wifi_room_host.png" width="260" alt="Room waiting: Pixelthe looks around">
@@ -358,7 +370,7 @@ muOS has its own USB link, **Device Link**. PixelTether works with it in two way
 1. On both consoles, install the cores once: open **PixelTether → Cores → Install / update cores**.
 2. On both: **Configuration → Connectivity → Direct Link → "USB Cable" = On**.
 3. Connect a USB-C **data** cable between the two consoles' USB ports. muOS decides who powers the link.
-4. Wait until muOS shows the link as paired. Optional: open **PixelTether → Status & diagnostics** to see *"USB link: muOS Device Link"*.
+4. Wait until muOS shows the link as paired. Optional: open **PixelTether → Settings & status** to see *"USB link: muOS Device Link"*.
 5. Open the game on both. GBA uses the gpSP core with link enabled; GB/GBC uses Gambatte with *Direct Link* selected in the core options.
    They find each other automatically (gpSP searches for about 10 s; Gambatte keeps retrying every 2 s).
 
@@ -382,7 +394,7 @@ itself (its link beacons and no PixelTether answer for about 8 s) and shows *"Li
 without a pairing screen. For GB/GBA link play the muOS console must use PixelTether's cores (the PixelTether
 `.muxapp` installs them). If PixelTether is running on the muOS console too, the normal pairing is used.
 
-Requirements on the other console: TUN plus FunctionFS (to receive) or USB host access (to give power). **Status & diagnostics →
+Requirements on the other console: TUN plus FunctionFS (to receive) or USB host access (to give power). **Settings & status →
 Permissions and compatibility** shows whether "muOS Device Link" is supported.
 
 **C. Troubleshooting**
@@ -390,11 +402,11 @@ Permissions and compatibility** shows whether "muOS Device Link" is supported.
 - Use the OTG / data port.
 - If it says *"Device Link is off"*, enable **USB Cable** in muOS.
 - Never connect two ports that are both giving power.
-- If it fails, open **Status & diagnostics → Diagnostics → Save full report** (or run *PixelTether Diagnostics* from
+- If it fails, open **Settings & status → Diagnostics → Save full report** (or run *PixelTether Diagnostics* from
   Ports) and attach `pixeltether-diag.txt` when you open an issue. The report is anonymised (no MAC, IP, Wi-Fi
   names, serials or user names) and safe to share.
 
-**The app.** The main menu is a grid: **Wi-Fi, Cable, AP & LAN, Status & diagnostics, Cores, Exit**, with animated icons.
+**The app.** The main menu is a grid: **Wi-Fi, Cable, AP & LAN, Settings & status, Cores, Exit**, with animated icons.
 Press **Y** to switch the language between English and Spanish. Your console gets a random fun name
 ("Your console is called blue123"); use **New console name** for another one. Controls follow PortMaster's SDL mapping
 with no first-run question (calibration is optional). The app writes a real log, `pixeltether.log`.
@@ -544,7 +556,7 @@ the v0.8.0 release cores on PC and under QEMU), but only v0.8.1 has the L2 butto
 | **Missing inputs for 2.5 s** while the other console is still connected (e.g. it paused) | Link ends on both. |
 | **The two copies of a game diverge** (state check fails) | Link ends on both instead of continuing out of sync. |
 | **Pressing Disconnect** in the app | Link and network connection end; network settings are restored. |
-| **B (back) on the Cable / Wi-Fi screen, or Start+Select to quit** | An attempt that is not linked yet ends at once and the Wi-Fi goes back to exactly how it was when the app started (radio on/off, network, your own tethering). An established link is disconnected at once too (no question). Wi-Fi / tethering changed in **Status & diagnostics** become the new state to keep. |
+| **B (back) on the Cable / Wi-Fi screen, or Start+Select to quit** | An attempt that is not linked yet ends at once and the Wi-Fi goes back to exactly how it was when the app started (radio on/off, network, your own tethering). An established link is disconnected at once too (no question). Wi-Fi / tethering changed in **Settings & status** become the new state to keep. |
 | **Not enough memory** for the second GBA, other console incompatible, game not available | The link does not start (a message explains why); the game keeps running alone. |
 | Search finds no console in 10 s / setup does not finish in 30 s | *"Connection not found."* / *"Cable Link could not start."* |
 
@@ -651,7 +663,7 @@ Lee esto antes de enchufar un cable a una R36S (o a un clon):
 - **La app también avisa:** en estas consolas el icono **Cable** lleva una insignia amarilla ⚠, y el aviso del cable se
   abre como ventana con un Pixelthe asustado (**A** = continuar, **B** = atrás). La ventana sale en todas las consolas
   (nunca OTG con OTG); la insignia solo en las de riesgo.
-- **Envía un informe de diagnóstico USB** si tienes una: *Diagnóstico y estado > Diagnóstico > Guardar informe completo*
+- **Envía un informe de diagnóstico USB** si tienes una: *Configuración y estado > Diagnóstico > Guardar informe completo*
   (`pixeltether-diag.txt`, anonimizado; su lista incluye el *Tipo de puerto* detectado) y publícalo en el
   [hilo de compatibilidad](https://github.com/alemoraninstitucional-debug/pixeltether/issues/1).
 <br clear="right">
@@ -722,7 +734,7 @@ Los archivos están en **[Releases](../../releases)**:
 
 Las sumas de verificación están en las notas de la versión.
 
-**Actualizaciones.** PixelTether puede actualizarse solo: *Diagnóstico y estado > Buscar actualización*. También
+**Actualizaciones.** PixelTether puede actualizarse solo: *Configuración y estado > Buscar actualización*. También
 lo comprueba en silencio unos 5 s cada vez que arranca, pero solo si la consola ya tiene internet (nunca enciende
 el Wi-Fi ni cambia tu red); no dice nada si ya estás al día o sin conexión. Cuando hay una versión más nueva, una
 consolita salta contenta encima de *Nueva versión X.Y.Z disponible. ¿Actualizar?* (A = actualizar, B = más tarde).
@@ -756,7 +768,7 @@ La app detecta sola el firmware e instala los cores de enlace donde los carga el
 
 Después de instalar los cores, elígelos en RetroArch (*Cargar núcleo* o *Asociar núcleo*) para tus juegos de GBA / GB
 / GBC. **Cores > Reemplazar cores del sistema** es la alternativa que cambia los cores gpSP / Gambatte del sistema (con
-una copia que puedes restaurar). Para revisar los permisos de la consola: *Diagnóstico y estado > Permisos y
+una copia que puedes restaurar). Para revisar los permisos de la consola: *Configuración y estado > Permisos y
 compatibilidad*.
 
 ### Ayuda a que PixelTether funcione en más consolas
@@ -771,7 +783,7 @@ Cuéntanos:
 - qué pasó.
 
 Adjunta estos archivos de `ports/pixeltether/`:
-- `pixeltether-diag.txt` (*Diagnóstico y estado > Diagnóstico > Guardar informe completo*, o el port independiente **PixelTether Diagnostics**);
+- `pixeltether-diag.txt` (*Configuración y estado > Diagnóstico > Guardar informe completo*, o el port independiente **PixelTether Diagnostics**);
 - `pixeltether.log`
 - `backend.log`
 - `log.txt`
@@ -854,12 +866,24 @@ cambios), **Optimizado** (por defecto: primero los paquetes del juego, sin búsq
 Wi-Fi intacto) o **Turbo** (además quita el ahorro de energía: más batería, se restaura al desconectar). **B deja el
 modo marcado.** Con USB no se pregunta.
 
-**Banda Wi-Fi.** *Diagnóstico y estado > Banda Wi-Fi*: **2.4 GHz** (por defecto, la más compatible) o **5 GHz** para
-las salas que crea esta consola. 5 GHz suele tener menos interferencias y latencia, pero menos alcance a través de
-paredes. Solo se ofrece si la radio y su región Wi-Fi permiten una sala ahí (se comprueba sin cambiar nada; la región
-nunca se cambia); si no, la fila sale en gris con el motivo. Si una sala en 5 GHz no arranca, se abre en 2.4 GHz y lo
-dice. *Buscar salas* encuentra salas en las dos bandas y muestra la banda de cada una. Hay consolas que solo ven
-2.4 GHz: si la otra consola no encuentra tu sala, vuelve a 2.4 GHz.
+**Sección Wi-Fi (v0.8.3).** *Configuración y estado > Wi-Fi*: enciende o apaga el Wi-Fi, mira la red actual (nombre, IP,
+señal), **Buscar redes** (la más fuerte primero, con candado, barras de señal y banda) y conéctate. Las redes con
+contraseña abren un **teclado en pantalla** (la cruceta mueve, A escribe, B borra, X muestra / oculta la contraseña, Y
+cambia abc / ABC / 123 / #+=, Start confirma, Select cancela). Redes ocultas: *Otra red...*. **Olvidar red** borra una
+guardada. Las redes se guardan como lo hace el propio firmware (NetworkManager, ConnMan, iwd o wpa_supplicant), así
+que la configuración Wi-Fi del sistema las ve; la contraseña nunca aparece en una línea de comandos ni en un registro.
+La red elegida aquí es a la que vuelve la consola después de una sala. Donde la herramienta Wi-Fi del firmware no está
+soportada, la pantalla dice *"Usa la configuración Wi-Fi de tu sistema"*.
+
+**Banda Wi-Fi.** *Configuración y estado > Wi-Fi > Banda Wi-Fi*: **2.4 GHz** (por defecto, la más compatible) o
+**5 GHz** para las salas que crea esta consola. 5 GHz suele tener menos interferencias y latencia, pero menos alcance a
+través de paredes. Solo sale en gris si la radio no puede crear una sala en 5 GHz. El país Wi-Fi se maneja **solo**:
+muchas consolas vuelven a la región mundial (00) al salir de tu red para crear la sala, y esa región prohíbe 5 GHz;
+entonces la app pone el país que aprendió de tu red Wi-Fi, o el que anuncian las redes cercanas, solo para la sala (se
+quita al cerrarla), y nunca usa canales de radar (DFS). Si no se puede saber el país, la sala se abre en 2.4 GHz y
+dice por qué. Hay un ajuste opcional en *Wi-Fi > Avanzado > País Wi-Fi*. *Buscar salas* encuentra salas en las dos
+bandas y muestra la banda de cada una. Hay consolas que solo ven 2.4 GHz: si la otra consola no encuentra tu sala,
+vuelve a 2.4 GHz.
 
 <p align="center">
   <img src="docs/screenshots/v082/640x480_es_wifi_room_host.png" width="260" alt="Sala esperando: Pixelthe mira a los lados">
@@ -1001,7 +1025,7 @@ Permisos y compatibilidad** indica si "muOS Device Link" es compatible.
 - Usa el puerto OTG / de datos.
 - Si dice *"Device Link está apagado"*, activa **USB Cable** en muOS.
 - Nunca conectes dos puertos que estén dando energía.
-- Si falla, abre **Diagnóstico y estado → Diagnóstico → Guardar informe completo** (o ejecuta *PixelTether
+- Si falla, abre **Configuración y estado → Diagnóstico → Guardar informe completo** (o ejecuta *PixelTether
   Diagnostics* desde Ports) y adjunta `pixeltether-diag.txt` cuando abras un issue. El informe está anonimizado
   (sin MAC, IP, nombres de redes Wi-Fi, números de serie ni usuarios) y se puede compartir.
 
@@ -1159,7 +1183,7 @@ el botón L2 y las comprobaciones nuevas.
 | **Faltan entradas durante 2,5 s** con la otra consola aún conectada (p. ej. se pausó) | Termina el enlace en las dos. |
 | **Las dos copias del juego divergen** (falla la comprobación de estado) | Termina el enlace en las dos en vez de seguir desincronizado. |
 | **Pulsar Desconectar** en la app | Terminan el enlace y la conexión de red; se restauran tus ajustes de red. |
-| **B (atrás) en la pantalla de Cable / Wi-Fi, o Start+Select para salir** | Un intento que aún no enlazó termina en el acto y el Wi-Fi vuelve exactamente a como estaba al abrir la app (radio encendida/apagada, red, tu propio anclaje). Un enlace ya establecido también se desconecta en el acto (sin preguntar). El Wi-Fi / anclaje cambiados en **Diagnóstico y estado** pasan a ser el estado a conservar. |
+| **B (atrás) en la pantalla de Cable / Wi-Fi, o Start+Select para salir** | Un intento que aún no enlazó termina en el acto y el Wi-Fi vuelve exactamente a como estaba al abrir la app (radio encendida/apagada, red, tu propio anclaje). Un enlace ya establecido también se desconecta en el acto (sin preguntar). El Wi-Fi / anclaje cambiados en **Configuración y estado** pasan a ser el estado a conservar. |
 | **Memoria insuficiente** para la segunda GBA, consola incompatible, juego no disponible | El enlace no empieza (un mensaje explica por qué); el juego sigue solo. |
 | La búsqueda no encuentra consola en 10 s / la preparación no termina en 30 s | *"Conexión no encontrada."* / *"No se pudo iniciar Cable Link."* |
 

@@ -55,13 +55,14 @@ class Backend:
         base = self.argv if self.argv is not None else paths.ptctl_argv()
         return list(base) + [str(a) for a in args] + ["--json"]
 
-    def call(self, args, timeout=None):
-        """Run one backend command and log it (command, duration, ok/error, detail, stderr)."""
+    def call(self, args, timeout=None, stdin=None):
+        """Run one backend command and log it (command, duration, ok/error, detail, stderr). stdin: text
+        written to the command's standard input (secrets: never in argv, never logged)."""
         shown = " ".join(ptlog.redact_args([str(a) for a in args]))
         t0 = time.time()
         log.info("backend call: %s", shown)
         try:
-            res = self._call(args, timeout)
+            res = self._call(args, timeout, stdin)
         except Exception:
             log.exception("backend call crashed: %s", shown)
             raise
@@ -73,7 +74,7 @@ class Backend:
                         ptlog.clip(res.detail))
         return res
 
-    def _call(self, args, timeout=None):
+    def _call(self, args, timeout=None, stdin=None):
         timeout = self.default_timeout if timeout is None else timeout
         argv = self.command(args)
         # Temp files instead of pipes: a daemon spawned by ptctl that inherits stdout
@@ -82,10 +83,17 @@ class Backend:
         err = tempfile.TemporaryFile()
         try:
             try:
-                p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=err)
+                p = subprocess.Popen(argv, stdin=subprocess.DEVNULL if stdin is None else subprocess.PIPE,
+                                     stdout=out, stderr=err)
             except (OSError, ValueError) as e:
                 log.error("cannot start backend %s: %s", ptlog.redact_args(argv[:2]), e)
                 return Result(False, error="msg.backend_missing", detail=str(e))
+            if stdin is not None:
+                try:
+                    p.stdin.write(stdin.encode("utf-8"))
+                    p.stdin.close()
+                except OSError:
+                    pass
             try:
                 code = p.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
@@ -120,7 +128,8 @@ class Backend:
 
 
 class Job:
-    def __init__(self, args, cb, timeout):
+    def __init__(self, args, cb, timeout, stdin=None):
+        self.stdin = stdin
         self.args = list(args)
         self.cb = cb
         self.timeout = timeout
@@ -139,8 +148,8 @@ class Worker:
         self._t = threading.Thread(target=self._run, name="ptctl-worker", daemon=True)
         self._t.start()
 
-    def submit(self, args, cb=None, timeout=None):
-        job = Job(args, cb, timeout)
+    def submit(self, args, cb=None, timeout=None, stdin=None):
+        job = Job(args, cb, timeout, stdin)
         with self._lock:
             self._pending += 1
         self._q.put(job)
@@ -157,7 +166,8 @@ class Worker:
             if job is None:
                 return
             try:
-                res = self.backend.call(job.args, job.timeout)
+                res = (self.backend.call(job.args, job.timeout) if job.stdin is None
+                       else self.backend.call(job.args, job.timeout, job.stdin))
             except Exception as e:  # never kill the worker
                 log.exception("worker: backend job crashed: %s",
                               " ".join(ptlog.redact_args([str(a) for a in job.args])))

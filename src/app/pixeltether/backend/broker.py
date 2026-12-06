@@ -192,7 +192,7 @@ def _plain_run(argv, timeout=8, input=None):
         res = 124, os.path.basename(argv[0]) + ": timeout"
     except OSError as e:
         res = 126, str(e)
-    ptlog.log_exec(argv, res[0], time.monotonic() - t0, res[1])      # redacted: no secret reaches the file
+    ptlog.log_exec([mask_text(a) for a in argv], res[0], time.monotonic() - t0, mask_text(res[1]))   # redacted
     return res
 
 
@@ -1123,6 +1123,12 @@ WPA_ALLOWED = [re.compile(p) for p in (
     r"^SET_NETWORK \d{1,3} psk \"[A-Za-z0-9_.-]{8,63}\"$",
     r"^SET_NETWORK \d{1,3} key_mgmt WPA-PSK$",
     r"^(GET_NETWORK|SET_NETWORK) \d{1,3} bgscan( \"[A-Za-z0-9:,_-]{0,40}\")?$",
+    # the user's own networks (Settings & status > Wi-Fi, wifi_manager.py): through the socket, never argv
+    r"^SET_NETWORK \d{1,3} ssid (\"[\x20\x21\x23-\x7e]{1,32}\"|([0-9a-f]{2}){1,32})$",
+    r"^SET_NETWORK \d{1,3} psk (\"[\x20-\x7e]{8,63}\"|[0-9a-fA-F]{64})$",
+    r"^SET_NETWORK \d{1,3} key_mgmt (WPA-PSK|SAE|NONE)$",
+    r"^SET_NETWORK \d{1,3} (ieee80211w 2|scan_ssid 1)$",
+    r"^SAVE_CONFIG$",
 )]
 
 
@@ -1560,14 +1566,106 @@ def iw_dev_phys():
     return res
 
 
-def reg_country(text=None):
-    """The global regulatory country from `iw reg get` ("00" = world), None when unknown. Read-only."""
+WORLD_COUNTRIES = ("00", "99")
+COUNTRY_RE = re.compile(r"^[A-Z]{2}$")
+
+
+def v_country(cc, allow_world=False):
+    """A regulatory country for `iw reg set`: two capital letters, or "00" (the world domain) when allowed."""
+    if isinstance(cc, str) and (COUNTRY_RE.fullmatch(cc) or (allow_world and cc == "00")):
+        return cc
+    raise BrokerError("msg.bad_args", "bad Wi-Fi country code")
+
+
+def reg_blocks(text):
+    """`iw reg get` split into {"global": text, "phy0": text, ...}: newer kernels list self-managed wiphys
+    (their own country) after the global domain as "phy#N (self-managed)" blocks. Read-only parsing."""
+    out, cur = {"global": []}, "global"
+    for line in (text or "").splitlines():
+        m = re.match(r"^phy#(\d+)", line)
+        if m:
+            cur = "phy" + m[1]
+            out[cur] = []
+            continue
+        if line.strip() == "global":
+            cur = "global"
+            continue
+        out[cur].append(line)
+    return {k: "\n".join(v) for k, v in out.items()}
+
+
+def reg_country(text=None, phy=None):
+    """The regulatory country from `iw reg get` ("00" = world), None when unknown. With phy: that wiphy's own
+    country when it is self-managed (listed as phy#N), else the global one. Read-only."""
     if text is None:
         rc, text = _exec(["iw", "reg", "get"], root=False)
         if rc:
             return None
-    m = re.search(r"^country (\w\w):", text, re.M)
+    blocks = reg_blocks(text)
+    part = blocks.get(phy) if phy and phy in blocks else blocks.get("global", text)
+    m = re.search(r"^country (\w\w):", part, re.M) or re.search(r"^country (\w\w):", text, re.M)
     return m[1] if m else None
+
+
+def reg_set(cc):
+    """`iw reg set <CC>`: a user regulatory hint (root). Only wifi_country.py asks for it, with a country the
+    user chose (Wi-Fi country) or one learned from the user's own network, and only while the domain is the
+    world domain; "00" puts the world domain back (journal undo). Rooms still use only the ROOM_5G channels
+    band5_room() allows: never DFS / radar / no-IR. (rc, out)."""
+    return _exec(["iw", "reg", "set", v_country(cc, allow_world=True)])
+
+
+COUNTRY_IE_RE = re.compile(r"^\s*Country:\s*([A-Za-z]{2})\b", re.M)
+COUNTRY_IE7_RE = re.compile(r"Unknown IE \(7\):\s*([0-9a-fA-F]{2})\s+([0-9a-fA-F]{2})")
+
+
+def scan_countries(text):
+    """{country: number of BSSes} from `iw dev X scan [dump]`: the Country element (IE 7) the access points
+    advertise ("Country: MX  Environment: ...", or a raw "Unknown IE (7): 4d 58 20 ..."). XX / 00 / 99 are
+    not countries. Read-only parsing."""
+    counts = {}
+    for block in re.split(r"(?m)^BSS ", text or "")[1:]:
+        m = COUNTRY_IE_RE.search(block)
+        cc = m[1].upper() if m else None
+        if not cc:
+            u = COUNTRY_IE7_RE.search(block)
+            if u:
+                try:
+                    cc = bytes([int(u[1], 16), int(u[2], 16)]).decode("ascii").upper()
+                except (ValueError, UnicodeDecodeError):
+                    cc = None
+        if cc and COUNTRY_RE.fullmatch(cc) and cc != "XX":
+            counts[cc] = counts.get(cc, 0) + 1
+    return counts
+
+
+def nearby_countries(iface, active=False):
+    """Countries advertised by the access points around (scan_countries). First the kernel's cached results
+    (`iw dev X scan dump`, read-only); active=True and nothing found: one normal scan (`iw dev X scan`; passive
+    on the channels the world domain does not allow to probe). {"counts": {...}, "bss": n, "how": str}."""
+    v_iface(iface)
+    rc, out = _exec(["iw", "dev", iface, "scan", "dump"], root=False)
+    if rc:
+        rc, out = _exec(["iw", "dev", iface, "scan", "dump"])
+    text = out if rc == 0 else ""
+    how = "scan dump"
+    if active and not scan_countries(text):
+        text, how = scan(iface), "scan"
+    return {"counts": scan_countries(text), "bss": len(re.findall(r"(?m)^BSS ", text)), "how": how}
+
+
+def iw_phy_texts(text):
+    """`iw list` split per wiphy: {"phy0": text, "phy1": text}. The order is the driver's (the RG35XX-H lists
+    phy1 first). Read-only parsing."""
+    out, cur = {}, None
+    for line in (text or "").splitlines(True):
+        m = re.match(r"^Wiphy (\S+)", line)
+        if m:
+            cur = m[1]
+            out[cur] = ""
+        if cur is not None:
+            out[cur] += line
+    return out
 
 
 def band5_allowed(iw_text=None, reg_text=None):
@@ -1601,34 +1699,54 @@ BAD_CHANNEL_RE = re.compile(r"(?i)no IR|disabled|passive scan|no ibss|radar")
 BAD_RULE_RE = re.compile(r"NO-IR|PASSIVE-SCAN|DFS")
 
 
-def band5_room(iw_text=None, reg_text=None):
+def band5_room(iw_text=None, reg_text=None, phy=None):
     """Can THIS console create a room on 5 GHz? Read-only (`iw list`, `iw reg get`); never changes anything.
-    {"ok": bool, "reason": None | "no_5ghz" | "region" | "unknown", "channels": [36, ...], "country": "ES" | ...,
-     "radio_5ghz": bool | None}. no_5ghz: the radio lists no 5 GHz frequency or has no AP mode. region: world
-    domain 00/99 or no country, or every one of 36/40/44/48 is no-IR / radar (DFS) / passive / disabled in
-    `iw list` or covered by a NO-IR / PASSIVE-SCAN / DFS rule in `iw reg get`. unknown: iw is missing."""
+    phy: the wiphy that will host the room (the AP interface's); only its bands / modes count (two-radio
+    consoles: RG35XX-H phy0 + phy1). Without phy, or when it is not in `iw list`, every wiphy counts.
+    {"ok": bool, "reason": None | "no_5ghz" | "world" | "region" | "unknown", "channels": [36, ...],
+     "radio_channels": [...], "country": "ES" | ..., "radio_5ghz": bool | None, "phy": str | None,
+     "self_managed": bool, "detail": str}.
+    no_5ghz: the radio lists no 5 GHz frequency or has no AP mode. world: world domain 00/99 or no country.
+    region: a real country, but every one of 36/40/44/48 is no-IR / radar (DFS) / passive / disabled in
+    `iw list` or covered by a NO-IR / PASSIVE-SCAN / DFS rule in `iw reg get`. unknown: iw is missing.
+    radio_channels: the room channels the radio lists that are not disabled / radar (what a real country
+    could allow; world-domain "no IR" flags are ignored there)."""
     iw_text = _iw_list() if iw_text is None else iw_text
     if reg_text is None:
         rc, reg_text = _exec(["iw", "reg", "get"], root=False)
         reg_text = "" if rc else reg_text
-    country = reg_country(reg_text)
+    phys = iw_phy_texts(iw_text)
+    used = phy if phy in phys else None
+    text = phys[used] if used else (iw_text or "")
+    blocks = reg_blocks(reg_text)
+    self_managed = bool(used and used in blocks)
+    rtext = blocks[used] if self_managed else blocks.get("global", reg_text)
+    country = reg_country(reg_text, used)
     freqs = {}
-    for f, _ch, rest in FREQ_LINE_RE.findall(iw_text or ""):
+    for f, _ch, rest in FREQ_LINE_RE.findall(text):
         freqs.setdefault(int(f), rest)
-    res = {"ok": False, "reason": None, "channels": [], "country": country, "radio_5ghz": None}
+    res = {"ok": False, "reason": None, "channels": [], "radio_channels": [], "country": country,
+           "radio_5ghz": None, "phy": used, "self_managed": self_managed, "detail": ""}
+    where = used or ("all wiphys" if phy is None else "all wiphys (%s not in iw list)" % phy)
     if not (iw_text or "").strip():
-        res["reason"] = "unknown"
+        res["reason"], res["detail"] = "unknown", "iw list gave nothing (iw missing?)"
         return res
     res["radio_5ghz"] = any(5000 <= f < 5900 for f in freqs)
-    ap = any("AP" in modes for modes in iw_wiphys(iw_text).values())
+    modes = iw_wiphys(text)
+    ap = any("AP" in m for m in modes.values())
+    res["radio_channels"] = [ch for f, ch in sorted(ROOM_5G.items())
+                             if f in freqs and not re.search(r"(?i)disabled|radar", freqs[f])]
     if not res["radio_5ghz"] or not ap:
         res["reason"] = "no_5ghz"
+        res["detail"] = "%s: %s" % (where, "no 5 GHz frequency" if not res["radio_5ghz"] else "no AP mode")
         return res
-    if country is None or country in ("00", "99"):
-        res["reason"] = "region"
+    if country is None or country in WORLD_COUNTRIES:
+        res["reason"] = "world"
+        res["detail"] = "%s: regulatory domain %s%s" % (where, country or "unknown",
+                                                         " (self-managed)" if self_managed else "")
         return res
     rules = []
-    for line in reg_text.splitlines():
+    for line in rtext.splitlines():
         r = re.match(r"\s*\((\d+)\s*-\s*(\d+)\s*@", line)
         if r:
             rules.append((int(r[1]), int(r[2]), bool(BAD_RULE_RE.search(line))))
@@ -1641,6 +1759,7 @@ def band5_room(iw_text=None, reg_text=None):
         res["channels"].append(ch)
     res["ok"] = bool(res["channels"])
     res["reason"] = None if res["ok"] else "region"
+    res["detail"] = "%s: country %s, channels %s" % (where, country, res["channels"] or "none usable")
     return res
 
 
@@ -1775,7 +1894,7 @@ def iwd_forget(ssid):
 
 
 def iwd_reconnect(iface, name):
-    return _checked(["iwctl", "station", v_iface(iface), "connect", v_known_ssid(name)], timeout=45)
+    return _checked(["iwctl", "station", v_iface(iface), "connect", v_user_ssid(name)], timeout=45)
 
 
 def iwd_scan(iface):
@@ -1861,6 +1980,359 @@ def disconnect(wait=15.0, keep_wifi_prep=False):
     return undone, errors + e2, e2
 
 
+# ================================================================== the user's own Wi-Fi (Settings & status > Wi-Fi)
+# Scan / connect / forget the user's networks with the firmware's own tool, so the system's Wi-Fi settings see
+# them. Secrets NEVER go to argv (other processes can read it) nor to the log: nmcli gets a 0600 passwd-file
+# deleted right after, ConnMan a 0600 provisioning file, iwd its own 0600 .psk profile, wpa_supplicant the
+# control socket (wifi_manager.py). Network names are masked in broker.log while an operation runs (masked()).
+_MASK = []
+
+
+class masked(object):
+    """with masked(ssid, secret): every exec logged meanwhile shows <net> instead of these values (and their hex
+    form, which ConnMan service ids and wpa_supplicant use)."""
+
+    def __init__(self, *values):
+        self.values = []
+        for v in values:
+            if isinstance(v, str) and v:
+                self.values += [v, v.encode("utf-8").hex()]
+
+    def __enter__(self):
+        _MASK.extend(self.values)
+        return self
+
+    def __exit__(self, *exc):
+        for v in self.values:
+            if v in _MASK:
+                _MASK.remove(v)
+        return False
+
+
+def mask_text(s):
+    if not _MASK or not isinstance(s, str):
+        return s
+    for v in sorted(set(_MASK), key=len, reverse=True):
+        if len(v) >= 2:
+            s = s.replace(v, "<net>")
+    return s
+
+
+def v_user_ssid(x):
+    """A network name typed or picked by the user: 1-32 UTF-8 bytes, no control characters, not starting with
+    "-" (never mistaken for an option)."""
+    if not isinstance(x, str) or not x or len(x.encode("utf-8")) > 32 or re.search(r"[\x00-\x1f\x7f]", x) \
+            or x.startswith("-"):
+        raise BrokerError("msg.bad_args", "network name")
+    return x
+
+
+def v_user_secret(x):
+    """WPA/WPA2/WPA3 passphrase: 8-63 printable ASCII characters, or a 64-hex-digit PSK."""
+    if isinstance(x, str) and (re.fullmatch(r"[0-9a-fA-F]{64}", x)
+                               or (8 <= len(x) <= 63 and all(32 <= ord(ch) <= 126 for ch in x))):
+        return x
+    raise BrokerError("msg.wifi_bad_password", "8-63 printable ASCII characters")
+
+
+def sec_kind(text):
+    """open | psk | sae | wep | eap from a tool's security text (nmcli SECURITY, wpa flags, iwd, ConnMan)."""
+    t = (text or "").upper()
+    if not t.strip() or t.strip() in ("--", "NONE", "OPEN", "[ESS]"):
+        return "open"
+    if "802.1X" in t or "EAP" in t or "8021X" in t:
+        return "eap"
+    if ("SAE" in t or "WPA3" in t) and not re.search(r"WPA2|WPA1|\bWPA\b|PSK(?!-SAE)", t.replace("WPA3", "")):
+        return "sae"
+    if "WEP" in t and "WPA" not in t and "PSK" not in t:
+        return "wep"
+    if re.search(r"WPA|PSK|RSN|SAE", t):
+        return "psk"
+    return "open" if "ESS" in t else "psk"
+
+
+def _write_secret_file(path, text):
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    os.replace(tmp, path)
+    return path
+
+
+def _nm_split(line):
+    """nmcli -t -e yes: fields split on ":" with "\\:" and "\\\\" escaped."""
+    out, cur, esc = [], "", False
+    for ch in line:
+        if esc:
+            cur, esc = cur + ch, False
+        elif ch == "\\":
+            esc = True
+        elif ch == ":":
+            out.append(cur)
+            cur = ""
+        else:
+            cur += ch
+    out.append(cur)
+    return out
+
+
+def uw_nm_scan(iface, text=None):
+    """[{"ssid", "signal" (0-100), "security", "freq", "current"}] from `nmcli device wifi list --rescan yes`."""
+    if text is None:
+        v_iface(iface)
+        rc, text = _checked(["nmcli", "-t", "-e", "yes", "-f", "IN-USE,SSID,SIGNAL,SECURITY,FREQ", "device", "wifi",
+                             "list", "ifname", iface, "--rescan", "yes"], timeout=30)
+        if rc:
+            return None
+    nets = []
+    for line in text.splitlines():
+        p = _nm_split(line.rstrip("\n"))
+        if len(p) < 5 or not p[1]:
+            continue
+        f = re.match(r"\s*(\d{4})", p[4])
+        nets.append({"ssid": p[1], "signal": int(p[2]) if p[2].strip().isdigit() else None,
+                     "security": sec_kind(p[3]), "freq": int(f[1]) if f else None, "current": p[0].strip() == "*"})
+    return nets
+
+
+def uw_nm_saved(text=None):
+    """[{"name", "uuid"}] of the user's NetworkManager Wi-Fi profiles (ours, PixelTether-*, excluded)."""
+    if text is None:
+        rc, text = _exec(["nmcli", "-t", "-e", "yes", "-f", "NAME,UUID,TYPE", "connection", "show"], root=False)
+        if rc:
+            return []
+    out = []
+    for line in text.splitlines():
+        p = _nm_split(line)
+        if len(p) >= 3 and p[2] == "802-11-wireless" and UUID_RE.fullmatch(p[1]) \
+                and not p[0].startswith(contract.P2P_NAME_PREFIX):
+            out.append({"name": p[0], "uuid": p[1]})
+    return out
+
+
+def uw_nm_connect(iface, ssid, secret=None, kind="psk", hidden=False):
+    """Join a network with NetworkManager; the profile is the normal system one (autoconnect on). The secret
+    goes through a 0600 passwd-file (deleted right after), never argv. A profile created here is deleted again
+    when the activation fails. (rc, out)."""
+    v_iface(iface)
+    v_user_ssid(ssid)
+    if secret is not None:
+        v_user_secret(secret)
+    if kind not in ("open", "psk", "sae"):
+        raise BrokerError("msg.wifi_unsupported_security", kind)
+    prof = [p for p in uw_nm_saved() if p["name"] == ssid]
+    created = None
+    if prof:
+        ref = prof[0]["uuid"]
+    else:
+        argv = ["nmcli", "connection", "add", "type", "wifi", "con-name", ssid, "ifname", iface, "ssid", ssid,
+                "connection.autoconnect", "yes"]
+        if kind != "open":
+            argv += ["wifi-sec.key-mgmt", "sae" if kind == "sae" else "wpa-psk"]
+        if hidden:
+            argv += ["802-11-wireless.hidden", "yes"]
+        rc, out = _checked(argv, timeout=20)
+        m = re.search(r"\(([0-9a-fA-F-]{36})\)", out or "")
+        if rc or not m:
+            return (rc or 1), out
+        ref = created = m[1]
+    argv = ["nmcli", "-w", "40", "connection", "up", "uuid", ref]
+    pw = None
+    if secret is not None:
+        import net_common as nc
+        nc.ensure_state_dir()
+        pw = _write_secret_file(nc.spath("nm-passwd-%d" % os.getpid()), "802-11-wireless-security.psk:%s\n" % secret)
+        argv += ["passwd-file", pw]
+    try:
+        rc, out = _checked(argv, timeout=55)
+    finally:
+        if pw:
+            try:
+                os.unlink(pw)
+            except OSError:
+                pass
+    if rc and created:
+        _exec(["nmcli", "connection", "delete", "uuid", created], timeout=15)
+    return rc, out
+
+
+def uw_nm_forget(uuid):
+    return _checked(["nmcli", "connection", "delete", "uuid", v_uuid(uuid)], timeout=20)
+
+
+def uw_cm_scan(text=None, details=None):
+    """[{"ssid", "signal", "security", "freq", "current", "saved", "id"}] from ConnMan (scan, services, then the
+    details of up to 30 services: Strength / Security)."""
+    if text is None:
+        _checked(["connmanctl", "scan", "wifi"], timeout=25)
+        rc, text = _exec(["connmanctl", "services"], root=False)
+        if rc:
+            return None
+    nets = []
+    for line in text.splitlines():
+        toks = line.split()
+        if not toks or not CM_SERVICE_RE.fullmatch(toks[-1]) or toks[-1].split("_")[2] == "hidden":
+            continue
+        sid, flags = toks[-1], line[:4]
+        name = line[4:].rsplit(None, 1)[0].strip() if len(toks) > 1 else ""
+        if not name or name.startswith(contract.P2P_NAME_PREFIX):
+            continue
+        nets.append({"ssid": name, "signal": None, "security": sec_kind(sid.split("_managed_")[-1].replace("none", "")),
+                     "freq": None, "current": "O" in flags or "R" in flags, "saved": "*" in flags, "id": sid})
+    for n in nets[:30]:
+        if details is not None:
+            out = details.get(n["id"], "")
+        else:
+            rc, out = _exec(["connmanctl", "services", n["id"]], root=False)
+            out = "" if rc else out
+        m = re.search(r"^\s*Strength\s*=\s*(\d+)", out, re.M)
+        if m:
+            n["signal"] = int(m[1])
+    return nets
+
+
+def _cm_user_file(ssid):
+    return os.path.join(connman_dir(), "pixeltether-wifi-%s.config" % v_user_ssid(ssid).encode("utf-8").hex()[:48])
+
+
+def uw_cm_provision(ssid, secret, hidden=False):
+    """ConnMan provisioning file (connman-service.config(5), mode 0600) for the user's network: SSID in hex,
+    the passphrase, DHCP. ConnMan keeps it as the saved network; forgetting deletes it."""
+    v_user_ssid(ssid)
+    v_user_secret(secret)
+    d = connman_dir()
+    if not os.path.isdir(d) or not os.access(d, os.W_OK):
+        raise BrokerError("msg.wifi_system_settings", "connman provisioning directory not writable")
+    text = "[service_pixeltether_wifi]\nType = wifi\nSSID = %s\nPassphrase = %s\n%s" % (
+        ssid.encode("utf-8").hex(), secret, "Hidden = true\n" if hidden else "")
+    return _write_secret_file(_cm_user_file(ssid), text)
+
+
+def uw_cm_forget(ssid, service=None):
+    if service:
+        _checked(["connmanctl", "config", v_cm_service(service), "--remove"], timeout=15)
+    try:
+        os.unlink(_cm_user_file(ssid))
+    except FileNotFoundError:
+        pass
+    return 0, ""
+
+
+def iwd_dir():
+    if _test_mode() and os.environ.get("PT_IWD_DIR"):
+        return os.environ["PT_IWD_DIR"]
+    return "/var/lib/iwd"
+
+
+def iwd_profile_name(ssid):
+    """iwd's file name for a network: the SSID when it is only [A-Za-z0-9 _-], else "=" + hex (iwd.network(5))."""
+    v_user_ssid(ssid)
+    return ssid if re.fullmatch(r"[A-Za-z0-9 _-]+", ssid) else "=" + ssid.encode("utf-8").hex()
+
+
+def uw_iwd_scan(iface, text=None, known=None):
+    """[{"ssid", "signal" (dBm), "security", "current", "saved"}] from `iwctl station X get-networks rssi-dbms`."""
+    if text is None:
+        v_iface(iface)
+        _exec(["iwctl", "station", iface, "scan"], timeout=15)
+        time.sleep(3)
+        rc, text = _exec(["iwctl", "station", iface, "get-networks", "rssi-dbms"], timeout=15)
+        if rc:
+            return None
+        rc, kout = _exec(["iwctl", "known-networks", "list"], timeout=15)
+        known = set()
+        for line in _clean(kout).splitlines()[4:] if not rc else []:
+            p = re.split(r"\s{2,}", line.strip())
+            if p and p[0]:
+                known.add(p[0])
+    nets = []
+    for line in _clean(text).splitlines():
+        s = line.rstrip()
+        cur = bool(re.match(r"^\s*>", s))
+        p = [x for x in re.split(r"\s{2,}", s.strip().lstrip(">").strip()) if x]
+        if len(p) < 3 or p[0] in ("Network name", "Available networks") or set(p[0]) <= set("-"):
+            continue
+        m = re.match(r"^-?\d+$", p[-1].strip())
+        sig = int(p[-1]) if m else None
+        if sig is not None and abs(sig) > 300:
+            sig //= 100                                        # some iwctl versions print dBm * 100
+        nets.append({"ssid": p[0], "signal": sig, "security": sec_kind(p[1] if p[1] != "open" else ""),
+                     "freq": None, "current": cur, "saved": p[0] in (known or set())})
+    return nets
+
+
+def uw_iwd_connect(iface, ssid, secret=None, hidden=False):
+    """iwd: the passphrase goes to iwd's own profile (/var/lib/iwd/<name>.psk, 0600), then `iwctl station X
+    connect[-hidden] <ssid>` (no secret in argv)."""
+    v_iface(iface)
+    v_user_ssid(ssid)
+    if secret is not None:
+        v_user_secret(secret)
+        d = iwd_dir()
+        if not os.path.isdir(d) or not os.access(d, os.W_OK):
+            raise BrokerError("msg.wifi_system_settings", "iwd profile directory not writable")
+        _write_secret_file(os.path.join(d, iwd_profile_name(ssid) + ".psk"), "[Security]\nPassphrase=%s\n" % secret)
+        time.sleep(0.5)                                        # iwd watches its directory
+    return _checked(["iwctl", "station", iface, "connect-hidden" if hidden else "connect", ssid], timeout=45)
+
+
+def uw_iwd_forget(ssid):
+    return _checked(["iwctl", "known-networks", v_user_ssid(ssid), "forget"], timeout=15)
+
+
+def uw_link(iface):
+    """{"ssid", "signal_dbm", "freq_mhz"} of the station from `iw dev X link`. Read-only."""
+    res = {"ssid": None, "signal_dbm": None, "freq_mhz": None}
+    v_iface(iface)
+    rc, out = _exec(["iw", "dev", iface, "link"], root=False)
+    if rc or "Not connected" in out:
+        return res
+    m = re.search(r"^\s*SSID:\s?(.*)$", out, re.M)
+    res["ssid"] = m[1] if m else None
+    m = re.search(r"signal:\s*(-?\d+)", out)
+    res["signal_dbm"] = int(m[1]) if m else None
+    m = re.search(r"freq:\s*(\d+)", out)
+    res["freq_mhz"] = int(m[1]) if m else None
+    return res
+
+
+def uw_iw_dump(iface, text=None):
+    """[{"ssid", "freq", "signal" (dBm), "security"}] from `iw dev X scan dump` (kernel cache; read-only): the
+    band and signal for tools that do not give them (ConnMan, iwd)."""
+    if text is None:
+        v_iface(iface)
+        rc, text = _exec(["iw", "dev", iface, "scan", "dump"], root=False)
+        if rc:
+            rc, text = _exec(["iw", "dev", iface, "scan", "dump"])
+        if rc:
+            return []
+    out = []
+    for block in re.split(r"(?m)^BSS ", text or "")[1:]:
+        m = re.search(r"^\s*SSID:\s?(.*)$", block, re.M)
+        if not m or not m[1]:
+            continue
+        f = re.search(r"^\s*freq:\s*(\d+)", block, re.M)
+        s = re.search(r"^\s*signal:\s*(-?\d+)", block, re.M)
+        sec = "SAE" if re.search(r"Authentication suites:.*SAE", block) and not re.search(
+            r"Authentication suites:.*PSK", block) else ("PSK" if re.search(r"^\s*(RSN|WPA):", block, re.M)
+                                                        else ("WEP" if "Privacy" in block else ""))
+        out.append({"ssid": m[1], "freq": int(f[1]) if f else None, "signal": int(s[1]) if s else None,
+                    "security": sec_kind(sec)})
+    return out
+
+
+def uw_dhcp(iface):
+    """One DHCP lease for the station when nothing else asked for one (plain wpa_supplicant firmwares):
+    udhcpc -n -q (quit after the lease), else dhcpcd -1. (rc, out)."""
+    v_iface(iface)
+    if which("udhcpc"):
+        return _exec(["udhcpc", "-i", iface, "-n", "-q", "-t", "4", "-T", "3"], timeout=25)
+    if which("dhcpcd"):
+        return _exec(["dhcpcd", "-1", "-4", iface], timeout=25)
+    return 127, "no DHCP client"
+
+
 # ================================================================== the closed list
 OPS = {
     "list_interfaces": list_interfaces, "query_capabilities": query_capabilities, "wifi_on": wifi_on,
@@ -1886,7 +2358,10 @@ OPS = {
     "cm_powered": cm_powered, "rfkill_wifi_blocked": rfkill_wifi_blocked, "rfkill_wifi": rfkill_wifi,
     "nm_radio_state": nm_radio_state, "nm_radio": nm_radio, "nm_dev_disconnect": nm_dev_disconnect,
     "cm_disable_wifi": cm_disable_wifi, "cm_tethering": cm_tethering, "iw_aps": iw_aps, "iw_supports_ap": iw_supports_ap,
-    "iw_ap_concurrency": iw_ap_concurrency, "iw_wiphys": iw_wiphys, "iw_dev_phys": iw_dev_phys, "reg_country": reg_country, "band5_allowed": band5_allowed, "band5_room": band5_room,
+    "iw_ap_concurrency": iw_ap_concurrency, "iw_wiphys": iw_wiphys, "iw_dev_phys": iw_dev_phys, "reg_country": reg_country, "band5_allowed": band5_allowed, "band5_room": band5_room, "reg_set": reg_set, "uw_nm_scan": uw_nm_scan, "uw_nm_saved": uw_nm_saved, "uw_nm_connect": uw_nm_connect,
+    "uw_nm_forget": uw_nm_forget, "uw_cm_scan": uw_cm_scan, "uw_cm_provision": uw_cm_provision, "uw_cm_forget": uw_cm_forget,
+    "uw_iwd_scan": uw_iwd_scan, "uw_iwd_connect": uw_iwd_connect, "uw_iwd_forget": uw_iwd_forget, "uw_link": uw_link,
+    "uw_iw_dump": uw_iw_dump, "uw_dhcp": uw_dhcp, "nearby_countries": nearby_countries, "scan_countries": scan_countries,
     # USB role choice
     "usb_role_read": usb_role_read, "usb_role_write": usb_role_write, "proc_signal": proc_signal,
     "usb_udc_write": usb_udc_write,

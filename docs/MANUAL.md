@@ -24,7 +24,7 @@ Wi-Fi. It has the **PixelTether app** (connects the consoles, installs the cores
   [README > Install by firmware](../README.md#install-by-firmware).
 - Then open **Cores > Install / update cores** in the app on both consoles. Leftover copies of older PixelTether
   versions are removed by themselves (only ours, never stock cores); *Diagnostics* shows **Cores installed: N**.
-- Each core has its own version (*Status & diagnostics*: *"Cores: gpSP 1.0.0 OK / Gambatte 1.0.0 OK"*). *Check for
+- Each core has its own version (*Settings & status*: *"Cores: gpSP 1.0.0 OK / Gambatte 1.0.0 OK"*). *Check for
   update* also finds new core versions and then downloads only those cores (*"Only cores: ..."*); after it the cores
   are installed into RetroArch as usual. If a core is marked **!**, **Repair cores** puts the right copy back.
 
@@ -36,12 +36,18 @@ Choose the same method on both: **Wi-Fi** (Wi-Fi Direct style, no router), **Cab
   A = yes, B = no. B on the room closes it.
 - **Connection mode** (after any Wi-Fi link, not USB): **Normal** (no change), **Optimized** (default: game packets
   first, no background scans, power saving untouched) or **Turbo** (also Wi-Fi power saving off: more battery; asks
-  first). A or B keeps the highlighted mode; change it later in *Status & diagnostics > Network optimization*.
-- **Wi-Fi band** (*Status & diagnostics*): 2.4 GHz (default, most compatible) or 5 GHz (usually less interference and
-  latency, shorter range through walls) for the rooms this console creates. If 5 GHz is greyed out, the reason is
-  shown (*"Your Wi-Fi does not support 5 GHz"* or *"Your Wi-Fi region does not allow creating a room on 5 GHz"*).
-  *Search rooms* finds rooms on both bands and shows the band. Some consoles only see 2.4 GHz: if the other console
-  cannot find your 5 GHz room, set 2.4 GHz.
+  first). A or B keeps the highlighted mode; change it later in *Settings & status > Network optimization*.
+- **Wi-Fi** (*Settings & status > Wi-Fi*, v0.8.3): Wi-Fi on/off, the current network (name, IP, signal), *Search
+  networks* and join (on-screen keyboard for the password: D-pad, A types, B deletes, X shows / hides, Y layout, Start
+  confirms, Select cancels), *Other network...* for hidden ones, *Forget network*. Saved the firmware's own way; the
+  password is never in a command line or a log. Unsupported firmware tools: *"Use your system's Wi-Fi settings"*.
+- **Wi-Fi band** (*Settings & status > Wi-Fi*): 2.4 GHz (default, most compatible) or 5 GHz (usually less interference
+  and latency, shorter range through walls) for the rooms this console creates. Greyed out only when the radio cannot
+  host a 5 GHz room (*"Your Wi-Fi cannot create rooms on 5 GHz"*). The Wi-Fi country is automatic (learned from your
+  network or from the networks nearby, set only for the room and put back after); without any country the room opens
+  on 2.4 GHz and says why. Optional override: *Wi-Fi > Advanced > Wi-Fi country*. *Search rooms* finds rooms on both
+  bands and shows the band. Some consoles only see 2.4 GHz: if the other console cannot find your 5 GHz room, set
+  2.4 GHz.
 - **Cable:** OTG port of the console that gives power → DC (charging) port of the other. **Never OTG to OTG.** A
   popup with a scared Pixelthe reminds you every time (A = continue, B = back).
 - **R36S and RK3326 consoles with a legacy port** (yellow ⚠ badge on the Cable tile): never port to port with another
@@ -70,7 +76,7 @@ Choose the same method on both: **Wi-Fi** (Wi-Fi Direct style, no router), **Cab
   first; each console keeps playing alone.
 
 ### 5. When something goes wrong
-- *Status & diagnostics > Diagnostics > Save full report* writes `pixeltether-diag.txt` (anonymised; includes the
+- *Settings & status > Diagnostics > Save full report* writes `pixeltether-diag.txt` (anonymised; includes the
   *Port type*). Core logs: `<ROM folder>/pixeltether-logs/core-gpsp.log` / `core-gambatte.log` (Gambatte logs why
   the link closed and whether both consoles run the same game).
 - Report in the [compatibility thread](https://github.com/alemoraninstitucional-debug/pixeltether/issues/1).
@@ -94,7 +100,7 @@ mascota, **Pixelthe**, te saluda en la pantalla de Estado de la conexión y te a
 - Después abre **Cores > Instalar / actualizar cores** en la app en las dos consolas. Las copias sobrantes de
   versiones anteriores de PixelTether se borran solas (solo las nuestras, nunca los cores del sistema); *Diagnóstico*
   muestra **Cores instalados: N**.
-- Cada core tiene su propia versión (*Diagnóstico y estado*: *"Cores: gpSP 1.0.0 OK / Gambatte 1.0.0 OK"*). *Buscar
+- Cada core tiene su propia versión (*Configuración y estado*: *"Cores: gpSP 1.0.0 OK / Gambatte 1.0.0 OK"*). *Buscar
   actualización* encuentra también versiones nuevas de los cores y entonces descarga solo esos cores (*"Solo cores:
   ..."*); después se instalan en RetroArch como siempre. Si un core sale marcado con **!**, **Reparar cores** vuelve a
   poner la copia correcta.
@@ -108,12 +114,19 @@ Elige el mismo método en las dos: **Wi-Fi** (estilo Wi-Fi Direct, sin router), 
 - **Modo de conexión** (tras cualquier enlace Wi-Fi, no USB): **Normal** (sin cambios), **Optimizado** (por defecto:
   primero los paquetes del juego, sin búsquedas de fondo, ahorro de energía intacto) o **Turbo** (además quita el
   ahorro de energía del Wi-Fi: más batería; pregunta antes). A o B deja el modo marcado; se cambia después en
-  *Diagnóstico y estado > Optimización de red*.
-- **Banda Wi-Fi** (*Diagnóstico y estado*): 2.4 GHz (por defecto, la más compatible) o 5 GHz (suele tener menos
-  interferencias y latencia, menos alcance a través de paredes) para las salas que crea esta consola. Si 5 GHz sale
-  en gris, se muestra el motivo (*"Tu Wi-Fi no soporta 5 GHz"* o *"Tu región Wi-Fi no permite crear una sala en
-  5 GHz"*). *Buscar salas* encuentra salas en las dos bandas y muestra la banda. Hay consolas que solo ven 2.4 GHz:
-  si la otra consola no encuentra tu sala en 5 GHz, pon 2.4 GHz.
+  *Configuración y estado > Optimización de red*.
+- **Wi-Fi** (*Configuración y estado > Wi-Fi*, v0.8.3): Wi-Fi sí/no, la red actual (nombre, IP, señal), *Buscar
+  redes* y conectarse (teclado en pantalla para la contraseña: cruceta, A escribe, B borra, X muestra / oculta, Y
+  teclas, Start confirma, Select cancela), *Otra red...* para redes ocultas, *Olvidar red*. Se guardan como lo hace el
+  firmware; la contraseña nunca va en una línea de comandos ni en un registro. Herramientas no soportadas: *"Usa la
+  configuración Wi-Fi de tu sistema"*.
+- **Banda Wi-Fi** (*Configuración y estado > Wi-Fi*): 2.4 GHz (por defecto, la más compatible) o 5 GHz (suele tener
+  menos interferencias y latencia, menos alcance a través de paredes) para las salas que crea esta consola. Solo sale
+  en gris si la radio no puede crear una sala en 5 GHz (*"Tu Wi-Fi no permite crear salas en 5 GHz"*). El país Wi-Fi
+  es automático (aprendido de tu red o de las redes cercanas, puesto solo para la sala y quitado después); sin ningún
+  país la sala se abre en 2.4 GHz y dice por qué. Ajuste opcional: *Wi-Fi > Avanzado > País Wi-Fi*. *Buscar salas*
+  encuentra salas en las dos bandas y muestra la banda. Hay consolas que solo ven 2.4 GHz: si la otra consola no
+  encuentra tu sala en 5 GHz, pon 2.4 GHz.
 - **Cable:** puerto OTG de la consola que da energía → puerto DC (carga) de la otra. **Nunca OTG con OTG.** Una
   ventana con un Pixelthe asustado lo recuerda cada vez (A = continuar, B = atrás).
 - **R36S y consolas RK3326 con puerto heredado** (insignia amarilla ⚠ en el icono Cable): nunca puerto a puerto con
@@ -142,7 +155,7 @@ Elige el mismo método en las dos: **Wi-Fi** (estilo Wi-Fi Direct, sin router), 
   en las dos consolas; cada una sigue jugando sola.
 
 ### 5. Si algo falla
-- *Diagnóstico y estado > Diagnóstico > Guardar informe completo* escribe `pixeltether-diag.txt` (anonimizado;
+- *Configuración y estado > Diagnóstico > Guardar informe completo* escribe `pixeltether-diag.txt` (anonimizado;
   incluye el *Tipo de puerto*). Registros de los cores: `<carpeta de ROMs>/pixeltether-logs/core-gpsp.log` /
   `core-gambatte.log` (Gambatte registra por qué se cerró el enlace y si las dos consolas tienen el mismo juego).
 - Informa en el [hilo de compatibilidad](https://github.com/alemoraninstitucional-debug/pixeltether/issues/1).

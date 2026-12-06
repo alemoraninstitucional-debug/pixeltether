@@ -142,6 +142,13 @@ def build_lines(L, rows, sel_id):
     return lines, first, last
 
 
+def tile_label(r, inner):
+    """The tile text, or its short form when one of its words would have to be broken."""
+    if getattr(r, "short", None) and any(len(w) > inner for w in r.text.split()):
+        return r.short
+    return r.text
+
+
 def grid_geometry(L, rows, cols, badge):
     """(tile_w, tile_h, gap, inner_cols, nlines, nrows) of the main-menu grid."""
     nr = (len(rows) + cols - 1) // cols
@@ -150,7 +157,7 @@ def grid_geometry(L, rows, cols, badge):
     tile_h = (L.body_h - badge_h - gap * (nr + 1)) // nr
     tile_w = (L.content_w - gap * (cols + 1)) // cols
     inner = max(4, (tile_w - 2 * L.pad) // L.cw)
-    nlines = max(len(wrap(r.text, inner)) for r in rows)
+    nlines = max(len(wrap(tile_label(r, inner), inner)) for r in rows)
     return tile_w, tile_h, gap, inner, nlines, nr
 
 
@@ -194,7 +201,7 @@ def draw_grid(app, c, L):
         if sel:
             c.rect(x - L.s, y - L.s, tw + 2 * L.s, th + 2 * L.s, AMBER if frame % 2 == 0 else ACCENT)
         c.rect(x, y, tw, th, SELECT if sel else PANEL_HI)
-        lines = wrap(r.text, inner)
+        lines = wrap(tile_label(r, inner), inner)
         text_h = nlines * L.lh
         ah = th - text_h - 2 * L.pad                      # height left for the icon
         u = min(ah // 8, (tw - 2 * L.pad) // 8)
@@ -238,6 +245,10 @@ def draw_body(app, c, L):
     if k:
         scenes.draw(c, L, scene, L.content_x, L.body_y + top * L.lh, L.content_w, k, app.now())
         top += k
+    if getattr(scr, "keyboard", False) and not scr.busy:
+        from . import keyboard
+        keyboard.draw(app, c, L, scr, top)
+        return
     avail = max(1, L.body_lines - top)
     spin_phase = int(app.now() * 10) % 8
     if title and scr.spinning(app) and not scr.busy:

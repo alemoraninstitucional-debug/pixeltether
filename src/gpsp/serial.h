@@ -57,6 +57,8 @@ void rfu_read_twin_state(const u8 *doc);
 
 // Serial implementations
 void serialproto_reset(void);
+void serial_diag_xfer(void);
+bool serial_diag_frame(u32 run_us, char *out, unsigned len);
 
 void serialpoke_frame_update(void);
 void serialpoke_master_send(void);

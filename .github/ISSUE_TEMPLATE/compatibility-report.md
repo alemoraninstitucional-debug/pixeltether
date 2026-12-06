@@ -36,7 +36,7 @@ ES: ¡Gracias! Para informes cortos también vale el hilo fijado de informes de 
 **What happened / Qué pasó:**
 
 **Attachments from `ports/pixeltether/` / Adjuntos de `ports/pixeltether/`:**
-- [ ] `pixeltether-diag.txt` (Status & diagnostics > Diagnostics > Save full report, or the "PixelTether Diagnostics" port / Diagnóstico y estado > Diagnóstico > Guardar informe completo, o el port "PixelTether Diagnostics")
+- [ ] `pixeltether-diag.txt` (Settings & status > Diagnostics > Save full report, or the "PixelTether Diagnostics" port / Diagnóstico y estado > Diagnóstico > Guardar informe completo, o el port "PixelTether Diagnostics")
 - [ ] `pixeltether.log`
 - [ ] `backend.log`
 - [ ] `log.txt`

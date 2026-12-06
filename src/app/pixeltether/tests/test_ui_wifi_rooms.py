@@ -408,13 +408,15 @@ class DiagnosticsWifiToggles(UITestCase):
             app = self.make_app(lang=lang)
             app.screen.sel_id = "tools"
             self.press(app, A)
+            app.screen.sel_id = "wifi"                     # Settings & status > Wi-Fi (v0.8.3)
+            self.press(app, A)
             self.pump(app)
             texts = [r.text for r in app.screen.rows(app)]
             self.assertIn(radio, texts)
             self.assertIn(tether, texts)
             app.screen.sel_id = "wifi-radio"
             self.press(app, A)
-            self.assertEqual(self.calls()[-1], "wifi set radio off")
+            self.assertIn("wifi set radio off", self.calls())
             self.assertIs(app.screen.wifi["radio"], False)
 
 

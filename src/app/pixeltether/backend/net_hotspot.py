@@ -228,7 +228,18 @@ def setup_host(ctx, ssid, pw, allow_main=False, engine=None, virtual=True):
     else:
         ap_if = _take_station_iface(ctx, base, engine or "hostapd")
     want5 = getattr(ctx, "band_wish", None) == "5"
-    ok5 = 36 in broker.band5_room()["channels"]          # channel 36: usable, not no-IR / DFS, real country
+    ok5 = False
+    if want5:
+        import wifi_country
+        phy = wifi_country.phy_of(ap_if)
+        fix = wifi_country.ensure_for_room(ctx.journal, phy, ptlog.log, scan_iface=base)   # 00: country back
+        info = broker.band5_room(phy=phy)
+        ok5 = 36 in info["channels"]                     # channel 36: usable, not no-IR / DFS, real country
+        why = None if ok5 else (wifi_country.room_reason(fix, info) or "region")
+        ctx.room_band_note = why
+        ptlog.log("wifi room: 5 GHz check on %s (%s): regdomain %s -> %s, country %s (%s), %s"
+                  % (ap_if, phy or "phy ?", fix["before"], fix["after"], fix["country"] or "-",
+                     fix["source"] or "none", "channel 36" if ok5 else "%s (%s)" % (why, info.get("detail"))))
     pid, band = None, None
     if want5 and ok5:                                    # Diagnostics > Wi-Fi band = 5 GHz: tried first
         pid = _start_ap(ctx, ap_if, ssid, pw, 5, engine)

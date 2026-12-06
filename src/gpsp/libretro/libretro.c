@@ -2086,6 +2086,8 @@ void retro_run(void)
       }
    }
 #endif
+   struct timespec diag_t0;
+   clock_gettime(CLOCK_MONOTONIC, &diag_t0);
    suppress_video_output =
       environ_cb(RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE, &av_enable) && !(av_enable & 1);
 
@@ -2202,6 +2204,16 @@ void retro_run(void)
 #ifdef GPSP_TWIN
    if (!twin_is_shadow)
       twin_host_frame_end();
+   if (!twin_is_shadow) {
+      /* Multi-Play diagnostics: transfers per frame and frame time (serial.c), one line per 600 frames */
+      struct timespec diag_t1;
+      char diag[400];
+      clock_gettime(CLOCK_MONOTONIC, &diag_t1);
+      long long us = (long long)(diag_t1.tv_sec - diag_t0.tv_sec) * 1000000LL + (diag_t1.tv_nsec - diag_t0.tv_nsec) / 1000;
+      if (serial_diag_frame(us < 0 ? 0u : us > 0xFFFFFFFFLL ? 0xFFFFFFFFu : (u32)us, diag, sizeof(diag)))
+         replica_log_line("%s (link mode %u, twin %s side %u)", diag, (unsigned)serial_mode,
+                          twin_active() ? "on" : "off", twin_active() ? twin_side() : 0u);
+   }
 #endif
 
    if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated)

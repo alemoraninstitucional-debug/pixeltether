@@ -191,6 +191,8 @@ def cmd_wifi(args):
     import wifi_state
     sub = args[0] if args else ""
     if sub == "baseline" and len(args) == 1:
+        import wifi_country
+        wifi_country.learn(ptlog.log)          # app start: remember the country of the user's network
         return {"baseline": wifi_state.snapshot()}, 0
     if sub == "state" and len(args) == 1:
         b = wifi_state.load() or {}
@@ -198,7 +200,17 @@ def cmd_wifi(args):
     if sub == "restore" and len(args) == 1:
         return {"restored": wifi_state.restore(ptlog.log)}, 0
     if sub == "band" and len(args) == 1:      # read-only: can this console create a 5 GHz room?
-        return dict(broker.band5_room()), 0
+        import wifi_country
+        return wifi_country.band_check(ptlog.log), 0
+    if sub == "country" and len(args) == 1:   # Wi-Fi country: Automatic (learned) or chosen
+        import wifi_country
+        return {"wifi_country": wifi_country.info()}, 0
+    if sub == "country" and len(args) == 3 and args[1] == "set":
+        import wifi_country
+        v = args[2]
+        if v != "auto" and not (wifi_country.CC_RE.fullmatch(v) and v not in wifi_country.WORLD):
+            return err("msg.bad_args", "country: two capital letters or auto")
+        return {"wifi_country": wifi_country.set_manual(None if v == "auto" else v, ptlog.log)}, 0
     if sub == "set" and len(args) == 3 and args[1] in ("radio", "tether") and args[2] in ("on", "off"):
         try:
             st = wifi_state.set_item(args[1], args[2] == "on", ptlog.log)
@@ -207,7 +219,24 @@ def cmd_wifi(args):
         except broker.BrokerError as e:
             return err(e.key, e.detail)
         return {"state": st, "item": args[1], "on": args[2] == "on"}, 0
-    raise Usage("wifi baseline|state|restore|band|set radio|tether on|off")
+    if sub in ("scan", "current") and len(args) == 1:      # Settings & status > Wi-Fi
+        import wifi_manager
+        return (wifi_manager.scan() if sub == "scan" else wifi_manager.current()), 0
+    if sub in ("connect", "forget") and len(args) == 1:
+        # network name and passphrase as JSON on stdin: never in argv (visible to other processes) nor logged
+        import wifi_manager
+        try:
+            req = json.loads(sys.stdin.read(4096) or "{}")
+        except ValueError:
+            req = None
+        if not isinstance(req, dict):
+            return err("msg.bad_args", "JSON request on stdin")
+        try:
+            return (wifi_manager.connect(req) if sub == "connect" else wifi_manager.forget(req)), 0
+        except (PTError, broker.BrokerError) as e:
+            return err(e.key, e.detail)
+    raise Usage("wifi baseline|state|restore|band|country [set CC|auto]|scan|current|connect|forget|"
+                "set radio|tether on|off")
 
 
 # ------------------------------------------------------------------ simple commands

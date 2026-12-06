@@ -25,6 +25,7 @@ class Row(object):
         self.enabled = enabled
         self.label = label      # kv: label part
         self.tone = tone        # None | 'ok' | 'warn' | 'bad' | 'muted'
+        self.short = None       # grid tile: shorter label used when a word of text does not fit the tile
 
     @property
     def selectable(self):
@@ -50,6 +51,7 @@ def item(id, t, enabled=True, icon=None):
 SHORT_NAME = 12
 BAND_BADGE = {"2.4": "band.badge_24", "5": "band.badge_5"}
 BAND_WHY = {"no_5ghz": "band.why_no_5ghz", "region": "band.why_region", "unknown": "band.why_unknown",
+            "world": "band.why_world", "no_country": "band.room_no_country", "ignored": "band.room_ignored",
             "failed": "band.why_failed", "backend": "band.why_backend"}
 BAND_SHORT = {"no_5ghz": "band.short_no_5ghz", "region": "band.short_region", "unknown": "band.short_unknown",
               "failed": "band.why_failed", "backend": "band.why_backend"}
@@ -211,7 +213,7 @@ class Screen(object):
         app.pop()
 
     # -- background jobs (UI thread callbacks) ----------------------------------------
-    def job(self, app, args, busy_key, cb, timeout=20.0):
+    def job(self, app, args, busy_key, cb, timeout=20.0, stdin=None):
         self.busy = app.tr(busy_key)
         self._token += 1
         token = self._token
@@ -221,7 +223,10 @@ class Screen(object):
                 return              # user left/cancelled; ignore late result
             self.busy = None
             cb(res)
-        app.worker.submit(args, done, timeout)
+        if stdin is None:
+            app.worker.submit(args, done, timeout)
+        else:
+            app.worker.submit(args, done, timeout, stdin=stdin)
 
     def poll_job(self, app, args, cb, timeout=10.0):
         """Background refresh without the busy spinner; at most one in flight."""
@@ -260,6 +265,9 @@ class MainMenu(Screen):
 
     def rows(self, app):
         out = [item(i, app.tr(k), icon=self.ICON[i]) for i, k in self.tiles(app)]
+        for r in out:
+            if r.id == "tools":
+                r.short = app.tr("tile.tools_short")      # "Config. y estado" on the smallest screens
         if app.risky_board:                    # R36S / RK3326 legacy port: caution badge on the Cable tile
             for r in out:
                 if r.id == "cable":
@@ -371,8 +379,10 @@ def ptlog_info(m):
 
 
 class ToolsMenu(ListMenu):
+    """Settings & status (v0.8.3; "Status & diagnostics" before)."""
     title_key = "tile.tools"
-    ITEMS = [("status", "menu.status", "status"), ("newname", "menu.new_name", "name"),
+    ITEMS = [("status", "menu.status", "status"), ("wifi", "menu.wifi", "wifi-direct"),
+             ("newname", "menu.new_name", "name"),
              ("diag", "menu.diag", "diag"), ("usbdiag", "menu.usb_diag", "usb"),
              ("optimize", "menu.optimize", "optimize"), ("perms", "menu.perms", "perms"),
              ("controls", "menu.controls", "controls"), ("language", "menu.language", "language"),
@@ -382,6 +392,8 @@ class ToolsMenu(ListMenu):
         i = row.id
         if i == "status":
             app.push(StatusScreen())
+        elif i == "wifi":
+            app.push(WifiScreen())
         elif i == "newname":
             self._new_name(app)
         elif i == "usbdiag":
@@ -403,83 +415,9 @@ class ToolsMenu(ListMenu):
             app.ask(app.tr("disc.confirm"), lambda: self._disconnect(app))
         elif i == "cores-repair":
             app.push(CoresActionScreen("install"))
-        elif i == "wifi-band":
-            self._toggle_band(app)
-        elif i in ("wifi-radio", "wifi-tether"):
-            what = "radio" if i == "wifi-radio" else "tether"
-            on = not bool((self.wifi or {}).get(what))
-
-            def cb(res):
-                if res.ok and isinstance(res.data.get("state"), dict):
-                    self.wifi = dict(self.wifi or {}, **{k: v for k, v in res.data["state"].items()
-                                                         if k in ("radio", "tether")})
-                    self.wifi[what] = on
-                elif not res.ok:
-                    app.info(app.error_text(res))
-            self.job(app, ["wifi", "set", what, "on" if on else "off"], "common.working", cb, 60.0)
-
-    wifi = None
-    band5 = None                    # `wifi band`: can this console create a 5 GHz room (read-only check)
-
-    def on_enter(self, app):
-        def cb(res):
-            if res.ok and isinstance(res.data.get("state"), dict):
-                self.wifi = res.data["state"]
-        self.poll_job(app, ["wifi", "state"], cb, 30.0)
-
-        def bcb(res):
-            if res.ok and isinstance(res.data, dict):
-                self.band5 = res.data
-                if not res.data.get("ok") and app.settings.wifi_band == "5":
-                    ptlog_info("wifi band: 5 GHz saved but not possible here (%s): rooms fall back to 2.4 GHz"
-                               % res.data.get("reason"))
-        app.worker.submit(["wifi", "band"], bcb, 20.0)
-
-    def band_rows(self, app):
-        t = app.tr
-        cur = app.settings.wifi_band
-        b = self.band5 or {}
-        blocked = self.band5 is not None and not b.get("ok") and cur != "5"
-        rows = [item("wifi-band", t("band.row", band=t(BAND_BADGE[cur])), not blocked,
-                     icon="wifi-direct")]
-        if self.band5 is not None and not b.get("ok"):
-            rows.append(text(t(BAND_WHY.get(b.get("reason"), "band.why_unknown")), "warn"))
-        return rows
-
-    def _toggle_band(self, app):
-        if app.settings.wifi_band == "5":
-            app.settings.set_wifi_band("2.4")
-            ptlog_info("wifi band: 2.4 GHz")
-            app.info(app.tr("band.set_24"))
-            return
-
-        def cb(res):
-            if not res.ok:
-                app.info(app.error_text(res))
-                return
-            self.band5 = res.data if isinstance(res.data, dict) else {}
-            if self.band5.get("ok"):
-                app.settings.set_wifi_band("5")
-                ptlog_info("wifi band: 5 GHz (channels %s, country %s)" % (self.band5.get("channels"),
-                                                                         self.band5.get("country")))
-                app.info(app.tr("band.set_5"))
-            else:
-                ptlog_info("wifi band: 5 GHz refused (%s)" % self.band5.get("reason"))
-                app.info(app.tr(BAND_WHY.get(self.band5.get("reason"), "band.why_unknown")))
-        self.job(app, ["wifi", "band"], "band.checking", cb, 20.0)
 
     def rows(self, app):
-        t = app.tr
-        rows = ListMenu.rows(self, app)
-
-        def onoff(v):
-            return t("common.on") if v is True else t("common.off") if v is False else "?"
-        w = self.wifi or {}
-        extra = [item("wifi-radio", t("tools.wifi_radio", state=onoff(w.get("radio"))), icon="wifi-direct"),
-                 item("wifi-tether", t("tools.wifi_tether", state=onoff(w.get("tether"))), icon="hotspot")]
-        extra += self.band_rows(app)
-        at = [r.id for r in rows].index("usbdiag") + 1
-        return rows[:at] + extra + rows[at:] + cores_rows(app)
+        return ListMenu.rows(self, app) + cores_rows(app)
 
     def _new_name(self, app):
         def cb(res):
@@ -1052,7 +990,9 @@ class TransportScreen(Screen):
         rows.append(text(t("wifi.host_hint")))
         st = app.status
         band, note = st.get("room_band"), st.get("room_band_note")
-        if note and app.settings.wifi_band == "5":
+        if note in BAND_ROOM_NOTE and app.settings.wifi_band == "5":
+            rows.append(text(t(BAND_ROOM_NOTE[note]), "warn"))
+        elif note and app.settings.wifi_band == "5":
             why = t(BAND_SHORT[note]) if note in BAND_SHORT else str(note)
             rows.append(text(t("band.fallback", why=why), "warn"))
         elif band == "5":
@@ -2891,3 +2831,310 @@ class PermsScreen(Screen):
     def on_accept(self, app, row):
         if row.id == "recheck":
             self.reload(app)
+
+
+# --------------------------------------------------------------------------------------- Settings & status > Wi-Fi
+BAND_ROOM_NOTE = {"no_country": "band.room_no_country", "ignored": "band.room_ignored", "region": "band.room_region"}
+COUNTRY_SRC = {"learned": "country.src_learned", "nearby": "country.src_nearby", "manual": "country.src_manual"}
+
+
+def signal_text(app, n):
+    parts = [app.tr("wifi.bars", bars=n.get("bars") or 0)]
+    if n.get("band"):
+        parts.append(app.tr(BAND_BADGE.get(n["band"], "band.badge_24")) if n["band"] in BAND_BADGE else n["band"])
+    return "  ".join(parts)
+
+
+def country_value(app, wc):
+    """Text of the Wi-Fi country row: the override, else what is known automatically."""
+    from . import countries
+    wc = wc or {}
+    if wc.get("manual"):
+        return app.tr("country.manual", cc=wc["manual"], name=countries.name(wc["manual"], app.i18n.lang))
+    if wc.get("learned"):
+        return app.tr("country.auto_learned", cc=wc["learned"])
+    if wc.get("nearby"):
+        return app.tr("country.auto_nearby", cc=wc["nearby"])
+    return app.tr("country.auto_none")
+
+
+class WifiScreen(Screen):
+    """Settings & status > Wi-Fi: on/off, the current network, search and join networks, forget, the room band
+    and tethering; Advanced holds the optional Wi-Fi country override."""
+    title_key = "wifi.title"
+    wifi = None                     # `wifi state` (radio / tether)
+    band5 = None                    # `wifi band`
+    cur = None                      # `wifi current`
+
+    def on_enter(self, app):
+        self.refresh(app)
+
+    def refresh(self, app, state=True):
+        def cb(res):
+            if res.ok and isinstance(res.data.get("state"), dict):
+                self.wifi = res.data["state"]
+        if state:
+            app.worker.submit(["wifi", "state"], cb, 30.0)
+
+        def ccb(res):
+            if res.ok:
+                self.cur = res.data
+        app.worker.submit(["wifi", "current"], ccb, 20.0)
+
+        def bcb(res):
+            if res.ok and isinstance(res.data, dict):
+                self.band5 = res.data
+                if not res.data.get("ok") and app.settings.wifi_band == "5":
+                    ptlog_info("wifi band: 5 GHz saved but not possible here (%s): rooms fall back to 2.4 GHz"
+                               % res.data.get("reason"))
+        app.worker.submit(["wifi", "band"], bcb, 30.0)
+
+    def band_rows(self, app):
+        t = app.tr
+        cur = app.settings.wifi_band
+        b = self.band5 or {}
+        blocked = self.band5 is not None and b.get("reason") == "no_5ghz" and cur != "5"
+        rows = [item("wifi-band", t("band.row", band=t(BAND_BADGE[cur])), not blocked, icon="wifi-direct")]
+        if self.band5 is not None and not b.get("ok"):
+            rows.append(text(t(BAND_WHY.get(b.get("reason"), "band.why_unknown"), cc=b.get("country") or "?"), "warn"))
+        elif self.band5 is not None and cur == "5" and "pending_country" in b:
+            if b.get("pending_country"):
+                rows.append(text(t("band.pending", cc=b["pending_country"],
+                                   source=t(COUNTRY_SRC.get(b.get("pending_source"), "country.src_learned")))))
+            else:
+                rows.append(text(t("band.pending_none")))
+        return rows
+
+    def rows(self, app):
+        t = app.tr
+
+        def onoff(v):
+            return t("common.on") if v is True else t("common.off") if v is False else "?"
+        w, c = self.wifi or {}, self.cur or {}
+        rows = [head(t("wifi.sect_conn"))]
+        supported = c.get("supported", True)
+        if not supported:
+            rows.append(text(t("wifi.system_settings"), "warn"))
+        if c.get("ssid"):
+            rows.append(kv(t("wifi.current"), c["ssid"]))
+            if c.get("ip"):
+                rows.append(kv(t("wifi.ip"), c["ip"]))
+            rows.append(kv(t("wifi.signal"), signal_text(app, c)))
+        elif self.cur is not None:
+            rows.append(kv(t("wifi.current"), t("wifi.none")))
+        rows.append(item("wifi-radio", t("tools.wifi_radio", state=onoff(w.get("radio"))), icon="wifi-direct"))
+        if supported:
+            rows.append(item("wifi-scan", t("wifi.scan"), w.get("radio") is not False, icon="wifi-scan"))
+            if c.get("ssid"):
+                rows.append(item("wifi-forget", t("wifi.forget", ssid=c["ssid"]), icon="disconnect"))
+        rows.append(head(t("wifi.sect_rooms")))
+        rows += self.band_rows(app)
+        rows.append(item("wifi-tether", t("tools.wifi_tether", state=onoff(w.get("tether"))), icon="hotspot"))
+        rows.append(item("wifi-adv", t("wifi.advanced"), icon="optimize"))
+        return rows
+
+    def on_accept(self, app, row):
+        i = row.id
+        if i == "wifi-band":
+            self._toggle_band(app)
+        elif i in ("wifi-radio", "wifi-tether"):
+            what = "radio" if i == "wifi-radio" else "tether"
+            on = not bool((self.wifi or {}).get(what))
+
+            def cb(res):
+                if res.ok and isinstance(res.data.get("state"), dict):
+                    self.wifi = dict(self.wifi or {}, **{k: v for k, v in res.data["state"].items()
+                                                         if k in ("radio", "tether")})
+                    self.refresh(app, state=False)
+                elif not res.ok:
+                    app.info(app.error_text(res))
+            self.job(app, ["wifi", "set", what, "on" if on else "off"], "common.working", cb, 60.0)
+        elif i == "wifi-scan":
+            app.push(NetworksScreen(self))
+        elif i == "wifi-forget":
+            ssid = (self.cur or {}).get("ssid")
+            app.ask(app.tr("wifi.forget_confirm", ssid=ssid), lambda: self._forget(app, ssid))
+        elif i == "wifi-adv":
+            app.push(WifiAdvancedScreen())
+
+    def _forget(self, app, ssid):
+        def cb(res):
+            app.info(app.tr("wifi.forgotten", ssid=ssid) if res.ok else app.error_text(res))
+            self.refresh(app)
+        self.job(app, ["wifi", "forget"], "common.working", cb, 40.0, stdin=json.dumps({"ssid": ssid}))
+
+    def _toggle_band(self, app):
+        if app.settings.wifi_band == "5":
+            app.settings.set_wifi_band("2.4")
+            ptlog_info("wifi band: 2.4 GHz")
+            app.info(app.tr("band.set_24"))
+            return
+
+        def cb(res):
+            if not res.ok:
+                app.info(app.error_text(res))
+                return
+            self.band5 = res.data if isinstance(res.data, dict) else {}
+            if self.band5.get("ok") or self.band5.get("reason") == "unknown":
+                app.settings.set_wifi_band("5")
+                ptlog_info("wifi band: 5 GHz (channels %s, country %s, pending %s)" % (
+                    self.band5.get("channels"), self.band5.get("country"), self.band5.get("pending_country")))
+                app.info(app.tr("band.set_5"))
+            else:
+                ptlog_info("wifi band: 5 GHz refused (%s)" % self.band5.get("reason"))
+                app.info(app.tr(BAND_WHY.get(self.band5.get("reason"), "band.why_unknown"),
+                                cc=self.band5.get("country") or "?"))
+        self.job(app, ["wifi", "band"], "band.checking", cb, 30.0)
+
+
+class NetworksScreen(Screen):
+    """Networks in range, strongest first: lock + signal bars icon, band; A joins (password keyboard when needed)."""
+    title_key = "wifi.networks_title"
+
+    def __init__(self, parent=None):
+        Screen.__init__(self)
+        self.parent = parent
+        self.nets = None
+        self.supported = True
+
+    def on_enter(self, app):
+        self.scan(app)
+
+    def scan(self, app):
+        def cb(res):
+            if not res.ok:
+                app.info(app.error_text(res))
+                self.nets = []
+                return
+            self.supported = res.data.get("supported", True)
+            self.nets = [n for n in res.data.get("networks") or [] if isinstance(n, dict) and n.get("ssid")]
+        self.job(app, ["wifi", "scan"], "wifi.scanning", cb, 60.0)
+
+    def rows(self, app):
+        t = app.tr
+        if not self.supported:
+            return [text(t("wifi.system_settings"), "warn")]
+        rows = []
+        if self.nets is not None and not self.nets:
+            rows.append(text(t("wifi.none_found"), "muted"))
+        for i, n in enumerate(self.nets or []):
+            tags = []
+            if n.get("band") in BAND_BADGE:
+                tags.append(t(BAND_BADGE[n["band"]]))
+            if n.get("current"):
+                tags.append(t("wifi.connected_tag"))
+            elif n.get("saved"):
+                tags.append(t("wifi.saved_tag"))
+            label = n["ssid"] + ("  " + "  ".join(tags) if tags else "")
+            rows.append(item("net:%d" % i, label, icon="sig%d%s" % (n.get("bars") or 0, "l" if n.get("secure") else "")))
+        if self.nets is not None:
+            rows.append(item("other", t("wifi.other"), icon="name"))
+            rows.append(item("rescan", t("wifi.rescan"), icon="wifi-scan"))
+        return rows
+
+    def on_accept(self, app, row):
+        from .keyboard import KeyboardScreen
+        if row.id == "rescan":
+            self.scan(app)
+            return
+        if row.id == "other":
+            def got_ssid(app, ssid):
+                def got_pw(app, pw):
+                    self.connect(app, {"ssid": ssid, "password": pw or None, "hidden": True,
+                                       "security": "psk" if pw else "open"})
+                app.push(KeyboardScreen(app.tr("wifi.other_password"), got_pw, secret=True, min_len=0))
+            app.push(KeyboardScreen(app.tr("wifi.other_ssid"), got_ssid, min_len=1, max_len=32))
+            return
+        n = (self.nets or [])[int(row.id.split(":")[1])]
+        sec = n.get("security")
+        if n.get("current"):
+            app.info(app.tr("wifi.connected", ssid=n["ssid"], ip=(getattr(self.parent, "cur", None) or {}).get("ip") or "-"))
+        elif sec in ("wep", "eap"):
+            app.info(app.tr("msg.wifi_unsupported_security"))
+        elif sec == "open" or n.get("saved"):
+            self.connect(app, {"ssid": n["ssid"], "password": None, "security": sec}, ask_again=n.get("saved"))
+        else:
+            self.ask_password(app, n["ssid"], sec)
+
+    def ask_password(self, app, ssid, sec):
+        from .keyboard import KeyboardScreen
+        app.push(KeyboardScreen(app.tr("wifi.password_for", ssid=ssid),
+                                lambda app, pw: self.connect(app, {"ssid": ssid, "password": pw, "security": sec}),
+                                secret=True, min_len=8, max_len=63))
+
+    def connect(self, app, req, ask_again=False):
+        ssid = req["ssid"]
+
+        def cb(res):
+            if res.ok:
+                app.info(app.tr("wifi.connected", ssid=ssid, ip=res.data.get("ip") or "-"))
+                if self.parent is not None:
+                    self.parent.refresh(app)
+                if app.screen is self:
+                    app.pop()
+            elif ask_again and res.error == "msg.wifi_wrong_password":
+                self.ask_password(app, ssid, req.get("security") if req.get("security") != "open" else "psk")
+            else:
+                app.info(app.error_text(res))
+        self.job(app, ["wifi", "connect"], "common.working", cb, 120.0, stdin=json.dumps(req))
+        self.busy = app.tr("wifi.connecting", ssid=ssid)
+
+
+class WifiAdvancedScreen(Screen):
+    title_key = "wifi.adv_title"
+
+    def __init__(self):
+        Screen.__init__(self)
+        self.wc = None
+
+    def on_enter(self, app):
+        def cb(res):
+            if res.ok and isinstance(res.data.get("wifi_country"), dict):
+                self.wc = res.data["wifi_country"]
+        self.poll_job(app, ["wifi", "country"], cb, 20.0)
+
+    def rows(self, app):
+        t = app.tr
+        return [item("country", t("country.row", value=country_value(app, self.wc)), self.wc is not None,
+                     icon="language"),
+                text(t("country.help"), "muted")]
+
+    def on_accept(self, app, row):
+        if row.id == "country":
+            app.push(CountryScreen(self))
+
+
+class CountryScreen(Screen):
+    """Optional Wi-Fi country override; never prompted. Automatic is the default and the first row."""
+    title_key = "country.title"
+
+    def __init__(self, parent=None):
+        Screen.__init__(self)
+        self.parent = parent
+
+    def on_enter(self, app):
+        cur = (getattr(self.parent, "wc", None) or {}).get("manual")
+        self.sel_id = "cc:" + cur if cur else "auto"
+
+    def rows(self, app):
+        from . import countries
+        t = app.tr
+        cur = (getattr(self.parent, "wc", None) or {}).get("manual")
+        lang = app.i18n.lang
+        rows = [text(t("country.help"), "muted"), item("auto", t("country.auto_item") + ("" if cur else "  *"))]
+        for code, en, es in countries.sorted_for(lang):
+            rows.append(item("cc:" + code, "%s (%s)%s" % (es if lang == "es" else en, code, "  *" if code == cur else "")))
+        return rows
+
+    def on_accept(self, app, row):
+        val = "auto" if row.id == "auto" else row.id[3:]
+
+        def cb(res):
+            if not res.ok:
+                app.info(app.error_text(res))
+                return
+            if self.parent is not None:
+                self.parent.wc = res.data.get("wifi_country")
+            app.pop()
+            app.info(app.tr("country.set", value=country_value(app, res.data.get("wifi_country"))))
+        self.job(app, ["wifi", "country", "set", val], "common.working", cb, 20.0)

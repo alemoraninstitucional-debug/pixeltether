@@ -26,6 +26,7 @@ ACCEPT, BACK, EXIT_COMBO, QUIT = "accept", "back", "exit_combo", "quit"
 LANG = "lang"            # Y button (or the Y key): toggle the language
 STOP = "stop"            # X button (or the X key): stop a waiting / searching session (main grid)
 CAPTURE = "capture"      # a physical face button was pressed while Pad.capturing (see ui/pad.py)
+START, SELECT = "start", "select"   # only while Pad.raw_keys (on-screen keyboard): Start confirms, Select cancels
 DIRECTIONS = (UP, DOWN, LEFT, RIGHT)
 
 # SDL_GameControllerButton
@@ -122,6 +123,8 @@ class InputMapper(object):
             self.select_down = down
             if down and self.pad.capturing:
                 return [BACK]          # B cannot cancel while its button is being captured
+            if down and getattr(self.pad, "raw_keys", False):
+                return [SELECT]
             return []
         if not down:
             return []
@@ -130,7 +133,9 @@ class InputMapper(object):
         if role == "b":
             return [BACK]
         if role == "start":
-            return [EXIT_COMBO] if self.select_down else [ACCEPT]
+            if self.select_down:
+                return [EXIT_COMBO]
+            return [START] if getattr(self.pad, "raw_keys", False) else [ACCEPT]
         return []
 
     def _direction_change(self, new, old, now):

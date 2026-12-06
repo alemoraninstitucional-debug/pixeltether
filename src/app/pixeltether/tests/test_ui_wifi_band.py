@@ -1,4 +1,4 @@
-"""v0.8.2 Diagnostics > Wi-Fi band (2.4 / 5 GHz), UI side: the row (enabled / disabled with the reason, EN/ES),
+"""v0.8.2 Wi-Fi band (Settings & status > Wi-Fi since v0.8.3) (2.4 / 5 GHz), UI side: the row (enabled / disabled with the reason, EN/ES),
 the setting is persisted, the host creates its room on 5 GHz when chosen (falls back to 2.4 GHz and says so), the
 room list shows the band badge, a 2.4-only searcher gets the hint. Fake ptctl (air directory for two consoles)."""
 import os
@@ -9,16 +9,17 @@ from test_ui_common import UITestCase
 import test_ui_wifi_rooms as rooms_tests
 
 from ui import input as inp
-from ui.screens import ToolsMenu, TransportScreen
+from ui.screens import CountryScreen, TransportScreen, WifiScreen
 from ui.settings import Settings
 
 A, B = inp.ACCEPT, inp.BACK
 
 
 class BandRow(UITestCase):
+    """Settings & status > Wi-Fi (v0.8.3): greyed out ONLY when the hardware cannot host a 5 GHz room."""
     def tools(self, lang="en", band=None):
         app = self.make_app(lang=lang)
-        app.push(ToolsMenu())
+        app.push(WifiScreen())
         self.pump(app)
         self.pump(app)
         return app
@@ -49,28 +50,60 @@ class BandRow(UITestCase):
         self.press(app, A, A)                              # back to 2.4 (no check needed)
         self.assertEqual(Settings().wifi_band, "2.4")
 
-    def disabled(self, reason, lang, expect):
-        self.scenario({"wifi band": {"reply": {"ok": False, "reason": reason, "channels": [], "country": "00",
-                                               "radio_5ghz": reason != "no_5ghz"}}})
-        app = self.tools(lang)
-        r, why = self.row(app)
-        self.assertFalse(r.enabled, reason)
-        self.assertEqual((why.text, why.tone), (expect, "warn"))
+    def reply(self, reason, **kw):
+        d = {"ok": False, "reason": reason, "channels": [], "country": "MX", "radio_5ghz": reason != "no_5ghz"}
+        d.update(kw)
+        self.scenario({"wifi band": {"reply": d}})
+
+    def test_disabled_only_without_5ghz_hardware(self):
+        for lang, expect in (("es", "Tu Wi-Fi no permite crear salas en 5 GHz"),
+                             ("en", "Your Wi-Fi cannot create rooms on 5 GHz")):
+            self.reply("no_5ghz")
+            app = self.tools(lang)
+            r, why = self.row(app)
+            self.assertFalse(r.enabled)
+            self.assertEqual((why.text, why.tone), (expect, "warn"))
+            app.screen.sel_id = "wifi-band"
+            self.press(app, A)                             # disabled: nothing happens
+            self.assertEqual(Settings().wifi_band, "2.4")
+
+    def test_world_domain_now_is_not_greyed_out_and_no_prompt(self):
+        self.scenario({"wifi band": {"reply": {"ok": True, "reason": None, "channels": [36, 40, 44, 48],
+                                               "country": "00", "radio_5ghz": True, "pending_country": None,
+                                               "pending_source": None}}})
+        app = self.tools("es")
+        r, _ = self.row(app)
+        self.assertTrue(r.enabled)
         app.screen.sel_id = "wifi-band"
-        self.press(app, A)                                 # disabled: nothing happens
+        self.press(app, A)
+        self.assertEqual(Settings().wifi_band, "5")
+        self.assertNotIsInstance(app.screen, CountryScreen, "the country is never asked for")
+        self.press(app, A)
+        self.assertIn("El país Wi-Fi se busca en las redes cercanas al crear la sala; si ninguna lo indica, la sala "
+                      "usa 2.4 GHz.", [x.text for x in app.screen.rows(app)])
+
+    def test_pending_country_said(self):
+        Settings().set_wifi_band("5")
+        self.scenario({"wifi band": {"reply": {"ok": True, "reason": None, "channels": [36], "country": "00",
+                                               "radio_5ghz": True, "pending_country": "MX",
+                                               "pending_source": "nearby"}}})
+        app = self.tools("es")
+        self.assertIn("Las salas en 5 GHz usarán el país Wi-Fi MX (de redes cercanas).",
+                      [x.text for x in app.screen.rows(app)])
+
+    def test_real_country_forbids(self):
+        self.reply("region")
+        app = self.tools()
+        r, why = self.row(app)
+        self.assertEqual((r.enabled, why.text), (True, "Your Wi-Fi country (MX) does not allow rooms on 5 GHz"))
+        app.screen.sel_id = "wifi-band"
+        self.press(app, A)
         self.assertEqual(Settings().wifi_band, "2.4")
-
-    def test_disabled_no_5ghz(self):
-        self.disabled("no_5ghz", "es", "Tu Wi-Fi no soporta 5 GHz")
-        self.disabled("no_5ghz", "en", "Your Wi-Fi does not support 5 GHz")
-
-    def test_disabled_region(self):
-        self.disabled("region", "es", "Tu región Wi-Fi no permite crear una sala en 5 GHz")
-        self.disabled("region", "en", "Your Wi-Fi region does not allow creating a room on 5 GHz")
+        self.assertEqual(app.dialog.text, "Your Wi-Fi country (MX) does not allow rooms on 5 GHz")
 
     def test_saved_5_but_not_possible_now_can_go_back(self):
         Settings().set_wifi_band("5")
-        self.scenario({"wifi band": {"reply": {"ok": False, "reason": "region", "channels": [], "radio_5ghz": True}}})
+        self.reply("no_5ghz")
         app = self.tools()
         r, why = self.row(app)
         self.assertTrue(r.enabled, "the way back to 2.4 GHz stays open")
@@ -83,7 +116,7 @@ class RoomsOnBands(rooms_tests.TwoConsoles):
         a, b, sa, sb = self.room()
         self.assertEqual(self.ap("aaaa")["band"], "5")
         self.assertIn("Room on 5 GHz.", self.texts(a))
-        self.assertIn("Some consoles only see 2.4 GHz: if they cannot find you, change the band in Diagnostics.",
+        self.assertIn("Some consoles only see 2.4 GHz: if they cannot find you, change the band in Settings & status > Wi-Fi.",
                       self.texts(a))
         self.assertIn("Join Alpha  5 GHz", self.texts(b))
 
@@ -109,7 +142,7 @@ class RoomsOnBands(rooms_tests.TwoConsoles):
             self.clock.advance(TransportScreen.HINT_24_S + 1)
             self.settle(b)
             self.assertIn("This console only sees 2.4 GHz: if you cannot find the room, set the other console to "
-                          "2.4 GHz in Diagnostics.", self.texts(b))
+                          "2.4 GHz in Settings & status > Wi-Fi.", self.texts(b))
 
 
 def load_tests(loader, tests, pattern):

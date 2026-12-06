@@ -101,10 +101,11 @@ class LayoutTests(UITestCase):
                         drawn = [t[3] for t in c.texts()]
                         tw, th, gap, inner, nlines, nr = view.grid_geometry(L, app.screen.rows(app), 3, connected)
                         self.assertGreaterEqual(th, nlines * L.lh + 2 * L.pad, (lang, w, h))
-                        for lab in labels:
+                        shown = [view.tile_label(r, inner) for r in app.screen.rows(app)]
+                        for lab in shown:
                             for part in wrap(lab, inner):
                                 self.assertIn(part, drawn, "%s %dx%d: %r clipped" % (lang, w, h, lab))
-                        for lab in labels:
+                        for lab in shown:
                             for word in lab.split():
                                 self.assertLessEqual(len(word), inner, "%s %dx%d: word %r hard-broken" % (lang, w, h, word))
                         self.assertEqual(any(d.startswith(app.tr("grid.connected", name="")[:9]) for d in drawn), connected)

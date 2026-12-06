@@ -18,10 +18,10 @@ class MenuNavigation(UITestCase):
         rows = app.screen.rows(app)
         self.assertEqual([r.id for r in rows], ORDER)
         self.assertEqual([r.text for r in rows],
-                         ["Wi-Fi", "Cable", "AP & LAN", "Status & diagnostics", "Cores", "Exit"])
+                         ["Wi-Fi", "Cable", "AP & LAN", "Settings & status", "Cores", "Exit"])
         es = self.make_app(lang="es")
         self.assertEqual([r.text for r in es.screen.rows(es)],
-                         ["Wi-Fi", "Cable", "AP y LAN", "Diagnóstico y estado", "Instalar cores", "Salir"])
+                         ["Wi-Fi", "Cable", "AP y LAN", "Configuración y estado", "Instalar cores", "Salir"])
 
     def test_grid_moves_in_2d_and_wraps(self):
         app = self.make_app()
@@ -46,7 +46,7 @@ class MenuNavigation(UITestCase):
 
     def test_a_opens_and_b_goes_back(self):
         app = self.make_app()
-        self.press(app, DOWN, A)                               # Status & diagnostics tile
+        self.press(app, DOWN, A)                               # Settings & status tile
         self.assertEqual(app.screen.__class__.__name__, "ToolsMenu")
         self.press(app, A)                                     # Connection status (first item)
         self.assertEqual(app.screen.__class__.__name__, "StatusScreen")

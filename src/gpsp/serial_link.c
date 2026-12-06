@@ -274,6 +274,7 @@ bool seriallink_update(unsigned cycles) {
 
       if (active) {
         u16 siocnt = read_ioreg(REG_SIOCNT);
+        serial_diag_xfer();
         write_ioreg(REG_SIOMULTI0, lnk.doneq[s].v[0]);
         write_ioreg(REG_SIOMULTI1, lnk.doneq[s].v[1]);
         write_ioreg(REG_SIOMULTI2, lnk.doneq[s].v[2]);

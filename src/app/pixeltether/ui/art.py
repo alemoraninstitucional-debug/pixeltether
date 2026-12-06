@@ -261,7 +261,17 @@ ICONS = {
     "name": ["XXXXXXX", "X.....X", "X.XX..X", "X.XX.XX", "X.....X", "X.XXXXX", "XXXXXXX"],
     "disconnect": ["X.....X", ".X...X.", "..X.X..", "...X...", "..X.X..", ".X...X.", "X.....X"],
     "exit": ["XXXX...", "X..X...", "X..X.X.", "X..XXXX", "X..X.X.", "X..X...", "XXXX..."],
+    "wifi-scan": ["..XXX..", ".X...X.", ".X...X.", ".X...X.", "..XXX..", "....X..", ".....XX"],
 }
+_BARS = (2, 3, 5, 7)
+_LOCK = [".XX.", "X..X", "X..X", "XXXX", "XXXX", "XXXX", "...."]
+for _n in range(5):                 # signal bars (0-4), with a padlock for secured networks: sig3 / sig3l
+    _g = []
+    for _r in range(7):
+        _g.append("".join("X" if _k == 0 and ((_b < _n and _r >= 7 - _BARS[_b]) or (_n == 0 and _b == 0 and _r == 6))
+                          else "." for _b in range(4) for _k in (0, 1))[:7])
+    ICONS["sig%d" % _n] = _g
+    ICONS["sig%dl" % _n] = [_g[_r] + "." + _LOCK[_r] for _r in range(7)]
 
 
 def icon(c, name, x, y, u, color):

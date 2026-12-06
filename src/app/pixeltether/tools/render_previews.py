@@ -274,13 +274,41 @@ def scenes():
             app.screen.sel_id = "mode:" + sel
         return setup
 
-    def tools_band(app):                         # v0.8.2: Diagnostics > Wi-Fi band
+    def wifi_section(app):                       # v0.8.3: Settings & status > Wi-Fi
+        app.push(S.WifiScreen())
+        app.worker.wait_idle()
+        app.worker.poll()
+        app.screen.sel_id = "wifi-scan"
+
+    def wifi_networks(app):
+        app.push(S.NetworksScreen())
+        app.worker.wait_idle()
+        app.worker.poll()
+        app.screen.sel_id = "net:1"
+
+    def wifi_keyboard(shown, layout=0):
+        def setup(app):
+            from ui.keyboard import KeyboardScreen
+            app.push(KeyboardScreen(app.tr("wifi.password_for", ssid="Vecino 2.4"), lambda a, t: None,
+                                    secret=True, min_len=8))
+            kb = app.screen.kb
+            kb.text, kb.shown, kb.layout, kb.row, kb.col = "hunter2 x", shown, layout, 2, 3
+        return setup
+
+    def wifi_country(app):
+        adv = S.WifiAdvancedScreen()
+        adv.wc = {"mode": "auto", "manual": None, "learned": "MX"}
+        app.push(adv)
+        app.push(S.CountryScreen(adv))
+        app.screen.sel_id = "cc:MX"
+
+    def tools_band(app):                         # v0.8.2 Wi-Fi band (Settings & status > Wi-Fi since v0.8.3)
         app.cores_check = {"needs_repair": False, "cores": {
             "gpsp": {"name": "gpSP", "bundled": "1.0.0", "installed": "1.0.0", "state": "ok", "builtin": True},
             "gambatte": {"name": "Gambatte", "bundled": "1.0.0", "installed": "1.0.0", "state": "ok",
                          "builtin": True}}}
         app.update_info = {"cores": {"gambatte": {"bundled": "1.0.0", "latest": "1.0.1", "name": "Gambatte"}}}
-        app.push(S.ToolsMenu())
+        app.push(S.WifiScreen())
         app.worker.wait_idle()
         app.worker.poll()
         app.screen.sel_id = "wifi-band"
@@ -318,15 +346,19 @@ def scenes():
                                        bands={"ab12": "5", "cd34": "2.4"}), None, None),
             ("wifi_room_host_5ghz", room_host(band="5"), None, dict(CONNECTING, role="host", room_band="5")),
             ("wifi_room_host_fallback", room_host(band="5"), None,
-             dict(CONNECTING, role="host", room_band="2.4", room_band_note="region")),
+             dict(CONNECTING, role="host", room_band="2.4", room_band_note="no_country")),
             ("link_mode_popup", link_mode("low_latency"), None, CONNECTED),
             ("link_mode_turbo", link_mode("turbo"), None, CONNECTED),
             ("tools_band", tools_band, None, None),
             ("tools_band_no5", tools_band, {"wifi band": {"reply": {"ok": False, "reason": "no_5ghz", "channels": [],
                                                                     "radio_5ghz": False}}}, None),
             ("tools_band_region", tools_band, {"wifi band": {"reply": {"ok": False, "reason": "region",
-                                                                       "channels": [], "country": "00",
+                                                                       "channels": [], "country": "MX",
                                                                        "radio_5ghz": True}}}, None),
+            ("wifi_section", wifi_section, None, None), ("wifi_networks", wifi_networks, None, None),
+            ("wifi_keyboard", wifi_keyboard(False), None, None),
+            ("wifi_keyboard_shown_123", wifi_keyboard(True, 2), None, None),
+            ("wifi_country", wifi_country, None, None),
             ("cores_offer", cores_offer, None, None),
             ("hotspot_progress", hotspot, None, CONNECTING),
             ("usb_waiting", usb_waiting, None, WAITING_USB),

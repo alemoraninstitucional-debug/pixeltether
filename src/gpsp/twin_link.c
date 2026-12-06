@@ -417,6 +417,7 @@ static bool complete(void)
   tw.cpl = false;
   if (!in_multi_mode())
     return false;
+  serial_diag_xfer();
   write_ioreg(REG_SIOMULTI0, tw.v[0]);
   write_ioreg(REG_SIOMULTI1, tw.v[1]);
   write_ioreg(REG_SIOMULTI2, tw.v[2]);

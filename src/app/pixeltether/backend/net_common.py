@@ -675,6 +675,12 @@ def _undo_one_raw(op):
         elif t == "wpa" and op.get("ctrl") and os.path.exists(op["ctrl"]):
             with Ctrl(op["ctrl"]) as c:
                 c.cmd("RECONNECT")
+    elif k == "regdomain":               # Wi-Fi country set for a 5 GHz room (wifi_country.py): domain back
+        prev = op.get("prev")
+        prev = prev if isinstance(prev, str) and re.fullmatch(r"[A-Z]{2}|00", prev) else "00"
+        rc, out = broker.reg_set(prev)
+        if rc:
+            raise PTError("msg.restore_failed", "iw reg set %s: %s" % (prev, (out or "")[:80]))
     elif k == "cm_wifi":                 # ConnMan's Wi-Fi was switched off for an exclusive access point: back on
         broker.cm_enable_wifi()
     elif k == "configfs_mount":          # we mounted configfs ourselves: unmount it (not when a gadget is kept)

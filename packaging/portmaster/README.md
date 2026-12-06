@@ -11,10 +11,11 @@ gpSP and Gambatte) for playing GB/GBC/GBA games with a friend on a second handhe
   https://github.com/alemoraninstitucional-debug/pixeltether/blob/main/docs/KNOWN-ISSUES.md
 - Logs for reports: pixeltether.log, backend.log, pixeltether-diag.txt (this folder) and, from inside a game,
   <ROM folder>/pixeltether-logs/core-gpsp.log or core-gambatte.log.
-- Updates: Status & diagnostics > Check for update (needs internet; keeps conf/ and logs, previous version in .bak/ without its cores).
+- Updates: Settings & status > Check for update (needs internet; keeps conf/ and logs, previous version in .bak/ without its cores).
 - Wi-Fi: on one console Create room, on the other Search rooms and Join; the room asks to accept.
 - After a Wi-Fi link each console picks its connection mode (Normal / Optimized / Turbo; B keeps the highlighted one).
-  Wi-Fi band 2.4 / 5 GHz in Status & diagnostics (5 GHz only where the radio and region allow it).
+  Wi-Fi band 2.4 / 5 GHz in Settings & status > Wi-Fi (Wi-Fi country automatic; greyed out only without 5 GHz hardware).
+- Settings & status > Wi-Fi: on/off, search and join networks (on-screen keyboard), forget a network.
 - Cores have their own versions; Check for update downloads only the cores that changed.
 - Cores: leftover copies of older PixelTether versions are removed (only ours); Diagnostics shows
   "Cores installed: N".

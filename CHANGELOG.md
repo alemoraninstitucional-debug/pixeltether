@@ -1,5 +1,58 @@
 # Changelog
 
+## v0.8.3 — 2026-12-06 (pre-release, AI-generated, being tested on real consoles)
+
+Automatic Wi-Fi country for 5 GHz rooms, *Status & diagnostics* renamed **Settings & status**, and a new **Wi-Fi**
+section with an on-screen keyboard. Everything below was checked locally (PC, fixture outputs of `iw`, `nmcli`,
+`connmanctl`, `iwctl`, wpa_supplicant, fake backend for the UI), not on hardware.
+
+### 5 GHz rooms: automatic Wi-Fi country
+- Field log (RG353V, dArkOS): the country learned from the router (MX) is dropped by cfg80211 at
+  `nmcli device disconnect` and the kernel falls back to the world domain 00 (no-IR on 5 GHz), so the room was refused.
+- `backend/wifi_country.py`: the country comes from, in this order, an optional override (*Wi-Fi > Advanced > Wi-Fi
+  country*, never prompted), the country learned while associated (`iw reg get` not 00/99; recorded at app start, in
+  Settings & status and before the Wi-Fi preparation disconnects), or the majority Country IE of nearby access points
+  (`iw dev X scan dump`, one active scan when nothing is cached; a tie or no IE = no evidence; cached 7 days with the
+  timestamp). Stored per console in `conf/wifi_country.json`. A country is never guessed.
+- Before a 5 GHz room and only when the domain is 00/99: broker op `reg_set` (`iw reg set CC`, `^[A-Z]{2}$` / 00),
+  journaled as `regdomain` (undone first at teardown and by the crash recovery), then `iw reg get` polled for up to 2 s.
+  Rooms still use only non-DFS, non-no-IR, non-radar channels.
+- Reasons: `no_country` (*"Could not determine the Wi-Fi country (no nearby network advertises it): room on 2.4
+  GHz"*), `ignored` (the set did not take; the detail names crda on kernels < 4.15 or a self-managed wiphy), `region`,
+  `unknown`, `no_5ghz`. The log records regdomain before/after, the country source, the channel and the station state.
+- Per-wiphy check (RG35XX-H: two radios, `iw list` starts at phy1): `band5_room(phy=)` reads only the hosting radio and
+  a self-managed wiphy's own country; `net_wfd.room_iface()` picks the second radio like the hostapd path. The 5 GHz
+  option is greyed out only when the radio has no 5 GHz AP channel.
+
+### Settings & status
+- *Status & diagnostics* / *Diagnóstico y estado* renamed **Settings & status** / **Configuración y estado** (grid
+  short label *Config. y estado* where a word would break at 320x240) in the UI, README, MANUAL and templates.
+
+### Wi-Fi section
+- Wi-Fi on/off, the current network (SSID, IP, signal), **Search networks** (sorted, signal bars, padlock, band from
+  `iw scan dump`), *Other network...* (hidden), join, **Forget network**, the room band, *Advanced*.
+- Backends: NetworkManager (`nmcli connection add` + `connection up passwd-file` with a 0600 file deleted right after;
+  a failed new profile is removed), ConnMan (0600 provisioning file `pixeltether-wifi-<hex>.config`), iwd (0600
+  `.psk`), wpa_supplicant (control socket only; the closed command list gains user ssid/psk/key_mgmt/scan_ssid and
+  SAVE_CONFIG). Networks are stored the firmware's way; no credential store of our own.
+- The request reaches `ptctl wifi connect|forget` as JSON on stdin (never argv); `broker.masked()` hides the SSID
+  (and its hex form) in the exec log; the password is never logged.
+- Precise errors: wrong password, out of range, timeout, no IP (DHCP). Joining or forgetting updates the Wi-Fi
+  baseline. Unsupported stacks: *"Use your system's Wi-Fi settings"*.
+- `ui/keyboard.py`: reusable on-screen keyboard (abc / ABC / 123 / #+=, all printable ASCII; D-pad, A types, B deletes,
+  X shows / hides, Y layout, Start confirms, Select cancels via `Pad.raw_keys`); fits 320x240 to 1920x1080 in EN/ES.
+
+### Updater `.bak/`
+- Checked against a field report: `updater.py` deliberately leaves `.so` / `.info` out of the `.bak/` copy (cores
+  have their own updater and backups), so a `.bak/` without them is expected.
+
+### Tests
+- Backend: `test_v083_country.py` (scan-dump parsing, source order, MX -> 00 sequence, nearby, override, driver
+  ignores, restore at teardown and crash, validation, per-phy), `test_v083_wifi.py` (scan parsing per backend, connect
+  commands with the secret never in argv or logs, wrong password cleanup, DHCP, busy, ptctl stdin, baseline).
+- UI: `test_ui_wifi_manager.py` (keyboard navigation / layouts / masking / fit, network list, join, errors, forget,
+  country override). Full suites run once before publishing.
+
 ## nes-v1.0.1 — 2026-12-06 (core release for PixelTether 0.8.x, pre-release, AI-generated, not run on hardware)
 
 Fix for **PixelTether Link (FCEUmm)**: RetroArch keeps the save memory pointer it gets when the game loads (its

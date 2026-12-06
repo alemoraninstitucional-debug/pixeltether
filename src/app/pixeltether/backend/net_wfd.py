@@ -267,9 +267,16 @@ def _host_nmcli(ctx, iface, ssid, psk):
     prev = broker.nm_active_wifi(iface)
     ctx.journal.add("nm_ap", iface=iface, ssid=ssid, prev=prev)
     rc, out = 1, ""
-    if getattr(ctx, "band_wish", None) == "5":          # Diagnostics > Wi-Fi band = 5 GHz
-        info = broker.band5_room()
-        if info["ok"]:
+    if getattr(ctx, "band_wish", None) == "5":          # Settings & status > Wi-Fi band = 5 GHz
+        import wifi_country
+        phy = wifi_country.phy_of(iface)
+        fix = wifi_country.ensure_for_room(ctx.journal, phy, ctx.log, scan_iface=iface)   # 00 after the disconnect
+        info = broker.band5_room(phy=phy)
+        why = wifi_country.room_reason(fix, info)
+        ctx.log("wifi room: 5 GHz check on %s (%s): regdomain %s -> %s, country %s (%s), %s"
+                % (iface, phy or "phy ?", fix["before"], fix["after"], fix["country"] or "-", fix["source"] or "none",
+                   "channels %s" % info["channels"] if not why else "%s (%s)" % (why, info.get("detail"))))
+        if not why:
             ch = info["channels"][0]
             rc, out = broker.nm_ap_up(iface, ssid, psk, ch)
             if rc:
@@ -280,8 +287,8 @@ def _host_nmcli(ctx, iface, ssid, psk):
                 ctx.room_band = "5"
                 ctx.log("wifi room: on 5 GHz channel %d" % ch)
         else:
-            ctx.room_band_note = info["reason"]
-            ctx.log("wifi room: 5 GHz not possible here (%s): 2.4 GHz" % info["reason"])
+            ctx.room_band_note = why
+            ctx.log("wifi room: 5 GHz not possible here (%s): 2.4 GHz" % why)
     if rc:
         rc, out = broker.nm_ap_up(iface, ssid, psk)
         if not rc:
@@ -346,6 +353,21 @@ HOSTERS = {"nmcli-ap": _host_nmcli, "connman-ap": _host_connman, "iwd-ap": _host
            "hostapd-virtual": _host_hostapd_virtual, "wpa-ap": _host_wpa_ap}
 
 
+def room_iface():
+    """(AP interface, backend, station interface) the first host attempt would use, for the read-only 5 GHz
+    check: the second radio when hostapd / wpa_supplicant can put the room there (RG35XX-H wlan1), else the
+    station interface (nmcli / ConnMan / iwd, or a virtual AP on the same wiphy). (None, None, None)."""
+    att = host_attempts(detect_backends())
+    if not att:
+        return None, None, None
+    mode, iface = att[0]
+    if mode in ("hostapd", "hostapd-virtual", "wpa-ap"):
+        second = net_hotspot.second_ap_iface(iface)
+        if second:
+            return second, mode, iface
+    return iface, mode, iface
+
+
 def host_attempts(backends):
     """Order of host attempts: the virtual-interface AP first (keeps home Wi-Fi), then the network
     managers, and the station interface itself (loses home Wi-Fi) last."""
@@ -388,6 +410,8 @@ def prepare_wifi(journal, log=None):
     if any(o["op"] in ("wifi_radio", "wifi_assoc") for o in journal.ops):
         return
     log = log or (lambda m: None)
+    import wifi_country
+    wifi_country.learn(log)                # still on the user's network: its country, before the disconnect
     connman = broker.cm_wifi_present()
     nm = None if connman else broker.nm_wifi_device()
     if broker.rfkill_wifi_blocked():

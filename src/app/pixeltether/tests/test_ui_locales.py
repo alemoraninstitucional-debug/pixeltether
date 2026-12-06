@@ -92,9 +92,9 @@ class LocaleTests(unittest.TestCase):
     def test_menu_labels(self):
         en, es = load("en"), load("es")
         self.assertEqual([en[k] for k in self.ORDER],
-                         ["Wi-Fi", "Cable", "AP & LAN", "Status & diagnostics", "Cores", "Exit"])
+                         ["Wi-Fi", "Cable", "AP & LAN", "Settings & status", "Cores", "Exit"])
         self.assertEqual([es[k] for k in self.ORDER],
-                         ["Wi-Fi", "Cable", "AP y LAN", "Diagnóstico y estado", "Instalar cores", "Salir"])
+                         ["Wi-Fi", "Cable", "AP y LAN", "Configuración y estado", "Instalar cores", "Salir"])
         self.assertEqual(en["menu.perms"], "Permissions and Compatibility")
         self.assertEqual(es["menu.perms"], "Permisos y compatibilidad")
         self.assertEqual(en["cores.menu_install_update"], "Install / update cores")

@@ -440,8 +440,8 @@ class MuosGrid(UITestCase):
         os.environ["CFW_NAME"] = "muOS"
 
     def test_five_tiles_without_cable_and_usb_diag_kept(self):
-        for lang, labels in (("en", ["Wi-Fi", "AP & LAN", "Status & diagnostics", "Cores", "Exit"]),
-                             ("es", ["Wi-Fi", "AP y LAN", "Diagnóstico y estado", "Instalar cores", "Salir"])):
+        for lang, labels in (("en", ["Wi-Fi", "AP & LAN", "Settings & status", "Cores", "Exit"]),
+                             ("es", ["Wi-Fi", "AP y LAN", "Configuración y estado", "Instalar cores", "Salir"])):
             app = self.make_app(lang=lang)
             self.assertEqual([r.text for r in app.screen.rows(app)], labels)
             self.assertNotIn("cable", [r.id for r in app.screen.rows(app)])
@@ -486,7 +486,8 @@ class MuosGrid(UITestCase):
                 view.draw(app, c, L)
                 check_canvas(self, c, L, "muos grid %s %dx%d" % (lang, w, h))
                 drawn = [o[3] for o in c.texts()]
-                self.assertTrue(any(app.tr("tile.tools").split()[0] in d for d in drawn))
+                self.assertTrue(any(app.tr("tile.tools").split()[0] in d or app.tr("tile.tools_short").split()[0] in d
+                                    for d in drawn))
                 self.assertFalse(any(d == app.tr("tile.cable") for d in drawn))
 
     def test_back_returns_to_grid_everywhere_on_muos(self):
