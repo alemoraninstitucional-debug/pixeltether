@@ -1,0 +1,28 @@
+{
+ "capability": "link-serial",
+ "es_ext": {
+  "sfc": ".sfc",
+  "snes": ".sfc"
+ },
+ "label": "PixelTether Link (Snes9x)",
+ "muos_folders": {
+  "sfc": [
+   "SFC"
+  ],
+  "snes": [
+   "Nintendo SNES-SFC",
+   "Nintendo SNES - SFC",
+   "SNES"
+  ]
+ },
+ "name": "Snes9x",
+ "playlists": {
+  "sfc": "Nintendo - Super Nintendo Entertainment System.lpl",
+  "snes": "Nintendo - Super Nintendo Entertainment System.lpl"
+ },
+ "stock": "snes9x_libretro.so",
+ "systems": [
+  "snes",
+  "sfc"
+ ]
+}

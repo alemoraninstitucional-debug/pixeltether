@@ -1,0 +1,22 @@
+{
+ "capability": "link-serial",
+ "es_ext": {
+  "nes": ".nes"
+ },
+ "label": "PixelTether Link (FCEUmm)",
+ "muos_folders": {
+  "nes": [
+   "Nintendo NES-Famicom",
+   "Nintendo NES - Famicom",
+   "NES"
+  ]
+ },
+ "name": "FCEUmm",
+ "playlists": {
+  "nes": "Nintendo - Nintendo Entertainment System.lpl"
+ },
+ "stock": "fceumm_libretro.so",
+ "systems": [
+  "nes"
+ ]
+}

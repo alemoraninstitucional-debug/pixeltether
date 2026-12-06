@@ -1,5 +1,44 @@
 # Changelog
 
+## neogeo-v1.0.0 — 2026-12-06 (core release for PixelTether 0.8.x, pre-release, AI-generated, not run on hardware)
+
+New link core **PixelTether Link (FBNeo)** for two-player Neo Geo games (core id `neogeo`, capability
+`link-serial`, installed by the 0.8.2 app through *Check for update*). It loads the stock core
+FBNeo (`fbneo_libretro.so`; Geolith if FBNeo is missing) from the same folder and plays it in lockstep: pads only, 2 frames of input delay, host = Player 1,
+guest = Player 2; the host's state, save memory and core options are copied to the guest at link start; a state hash
+is compared every 120 frames; same system / emulator core + version / ROM sha256 required (clear EN/ES refusals);
+L2 link flow like gpSP; menu, reset, load state and cheats end the link on both; the guest gets its own game back and
+RetroArch keeps seeing the guest's own save memory during the link. Neo Geo: your own `neogeo.zip` (never shipped), detected and compared. Transport: the PixelTether link session on
+TCP 56400 (same port as the Gambatte link), pt7-style mutual authentication ("PL" magic), HMAC-SHA256 on every
+message. Code: `src/ptlock/` (shared by nes/snes/neogeo), tests `tests/ptlock/`, `tools/t_lock.sh`.
+- Evidence: NOT run with FBNeo or any Neo Geo game: no free Neo Geo content exists (the BIOS is copyrighted). Checked on x86_64 with the NES stock core standing in for FBNeo: missing neogeo.zip notice, different neogeo.zip refused, same neogeo.zip links (identical state hashes). Treat it as untested with real games.
+
+## snes-v1.0.0 — 2026-12-06 (core release for PixelTether 0.8.x, pre-release, AI-generated, not run on hardware)
+
+New link core **PixelTether Link (Snes9x)** for two-player SNES / Super Famicom games (core id `snes`, capability
+`link-serial`, installed by the 0.8.2 app through *Check for update*). It loads the stock core
+Snes9x (`snes9x_libretro.so`; snes9x2010 / snes9x2005 if missing) from the same folder and plays it in lockstep: pads only, 2 frames of input delay, host = Player 1,
+guest = Player 2; the host's state, save memory and core options are copied to the guest at link start; a state hash
+is compared every 120 frames; same system / emulator core + version / ROM sha256 required (clear EN/ES refusals);
+L2 link flow like gpSP; menu, reset, load state and cheats end the link on both; the guest gets its own game back and
+RetroArch keeps seeing the guest's own save memory during the link. Transport: the PixelTether link session on
+TCP 56400 (same port as the Gambatte link), pt7-style mutual authentication ("PL" magic), HMAC-SHA256 on every
+message. Code: `src/ptlock/` (shared by nes/snes/neogeo), tests `tests/ptlock/`, `tools/t_lock.sh`.
+- Evidence: x86_64 with Snes9x built from libretro source and a homebrew test ROM: link, Player 1/2 pads, identical RAM and state hashes, end with L2, the guest back in its own game. The link code is the same as the NES core (also checked on arm64 under QEMU); this core itself was not run on arm64.
+
+## nes-v1.0.0 — 2026-12-06 (core release for PixelTether 0.8.x, pre-release, AI-generated, not run on hardware)
+
+New link core **PixelTether Link (FCEUmm)** for two-player NES / Famicom games (core id `nes`, capability
+`link-serial`, installed by the 0.8.2 app through *Check for update*). It loads the stock core
+FCEUmm (`fceumm_libretro.so`; Nestopia if FCEUmm is missing) from the same folder and plays it in lockstep: pads only, 2 frames of input delay, host = Player 1,
+guest = Player 2; the host's state, save memory and core options are copied to the guest at link start; a state hash
+is compared every 120 frames; same system / emulator core + version / ROM sha256 required (clear EN/ES refusals);
+L2 link flow like gpSP; menu, reset, load state and cheats end the link on both; the guest gets its own game back and
+RetroArch keeps seeing the guest's own save memory during the link. Transport: the PixelTether link session on
+TCP 56400 (same port as the Gambatte link), pt7-style mutual authentication ("PL" magic), HMAC-SHA256 on every
+message. Code: `src/ptlock/` (shared by nes/snes/neogeo), tests `tests/ptlock/`, `tools/t_lock.sh`.
+- Evidence: x86_64 and arm64 (buster build, QEMU) with FCEUmm built from libretro source and a homebrew test ROM: link, Player 1/2 pads, identical RAM and state hashes on both, end with L2, the guest back in its own game, different ROM refused, menu opened ends the link, missing stock core notice.
+
 ## gpsp-v1.1.0 — 2026-12-06 (core release for PixelTether 0.8.x, pre-release, AI-generated, not run on hardware)
 
 gpSP link core 1.1.0: the GBA Wireless Adapter as a second link method of "Two local GBAs". The app stays v0.8.2 and

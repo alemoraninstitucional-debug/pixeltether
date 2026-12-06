@@ -1,0 +1,22 @@
+{
+ "capability": "link-serial",
+ "es_ext": {
+  "neogeo": ".zip"
+ },
+ "label": "PixelTether Link (FBNeo)",
+ "muos_folders": {
+  "neogeo": [
+   "SNK Neo Geo",
+   "Neo Geo",
+   "NEOGEO"
+  ]
+ },
+ "name": "FBNeo",
+ "playlists": {
+  "neogeo": "SNK - Neo Geo.lpl"
+ },
+ "stock": "fbneo_libretro.so",
+ "systems": [
+  "neogeo"
+ ]
+}

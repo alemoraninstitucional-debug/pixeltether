@@ -55,6 +55,10 @@ Choose the same method on both: **Wi-Fi** (Wi-Fi Direct style, no router), **Cab
   Wireless Adapter instead of the cable (for games that use the adapter). **L2** uses the adapter when *Link Cable
   Mode* is *GBA Wireless Adapter* or *Two local GBAs (Wireless Adapter)*. Different methods on the two consoles:
   notice *"The consoles use different link methods"*.
+- **NES, SNES, Neo Geo (link cores 1.0.0, installed with *Check for update*):** open the same game (the very same
+  ROM file) on both consoles with *PixelTether Link (FCEUmm / Snes9x / FBNeo)* and press **L2** on both. They need
+  the stock FCEUmm / Snes9x / FBNeo core installed; the host is Player 1, the guest Player 2; when the link ends the
+  guest is back in its own game. Neo Geo needs your own `neogeo.zip` (BIOS) on both consoles.
 - **GB/GBC (Gambatte):** *Core Options > Game Link Mode > Direct Link Auto* on both, or press **L2** on both.
   Gambatte core 1.1.0: *Core Options > Infrared (GBC)* on both consoles carries the Game Boy Color infrared port
   over the same connection as the cable (both work together). *Link Cable (PixelTether)* off = infrared only.
@@ -123,6 +127,10 @@ Elige el mismo método en las dos: **Wi-Fi** (estilo Wi-Fi Direct, sin router), 
   adaptador inalámbrico (Wireless Adapter) en lugar del cable (para juegos que usan el adaptador). **L2** usa el
   adaptador si *Link Cable Mode* es *GBA Wireless Adapter* o *Two local GBAs (Wireless Adapter)*. Métodos distintos
   en las dos consolas: aviso *"Las consolas usan métodos de enlace distintos"*.
+- **NES, SNES, Neo Geo (cores de enlace 1.0.0, se instalan con *Buscar actualización*):** abre el mismo juego (la
+  misma ROM) en las dos consolas con *PixelTether Link (FCEUmm / Snes9x / FBNeo)* y pulsa **L2** en las dos. Necesitan
+  el core original FCEUmm / Snes9x / FBNeo instalado; el anfitrión es el Jugador 1 y el invitado el Jugador 2; al
+  terminar el enlace el invitado vuelve a su propio juego. Neo Geo necesita tu propia `neogeo.zip` (BIOS) en las dos.
 - **GB/GBC (Gambatte):** *Opciones del core > Game Link Mode > Direct Link Auto* en las dos, o pulsa **L2** en las dos.
   Core Gambatte 1.1.0: *Opciones del core > Infrarrojo (GBC)* en las dos consolas lleva el puerto de infrarrojos
   de Game Boy Color por la misma conexión que el cable (funcionan a la vez). *Cable de enlace (PixelTether)*
