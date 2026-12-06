@@ -184,6 +184,8 @@ void retro_gpsp_twin_identity(char *bios, size_t blen, char *bios_avail, size_t 
                               char *drc, size_t dlen, char *engine, size_t elen);
 bool retro_gpsp_twin_session_overrides(int builtin_bios, int interpreter);
 const char *retro_gpsp_twin_option(const char *key);
+const char *retro_gpsp_twin_link_method(void);
+void twin_rfu_set_session(int on);
 void retro_gpsp_twin_describe(const void *state, char *out, size_t len);
 
 static const char *const kEmuOptions[] = {
@@ -195,6 +197,7 @@ struct hello {
   uint64_t nonce;
   char build[64], engine[16], drc[16], bios[80], bios_avail[80];
   char version[24];        /* app version (informational; empty from cores before 0.8.1) */
+  char link[16];           /* link method: "rfu" (Wireless Adapter) or "cable"; empty before core 1.1.0 = cable */
   char rom_sha[72], rom_name[128];
   uint64_t rom_size;
   int share;
@@ -210,6 +213,7 @@ static struct {
   char path[4096];
   retro_environment_t env;
   bool spanish;
+  bool rfu;                /* agreed link method of the current session */
 
   pthread_mutex_t lock;
   pthread_t thread;
@@ -290,7 +294,7 @@ static int64_t now_us(void)
 
 enum { T_SEARCH, T_NOTFOUND, T_CONNECTED, T_DISCONNECTED, T_PREPARING,
        T_INCOMPATIBLE, T_NO_ROM, T_LOW_MEMORY, T_FAILED, T_NEED_MODE, T_ALREADY, T_CANCELLED, T_WAITING,
-       T_WAIT_NOLINK, T_RETRY, T_WAIT_NOSERVICE, T_WAIT_LOST, T_WAIT_UNTRUSTED };
+       T_WAIT_NOLINK, T_RETRY, T_WAIT_NOSERVICE, T_WAIT_LOST, T_WAIT_UNTRUSTED, T_LINK_METHOD };
 
 static const char *text(unsigned id)
 {
@@ -306,7 +310,8 @@ static const char *text(unsigned id)
     "Cable Link could not start. Trying again... L2 = cancel.",
     "No link yet: PixelTether is not running. Open PixelTether and connect both consoles. Waiting for the other console... L2 = cancel.",
     "No link yet: the link was lost. Reconnect both consoles in PixelTether. Waiting for the other console... L2 = cancel.",
-    "No link yet: PixelTether is linked but this core cannot read the session (see core-gpsp.log). Waiting... L2 = cancel." };
+    "No link yet: PixelTether is linked but this core cannot read the session (see core-gpsp.log). Waiting... L2 = cancel.",
+    "The consoles use different link methods: set Link Cable Mode to the same value on both (Two local GBAs, or Two local GBAs (Wireless Adapter); the adapter needs core 1.1.0 on both)." };
   static const char *es[] = {
     "Buscando conexión...", "Conexión no encontrada.",
     "Cable Link conectado.", "Cable Link desconectado. Funciones normales restauradas.",
@@ -319,7 +324,8 @@ static const char *text(unsigned id)
     "No se pudo iniciar Cable Link. Reintentando... L2 = cancelar.",
     "Aún no hay enlace: PixelTether no está en marcha. Abre PixelTether y conecta ambas consolas. Esperando a la otra consola... L2 = cancelar.",
     "Aún no hay enlace: se perdió el enlace. Vuelve a conectar ambas consolas en PixelTether. Esperando a la otra consola... L2 = cancelar.",
-    "Aún no hay enlace: PixelTether está enlazado pero este núcleo no puede leer la sesión (ver core-gpsp.log). Esperando... L2 = cancelar." };
+    "Aún no hay enlace: PixelTether está enlazado pero este core no puede leer la sesión (ver core-gpsp.log). Esperando... L2 = cancelar.",
+    "Las consolas usan métodos de enlace distintos: pon el mismo Link Cable Mode en ambas (Two local GBAs, o Two local GBAs (Wireless Adapter); el adaptador necesita el core 1.1.0 en ambas)." };
   return rp.spanish ? es[id] : en[id];
 }
 
@@ -644,6 +650,7 @@ static void build_hello(struct hello *h)
   snprintf(h->rom_name, sizeof(h->rom_name), "%s", b ? b + 1 : rp.path);
   h->share = allow_rom_share();
   h->force_interp = rp.force_interp;
+  snprintf(h->link, sizeof(h->link), "%s", retro_gpsp_twin_link_method());
   for (unsigned i = 0; kEmuOptions[i] && h->nopts < 16; i++) {
     const char *v = retro_gpsp_twin_option(kEmuOptions[i]);
     if (v) {
@@ -658,10 +665,10 @@ static size_t hello_text(const struct hello *h, char *out, size_t len)
 {
   size_t n = (size_t)snprintf(out, len,
     "proto=%u\nnonce=%llu\nbuild=%s\nengine=%s\ndrc=%s\nbios=%s\nbios_avail=%s\n"
-    "rom_sha=%s\nrom_size=%llu\nrom_name=%s\nshare=%d\nstate_size=%u\nforce_interp=%d\nbuf=%d\nversion=%s\n",
+    "rom_sha=%s\nrom_size=%llu\nrom_name=%s\nshare=%d\nstate_size=%u\nforce_interp=%d\nbuf=%d\nversion=%s\nlink=%s\n",
     h->proto, (unsigned long long)h->nonce, h->build, h->engine, h->drc, h->bios,
     h->bios_avail, h->rom_sha, (unsigned long long)h->rom_size, h->rom_name,
-    h->share, h->state_size, h->force_interp, h->buf, h->version);
+    h->share, h->state_size, h->force_interp, h->buf, h->version, h->link);
   for (unsigned i = 0; i < h->nopts && n < len; i++)
     n += (size_t)snprintf(out + n, len - n, "opt.%s=%s\n", h->opts[i][0], h->opts[i][1]);
   return n < len ? n : len;
@@ -694,7 +701,7 @@ static void parse_hello(const char *t, size_t len, struct hello *h)
     }
     else if (!strcmp(key, "state_size")) h->state_size = (unsigned)strtoul(val, NULL, 10);
     else if (!strcmp(key, "port_base")) h->port_base = (unsigned)strtoul(val, NULL, 10);
-    S(build); S(engine); S(drc); S(bios); S(bios_avail); S(rom_sha); S(rom_name); S(version);
+    S(build); S(engine); S(drc); S(bios); S(bios_avail); S(rom_sha); S(rom_name); S(version); S(link);
     else if (!strncmp(key, "opt.", 4) && h->nopts < 16) {
       snprintf(h->opts[h->nopts][0], 48, "%s", key + 4);
       snprintf(h->opts[h->nopts][1], 48, "%s", val);
@@ -1399,7 +1406,8 @@ static bool fail_with(unsigned msg_id)
 {
   /* Real incompatibilities end a user wait on both consoles; anything else
    * (timeouts, transfer or install errors) is retried while waiting. */
-  const bool fatal = msg_id == T_INCOMPATIBLE || msg_id == T_NO_ROM || msg_id == T_LOW_MEMORY;
+  const bool fatal = msg_id == T_INCOMPATIBLE || msg_id == T_NO_ROM || msg_id == T_LOW_MEMORY ||
+                     msg_id == T_LINK_METHOD;
   const char f = 'F';
   if (msg_id != (unsigned)-1)
     post(msg_id);
@@ -1449,6 +1457,17 @@ static bool run_session(void)
       rp.peer.state_size != rp.me.state_size || !rp.peer.rom_size ||
       rp.peer.rom_size > MAX_ROM || rp.me.state_size > MAX_STATE)
     return fail_with(T_INCOMPATIBLE);
+  {
+    /* Both consoles must emulate the same accessory: cable or Wireless Adapter.
+     * Cores before 1.1.0 send no "link=": they use the cable. */
+    const bool my_rfu = !strcmp(rp.me.link, "rfu"), peer_rfu = !strcmp(rp.peer.link, "rfu");
+    logf_("link method: this console %s, other console %s", my_rfu ? "rfu" : "cable",
+          peer_rfu ? "rfu" : "cable");
+    if (my_rfu != peer_rfu)
+      return fail_with(T_LINK_METHOD);
+    rp.rfu = my_rfu;
+    twin_rfu_set_session(my_rfu);
+  }
   rp.my_side = (rp.me.nonce < rp.peer.nonce) ? 0 : 1;
   rp.session = (uint32_t)((rp.me.nonce ^ rp.peer.nonce) | 1);
   log_identity("this console", &rp.me);
@@ -1978,6 +1997,7 @@ void replica_frame_tick(void)
     struct twin_shadow_spec spec;
     memset(&spec, 0, sizeof(spec));
     spec.rom_path = rp.path;
+    spec.rfu = !strcmp(retro_gpsp_twin_link_method(), "rfu");
     if (!twin_host_open(TWIN_MODE_LOCAL, &spec, rp.env, NULL))
       fprintf(stderr, "pixeltether: local twin failed: %s\n", twin_host_reason());
     return;
@@ -2042,6 +2062,7 @@ void replica_frame_tick(void)
     spec.own_state_size = rp.me.state_size;
     spec.visible_side = rp.my_side;
     spec.input_delay = INPUT_DELAY;
+    spec.rfu = rp.rfu;
     pthread_mutex_unlock(&rp.lock);
     bool ok = twin_host_open(TWIN_MODE_REPLICA, &spec, rp.env, &hooks);
     pthread_mutex_lock(&rp.lock);

@@ -69,7 +69,13 @@ static struct {
   bool cpl;
   uint64_t cpl_at;
   uint16_t v[4];
+  bool rfu;                 /* Wireless Adapter method */
+  uint32_t oblen;           /* outgoing RFU packets not handed over yet */
+  uint8_t ob[TWIN_MBOX * 4];
 } tw;
+
+int twin_saving;
+static int twin_rfu_session;
 
 static inline void cpu_relax(void)
 {
@@ -207,12 +213,76 @@ void twin_attach(struct twin_port *port, unsigned side)
   tw.side = side & 1;
   tw.on = true;
   tw.next_b = TWIN_SLICE_IDLE;
-  serial_mode = SERIAL_MODE_SERIAL_TWIN;
   netplay_client_id = tw.side;
   netplay_num_clients = 1;
+  if (port->rfu) {
+    /* Wireless Adapter: the adapter state came with the twin state (every
+     * copy restored the same one); the serial port is left as it is. */
+    tw.rfu = true;
+    serial_mode = SERIAL_MODE_RFU;
+    return;
+  }
+  serial_mode = SERIAL_MODE_SERIAL_TWIN;
   serial_set_irq_cycles(0);
   write_ioreg(REG_SIOCNT, read_ioreg(REG_SIOCNT) & ~0x80);
   refresh_id_bits();
+}
+
+bool twin_rfu_active(void) { return tw.on && tw.rfu; }
+
+void twin_rfu_set_session(int on) { twin_rfu_session = on; }
+
+bool twin_rfu_in_state(void)
+{
+  return twin_saving && (tw.on ? tw.rfu : twin_rfu_session != 0);
+}
+
+/* An adapter packet (rfu.c -> netpacket_send) while attached with the RFU
+ * method: queued, handed over at the next boundary. A full queue drops the
+ * packet, the same way on every copy (radio loss; the game retries). */
+bool twin_rfu_send(uint16_t client_id, const void *buf, size_t len)
+{
+  if (!tw.on || !tw.rfu)
+    return false;
+  if (len > 1024 || tw.oblen + 4 + len > sizeof(tw.ob))
+    return true;
+  tw.ob[tw.oblen++] = (uint8_t)len;
+  tw.ob[tw.oblen++] = (uint8_t)(len >> 8);
+  tw.ob[tw.oblen++] = (uint8_t)client_id;
+  tw.ob[tw.oblen++] = (uint8_t)(client_id >> 8);
+  memcpy(&tw.ob[tw.oblen], buf, len);
+  tw.oblen += (uint32_t)len;
+  return true;
+}
+
+/* Whole records that fit in one mailbox go now; the rest waits. */
+static void rfu_fill_mbox(struct twin_mbox *mb)
+{
+  uint32_t n = 0;
+  while (n + 4 <= tw.oblen) {
+    uint32_t rec = 4u + (tw.ob[n] | (tw.ob[n + 1] << 8));
+    if (n + rec > TWIN_MBOX)
+      break;
+    n += rec;
+  }
+  memcpy(mb->data, tw.ob, n);
+  mb->len = n;
+  memmove(tw.ob, tw.ob + n, tw.oblen - n);
+  tw.oblen -= n;
+}
+
+static void rfu_deliver(const struct twin_mbox *mb, unsigned from)
+{
+  uint32_t n = 0, len = mb->len > TWIN_MBOX ? 0 : mb->len;
+  while (n + 4 <= len) {
+    uint32_t plen = mb->data[n] | (mb->data[n + 1] << 8);
+    uint16_t dest = (uint16_t)(mb->data[n + 2] | (mb->data[n + 3] << 8));
+    if (n + 4 + plen > len)
+      break;
+    if (dest == 0xFFFF || dest == tw.side)
+      rfu_net_receive(&mb->data[n + 4], plen, (uint16_t)from);
+    n += 4 + plen;
+  }
 }
 
 /* The other GBA is gone: behave like a cable that was just pulled out. A
@@ -222,6 +292,16 @@ void twin_detach(void)
 {
   if (!tw.on)
     return;
+  if (tw.rfu) {
+    /* Out of range: the adapter keeps working, the other one is gone. */
+    const unsigned other = tw.side ^ 1;
+    memset(&tw, 0, sizeof(tw));
+    twin_rfu_session = 0;
+    netplay_client_id = 0;
+    netplay_num_clients = 0;
+    rfu_peer_gone(other);
+    return;
+  }
   const bool busy = tw.pend || tw.cpl;
   const u16 own = tw.pend ? tw.pend_send : read_ioreg(REG_SIOMLT_SEND);
   memset(&tw, 0, sizeof(tw));
@@ -275,8 +355,13 @@ static void boundary(void)
   struct twin_slot mine, theirs;
   memset(&mine, 0, sizeof(mine));
   mine.k = tw.k;
-  mine.multi = in_multi_mode();
-  if (tw.side == 0 && tw.pend) {
+  mine.multi = tw.rfu ? 0 : in_multi_mode();
+  if (tw.rfu) {
+    /* "multi" = adapter in use: short slices keep the radio latency low. */
+    rfu_fill_mbox(&tw.port->mbox[tw.side][tw.k & 1]);
+    mine.multi = rfu_active() || tw.oblen || tw.port->mbox[tw.side][tw.k & 1].len;
+    mine.send = 0xFFFF;
+  } else if (tw.side == 0 && tw.pend) {
     mine.start = 1;
     mine.send = tw.pend_send;
     mine.start_at = tw.pend_at;
@@ -299,7 +384,12 @@ static void boundary(void)
   const struct twin_slot *C = tw.side ? &mine : &theirs;
   const uint64_t bt = tw.next_b;
 
-  if (P->start) {
+  if (tw.rfu) {
+    /* The peer cannot reuse this mailbox before we publish boundary k + 1. */
+    rfu_deliver(&tw.port->mbox[tw.side ^ 1][mine.k & 1], tw.side ^ 1);
+    if (!tw.on)
+      return;
+  } else if (P->start) {
     uint64_t done = P->start_at + P->duration;
     if (done < bt)
       done = bt;

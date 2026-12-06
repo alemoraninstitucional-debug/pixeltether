@@ -1,5 +1,34 @@
 # Changelog
 
+## gpsp-v1.1.0 — 2026-12-06 (core release for PixelTether 0.8.x, pre-release, AI-generated, not run on hardware)
+
+gpSP link core 1.1.0: the GBA Wireless Adapter as a second link method of "Two local GBAs". The app stays v0.8.2 and
+installs it with *Status & diagnostics > Check for update* (core-only update). Checked on PC (x86_64) and arm64
+under QEMU with homebrew test ROMs; not with commercial games and not on a physical console.
+
+- New value of *Link Cable Mode*: **Two local GBAs (Wireless Adapter)** (`rfu_twin`). Same session as *Two local
+  GBAs* (each console also runs the other player's GBA, only buttons travel), but each GBA has a Wireless Adapter
+  instead of the cable. Choose it on both consoles. **L2** uses the adapter when *Link Cable Mode* is *GBA Wireless
+  Adapter* or *Two local GBAs (Wireless Adapter)*, otherwise the cable (as in 1.0.x).
+- The adapter is upstream gpSP's emulation (`rfu.c`). Its packets no longer go to RetroArch netplay: they cross the
+  deterministic twin link in a mailbox and are delivered at the next boundary (one scanline while the adapter is in
+  use), so every copy of a GBA receives them at the same emulated instant and the state hashes keep matching.
+- The adapter state travels inside the session's starting states (only in adapter sessions; frontend savestates are
+  unchanged), so a game that already set up its adapter keeps it. When the session ends, the other adapter is gone
+  at once (as if out of range).
+- Different methods on the two consoles (or a 1.0.x core on the other one, which only has the cable) are refused with
+  *"The consoles use different link methods: ..."* (EN/ES). Cable sessions are unchanged and still link with 1.0.x.
+- Credit: Squirbie/handheld-link-cores (gba-gpsp-rfu) did earlier Wireless Adapter link work for gpSP. No code was
+  taken from it: the adapter is upstream gpSP's `rfu.c` (David Guillen Fandos, GPL-2.0-or-later) carried over the
+  PixelTether twin link.
+- Tests (`tools/t_rfu_gpsp.sh`, test ROM `tests/roms/rfulink.s`: host + client doing the adapter handshake,
+  broadcast, connect and one word each way per frame): x86_64 adapter session (four GBAs identical, ~880 words each
+  way), mismatch refused on both consoles, adapter vs the released 1.0.0 core refused, cable 1.1.0 vs 1.0.0 still
+  links; arm64 (buster build, QEMU) adapter session + mismatch. Cable `run` and `l2` scenarios unchanged. Evidence:
+  local only.
+- Known limits: games that use the adapter were not tried; only two adapters (two consoles); the Spanish notice
+  "este núcleo" became "este core".
+
 ## gambatte-v1.1.0 — 2026-12-05 (core release for PixelTether 0.8.x, pre-release, AI-generated, not run on hardware)
 
 Gambatte link core 1.1.0: the Game Boy Color infrared port over the same connection as the cable. The app stays

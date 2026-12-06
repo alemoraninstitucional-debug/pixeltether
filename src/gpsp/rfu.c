@@ -679,6 +679,67 @@ u32 rfu_transfer(u32 sent_value) {
   return retval;
 }
 
+/* ---- PixelTether: Wireless Adapter over the twin link ----------------- */
+
+bool rfu_active(void)
+{
+  return rfu_comstate != RFU_COMSTATE_RESET;
+}
+
+/* The other adapter left (session ended): forget it right away instead of
+ * waiting for the timeouts, like an adapter that went out of range. */
+void rfu_peer_gone(uint16_t client_id)
+{
+  u32 i;
+  if (client_id < MAX_RFU_PEERS)
+    rfu_peer_bcst[client_id].valid = 0;
+  if (rfu_state == RFU_STATE_HOST) {
+    for (i = 0; i < 4; i++)
+      if (rfu_host.clients[i].devid && rfu_host.clients[i].client_id == client_id)
+        memset(&rfu_host.clients[i], 0, sizeof(rfu_host.clients[i]));
+  } else if (rfu_state == RFU_STATE_CLIENT && rfu_client.host_id == client_id) {
+    memset(&rfu_client, 0, sizeof(rfu_client));
+    rfu_state = RFU_STATE_IDLE;
+  } else if (rfu_state == RFU_STATE_CONNECTING) {
+    rfu_state = RFU_STATE_IDLE;
+  }
+}
+
+/* The adapter state travels inside twin states only (never in frontend
+ * savestates), so every copy of a GBA starts its link session with the
+ * same adapter. Fixed field order; every field has the same size and
+ * alignment on x86_64, arm64 and armhf. */
+#define PT_RFU_FIELDS(X) X(rfu_prev_data) X(rfu_comstate) X(rfu_cnt) X(rfu_state) \
+  X(rfu_buf) X(rfu_cmd) X(rfu_plen) X(rfu_timeout_cycles) X(rfu_resp_timeout)       \
+  X(rfu_timeout) X(rfu_rtx_max) X(rfu_tx_buf) X(rfu_host) X(rfu_client) X(rfu_peer_bcst)
+
+#define PT_RFU_SIZE(v) + sizeof(v)
+#define PT_RFU_BLOB (0 PT_RFU_FIELDS(PT_RFU_SIZE))
+
+unsigned rfu_write_twin_state(u8 *dst)
+{
+  static u8 blob[PT_RFU_BLOB];
+  u8 *wbptr, *startp = dst, *b = blob;
+#define PT_RFU_PUT(v) memcpy(b, &v, sizeof(v)); b += sizeof(v);
+  PT_RFU_FIELDS(PT_RFU_PUT)
+#undef PT_RFU_PUT
+  bson_start_document(dst, "pt-rfu", wbptr);
+  bson_write_bytes(dst, "adapter", blob, (u32)PT_RFU_BLOB);
+  bson_finish_document(dst, wbptr);
+  return (unsigned)(dst - startp);
+}
+
+void rfu_read_twin_state(const u8 *doc)
+{
+  static u8 blob[PT_RFU_BLOB];
+  const u8 *b = blob;
+  if (!bson_read_bytes(doc, "adapter", blob, (unsigned)PT_RFU_BLOB))
+    return;
+#define PT_RFU_GET(v) memcpy(&v, b, sizeof(v)); b += sizeof(v);
+  PT_RFU_FIELDS(PT_RFU_GET)
+#undef PT_RFU_GET
+}
+
 // Gets called every frame for basic device updates.
 void rfu_frame_update() {
   // If device is in reset state, do nothing really.

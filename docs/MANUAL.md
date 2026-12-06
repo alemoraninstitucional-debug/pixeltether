@@ -51,6 +51,10 @@ Choose the same method on both: **Wi-Fi** (Wi-Fi Direct style, no router), **Cab
 ### 4. Play
 - **GBA (gpSP):** *Quick Menu > Core Options > Link Cable Mode > Two local GBAs*, then *Start Link Connection* on
   both consoles, or just press **L2** on both.
+  gpSP core 1.1.0: *Link Cable Mode > Two local GBAs (Wireless Adapter)* on both consoles gives each GBA a
+  Wireless Adapter instead of the cable (for games that use the adapter). **L2** uses the adapter when *Link Cable
+  Mode* is *GBA Wireless Adapter* or *Two local GBAs (Wireless Adapter)*. Different methods on the two consoles:
+  notice *"The consoles use different link methods"*.
 - **GB/GBC (Gambatte):** *Core Options > Game Link Mode > Direct Link Auto* on both, or press **L2** on both.
   Gambatte core 1.1.0: *Core Options > Infrared (GBC)* on both consoles carries the Game Boy Color infrared port
   over the same connection as the cable (both work together). *Link Cable (PixelTether)* off = infrared only.
@@ -115,6 +119,10 @@ Elige el mismo método en las dos: **Wi-Fi** (estilo Wi-Fi Direct, sin router), 
 ### 4. Jugar
 - **GBA (gpSP):** *Menú rápido > Opciones del core > Link Cable Mode > Two local GBAs* y después *Start Link
   Connection* en las dos consolas, o simplemente pulsa **L2** en las dos.
+  Core gpSP 1.1.0: *Link Cable Mode > Two local GBAs (Wireless Adapter)* en las dos consolas pone a cada GBA un
+  adaptador inalámbrico (Wireless Adapter) en lugar del cable (para juegos que usan el adaptador). **L2** usa el
+  adaptador si *Link Cable Mode* es *GBA Wireless Adapter* o *Two local GBAs (Wireless Adapter)*. Métodos distintos
+  en las dos consolas: aviso *"Las consolas usan métodos de enlace distintos"*.
 - **GB/GBC (Gambatte):** *Opciones del core > Game Link Mode > Direct Link Auto* en las dos, o pulsa **L2** en las dos.
   Core Gambatte 1.1.0: *Opciones del core > Infrarrojo (GBC)* en las dos consolas lleva el puerto de infrarrojos
   de Game Boy Color por la misma conexión que el cable (funcionan a la vez). *Cable de enlace (PixelTether)*

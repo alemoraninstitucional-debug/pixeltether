@@ -24,6 +24,7 @@ struct twin_shadow_spec {
   size_t own_state_size;
   unsigned visible_side;     /* 0 = parent (session host), 1 = child */
   unsigned input_delay;      /* frames of lockstep input delay */
+  unsigned rfu;              /* link method: 1 = Wireless Adapter, 0 = cable */
 };
 
 /* Network side of a replica session (implemented by replica_net.c). */

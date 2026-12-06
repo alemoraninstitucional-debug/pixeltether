@@ -14,9 +14,13 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include <stddef.h>
 
 #define TWIN_PORT_MAGIC     0x50545457u   /* "PTTW" */
-#define TWIN_PORT_VERSION   1u
+#define TWIN_PORT_VERSION   2u
+
+/* Wireless Adapter method: bytes of RFU packets one side hands over per boundary. */
+#define TWIN_MBOX           4096u
 
 /* Slice lengths, in GBA cycles. */
 #define TWIN_SLICE_ACTIVE   1232u          /* one scanline */
@@ -32,6 +36,11 @@ struct twin_slot {
   uint32_t pad;
 };
 
+struct twin_mbox {
+  uint32_t len;                  /* bytes used: records of {u16 len, u16 dest, data} */
+  uint8_t data[TWIN_MBOX];
+};
+
 struct twin_port {
   uint32_t magic, version;
   volatile uint32_t seq[2];      /* boundaries completed by each side */
@@ -40,6 +49,12 @@ struct twin_port {
   struct twin_slot slot[2][2];   /* [side][k & 1] */
   uint64_t exchanges;            /* statistics (side 0 only writes) */
   uint64_t spin_hits, sleeps;
+  /* v2: link method. 0 = Multi-Play cable, 1 = Wireless Adapter (rfu.c):
+   * the adapters' packets travel in the mailboxes and are delivered at the
+   * next boundary, so every copy of a GBA receives them at the same
+   * emulated instant. Set by the host before both attach. */
+  uint32_t rfu;
+  struct twin_mbox mbox[2][2];   /* [side][k & 1] */
 };
 
 void twin_port_init(struct twin_port *port);
@@ -56,5 +71,12 @@ bool twin_start_transfer(uint16_t siocnt);  /* parent wrote SIOCNT.start */
 uint32_t twin_next_event(void);
 bool twin_update(unsigned cycles);          /* true: raise serial IRQ */
 uint64_t twin_now(void);
+
+/* Wireless Adapter method (hooks used by libretro.c / savestate.c). */
+bool twin_rfu_active(void);                 /* attached with the RFU method */
+bool twin_rfu_send(uint16_t client_id, const void *buf, size_t len);
+void twin_rfu_set_session(int on);          /* replica: method agreed for the next attach */
+bool twin_rfu_in_state(void);               /* a twin state must carry the adapter state */
+extern int twin_saving;                     /* set around retro_gpsp_twin_save */
 
 #endif

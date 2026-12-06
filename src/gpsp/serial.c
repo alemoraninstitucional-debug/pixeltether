@@ -209,7 +209,8 @@ u32 serial_next_event() {
   u32 ret = serial_irq_cycles ? serial_irq_cycles : ~0U;
   if (serial_mode == SERIAL_MODE_SERIAL_GENERIC)
     ret = MIN(ret, seriallink_next_event());
-  else if (serial_mode == SERIAL_MODE_SERIAL_TWIN)
+  else if (serial_mode == SERIAL_MODE_SERIAL_TWIN ||
+           (serial_mode == SERIAL_MODE_RFU && twin_active()))
     ret = MIN(ret, twin_next_event());
   return ret;
 }
@@ -219,6 +220,9 @@ bool update_serial(unsigned cycles) {
   // Might wanna check if the connected device has some update (IRQ).
   switch (serial_mode) {
   case SERIAL_MODE_RFU:
+    /* Wireless Adapter over the twin link: boundaries deliver the packets. */
+    if (twin_active())
+      twin_update(cycles);
     if (rfu_update(cycles))
       return true;
     break;

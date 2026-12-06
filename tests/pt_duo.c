@@ -59,7 +59,7 @@ struct dev {
   unsigned seed;
   char last_msg[256];
   volatile int msgs_connected, msgs_disconnected, msgs_notfound;
-  volatile int msgs_nolink, msgs_retry, msgs_failed, msgs_norom;
+  volatile int msgs_nolink, msgs_retry, msgs_failed, msgs_norom, msgs_method;
   /* snapshot written by the owning thread after every frame (shared in PROC mode) */
   char st[512];
   uint32_t ram4[4];
@@ -180,6 +180,7 @@ static bool env_common(struct dev *d, unsigned cmd, void *data)
     if (strstr(m->msg, "Already linked")) d->msgs_already++;
     if (strstr(m->msg, "Waiting for the other")) d->msgs_waiting++;
     if (strstr(m->msg, "Link cancelled")) d->msgs_cancel++;
+    if (strstr(m->msg, "different link methods")) d->msgs_method++;
     if (strstr(m->msg, "L2 = cancel")) d->msgs_l2hint++;
     if (strstr(m->msg, "R2")) d->msgs_r2any++;
     if (strstr(m->msg, "No link yet")) d->msgs_nolink++;
@@ -482,6 +483,9 @@ int main(int argc, char **argv)
   D[0] = (struct dev){ .tag = 'A', .port_base = "47872", .peer_port_base = "47972", .serial = "mul_twin", .seed = 0x1234 };
   D[1] = (struct dev){ .tag = 'B', .port_base = "47972", .peer_port_base = "47872", .serial = "mul_twin", .seed = 0xBEEF };
   if (r2) D[0].ff_support = D[1].ff_support = 1;
+  /* SERIAL_A / SERIAL_B: initial Link Cable Mode (e.g. rfu_twin: Wireless Adapter method) */
+  if (getenv("SERIAL_A")) D[0].serial = getenv("SERIAL_A");
+  if (getenv("SERIAL_B")) D[1].serial = getenv("SERIAL_B");
   snprintf(D[0].rom, sizeof(D[0].rom), "%s", getenv("ROM_A") ? getenv("ROM_A") : "a/linkkeys_a.gba");
   snprintf(D[1].rom, sizeof(D[1].rom), "%s", getenv("ROM_B") ? getenv("ROM_B") : "b/linkkeys_b.gba");
 
@@ -745,6 +749,7 @@ int main(int argc, char **argv)
   printf("link_ms=%.0f\n", (now_us() - tl) / 1000.0);
   if (!(D[0].msgs_connected && D[1].msgs_connected)) {
     report("nolink");
+    printf("method_msgs A=%d B=%d\n", D[0].msgs_method, D[1].msgs_method);
     printf("RESULT link=FAIL\n");
     D[0].stop = D[1].stop = 1;
     pthread_join(t[0], NULL);

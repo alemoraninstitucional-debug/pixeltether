@@ -876,6 +876,7 @@ bool twin_host_open(enum twin_mode mode, const struct twin_shadow_spec *spec,
   }
 
   twin_port_init(&th.port);
+  th.port.rfu = spec->rfu ? 1u : 0u;
   th.attach(&th.port, th.vis_side ^ 1);
   th.set_hook(shadow_pad_hook);
   retro_gpsp_twin_attach(&th.port, th.vis_side);

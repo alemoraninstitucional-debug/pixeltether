@@ -7,6 +7,6 @@
 /* This core's own version (v0.8.2+), independent of the app version: the in-app core updater compares it with
  * the release's component manifest. Embedded as "PixelTether-core gpsp X.Y.Z" (backend/coreversion.py reads it;
  * packaging/build_package.py checks it against the built .so). Bump it whenever the core changes. */
-#define PT_CORE_VERSION "1.0.0"
+#define PT_CORE_VERSION "1.1.0"
 #define PT_CORE_ID "PixelTether-core gpsp " PT_CORE_VERSION
 #endif

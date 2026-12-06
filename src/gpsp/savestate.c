@@ -143,6 +143,12 @@ bool gba_load_state(const void* src)
      return false;
   }
 
+  {
+    const u8 *rfu_doc = bson_find_key(srcptr, "pt-rfu");
+    if (rfu_doc)
+      rfu_read_twin_state(rfu_doc);
+  }
+
   // Generate converted palette (since it is not saved)
   for(i = 0; i < 512; i++)
   {
@@ -180,6 +186,9 @@ void gba_save_state(void* dst)
   wrptr += main_write_savestate(wrptr);
   wrptr += memory_write_savestate(wrptr);
   wrptr += sound_write_savestate(wrptr);
+  /* PixelTether: Wireless Adapter link sessions carry the adapter state. */
+  if (twin_rfu_in_state())
+    wrptr += rfu_write_twin_state(wrptr);
 
   // The padding space is pushed into a padding field for easy parsing
   {

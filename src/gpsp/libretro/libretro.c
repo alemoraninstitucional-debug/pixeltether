@@ -136,6 +136,8 @@ static int rumble_mode = FEAT_AUTODETECT;
 static int serial_setting = SERIAL_MODE_AUTO;
 /* PixelTether: "Two local GBAs" was selected / this is the hidden copy. */
 static bool twin_requested = false;
+/* ... with the Wireless Adapter method ("rfu_twin") instead of the cable. */
+static bool twin_rfu_method = false;
 /* "Start Link Connection": last value seen; any change triggers a connect */
 static char link_connect_last[16] = "ready";
 static bool twin_is_shadow = false;
@@ -507,6 +509,9 @@ void netpacket_poll_receive() {
 }
 
 void netpacket_send(uint16_t client_id, const void *buf, size_t len) {
+  /* PixelTether: Wireless Adapter over the twin link (twin_link.c). */
+  if (twin_rfu_send(client_id, buf, len))
+    return;
   // Force all packets to be flushed ASAP, to minimize latency.
   if (netpacket_send_fn_ptr)
     netpacket_send_fn_ptr(RETRO_NETPACKET_RELIABLE | RETRO_NETPACKET_FLUSH_HINT, buf, len, client_id);
@@ -1127,7 +1132,9 @@ bool retro_gpsp_twin_save(void *data, size_t size)
    if (!data || size != retro_gpsp_twin_state_size())
       return false;
    memset(data, 0, GBA_STATE_MEM_SIZE);
+   twin_saving = 1;                 /* Wireless Adapter sessions add the adapter state */
    gba_save_state(data);
+   twin_saving = 0;
    memcpy((u8 *)data + GBA_STATE_MEM_SIZE, gamepak_backup, PT_TWIN_BACKUP);
    return true;
 }
@@ -1211,6 +1218,12 @@ void retro_gpsp_twin_describe(const void *state, char *out, size_t len)
    snprintf(out, len, "save memory: type=%s eeprom-size=%u flash-size=%u, %zu of %zu bytes not blank, fnv64=%016llx",
             type < 5 ? names[type] : "?", (unsigned)eeprom, (unsigned)flash, used,
             (size_t)PT_TWIN_BACKUP, (unsigned long long)h);
+}
+
+/* Link method this console asks for: "rfu" (Wireless Adapter) or "cable". */
+const char *retro_gpsp_twin_link_method(void)
+{
+   return twin_rfu_method ? "rfu" : "cable";
 }
 
 uint32_t retro_gpsp_twin_frame(void)
@@ -1550,14 +1563,17 @@ static void check_variables(bool started_from_load)
      var.value              = 0;
      if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
      {
-        bool want_twin = !strcmp(var.value, "mul_twin");
+        bool want_twin = !strcmp(var.value, "mul_twin") || !strcmp(var.value, "rfu_twin");
         twin_requested = want_twin;
+        twin_rfu_method = !strcmp(var.value, "rfu_twin");
         {
            struct retro_variable cv = { "gpsp_link_connect", 0 };
            if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &cv) && cv.value)
               snprintf(link_connect_last, sizeof(link_connect_last), "%s", cv.value);
         }
-        if (want_twin)
+        if (twin_rfu_method)
+           serial_setting = SERIAL_MODE_RFU;   /* the game sees its adapter from boot */
+        else if (want_twin)
            serial_setting = SERIAL_MODE_SERIAL_GENERIC;
         else if (!strcmp(var.value, "disabled"))
            serial_setting = SERIAL_MODE_DISABLED;
@@ -1597,7 +1613,9 @@ static void check_variables(bool started_from_load)
      var.value = 0;
      if (!twin_is_shadow && environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
      {
-        bool want_twin = !strcmp(var.value, "mul_twin");
+        bool want_twin = !strcmp(var.value, "mul_twin") || !strcmp(var.value, "rfu_twin");
+        /* The method is read when a session starts (HELLO "link="). */
+        twin_rfu_method = !strcmp(var.value, "rfu_twin");
         if (twin_requested && !want_twin) {
            replica_stop("disabled by user");
            twin_host_close("disabled by user");
@@ -2005,7 +2023,9 @@ static void pt_l2_mode(bool on)
                environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &v) && v.value ? v.value : "auto");
       twin_requested = true;          /* set first: the echoed update is then a no-op */
       pt_l2_set_mode = true;
-      v.value = "mul_twin";
+      /* Wireless Adapter chosen: link with the adapter, else with the cable. */
+      twin_rfu_method = !strcmp(pt_l2_prev_serial, "rfu") || !strcmp(pt_l2_prev_serial, "rfu_twin");
+      v.value = twin_rfu_method ? "rfu_twin" : "mul_twin";
       environ_cb(RETRO_ENVIRONMENT_SET_VARIABLE, &v);
    } else if (pt_l2_set_mode) {
       twin_requested = false;

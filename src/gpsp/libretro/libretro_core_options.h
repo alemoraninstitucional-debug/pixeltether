@@ -67,12 +67,13 @@ struct retro_core_option_definition option_defs_us[] = {
    {
       "gpsp_serial",
       "Link Cable Mode",
-      "Disabled: a single GBA. Automatic: one GBA per console, the cable signal travels over the network. Two local GBAs: each console also emulates the other player's GBA and only button presses travel over the network; it starts when another console with the same mode is found (about 10 s search).",
+      "Disabled: a single GBA. Automatic: one GBA per console, the cable signal travels over the network. Two local GBAs: each console also emulates the other player's GBA and only button presses travel over the network; it starts when another console with the same mode is found (about 10 s search). Two local GBAs (Wireless Adapter): the same, with a GBA Wireless Adapter on each GBA instead of the cable (games that use the adapter); choose it on both consoles.",
       {
          { "disabled", "Disabled" },
          { "auto",     "Automatic" },
          { "mul_twin", "Two local GBAs" },
          { "rfu",      "GBA Wireless Adapter" },
+         { "rfu_twin", "Two local GBAs (Wireless Adapter)" },
          { NULL, NULL },
       },
       "auto"
