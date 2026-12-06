@@ -61,7 +61,7 @@
 #include "pt_muos_link.h"
 #include "ptlock_cfg.h"
 
-#define PTL_VERSION "1.0.0"
+#define PTL_VERSION "1.0.1"
 #define PTL_PORT 56400
 #define PTL_DELAY 2
 #define PTL_HASH_EVERY 120
@@ -137,8 +137,15 @@ static uint16_t pad_port[2];
 static uint64_t hash_own[8], hash_peer[8];
 static uint32_t hash_own_f[8], hash_peer_f[8];
 static unsigned hashes_ok;
-static uint8_t *own_snap, *own_sram;    /* guest: its own game before the link */
-static size_t own_snap_len, own_sram_len;
+static uint8_t *own_snap;               /* guest: its own game before the link */
+static size_t own_snap_len;
+/* Save memory as the frontend sees it: a buffer owned by this core, so a pointer the frontend keeps
+   (RetroArch's autosave thread reads the pointer it got at load) never shows the host's save memory.
+   Mirrors the stock core's save memory, except on the guest during a link, where it stays frozen at the
+   guest's own. */
+static uint8_t *sram_sh;
+static size_t sram_sh_len;
+static bool sram_pull;                  /* the frontend may have written it (.srm load): copy into the stock core */
 static bool l2_prev;
 static long long last_run_ms;
 static uint8_t last_frame[1024 * 1024 * 2];
@@ -718,6 +725,32 @@ static void start_wait(void)
   pt_li_logf("L2: waiting for the other console");
 }
 
+static void sram_setup(void)
+{
+  free(sram_sh); sram_sh = NULL; sram_sh_len = 0; sram_pull = false;
+  size_t n = S.get_memory_size(RETRO_MEMORY_SAVE_RAM);
+  void *p = S.get_memory_data(RETRO_MEMORY_SAVE_RAM);
+  if (!n || !p || !(sram_sh = (uint8_t *)malloc(n))) return;
+  memcpy(sram_sh, p, n);
+  sram_sh_len = n;
+  sram_pull = true;
+}
+
+static void sram_pull_now(void)
+{
+  if (!sram_pull) return;
+  sram_pull = false;
+  void *p = S.get_memory_data(RETRO_MEMORY_SAVE_RAM);
+  if (sram_sh && p && S.get_memory_size(RETRO_MEMORY_SAVE_RAM) == sram_sh_len) memcpy(p, sram_sh, sram_sh_len);
+}
+
+static void sram_mirror(void)
+{
+  if (!sram_sh || sram_pull || own_snap) return;        /* frozen on the guest while linked */
+  void *p = S.get_memory_data(RETRO_MEMORY_SAVE_RAM);
+  if (p && S.get_memory_size(RETRO_MEMORY_SAVE_RAM) == sram_sh_len) memcpy(sram_sh, p, sram_sh_len);
+}
+
 /* Back to normal play. Guest: its own game comes back. */
 static void end_session(int msg, bool notify)
 {
@@ -732,7 +765,7 @@ static void end_session(int msg, bool notify)
     bool ok = S.unserialize(own_snap, own_snap_len);
     pt_li_logf("own game restored (%s)", ok ? "ok" : "FAILED");
     free(own_snap); own_snap = NULL;
-    free(own_sram); own_sram = NULL; own_sram_len = 0;
+    sram_mirror();
   }
   if (was != ST_IDLE) {
     pt_li_logf("session end: %s (frames %u, hash checks %u)", msg_text(msg), frame, hashes_ok);
@@ -795,10 +828,6 @@ static void sync_step(void)
       own_snap_len = S.serialize_size();
       own_snap = (uint8_t *)malloc(own_snap_len);
       if (!own_snap || !S.serialize(own_snap, own_snap_len)) { free(own_snap); own_snap = NULL; request_end(M_END_LOST, true); return; }
-      own_sram_len = S.get_memory_size(RETRO_MEMORY_SAVE_RAM);
-      void *sr = S.get_memory_data(RETRO_MEMORY_SAVE_RAM);
-      if (own_sram_len && sr && (own_sram = (uint8_t *)malloc(own_sram_len))) memcpy(own_sram, sr, own_sram_len);
-      else own_sram_len = 0;
       pthread_mutex_lock(&nl);
       pthread_mutex_lock(&opt_lock);
       n_over = 0;
@@ -976,7 +1005,7 @@ static void end_for_function(void)
   if (st != ST_IDLE) end_session(M_END_FUNCTION, true);
 }
 
-RETRO_API void retro_reset(void) { end_for_function(); if (S.lib) S.reset(); }
+RETRO_API void retro_reset(void) { end_for_function(); if (S.lib) { sram_pull_now(); S.reset(); sram_mirror(); } }
 
 static void sha_file(const char *path, char out[65])
 {
@@ -1044,6 +1073,7 @@ RETRO_API bool retro_load_game(const struct retro_game_info *game)
   find_bios(game ? game->path : NULL);
   if (bios_missing) show(M_NO_BIOS, 600);
   game_loaded = S.load_game(game);
+  if (game_loaded) sram_setup();
   return game_loaded;
 }
 
@@ -1051,6 +1081,7 @@ RETRO_API bool retro_load_game_special(unsigned type, const struct retro_game_in
 {
   if (!load_stock()) return false;
   game_loaded = S.load_game_special(type, info, num);
+  if (game_loaded) sram_setup();
   return game_loaded;
 }
 
@@ -1059,6 +1090,7 @@ RETRO_API void retro_unload_game(void)
   if (st != ST_IDLE) end_session(M_END_FUNCTION, true);
   game_loaded = false;
   if (S.lib) S.unload_game();
+  free(sram_sh); sram_sh = NULL; sram_sh_len = 0; sram_pull = false;
 }
 
 RETRO_API unsigned retro_get_region(void) { return S.lib ? S.get_region() : RETRO_REGION_NTSC; }
@@ -1066,23 +1098,32 @@ RETRO_API unsigned retro_get_region(void) { return S.lib ? S.get_region() : RETR
 RETRO_API void *retro_get_memory_data(unsigned id)
 {
   if (!S.lib) return NULL;
-  /* guest during the link: the frontend keeps seeing (and saving) its own save memory */
-  if (id == RETRO_MEMORY_SAVE_RAM && own_sram && st != ST_IDLE) return own_sram;
+  /* always this core's own buffer: on the guest it keeps its own save memory during a link */
+  if (id == RETRO_MEMORY_SAVE_RAM && sram_sh) return sram_sh;
   return S.get_memory_data(id);
 }
 RETRO_API size_t retro_get_memory_size(unsigned id)
 {
   if (!S.lib) return 0;
-  if (id == RETRO_MEMORY_SAVE_RAM && own_sram && st != ST_IDLE) return own_sram_len;
+  if (id == RETRO_MEMORY_SAVE_RAM && sram_sh) return sram_sh_len;
   return S.get_memory_size(id);
 }
 
 RETRO_API size_t retro_serialize_size(void) { return S.lib ? S.serialize_size() : 0; }
-RETRO_API bool retro_serialize(void *data, size_t size) { return S.lib && S.serialize(data, size); }
+RETRO_API bool retro_serialize(void *data, size_t size)
+{
+  if (!S.lib) return false;
+  sram_pull_now();
+  return S.serialize(data, size);
+}
 RETRO_API bool retro_unserialize(const void *data, size_t size)
 {
   end_for_function();
-  return S.lib && S.unserialize(data, size);
+  if (!S.lib) return false;
+  sram_pull_now();
+  bool ok = S.unserialize(data, size);
+  sram_mirror();
+  return ok;
 }
 RETRO_API void retro_cheat_reset(void) { end_for_function(); if (S.lib) S.cheat_reset(); }
 RETRO_API void retro_cheat_set(unsigned index, bool enabled, const char *code)
@@ -1094,6 +1135,7 @@ RETRO_API void retro_cheat_set(unsigned index, bool enabled, const char *code)
 RETRO_API void retro_run(void)
 {
   if (!S.lib) return;
+  sram_pull_now();
   last_run_ms = pt_li_now_ms();
   if (fe_poll) fe_poll();
   uint16_t pad = read_local_pad();
@@ -1114,14 +1156,16 @@ RETRO_API void retro_run(void)
   if (st == ST_WAIT || st == ST_SYNC) {
     if (st == ST_WAIT && wait_notice >= 0) { show(wait_notice, 600); wait_notice = -1; }
     sync_step();
-    if (st != ST_RUN) { dupe_frame(); return; }
+    if (st != ST_RUN) { dupe_frame(); sram_mirror(); return; }
   }
   if (st == ST_RUN) {
     run_linked(pad);
     if (end_req) { int m = end_req; bool notify = end_notify; end_session(m, notify); }
+    sram_mirror();
     return;
   }
   S.run();
+  sram_mirror();
 }
 
 /* tests / diagnostics: "state=<n> frame=<f> hashes=<k> host=<0|1>" */

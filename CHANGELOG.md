@@ -1,5 +1,44 @@
 # Changelog
 
+## nes-v1.0.1 — 2026-12-06 (core release for PixelTether 0.8.x, pre-release, AI-generated, not run on hardware)
+
+Fix for **PixelTether Link (FCEUmm)**: RetroArch keeps the save memory pointer it gets when the game loads (its
+SRAM autosave thread writes from it). In 1.0.0 that pointer was the stock core's own save memory, which on the guest
+holds the host's save memory during a link, so an autosave (or a save written at that moment) could put the host's save memory into the
+guest's .srm file. Now the core always hands RetroArch a buffer of its own: it mirrors the game's save memory, stays
+frozen at the guest's own save memory while linked, and follows the guest's game again when the link ends. A .srm
+loaded by RetroArch after the game starts is passed to the stock core. The link protocol is unchanged (1.0.0 and 1.0.1
+consoles link with each other).
+- Evidence: x86_64 and arm64 (buster build, QEMU) with FCEUmm built from libretro source and a homebrew test ROM. The test now keeps the pointer from load time like RetroArch: with 1.0.0 the guest's kept pointer
+  showed the host's save memory (FAIL), with 1.0.1 it keeps the guest's own and a .srm written after load reaches the
+  game (PASS). RetroArch itself was not run.
+
+## snes-v1.0.1 — 2026-12-06 (core release for PixelTether 0.8.x, pre-release, AI-generated, not run on hardware)
+
+Fix for **PixelTether Link (Snes9x)**: RetroArch keeps the save memory pointer it gets when the game loads (its
+SRAM autosave thread writes from it). In 1.0.0 that pointer was the stock core's own save memory, which on the guest
+holds the host's save memory during a link, so an autosave (or a save written at that moment) could put the host's save memory into the
+guest's .srm file. Now the core always hands RetroArch a buffer of its own: it mirrors the game's save memory, stays
+frozen at the guest's own save memory while linked, and follows the guest's game again when the link ends. A .srm
+loaded by RetroArch after the game starts is passed to the stock core. The link protocol is unchanged (1.0.0 and 1.0.1
+consoles link with each other).
+- Evidence: x86_64 with Snes9x built from libretro source and a homebrew test ROM (this core was not run on arm64; the shared link code was, with the NES core). The test now keeps the pointer from load time like RetroArch: with 1.0.0 the guest's kept pointer
+  showed the host's save memory (FAIL), with 1.0.1 it keeps the guest's own and a .srm written after load reaches the
+  game (PASS). RetroArch itself was not run.
+
+## neogeo-v1.0.1 — 2026-12-06 (core release for PixelTether 0.8.x, pre-release, AI-generated, not run on hardware)
+
+Fix for **PixelTether Link (FBNeo)**: RetroArch keeps the save memory pointer it gets when the game loads (its
+SRAM autosave thread writes from it). In 1.0.0 that pointer was the stock core's own save memory, which on the guest
+holds the host's save memory during a link, so an autosave (or a save written at that moment) could put the host's save memory into the
+guest's .srm file. Now the core always hands RetroArch a buffer of its own: it mirrors the game's save memory, stays
+frozen at the guest's own save memory while linked, and follows the guest's game again when the link ends. A .srm
+loaded by RetroArch after the game starts is passed to the stock core. The link protocol is unchanged (1.0.0 and 1.0.1
+consoles link with each other).
+- Evidence: x86_64 only with the NES stock core standing in for FBNeo; NOT run with FBNeo or any Neo Geo game. The test now keeps the pointer from load time like RetroArch: with 1.0.0 the guest's kept pointer
+  showed the host's save memory (FAIL), with 1.0.1 it keeps the guest's own and a .srm written after load reaches the
+  game (PASS). RetroArch itself was not run.
+
 ## neogeo-v1.0.0 — 2026-12-06 (core release for PixelTether 0.8.x, pre-release, AI-generated, not run on hardware)
 
 New link core **PixelTether Link (FBNeo)** for two-player Neo Geo games (core id `neogeo`, capability

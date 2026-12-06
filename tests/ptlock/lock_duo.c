@@ -28,7 +28,7 @@ struct con {
   volatile uint32_t frames;            /* retro_run calls */
   volatile int state; volatile uint32_t lframe, hashes;
   volatile int snap_at; volatile int snap_done;
-  uint8_t snap[16], ram[16], sram[2];
+  uint8_t snap[16], ram[16], sram[2], csram[2], cmagic[2]; volatile int has_sram;
   volatile int m_p1, m_p2, m_diff, m_ended, m_peer, m_nostock, m_nobios, m_biosdiff;
   char last[200];
 };
@@ -95,7 +95,7 @@ static void child(int i, const char *core, const char *rom, const char *dir)
 #define F(n) __typeof__(&n) p_##n = (__typeof__(&n))dlsym(h, #n)
   F(retro_set_environment); F(retro_set_video_refresh); F(retro_set_audio_sample); F(retro_set_audio_sample_batch);
   F(retro_set_input_poll); F(retro_set_input_state); F(retro_init); F(retro_load_game); F(retro_run);
-  F(retro_get_memory_data); F(retro_unload_game); F(retro_deinit);
+  F(retro_get_memory_data); F(retro_get_memory_size); F(retro_unload_game); F(retro_deinit);
   void (*p_ptl_status)(char *, size_t) = (void (*)(char *, size_t))dlsym(h, "ptl_status");
   p_retro_set_environment(env_cb);
   p_retro_set_video_refresh(video);
@@ -110,6 +110,9 @@ static void child(int i, const char *core, const char *rom, const char *dir)
   if (f) fclose(f);
   struct retro_game_info gi = { rom, buf, n, NULL };
   if (!p_retro_load_game(&gi)) { C[i].load_failed = 1; _exit(3); }
+  /* like RetroArch: keep the save memory pointer from load time (autosave thread) and load a .srm into it */
+  uint8_t *cached = (uint8_t *)p_retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
+  if (cached && p_retro_get_memory_size(RETRO_MEMORY_SAVE_RAM) >= 16) { cached[8] = 0x5a; cached[9] = (uint8_t)(0xa0 + i); C[i].has_sram = 1; }
   C[i].loaded = 1;
   const unsigned off = getenv("RAM_OFF") ? (unsigned)strtoul(getenv("RAM_OFF"), NULL, 0) : 0x10;
   while (!C[i].quit) {
@@ -129,6 +132,7 @@ static void child(int i, const char *core, const char *rom, const char *dir)
     uint8_t *sr = (uint8_t *)p_retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
     if (ram) memcpy(C[i].ram, ram + off, 16);
     if (sr) memcpy(C[i].sram, sr, 2);
+    if (cached) { memcpy(C[i].csram, cached, 2); memcpy(C[i].cmagic, cached + 8, 2); }
     if (stt == 3 && C[i].snap_at && (int)fr == C[i].snap_at && ram) { memcpy(C[i].snap, ram + off, 16); C[i].snap_done = 1; }
     usleep(getenv("SLOW") ? 16000 : 4000);
   }
@@ -247,6 +251,14 @@ int main(void)
   CHECK(!memcmp(C[1].sram, b_sr1, 2) && memcmp(C[0].sram, a_sr1, 2),
         "B: the frontend sees B's own (frozen) save memory during the link, A's keeps changing (B %02x%02x, A %02x%02x -> %02x%02x)",
         C[1].sram[1], C[1].sram[0], a_sr1[1], a_sr1[0], C[0].sram[1], C[0].sram[0]);
+  if (C[0].has_sram) {
+    CHECK(!memcmp(C[1].csram, b_sr1, 2) && memcmp(C[0].csram, a_sr1, 2),
+          "pointer kept from load (autosave): B still shows its own save memory, A's changes (B %02x%02x, A %02x%02x)",
+          C[1].csram[1], C[1].csram[0], C[0].csram[1], C[0].csram[0]);
+    CHECK(C[0].cmagic[0] == 0x5a && C[0].cmagic[1] == 0xa0 && C[1].cmagic[0] == 0x5a && C[1].cmagic[1] == 0xa1,
+          ".srm written by the frontend after load reached the game and stays each console's own (A %02x%02x, B %02x%02x)",
+          C[0].cmagic[0], C[0].cmagic[1], C[1].cmagic[0], C[1].cmagic[1]);
+  }
   press(0);
   CHECK(wait_for(both_idle, 10000), "L2 on A ends the link on both");
   usleep(500000);
@@ -255,6 +267,12 @@ int main(void)
   CHECK(b_cnt < a_cnt && b_cnt + 120 < a_cnt, "B is back in its own game (B counter %u, A counter %u)", b_cnt, a_cnt);
   uint32_t a0 = C[0].frames, b0 = C[1].frames; usleep(500000);
   CHECK(C[0].frames > a0 && C[1].frames > b0, "both keep running unlinked");
+  if (C[1].has_sram) {
+    uint8_t c1[2]; memcpy(c1, C[1].csram, 2); usleep(300000);
+    CHECK(memcmp(c1, C[1].csram, 2) && !memcmp(C[1].csram, C[1].sram, 2) && C[1].cmagic[1] == 0xa1,
+          "after the link B's kept pointer follows B's own game again (%02x%02x -> %02x%02x)", c1[1], c1[0],
+          C[1].csram[1], C[1].csram[0]);
+  }
 out:
   C[0].quit = C[1].quit = 1;
   C[0].hold = C[1].hold = 0;
