@@ -13,6 +13,7 @@ object NativeHost {
     const val EV_NOTICE = 7
     const val EV_ERROR = 8
     const val EV_RESYNC = 9
+    const val EV_REFUSED = 10          // a console was refused: value = reason code, text = "<console>: <reason>"
 
     @JvmStatic external fun jitProbe(): Boolean
     @JvmStatic external fun start(cacheDir: String, systemDir: String, name: String, abi: String, trusted: String,
@@ -26,7 +27,8 @@ object NativeHost {
     @JvmStatic external fun stats(): String
 
     // the phone as a player (local slot of the link server)
-    /** slot >= 0, < 0 error (-2 no trusted core, -3 link rules differ, -4 room full). Call before startGame(). */
+    /** slot 0 (the phone is always Player 1), < 0 error: -1 bad argument / game running / already added, -2 no trusted core,
+     *  -3 link rules differ, -4 room full, -5 not a GBA game (size or header). Call before startGame(). */
     @JvmStatic external fun addLocal(rom: ByteArray, save: ByteArray?, name: String): Int
     @JvmStatic external fun removeLocal(): Int
     /** current pad, libretro joypad bits (B Y Select Start Up Down Left Right A X L R = bits 0..11) */

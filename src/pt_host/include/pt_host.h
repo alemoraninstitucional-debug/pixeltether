@@ -92,6 +92,7 @@ enum pth_event {
   PTH_EV_NOTICE = 7,       /* value = notice code, text */
   PTH_EV_ERROR = 8,
   PTH_EV_RESYNC = 9,       /* slot was resynchronized (hash mismatch) */
+  PTH_EV_REFUSED = 10,     /* a console was refused: slot, value = PTH_R_* code, text = "<console>: <reason>" (also sent to it) */
 };
 
 /* Native code trust (docs/ARCHITECTURE.md "Core trust"): the host loads a core library only when its
@@ -181,9 +182,10 @@ int pth_file_sha256(const char *path, uint8_t out[32], uint64_t *size);
 const struct pth_trusted_core *pth_trust_find(const struct pth_trusted_core *list, unsigned n, const uint8_t sha[32],
                                               const char *abi, const char *build_id);
 /* --- local player (thread safe unless noted) */
-/* Reserve slot 0 (or the next free slot) for a local player. Not while a game runs. Returns the slot, or
+/* Reserve slot 0 for the local player: the phone is always Player 1 (a console that already took slot 0 moves
+ * to the next free one). Not while a game runs. Returns 0, or
  * -1 bad arguments / game running / local already added, -2 no trusted core available, -3 link rules differ
- * from a console already in the room, -4 room full. The game is also stored in the content cache, so a console
+ * from a console already in the room, -4 room full, -5 not a GBA game (size 0xC0..32 MiB or header check). The game is also stored in the content cache, so a console
  * that offers the same game uploads nothing; with a local player and no console game yet, the room's game is
  * the local one (pth_host_room_game). */
 int pth_host_add_local(struct pth_host *h, const struct pth_local_cfg *cfg);

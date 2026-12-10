@@ -448,6 +448,53 @@ class PhoneRoomLinkInfoAndPairingTests(WfdBase):
                 d.shutdown_session()
                 nc.remove_session()
 
+    def test_phone_room_pair_timeout_uses_phone_message_and_console_keeps_pair_timeout(self):
+        # Silent phone room: never answers before pairing timeout -> msg.phone_pair_timeout
+        port = free_port()
+        d = linkd.Daemon({"transport": "wifi-direct", "action": "connect", "peer": "ap:" + PHONE_SSID})
+        link = {"transport": "wifi-direct", "role": "guest", "iface": None, "local_ip": "127.0.0.1",
+                "peer_ip": "127.0.0.2", "peer_name": PHONE_NAME, "peer_kind": "android_host",
+                "extra": {"ssid": PHONE_SSID}}
+        env_patch = mock.patch.dict(os.environ, {"PT_PORT_DIAG": str(port), "PT_NO_PAIR": "0",
+                                                 "PT_PAIR_TIMEOUT": "0.3", "PT_CONFIRM_TIMEOUT": "5.0",
+                                                 "PT_PROBE_INTERVAL": "0.1", "PT_PROTECTION_FAKE": "/nonexistent"})
+        with env_patch:
+            t = threading.Thread(target=d.serve, args=(link,), daemon=True)
+            t.start()
+            try:
+                t.join(5)
+                self.assertFalse(t.is_alive())
+                self.assertEqual(d.fail_key, "msg.phone_pair_timeout")
+            finally:
+                d.stop = True
+                t.join(2)
+                d.shutdown_session()
+                nc.remove_session()
+
+        # Console room with peer that opens pairing (pending) and never confirms -> msg.pair_timeout
+        port2 = free_port()
+        unconfirmed = FakePhonePair("127.0.0.2", port2, name="ConsoleHost")
+        unconfirmed.pr = net_pair.Pairing(auto=False, name="ConsoleHost")
+        self.addCleanup(unconfirmed.stop)
+        d2 = linkd.Daemon({"transport": "wifi-direct", "action": "connect", "peer": "ap:" + HOST_SSID})
+        link2 = {"transport": "wifi-direct", "role": "guest", "iface": None, "local_ip": "127.0.0.1",
+                 "peer_ip": "127.0.0.2", "peer_name": "ConsoleHost", "extra": {"ssid": HOST_SSID}}
+        env_patch2 = mock.patch.dict(os.environ, {"PT_PORT_DIAG": str(port2), "PT_NO_PAIR": "0",
+                                                  "PT_PAIR_TIMEOUT": "0.3", "PT_CONFIRM_TIMEOUT": "5.0",
+                                                  "PT_PROBE_INTERVAL": "0.1", "PT_PROTECTION_FAKE": "/nonexistent"})
+        with env_patch2:
+            t2 = threading.Thread(target=d2.serve, args=(link2,), daemon=True)
+            t2.start()
+            try:
+                t2.join(5)
+                self.assertFalse(t2.is_alive())
+                self.assertEqual(d2.fail_key, "msg.pair_timeout")
+            finally:
+                d2.stop = True
+                t2.join(2)
+                d2.shutdown_session()
+                nc.remove_session()
+
 
 if __name__ == "__main__":
     unittest.main()

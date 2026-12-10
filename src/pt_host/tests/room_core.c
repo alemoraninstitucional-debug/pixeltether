@@ -5,9 +5,12 @@
  * each console's R2 press frame.
  *
  *   room_core <core.so> <rom.gba> <players> <frames> <cache dir> [--trust FILE] [--delay D] [--corrupt F]
- *             [--core2 FILE]
+ *             [--core2 FILE] [--rom2 FILE]
  * --core2 FILE: mixed room, the odd consoles (2nd, 4th) run FILE (another official build) and the server bundles
  *               both cores. With --trust, FILE's build must be listed or those consoles are REFUSED.
+ *
+ * --rom2 FILE: a DIFFERENT game for the odd consoles: every slot runs its own ROM, the server never refuses a
+ *              console for its game (only identical sha256 are stored once).
  *
  * Prints RESULT room_core=PASS/FAIL/REFUSED. */
 #define _GNU_SOURCE
@@ -21,6 +24,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <dirent.h>
 #include "pt_host.h"
 #include "pth_client.h"
 #include "pth_crypto.h"
@@ -42,7 +46,7 @@ static void hev(void *ctx, int e, int slot, int v, const char *text)
 {
   (void)ctx;
   if (e == PTH_EV_RESYNC) resyncs_seen++;
-  if (e == PTH_EV_LOG || e == PTH_EV_RESYNC || e == PTH_EV_ERROR || e == PTH_EV_STARTED || e == PTH_EV_ENDED)
+  if (e == PTH_EV_LOG || e == PTH_EV_RESYNC || e == PTH_EV_ERROR || e == PTH_EV_STARTED || e == PTH_EV_ENDED || e == PTH_EV_REFUSED)
     fprintf(stderr, "[server] ev %d slot %d v %d %s\n", e, slot, v, text ? text : "");
 }
 
@@ -322,7 +326,7 @@ static unsigned parse_u(const char *s, const char *key)
 
 int main(int argc, char **argv)
 {
-  const char *trust_file = NULL, *core2 = NULL;
+  const char *trust_file = NULL, *core2 = NULL, *rom2 = NULL;
   int D = 2, corrupt_at = -1;
   char *pos[8];
   int np = 0;
@@ -330,6 +334,7 @@ int main(int argc, char **argv)
     if (!strcmp(argv[i], "--trust") && i + 1 < argc) trust_file = argv[++i];
     else if (!strcmp(argv[i], "--delay") && i + 1 < argc) D = atoi(argv[++i]);
     else if (!strcmp(argv[i], "--core2") && i + 1 < argc) core2 = argv[++i];
+    else if (!strcmp(argv[i], "--rom2") && i + 1 < argc) rom2 = argv[++i];
     else if (!strcmp(argv[i], "--corrupt") && i + 1 < argc) corrupt_at = atoi(argv[++i]);
     else if (np < 8) pos[np++] = argv[i];
   }
@@ -342,11 +347,15 @@ int main(int argc, char **argv)
   size_t rom_n = 0;
   uint8_t *rom_b = slurp(rom, &rom_n);
   if (!rom_b) { fprintf(stderr, "cannot read rom %s\n", rom); return 2; }
+  size_t rom2_n = 0;
+  uint8_t *rom2_b = rom2 ? slurp(rom2, &rom2_n) : NULL;
+  if (rom2 && !rom2_b) { fprintf(stderr, "cannot read rom %s\n", rom2); return 2; }
   mkdir(cache, 0700);
 
   struct core_console C[MAX_CON];
   for (unsigned s = 0; s < n; s++) {
-    if (open_console(&C[s], s, (core2 && (s & 1)) ? core2 : core, rom, rom_b, rom_n, cache)) return 2;
+    if (open_console(&C[s], s, (core2 && (s & 1)) ? core2 : core, (rom2 && (s & 1)) ? rom2 : rom,
+                     (rom2 && (s & 1)) ? rom2_b : rom_b, (rom2 && (s & 1)) ? rom2_n : rom_n, cache)) return 2;
     /* each console runs some normal frames before pressing R2 */
     for (unsigned k = 0; k < 30 + 7 * s; k++) C[s].run();
   }
@@ -486,6 +495,15 @@ int main(int argc, char **argv)
     }
   }
   const double dt = now_s() - (tplay ? tplay : t0);
+  int games_on_phone = 0;                    /* distinct games the phone holds while the room plays */
+  {
+    char cd[700];
+    snprintf(cd, sizeof(cd), "%s/content", cache);
+    DIR *d = opendir(cd);
+    struct dirent *de;
+    while (d && (de = readdir(d))) { size_t l = strlen(de->d_name); if (l > 4 && !strcmp(de->d_name + l - 4, ".gba")) games_on_phone++; }
+    if (d) closedir(d);
+  }
 
   /* Give the server thread a moment to verify the final hashes before teardown. */
   {
@@ -567,6 +585,14 @@ int main(int argc, char **argv)
     }
   }
 
+  if (rom2 && !refused_seen && n >= 2) {
+    uint8_t a[32], b[32];
+    pth_sha256(rom_b, rom_n, a); pth_sha256(rom2_b, rom2_n, b);
+    if (!memcmp(a, b, 32)) { fprintf(stderr, "--rom2 is the same game as the first ROM\n"); bad = 1; }
+    if (games_on_phone != 2) { fprintf(stderr, "the phone holds %d games, expected 2 (one per distinct ROM)\n", games_on_phone); bad = 1; }
+  } else if (!refused_seen) {
+    if (games_on_phone != 1) { fprintf(stderr, "the phone holds %d games, expected 1 (identical games are stored once)\n", games_on_phone); bad = 1; }
+  }
   printf("room_core: players=%u frames=%u delay=%d %.0f fps per console, server resyncs %u, refused %d%s%s\n",
          n, frames, D, dt > 0 ? frames / dt : 0.0, srv_resyncs, refused_seen,
          refused_seen ? ": " : "", last_refusal);

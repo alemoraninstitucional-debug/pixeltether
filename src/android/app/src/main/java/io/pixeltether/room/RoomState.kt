@@ -16,6 +16,7 @@ object RoomState {
     val slots = Array(4) { Slot() }
     val asks = ArrayDeque<Pair<Int, String>>()   // (peer, console name) waiting for "Accept?"
     var trustStatus = ""
+    var lastIssue = ""          // last refusal / start failure reported by the server (why a console could not join)
     var localSlot = -1          // slot of the phone's own game, -1 when the phone is not a player
 
     private val listeners = mutableListOf<() -> Unit>()
@@ -24,7 +25,7 @@ object RoomState {
     fun changed() { listeners.toList().forEach { it() } }
 
     fun reset() {
-        localSlot = -1; phase = Phase.CLOSED; ssid = ""; ownerIp = ""; stationLost = false
+        lastIssue = ""; localSlot = -1; phase = Phase.CLOSED; ssid = ""; ownerIp = ""; stationLost = false
         slots.indices.forEach { slots[it] = Slot() }
         asks.clear()
     }

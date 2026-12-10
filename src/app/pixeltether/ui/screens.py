@@ -975,6 +975,10 @@ class TransportScreen(Screen):
             app.refresh_status()
         self._wsubmit(app, ["wifi-direct", "connect", p["addr"]], cb, 60.0)
 
+    def _is_phone_join(self, pid):
+        p = self.found.get(pid) or {}
+        return p.get("kind") == "server" or str(p.get("addr") or "").startswith("ap:DIRECT-PT-")
+
     def _join_tick(self, app, now):
         st = app.status.get("state") or "idle"
         name = self._name(self.joining)
@@ -992,9 +996,10 @@ class TransportScreen(Screen):
             self._rooms_stop(app, "join ended")
             return
         if now >= self.join_until:
+            is_phone = self._is_phone_join(self.joining)
             ptlog_info("wifi room: no answer from %s within %ds" % (name, self.CALL_TIMEOUT_S))
             self.joining = None
-            app.info(app.tr("wifi.no_answer", name=name))
+            app.info(app.tr("msg.phone_pair_timeout") if is_phone else app.tr("wifi.no_answer", name=name))
             self._rooms_stop(app, "no answer")
 
     # rows --------------------------------------------------------------------------------------
@@ -1956,6 +1961,14 @@ class UsbDiagScreen(Screen):
         Screen.__init__(self)
         self.data = None            # last probe reply
         self.error = None
+        self._online = None         # None: checking / unknown, True/False: last `diag online`
+        self._upload_pending = False
+        self._net_token = 0
+        self._saved_file = self.FILE
+
+    def on_leave(self, app):
+        self._net_token += 1
+        self._upload_pending = False
 
     def on_enter(self, app):
         self.run(app)
@@ -2149,7 +2162,56 @@ class UsbDiagScreen(Screen):
                 app.info(app.tr("usbdiag.save_fail", err=str(e)))
                 return
             log.info("diagnostics report saved to %s (%d bytes)", path, len(self.raw_text()))
-            app.info(app.tr("usbdiag.saved", path=path))
+            self._saved_file = os.path.basename(path)
+            self._online = None
+            self._upload_pending = False
+            self._net_token += 1
+            tok = self._net_token
+
+            def on_net(res):
+                if tok != self._net_token:
+                    return
+                self._online = bool(res.ok and isinstance(res.data, dict) and res.data.get("online"))
+                if self._upload_pending and self._online and app.screen is self and not app.dialog:
+                    self._upload_pending = False
+                    self._ask_upload(app)
+            app.worker.submit(["diag", "online"], on_net, 10.0)
+            app.info(app.tr("usbdiag.saved", path=path), on_close=lambda: self._after_saved(app))
+
+    def _after_saved(self, app):
+        if self._online is True:
+            self._ask_upload(app)
+        elif self._online is None:
+            self._upload_pending = True
+
+    def _ask_upload(self, app):
+        app.ask(app.tr("usbdiag.upload_ask"), lambda: self._open_qr(app), yes_no=True)
+
+    def _open_qr(self, app):
+        try:
+            from backend import sysreport
+            url = sysreport.build_discussion_url(self.raw_text(), filename=self._saved_file or self.FILE)
+        except Exception as e:
+            log.warning("diagnostics discussion URL failed: %r", e)
+            app.info(app.tr("usbdiag.qr_error"))
+            return
+        app.push(DiagQrScreen(url))
+
+
+class DiagQrScreen(Screen):
+    """Displays a QR code linking to a pre-filled GitHub Diagnostics discussion."""
+    show_title = False
+    qr_view = True
+    caption_key = "usbdiag.qr_caption"
+
+    def __init__(self, url):
+        Screen.__init__(self)
+        from . import qr as qr_mod
+        self.url = url
+        self.qr = qr_mod.encode(url)
+
+    def hints(self, app):
+        return [("B", "hint.back")]
 
 
 # ---------------------------------------------------------------------------------------

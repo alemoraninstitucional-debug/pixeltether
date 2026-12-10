@@ -35,6 +35,7 @@ struct pth_client {
   uint32_t in_first; uint16_t in_buf[16]; unsigned in_cnt;
   uint32_t in_next;            /* first frame whose input was not sent yet */
   int eof;
+  int got_msg;                 /* the phone sent at least one message (it knows this pairing) */
 };
 
 static void fail(struct pth_client *c, const char *fmt, const char *a)
@@ -261,7 +262,10 @@ int pth_client_poll(struct pth_client *c, int timeout_ms)
     }
     ssize_t k = recv(c->fd, c->in + c->in_n, c->in_cap - c->in_n, MSG_DONTWAIT);
     if (k == 0) { c->eof = 1; break; }
-    if (k < 0) break;
+    if (k < 0) {
+      if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) c->eof = 1;   /* reset: same as a close */
+      break;
+    }
     c->in_n += (size_t)k;
   }
   size_t pos = 0;
@@ -271,13 +275,17 @@ int pth_client_poll(struct pth_client *c, int timeout_ms)
     if (rc < 0) { fail(c, "bad message from the phone%s", NULL); return c->phase; }
     if (rc == 0) break;
     pos += used;
+    c->got_msg = 1;
     on_msg(c, t, body, bl);
     if (c->fd < 0) return c->phase;
   }
   memmove(c->in, c->in + pos, c->in_n - pos);
   c->in_n -= pos;
   if (c->eof && c->fd >= 0) {               /* after the last messages (a REFUSE says why) */
-    if (c->phase != PTH_C_ENDED) fail(c, "the phone closed the room%s", NULL);
+    if (c->phase == PTH_C_ENDED) { close(c->fd); c->fd = -1; }
+    else if (!c->got_msg) fail(c, "the phone does not know this pairing (pair this console again in the app)%s", NULL);
+    else if (c->phase == PTH_C_PLAYING) fail(c, "the phone closed the room%s", NULL);
+    else if (c->phase != PTH_C_ENDED) fail(c, "the phone closed the connection before the game started%s", NULL);
     else { close(c->fd); c->fd = -1; }
     return c->phase;
   }

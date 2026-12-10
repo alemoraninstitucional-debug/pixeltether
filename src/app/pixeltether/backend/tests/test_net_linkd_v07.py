@@ -118,7 +118,9 @@ class PairingTests(PairBase):
         # session.json: 0600, owned by the launching uid, one line
         st = os.stat(sess_path(a))
         self.assertEqual(stat.S_IMODE(st.st_mode), 0o600)
-        self.assertEqual(st.st_uid, os.geteuid())
+        # launching uid: under sudo (CI runs the suite with sudo) the app hands the file to the invoking user
+        want = {os.geteuid()} | ({int(os.environ["SUDO_UID"])} if os.geteuid() == 0 and os.environ.get("SUDO_UID") else set())
+        self.assertIn(st.st_uid, want)
         self.assertEqual(len(open(sess_path(a)).read().splitlines()), 1)
         self.assertFalse([n for n in os.listdir(a["_dir"]) if "session.json.tmp" in n])
         self.assertEqual(stat.S_IMODE(os.stat(a["PIXELTETHER_STATUS"]).st_mode), 0o644)

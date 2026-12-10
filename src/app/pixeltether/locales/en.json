@@ -648,5 +648,9 @@
   "band.room_no_country": "Could not determine the Wi-Fi country (no nearby network advertises it): room on 2.4 GHz.",
   "band.room_ignored": "Your Wi-Fi did not accept the Wi-Fi country (it stays in the world region 00): room on 2.4 GHz.",
   "band.room_region": "Your Wi-Fi country does not allow rooms on 5 GHz: room on 2.4 GHz.",
-  "tile.tools_short": "Settings & status"
+  "tile.tools_short": "Settings & status",
+  "usbdiag.upload_ask": "Upload this diagnostics to the internet to help compatibility with other consoles? A QR code will open a pre-filled post in the PixelTether Diagnostics discussions.",
+  "usbdiag.qr_caption": "Scan with your phone (you need a GitHub account)",
+  "usbdiag.qr_error": "Could not create the QR code. The diagnostics file is still saved on the console.",
+  "msg.phone_pair_timeout": "The phone did not answer. Check that PixelTether Room is open on the phone and not paused by battery saving."
 }

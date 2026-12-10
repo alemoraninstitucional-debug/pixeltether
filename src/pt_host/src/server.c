@@ -23,6 +23,9 @@
 
 #define MAXC 8                 /* connections (4 players + joiners being refused) */
 #define MAXP 8                 /* pairing peers */
+#define MAXK 32                /* paired sessions kept (reused by every connection of a console, LRU) */
+#define KEY_LIFE (12 * 3600.0) /* a pairing stays valid this long while the room is open */
+#define NDRAIN 8               /* refused connections being closed gently (see refuse()) */
 #define HRING 64
 
 typedef void (*cap_fn)(void *, size_t);
@@ -44,6 +47,8 @@ struct conn {
   uint8_t *in; size_t in_n, in_cap;
   uint8_t *out; size_t out_n, out_cap;
   char name[32], build[64];
+  char sid[17];                /* pairing session of this connection */
+  int quiet;                   /* the reason was already reported (refusal) */
   uint32_t link_abi;
   uint8_t core_sha[32]; uint32_t core_size;
   char core_path[512];
@@ -100,7 +105,8 @@ struct pth_host {
   pthread_mutex_t mu;
   struct conn cn[MAXC];
   struct peer pr[MAXP];
-  struct { char sid[17]; uint8_t key[32]; char name[25]; int used; } keys[MAXP];
+  struct { char sid[17]; uint8_t key[32]; char name[25]; int used; double t; } keys[MAXK];
+  struct { int fd; double until; } drain[NDRAIN];
   /* game */
   unsigned n;                              /* players in the running game */
   int slot_conn[PTH_MAX_PLAYERS];
@@ -129,6 +135,8 @@ static void ev(struct pth_host *h, int e, int slot, int v, const char *fmt, ...)
   if (h->c.event) h->c.event(h->c.ctx, e, slot, v, b);
 }
 #define LOG(h, ...) ev(h, PTH_EV_LOG, -1, 0, __VA_ARGS__)
+/* a reason the user must see (the phone shows PTH_EV_ERROR texts) */
+#define SFAIL(h, ...) do { ev(h, PTH_EV_LOG, -1, 0, __VA_ARGS__); ev(h, PTH_EV_ERROR, -1, 0, __VA_ARGS__); } while (0)
 
 /* ---------------------------------------------------------------- output */
 static int qsend(struct pth_host *h, struct conn *c, uint8_t type, const void *body, size_t n)
@@ -378,19 +386,19 @@ static int open_local(struct pth_host *h, int k)
   char err[256] = "", slotlib[600];
   snprintf(slotlib, sizeof(slotlib), "%s/slots/p%d_local.so", h->c.cache_dir, k);
   if (copy_file(l->core, slotlib) || pth_core_trusted(h->c.trusted, h->c.ntrusted, slotlib, h->c.abi, NULL, NULL)) {
-    LOG(h, "start: the core of the local player is not trusted");
+    SFAIL(h, "start: the core of the local player is not trusted");
     return -1;
   }
-  if (local_rom_file(h)) { LOG(h, "start: cannot store the local game"); return -1; }
+  if (local_rom_file(h)) { SFAIL(h, "start: cannot store the local game"); return -1; }
   h->slot_conn[k] = -1;
   l->slot = k;
   h->inst[k] = h->c.be->open(h->c.be->ctx, (unsigned)k, slotlib, err, sizeof(err));
-  if (!h->inst[k]) { LOG(h, "start: local slot: %s", err); return -1; }
+  if (!h->inst[k]) { SFAIL(h, "start: local slot: %s", err); return -1; }
   if (h->c.be->set_option)
     for (unsigned i = 0; i < l->npend; i++)
       if (h->c.be->set_option(h->inst[k], l->pend[i].k, l->pend[i].v))
-        LOG(h, "start: core option %s=%s not accepted", l->pend[i].k, l->pend[i].v);
-  if (h->c.be->load(h->inst[k], l->rom_path)) { LOG(h, "start: the local game does not load"); return -1; }
+        SFAIL(h, "start: core option %s=%s not accepted", l->pend[i].k, l->pend[i].v);
+  if (h->c.be->load(h->inst[k], l->rom_path)) { SFAIL(h, "start: the local game does not load"); return -1; }
   if (l->save) {
     size_t sn = 0;
     void *m = h->c.be->save_mem(h->inst[k], &sn);
@@ -398,12 +406,12 @@ static int open_local(struct pth_host *h, int k)
   }
   ovr_fn ovr = (ovr_fn)X(h, (unsigned)k, "retro_gpsp_twin_session_overrides");
   hl_fn hl = (hl_fn)X(h, (unsigned)k, "retro_pt_headless");
-  if (!ovr || !hl || !X(h, (unsigned)k, "retro_pt_link_capture")) { LOG(h, "start: core lacks the link API"); return -1; }
+  if (!ovr || !hl || !X(h, (unsigned)k, "retro_pt_link_capture")) { SFAIL(h, "start: core lacks the link API"); return -1; }
   ovr(0, h->c.interpreter);                         /* RTC pinned, like the consoles' copies */
   if (l->state) {
     ld_fn ld = (ld_fn)X(h, (unsigned)k, "retro_gpsp_twin_load");
     ssz_fn ssz = (ssz_fn)X(h, (unsigned)k, "retro_gpsp_twin_state_size");
-    if (!ld || !ssz || l->state_n != ssz() || !ld(l->state, l->state_n)) { LOG(h, "start: local state unusable"); return -1; }
+    if (!ld || !ssz || l->state_n != ssz() || !ld(l->state, l->state_n)) { SFAIL(h, "start: local state unusable"); return -1; }
     ovr(1, h->c.interpreter);
   } else {
     /* cold boot: with an official BIOS, run until it hands over to the game so the built-in one can replace it */
@@ -423,7 +431,13 @@ static int start_game(struct pth_host *h)
     for (int i = 0; i < MAXC; i++)
       if (h->cn[i].st == C_READY && h->cn[i].slot == s && n < PTH_MAX_PLAYERS) order[n++] = i;
   }
-  if (n < 2) { LOG(h, "start: %d player(s) ready, need 2", n); return -1; }
+  /* the phone alone is a game (no cable partner); a console alone has nothing to link (its core replays a
+   * link of >= 2 sides), so it needs the phone or another console */
+  if (n < 1 || (n < 2 && !h->lc.on)) {
+    if (n == 1) SFAIL(h, "start: one console alone has nothing to link: add the phone as a player or wait for another console");
+    else SFAIL(h, "start: no player is ready");
+    return -1;
+  }
   h->n = (unsigned)n;
   h->delay = h->delay ? h->delay : 2;
   char err[256];
@@ -437,20 +451,20 @@ static int start_game(struct pth_host *h)
     /* the copy that gets loaded is hashed again: nothing unverified is ever opened */
     if (copy_file(c->core_path, slotlib) ||
         pth_core_trusted(h->c.trusted, h->c.ntrusted, slotlib, h->c.abi, c->build, &t)) {
-      LOG(h, "start: core for %s is not trusted", c->name);
-      return -1;
+      SFAIL(h, "start: core for %s is not trusted", c->name);
+      goto fail;
     }
     h->slot_conn[k] = order[k];
     c->slot = k;
     h->inst[k] = h->c.be->open(h->c.be->ctx, (unsigned)k, slotlib, err, sizeof(err));
-    if (!h->inst[k] || h->c.be->load(h->inst[k], c->rom_path)) { LOG(h, "start: slot %d: %s", k, err); goto fail; }
+    if (!h->inst[k] || h->c.be->load(h->inst[k], c->rom_path)) { SFAIL(h, "start: slot %d: %s", k, err); goto fail; }
     ovr_fn ovr = (ovr_fn)X(h, (unsigned)k, "retro_gpsp_twin_session_overrides");
     ld_fn ld = (ld_fn)X(h, (unsigned)k, "retro_gpsp_twin_load");
     ssz_fn ssz = (ssz_fn)X(h, (unsigned)k, "retro_gpsp_twin_state_size");
     hl_fn hl = (hl_fn)X(h, (unsigned)k, "retro_pt_headless");
-    if (!ovr || !ld || !ssz || !hl || !X(h, (unsigned)k, "retro_pt_link_capture")) { LOG(h, "start: core lacks the link API"); goto fail; }
+    if (!ovr || !ld || !ssz || !hl || !X(h, (unsigned)k, "retro_pt_link_capture")) { SFAIL(h, "start: core lacks the link API"); goto fail; }
     ovr(0, h->c.interpreter);                      /* RTC pinned first: the console's state brings its base */
-    if (c->state_size != ssz() || !ld(c->state, c->state_size)) { LOG(h, "start: %s: state unusable", c->name); goto fail; }
+    if (c->state_size != ssz() || !ld(c->state, c->state_size)) { SFAIL(h, "start: %s: state unusable", c->name); goto fail; }
     ovr(1, h->c.interpreter);                      /* built-in BIOS like the console (PC is in the game now) */
     hl(1);
     if (h->tap[k]) hl(0);                          /* a spectator tap on this slot */
@@ -541,6 +555,8 @@ static void drop_conn(struct pth_host *h, struct conn *c, const char *why)
 {
   if (c->st == C_FREE) return;
   LOG(h, "console %s left (%s)", c->name[0] ? c->name : "?", why);
+  if (!c->quiet && c->st < C_READY && strcmp(why, "bye") && strcmp(why, "room closed") && strncmp(why, "replaced", 8))
+    ev(h, PTH_EV_ERROR, c->slot, 0, "%s: connection lost before the game (%s)", c->name[0] ? c->name : "console", why);
   if (h->started && c->st == C_PLAY && c->slot >= 0 && h->L) {
     pth_linked_drop(h->L, (unsigned)c->slot);      /* the others see an unplugged cable (0xFFFF) */
     h->slot_conn[c->slot] = -1;
@@ -553,15 +569,45 @@ static void drop_conn(struct pth_host *h, struct conn *c, const char *why)
   c->fd = -1; c->slot = -1;
   int left = 0;
   for (int i = 0; i < MAXC; i++) if (h->cn[i].st == C_PLAY) left++;
-  if (h->started && left + (h->lc.live ? 1 : 0) < 2) end_game(h, PTH_E_HOST);
+  if (h->started && left + (h->lc.live ? 1 : 0) < (h->n >= 2 ? 2 : 1)) end_game(h, PTH_E_HOST);
   roster(h);
 }
 
+/* Tell the console why, then close WITHOUT a reset: closing a socket that still has unread data (a console
+ * in the middle of a 32 MiB upload) makes TCP send RST, and a reset can swallow the REFUSE the console has not
+ * read yet. So: send, half-close (FIN after the REFUSE), and keep reading and discarding until the console
+ * closes (or a few seconds pass). Also reported to the phone (PTH_EV_REFUSED). */
 static void refuse(struct pth_host *h, struct conn *c, unsigned code, const char *text)
 {
+  ev(h, PTH_EV_REFUSED, c->slot, (int)code, "%s: %s", c->name[0] ? c->name : "console", text);
   send_str(h, c, PTH_REFUSE, code, text);
-  flush(c);
+  for (int i = 0; i < 50 && c->out_n && c->fd >= 0; i++) {
+    flush(c);
+    if (c->out_n) { struct pollfd pf = { c->fd, POLLOUT, 0 }; poll(&pf, 1, 20); }
+  }
+  if (c->fd >= 0) {
+    shutdown(c->fd, SHUT_WR);
+    int k = 0;
+    while (k < NDRAIN && h->drain[k].fd >= 0) k++;
+    if (k < NDRAIN) { h->drain[k].fd = c->fd; h->drain[k].until = now_s() + 8.0; c->fd = -1; }
+  }
+  c->quiet = 1;
   drop_conn(h, c, text);
+}
+
+static void drain_run(struct pth_host *h)
+{
+  const double t = now_s();
+  for (int i = 0; i < NDRAIN; i++) {
+    if (h->drain[i].fd < 0) continue;
+    uint8_t buf[16384];
+    ssize_t k = recv(h->drain[i].fd, buf, sizeof(buf), MSG_DONTWAIT);
+    while (k > 0) k = recv(h->drain[i].fd, buf, sizeof(buf), MSG_DONTWAIT);
+    if (k == 0 || (k < 0 && errno != EAGAIN && errno != EINTR) || t > h->drain[i].until) {
+      close(h->drain[i].fd);
+      h->drain[i].fd = -1;
+    }
+  }
 }
 
 static void hexsha(const uint8_t *s, char out[65]) { pth_hex_encode(s, 32, out); }
@@ -700,13 +746,13 @@ static void on_msg(struct pth_host *h, struct conn *c, uint8_t t, const uint8_t 
     memcpy(c->rom_sha, sha, 32);
     c->rom_size = size;
     if (h->lc.on && memcmp(h->lc.rom_sha, c->rom_sha, 32)) {
-      send_str(h, c, PTH_NOTICE, PTH_N_ROM_DIFFERS, "different games (e.g. another version or region): some games do not link across regions");
+      send_str(h, c, PTH_NOTICE, PTH_N_ROM_DIFFERS, "different games in this room (version or region): each player runs their own");
       ev(h, PTH_EV_NOTICE, c->slot, PTH_N_ROM_DIFFERS, "different games");
     }
     for (int i = 0; i < MAXC; i++) {
       struct conn *o = &h->cn[i];
       if (o != c && o->rom_path[0] && memcmp(o->rom_sha, c->rom_sha, 32)) {
-        send_str(h, c, PTH_NOTICE, PTH_N_ROM_DIFFERS, "different games (e.g. another version or region): some games do not link across regions");
+        send_str(h, c, PTH_NOTICE, PTH_N_ROM_DIFFERS, "different games in this room (version or region): each player runs their own");
         ev(h, PTH_EV_NOTICE, c->slot, PTH_N_ROM_DIFFERS, "different games");
         break;
       }
@@ -808,11 +854,24 @@ static void on_readable(struct pth_host *h, struct conn *c)
     char sid[17];
     pth_hex_encode(c->in + 4, 8, sid);
     int found = -1;
-    for (int i = 0; i < MAXP; i++) if (h->keys[i].used && !strcmp(h->keys[i].sid, sid)) found = i;
-    if (found < 0) return drop_conn(h, c, "unknown session (not paired)");
+    const double tn = now_s();
+    for (int i = 0; i < MAXK; i++)
+      if (h->keys[i].used && tn - h->keys[i].t > KEY_LIFE) h->keys[i].used = 0;
+    for (int i = 0; i < MAXK; i++) if (h->keys[i].used && !strcmp(h->keys[i].sid, sid)) found = i;
+    if (found < 0) {
+      /* nothing sealed can be said without the key: the phone shows why */
+      ev(h, PTH_EV_ERROR, -1, 0, "a console tried to join without a valid pairing: pair it again from its app");
+      c->quiet = 1;
+      return drop_conn(h, c, "unknown session (not paired)");
+    }
+    /* A pairing is NOT used up by a connection: the console presses R2 again after a refusal, a game or a Wi-Fi
+     * hiccup and reconnects with the same session. A stale connection of the same console is replaced. */
+    for (int i = 0; i < MAXC; i++)
+      if (&h->cn[i] != c && h->cn[i].st >= C_HELLO && !strcmp(h->cn[i].sid, sid)) drop_conn(h, &h->cn[i], "replaced by a new connection of the same console");
+    snprintf(c->sid, sizeof(c->sid), "%s", sid);
     pth_chan_init(&c->ch, h->keys[found].key, 1);
     snprintf(c->name, sizeof(c->name), "%s", h->keys[found].name);
-    h->keys[found].used = 0;                  /* one connection per pairing */
+    h->keys[found].t = tn;
     c->st = C_HELLO;
     pos = 12;
   }
@@ -840,13 +899,21 @@ static void pair_rx(struct pth_host *h)
   socklen_t al = sizeof(a);
   ssize_t k = recvfrom(h->ufd, buf, sizeof(buf), MSG_DONTWAIT, (struct sockaddr *)&a, &al);
   if (k <= 0 || k > PTH_PAIR_DGRAM) return;
+  if (k < 4 || memcmp(buf, "PTC7", 4)) return;    /* PT1 echo probes of the console app are not pairing peers */
   struct peer *p = NULL, *freep = NULL;
   for (int i = 0; i < MAXP; i++) {
     if (h->pr[i].used && h->pr[i].addr.sin_addr.s_addr == a.sin_addr.s_addr && h->pr[i].addr.sin_port == a.sin_port) p = &h->pr[i];
     if (!h->pr[i].used && !freep) freep = &h->pr[i];
   }
   if (!p) {
-    if (!freep) return;
+    if (!freep) {                              /* table full: the oldest finished pairing makes room */
+      for (int i = 0; i < MAXP; i++) {
+        struct peer *q = &h->pr[i];
+        const int done = q->stored || q->p.state == PTH_PAIR_REJECTED || q->p.state == PTH_PAIR_FAILED;
+        if (done && (!freep || q->born < freep->born)) freep = q;
+      }
+      if (!freep) return;
+    }
     p = freep;
     memset(p, 0, sizeof(*p));
     if (pth_pair_init(&p->p, h->c.name, h->c.auto_accept)) return;
@@ -871,15 +938,20 @@ static void pair_tick(struct pth_host *h)
     if (p->p.state == PTH_PAIR_CONFIRMED && !p->stored) {
       p->stored = 1;
       ev(h, PTH_EV_LOG, -1, 0, "paired with %s", p->p.peer_name[0] ? p->p.peer_name : "?");
-      for (int j = 0; j < MAXP; j++) if (!h->keys[j].used) {
-        h->keys[j].used = 1;
-        snprintf(h->keys[j].sid, sizeof(h->keys[j].sid), "%s", p->p.sid);
-        memcpy(h->keys[j].key, p->p.key, 32);
-        snprintf(h->keys[j].name, sizeof(h->keys[j].name), "%s", p->p.peer_name);
-        break;
+      int j = -1, old = -1;                       /* the same session, else a free entry, else the least recently used */
+      for (int i = 0; i < MAXK; i++) {
+        if (h->keys[i].used && !strcmp(h->keys[i].sid, p->p.sid)) { j = i; break; }
+        if (!h->keys[i].used) { if (j < 0) j = i; }
+        else if (old < 0 || h->keys[i].t < h->keys[old].t) old = i;
       }
+      if (j < 0) j = old;
+      h->keys[j].used = 1;
+      h->keys[j].t = t;
+      snprintf(h->keys[j].sid, sizeof(h->keys[j].sid), "%s", p->p.sid);
+      memcpy(h->keys[j].key, p->p.key, 32);
+      snprintf(h->keys[j].name, sizeof(h->keys[j].name), "%s", p->p.peer_name[0] ? p->p.peer_name : "console");
     }
-    if (p->p.state == PTH_PAIR_CONFIRMED && t - p->born > 30) p->used = 0;   /* answered its retransmissions */
+    if (p->p.state == PTH_PAIR_CONFIRMED && p->stored && t - p->born > 10) p->used = 0;   /* answered its retransmissions */
     if (p->p.state == PTH_PAIR_REJECTED || p->p.state == PTH_PAIR_FAILED || t - p->born > 120) {
       if (t - p->born > 10) p->used = 0;
     }
@@ -901,6 +973,7 @@ struct pth_host *pth_host_new(const struct pth_host_cfg *cfg)
   h->ufd = h->lfd = -1;
   pthread_mutex_init(&h->mu, NULL);
   for (int i = 0; i < MAXC; i++) { h->cn[i].fd = -1; h->cn[i].slot = -1; }
+  for (int i = 0; i < NDRAIN; i++) h->drain[i].fd = -1;
   for (int i = 0; i < PTH_MAX_PLAYERS; i++) { h->slot_conn[i] = -1; pthread_mutex_init(&h->vf[i].mu, NULL); }
   char d[600];
   const char *sub[] = { "", "/content", "/cores", "/slots" };
@@ -951,8 +1024,12 @@ int pth_host_run(struct pth_host *h)
           for (int i = 0; i < MAXC; i++) if (h->cn[i].st == C_FREE) { slot = i; break; }
           if (slot < 0) close(fd);
           else {
-            int one = 1;
+            int one = 1, ka = 15, ki = 5, kc = 3;
             setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+            setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof(one));       /* a console that vanished frees its slot */
+            setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &ka, sizeof(ka));
+            setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &ki, sizeof(ki));
+            setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &kc, sizeof(kc));
             fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
             struct conn *c = &h->cn[slot];
             memset(c, 0, sizeof(*c));
@@ -965,6 +1042,7 @@ int pth_host_run(struct pth_host *h)
       }
     }
     pair_tick(h);
+    drain_run(h);
     if (h->start_req && !h->started) { h->start_req = 0; start_game(h); }
     if (h->end_req) { h->end_req = 0; end_game(h, PTH_E_HOST); }
     advance(h);
@@ -972,7 +1050,16 @@ int pth_host_run(struct pth_host *h)
     for (int i = 0; i < MAXC; i++) {
       struct conn *c = &h->cn[i];
       if (c->st == C_FREE) continue;
-      if (t - c->last_rx > (c->st == C_PLAY ? 10.0 : 60.0)) { drop_conn(h, c, "timeout"); continue; }
+      /* silence limits: playing 10 s; a console still connecting / uploading (a slow Wi-Fi, 32 MiB game) 120 s;
+       * a ready console waits for START as long as its core keeps answering pings (its frontend menu stops them) */
+      const double lim = c->st == C_PLAY ? 10.0 : c->st == C_READY ? 1800.0 : c->st == C_PRE ? 20.0 : 120.0;
+      if (t - c->last_rx > lim) {
+        char why[80];
+        snprintf(why, sizeof(why), "no data from the console for %.0f s", lim);
+        if (c->st >= C_HELLO && c->st < C_PLAY) refuse(h, c, PTH_R_TIMEOUT, why);
+        else drop_conn(h, c, "timeout");
+        continue;
+      }
       if (t - last_ping > 1.0 && c->st >= C_HELLO) {
         uint8_t b[8];
         struct pth_w w = { b, 0, 8, 0 };
@@ -989,6 +1076,7 @@ int pth_host_run(struct pth_host *h)
   for (int i = 0; i < MAXC; i++) if (h->cn[i].st != C_FREE) drop_conn(h, &h->cn[i], "room closed");
   close(h->ufd); close(h->lfd);
   h->ufd = h->lfd = -1;
+  for (int i = 0; i < NDRAIN; i++) if (h->drain[i].fd >= 0) { close(h->drain[i].fd); h->drain[i].fd = -1; }
   pthread_mutex_unlock(&h->mu);
   return 0;
 }
@@ -1071,9 +1159,9 @@ static uint8_t *dup_n(const uint8_t *p, size_t n)
 
 int pth_host_add_local(struct pth_host *h, const struct pth_local_cfg *cfg)
 {
-  if (!h || !cfg || !cfg->rom || cfg->rom_size < 0xC0 || cfg->rom_size > PTH_MAX_ROM ||
-      pth_gba_header_ok(cfg->rom, cfg->rom_size))
-    return -1;
+  if (!h || !cfg || !cfg->rom) return -1;
+  if (cfg->rom_size < 0xC0 || cfg->rom_size > PTH_MAX_ROM || pth_gba_header_ok(cfg->rom, cfg->rom_size))
+    return -5;                                        /* not a GBA game (size 0xC0..32 MiB, header check) */
   if (cfg->state && (!cfg->state_size || cfg->state_size > PTH_MAX_STATE)) return -1;
   pthread_mutex_lock(&h->mu);
   int rc = -1;
@@ -1098,8 +1186,21 @@ int pth_host_add_local(struct pth_host *h, const struct pth_local_cfg *cfg)
   for (int i = 0; i < MAXC; i++)
     if (h->cn[i].st > C_HELLO && h->cn[i].link_abi != te->link_abi) goto out;
   rc = -4;
-  const int slot = free_slot(h);
-  if (slot < 0) goto out;
+  const int slot = 0;                                  /* the phone's player is always Player 1 */
+  {
+    const int max = h->c.max_players >= 2 && h->c.max_players <= 4 ? h->c.max_players : 4;
+    int used = 0, mover = -1;
+    for (int i = 0; i < MAXC; i++)
+      if (h->cn[i].st >= C_HELLO && h->cn[i].slot >= 0) { used++; if (h->cn[i].slot == 0) mover = i; }
+    if (used >= max) goto out;
+    if (mover >= 0) {                                  /* a console joined first: it moves to the next free slot */
+      for (int s = 1; s < max; s++) {
+        int taken = 0;
+        for (int i = 0; i < MAXC; i++) if (h->cn[i].st >= C_HELLO && h->cn[i].slot == s) taken = 1;
+        if (!taken) { h->cn[mover].slot = s; break; }
+      }
+    }
+  }
   memset(l, 0, sizeof(*l));
   l->rom = dup_n(cfg->rom, cfg->rom_size); l->rom_n = cfg->rom_size;
   l->save = dup_n(cfg->save, cfg->save ? cfg->save_size : 0); l->save_n = l->save ? cfg->save_size : 0;

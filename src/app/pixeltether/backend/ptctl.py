@@ -65,7 +65,8 @@ import ptlog  # noqa: E402
 from net_common import PTError  # noqa: E402
 
 NEED_ROOT = {"wifi-direct", "usb", "hotspot", "lan", "disconnect", "wifi"}
-READONLY_SUBS = {("lan", "peers"), ("usb", "roles"), ("usb", "power"), ("usb", "probe"), ("diag", "full")}   # everything else touches the supplicant / netlink
+READONLY_SUBS = {("lan", "peers"), ("usb", "roles"), ("usb", "power"), ("usb", "probe"), ("diag", "full"),
+                 ("diag", "online")}   # everything else touches the supplicant / netlink
 
 
 class Usage(Exception):
@@ -392,9 +393,12 @@ def _diag_view(d):
 
 
 def cmd_diag(args):
-    sub = args[0] if args and args[0] in ("status", "cancel", "probe", "full") else None
+    sub = args[0] if args and args[0] in ("status", "cancel", "probe", "full", "online") else None
     if sub:
         args = args[1:]
+    if sub == "online":                     # quick TCP check to github.com:443 (no personal data sent)
+        import sysreport
+        return {"online": sysreport.has_internet()}, 0
     if sub == "full":                       # read-only, anonymised full system report (Tools > Diagnostics)
         import sysreport
         d = sysreport.full()

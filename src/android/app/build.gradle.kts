@@ -23,8 +23,8 @@ android {
         applicationId = "io.pixeltether.room"
         minSdk = 29
         targetSdk = 34
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "0.2.1"
         ndk { abiFilters += listOf("arm64-v8a") }
         externalNativeBuild { cmake { arguments += listOf("-DANDROID_STL=none") } }
     }
@@ -54,7 +54,14 @@ android {
         }
     }
     packaging {
-        jniLibs { useLegacyPackaging = true }   // extracted to nativeLibraryDir: the server copies the core per slot
+        // extracted to nativeLibraryDir: the server copies the core per slot
+        jniLibs {
+            useLegacyPackaging = true
+            // The bundled twins are trusted by the sha256 of the exact file (assets/trusted_cores.txt). The Android
+            // Gradle plugin strips native libraries when packaging, which changes the bytes: every bundled core then
+            // failed the trust check ("no trusted core" for the phone's player, consoles refused). Never strip them.
+            keepDebugSymbols += "**/libgpsp_pt_*.so"
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

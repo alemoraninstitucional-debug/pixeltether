@@ -3,6 +3,8 @@ PixelTether bundles patched builds of:
   - Gambatte (libretro)   - GNU GPL v2 - https://github.com/libretro/gambatte-libretro
 Corresponding source for the patched cores is provided on request with the release
 (see source archives shipped alongside this package, if present).
+PixelTether also includes:
+  - QR Code generator library (Python) by Project Nayuki - MIT License - https://www.nayuki.io/page/qr-code-generator-library (see qrcodegen-MIT.txt)
 Console and format names are trademarks of their respective owners and are used only
 to state which game formats the cores accept (GB/GBC/GBA abbreviations). No console
 maker's code, BIOS image or game is included. PixelTether is not affiliated with or

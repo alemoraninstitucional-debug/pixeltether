@@ -19,7 +19,8 @@ WIFI_TRANSPORTS = ("wifi-direct", "hotspot", "lan")     # the connection-mode po
 
 
 class Dialog(object):
-    def __init__(self, kind, text, on_yes=None, yes_no=False, on_no=None, tone=None, hints=None, art=None):
+    def __init__(self, kind, text, on_yes=None, yes_no=False, on_no=None, tone=None, hints=None, art=None,
+                 on_close=None):
         self.kind = kind            # 'confirm' | 'info'
         self.text = text
         self.on_yes = on_yes
@@ -28,6 +29,7 @@ class Dialog(object):
         self.tone = tone            # "warn": safety warning (highlighted text)
         self.hints = hints          # footer hints [(button, key)] instead of the defaults
         self.art = art              # optional illustration above the text, a scene dict ({"kind": "buddy"})
+        self.on_close = on_close    # info dialog: called when dismissed (A or B)
 
 
 class App(object):
@@ -117,9 +119,9 @@ class App(object):
         log.info("dialog confirm: %s", ptlog.clip(text))
         self.dialog = Dialog("confirm", text, on_yes, yes_no, on_no, tone=tone, hints=hints, art=art)
 
-    def info(self, text):
+    def info(self, text, on_close=None):
         log.info("dialog info: %s", ptlog.clip(text))
-        self.dialog = Dialog("info", text)
+        self.dialog = Dialog("info", text, on_close=on_close)
 
     @property
     def is_muos(self):
@@ -308,11 +310,15 @@ class App(object):
                 log.info("dialog accepted (%s): %s", d.kind, ptlog.clip(d.text, 120))
                 if d.kind == "confirm" and d.on_yes:
                     d.on_yes()
+                elif d.kind == "info" and d.on_close:
+                    d.on_close()
             elif action == inp.BACK:
                 self.dialog = None
                 log.info("dialog dismissed (%s): %s", d.kind, ptlog.clip(d.text, 120))
                 if d.kind == "confirm" and d.on_no:
                     d.on_no()
+                elif d.kind == "info" and d.on_close:
+                    d.on_close()
             return
         scr = self.screen
         if scr.busy:

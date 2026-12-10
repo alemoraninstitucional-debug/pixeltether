@@ -65,6 +65,19 @@ mkdir -p $V/dist/android
 OUT=$V/dist/android/PixelTether-Room-android-v$VER.apk
 cp $APK $OUT
 (cd $V/dist/android && sha256sum $(basename $OUT) > $(basename $OUT).sha256)
+# The bundled twins are trusted by the sha256 of the exact file. The packaged libraries must be byte-identical to the
+# ones listed (a stripped library does not match: every bundled core would be refused at run time, see build.gradle.kts).
+CHK=$(mktemp -d); (cd $CHK && unzip -q -o $OUT 'lib/arm64-v8a/libgpsp_pt_*.so')
+BAD=0
+while read -r sha size labi abi build; do
+  case "$sha" in ''|'#'*) continue ;; esac
+  HEX=${build##*src:}
+  GOT=$(sha256sum $CHK/lib/arm64-v8a/libgpsp_pt_$HEX.so 2>/dev/null | cut -c1-64)
+  if [ "$GOT" != "$sha" ]; then echo "APK CORE MISMATCH: libgpsp_pt_$HEX.so in the APK is $GOT, trusted list says $sha"; BAD=1; fi
+done < $A/assets/trusted_cores.txt
+rm -rf $CHK
+[ $BAD = 0 ] || { echo "APK BUILD FAILED (bundled cores differ from the trusted list)"; exit 1; }
+echo "bundled cores in the APK match the trusted list byte for byte"
 $ANDROID_HOME/build-tools/34.0.0/apksigner verify --print-certs $OUT | head -3
 unzip -l $OUT | grep -E '\.so$|assets/(trusted|bundled)'
 echo "APK OK $OUT $(stat -c %s $OUT) bytes; cores: $(tr "\n" " " < $A/assets/bundled_core.txt) (current sha256=$SHA)"

@@ -61,7 +61,7 @@ enum pth_notice {
   PTH_N_PLAYER_LEFT = 4,       /* text = name */
 };
 enum pth_refuse { PTH_R_FULL = 1, PTH_R_VERSION = 2, PTH_R_BAD_ROM = 3, PTH_R_TOO_BIG = 4, PTH_R_STARTED = 5,
-                  PTH_R_CORE = 6, PTH_R_LINK_ABI = 7, PTH_R_BAD_STATE = 8, PTH_R_DECLINED = 9 };
+                  PTH_R_CORE = 6, PTH_R_LINK_ABI = 7, PTH_R_BAD_STATE = 8, PTH_R_DECLINED = 9, PTH_R_TIMEOUT = 10 };
 enum pth_end { PTH_E_HOST = 1, PTH_E_ERROR = 2, PTH_E_DESYNC = 3 };
 
 struct pth_chan {

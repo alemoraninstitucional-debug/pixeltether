@@ -809,6 +809,18 @@ class Daemon:
             self.session_id, self.key_hex = secrets.token_hex(8), secrets.token_hex(32)
         self.status.set(peer_kind="pixeltether", state="connecting", message="msg.connecting")
 
+    def _is_phone_room(self, link=None):
+        if self.peer_kind == "android_host":
+            return True
+        if isinstance(link, dict):
+            if link.get("peer_kind") == "android_host":
+                return True
+            ssid = (link.get("extra") or {}).get("ssid")
+            if isinstance(ssid, str) and ssid.startswith(contract.PHONE_PREFIX):
+                return True
+        peer = self.req.get("peer")
+        return isinstance(peer, str) and peer.startswith("ap:" + contract.PHONE_PREFIX)
+
     def serve(self, link):
         st = self.status
         self.link = link
@@ -847,6 +859,7 @@ class Daemon:
         muos = link.get("muos_peer")
         stock_wait = _f("PT_MUOS_STOCK_WAIT", 8.0)
         self.peer_kind = link.get("peer_kind")
+        is_phone = self._is_phone_room(link)
         pt_heard = False                         # any PixelTether datagram (echo reply / pairing) from the peer
         if muos:
             self.log("muos peer: Device Link (mulink) link; waiting up to %.0fs for PixelTether on the other "
@@ -955,8 +968,9 @@ class Daemon:
                 if pr.state == "waiting" and first_reach is not None and now - first_reach > version_wait:
                     self.fail_key = "msg.version_mismatch"       # peer answers probes but never says pt7
                     break
-                if not self.paired and pending_since is not None and now - pending_since > pair_timeout:
-                    self.fail_key = "msg.pair_timeout"
+                if not self.paired and ((pending_since is not None and now - pending_since > pair_timeout)
+                                        or (is_phone and now - t0 > pair_timeout)):
+                    self.fail_key = "msg.phone_pair_timeout" if is_phone else "msg.pair_timeout"
                     break
                 st.set(pair=self.pair_view(now, pending_since if not self.paired else None))
                 st.set(pair_code=pr.code if not self.paired else None)
@@ -988,14 +1002,15 @@ class Daemon:
             rtt, jit, loss = stats.values()
             if self.peer_kind == "muos" or (self.peer_kind == "android_host" and last_reply is None):
                 rtt = jit = loss = None          # no echo service on stock muOS or phone link server
+            no_peer_msg = "msg.phone_pair_timeout" if is_phone else "msg.peer_not_found"
             if iface and not nc.iface_exists(iface) and st.d["state"] != "error":
                 st.set(state="error", message="msg.link_down", rtt_ms=None)
                 err_since = now
             elif confirmed and last_reply is not None and now - last_reply > peer_timeout and st.d["state"] == "connected":
                 st.set(state="error", message="msg.peer_lost", rtt_ms=None)
                 err_since = now
-            elif not confirmed and now - t0 > confirm_timeout and st.d["message"] != "msg.peer_not_found":
-                st.set(state="error", message="msg.peer_not_found")
+            elif not confirmed and now - t0 > confirm_timeout and st.d["message"] != no_peer_msg:
+                st.set(state="error", message=no_peer_msg)
                 err_since = now
             if st.d["state"] == "error":
                 rtt = jit = None   # stale numbers must not look like a working link

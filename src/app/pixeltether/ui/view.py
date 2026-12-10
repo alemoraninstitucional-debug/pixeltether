@@ -249,6 +249,10 @@ def draw_body(app, c, L):
         from . import keyboard
         keyboard.draw(app, c, L, scr, top)
         return
+    if getattr(scr, "qr_view", False) and not scr.busy:
+        from . import qr
+        qr.draw(app, c, L, scr, top)
+        return
     avail = max(1, L.body_lines - top)
     spin_phase = int(app.now() * 10) % 8
     if title and scr.spinning(app) and not scr.busy:

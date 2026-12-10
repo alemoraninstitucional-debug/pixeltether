@@ -14,9 +14,11 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import time
+import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -1014,6 +1016,416 @@ def build():
 def full():
     raw, state = build()
     return {"summary": state.get("usb") or {}, "wifi": state.get("wifi") or {}, "raw": raw}
+
+
+# ------------------------------------------------------------------ internet check & discussion URL
+INET_HOST = "github.com"
+INET_PORT = 443
+INET_TIMEOUT = 3.0
+ERROR_LINE_RE = re.compile(
+    r"(?i)\b(error|err|fail|failed|timeout|timed out|refused|denied|unsupported|warn|warning|"
+    r"crash|exception|traceback|state=|disconnect|lost|no_root|missing|link_down|pair_timeout|"
+    r"phone_pair_timeout|cannot|invalid|killed|died)\b"
+)
+
+
+def has_internet(host=INET_HOST, port=INET_PORT, timeout=INET_TIMEOUT):
+    """Quick TCP reachability check without sending any personal data (closes immediately)."""
+    sock = None
+    try:
+        sock = socket.create_connection((host, int(port)), timeout=float(timeout))
+        return True
+    except OSError:
+        return False
+    finally:
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
+
+
+def _parse_sections(raw):
+    sections = {}
+    cur = ""
+    sections[cur] = []
+    for ln in (raw or "").splitlines():
+        if ln.startswith("##### "):
+            cur = ln[6:].strip().lower()
+            sections.setdefault(cur, [])
+        else:
+            sections.setdefault(cur, []).append(ln)
+    return sections
+
+
+def _extract_identity_from_raw(raw, sections):
+    """Find any unredacted hostname / username / board tokens inside `raw` so compact summaries stay safe
+    even if called on raw (not yet redacted) diagnostics."""
+    hosts, users, keep = set(), set(), set()
+    dev = sections.get("device") or []
+    for ln in dev:
+        s = ln.strip()
+        if s.startswith("hostname:"):
+            h = s.split(":", 1)[1].strip()
+            if h and h not in ("-", "<host>"):
+                hosts.add(h)
+        elif s.startswith("uname:"):
+            parts = s.split(":", 1)[1].strip().split()
+            if len(parts) >= 2 and parts[1] not in ("-", "<host>"):
+                hosts.add(parts[1])
+        elif s.startswith(("model:", "compatible:", ".DEVICE =", "device.txt =", "device/board/name =")):
+            val = s.split("=", 1)[1] if "=" in s else s.split(":", 1)[1]
+            for w in re.split(r"[,\s/]+", val.strip()):
+                if w and w != "-":
+                    keep.add(w)
+        elif s.startswith("os-release:"):
+            kv = s.split(":", 1)[1].strip()
+            k, _, v = kv.partition("=")
+            if k.strip() in ("NAME", "ID", "ID_LIKE", "VARIANT_ID"):
+                for w in re.split(r"[,\s/]+", v.strip().strip('"')):
+                    if w:
+                        keep.add(w)
+    for m in HOME_RE.finditer(raw or ""):
+        u = m.group(2)
+        if u and u not in DEFAULT_USERS and u != "<user>":
+            users.add(u)
+    return hosts, users, keep
+
+
+def _clip(s, limit=120):
+    s = " ".join(str(s or "").split())
+    return (s[:limit - 3] + "...") if len(s) > limit else s
+
+
+def _extract_device(dev):
+    model, compat, fallback = "", "", ""
+    for ln in dev:
+        s = ln.strip()
+        if s.startswith("model:"):
+            v = s.split(":", 1)[1].strip()
+            if v and v != "-":
+                model = v
+        elif s.startswith("compatible:"):
+            v = s.split(":", 1)[1].strip()
+            if v and v != "-":
+                compat = v
+        elif not fallback and s.startswith((".DEVICE =", "device.txt =", "device/board/name =")):
+            v = s.split("=", 1)[1].strip()
+            if v and v != "-":
+                fallback = v
+    if model:
+        return model, compat
+    if fallback:
+        return fallback, compat
+    if compat:
+        return compat.split(",")[0].strip(), compat
+    return "unknown", ""
+
+
+def _extract_firmware(dev):
+    os_id, os_ver = "", ""
+    for ln in dev:
+        s = ln.strip()
+        if s.startswith("firmware:"):
+            m_id = re.search(r"\bid=([^\s]+)", s)
+            m_ver = re.search(r"\bversion=(.+?)(?:\s+cores_dir=|$)", s)
+            fid = m_id.group(1).strip() if m_id else ""
+            fver = m_ver.group(1).strip() if m_ver else ""
+            if fid in ("None", "-", ""):
+                fid = ""
+            if fver in ("None", "-", ""):
+                fver = ""
+            if fid and fver:
+                return "%s %s" % (fid, fver)
+            if fid:
+                return fid
+        elif s.startswith("os-release:"):
+            kv = s.split(":", 1)[1].strip()
+            k, _, v = kv.partition("=")
+            k, v = k.strip(), v.strip().strip('"')
+            if k == "ID" and v:
+                os_id = v
+            elif k == "VERSION_ID" and v:
+                os_ver = v
+    if os_id and os_ver:
+        return "%s %s" % (os_id, os_ver)
+    return os_id or "unknown"
+
+
+def _extract_kernel(dev):
+    for ln in dev:
+        s = ln.strip()
+        if s.startswith("uname:"):
+            parts = s.split(":", 1)[1].strip().split()
+            # uname: <sysname> <nodename> <release> <version...> <machine>  (never keep nodename)
+            if len(parts) >= 3:
+                rel = parts[2]
+                arch = parts[-1] if len(parts) >= 4 else ""
+                return ("%s %s" % (rel, arch)).strip()
+    for ln in dev:
+        s = ln.strip()
+        if s.startswith("version:"):
+            m = re.search(r"Linux version\s+(\S+)", s)
+            if m:
+                return m.group(1)
+    return ""
+
+
+def _extract_app_version(pt):
+    for ln in pt:
+        s = ln.strip()
+        if s.startswith("app version:"):
+            v = s.split(":", 1)[1].strip()
+            if v and v != "-":
+                return v
+    try:
+        import contract
+        return contract.APP_VERSION
+    except Exception:
+        return "?"
+
+
+def _extract_cores(sw):
+    entries = []
+    seen = set()
+    for ln in sw:
+        s = ln.strip()
+        m = re.match(r"^(\S+_libretro\.so)\s+size=\d+\s+sha256=([0-9a-f-]+)\s+(pixeltether=.+)$", s)
+        if m:
+            name, sha, verdict = m.group(1), m.group(2), m.group(3)
+            label = "%s (%s, sha=%s)" % (name, verdict, sha)
+            if label not in seen:
+                seen.add(label)
+                entries.append((0 if verdict.startswith("pixeltether=yes") else 1, label))
+        elif s.startswith("pixeltether cores info:"):
+            raw_json = s.split(":", 1)[1].strip()
+            try:
+                info = json.loads(raw_json)
+            except ValueError:
+                info = None
+            if isinstance(info, dict):
+                cores = info.get("cores")
+                if isinstance(cores, dict):
+                    for cid, c in sorted(cores.items()):
+                        if isinstance(c, dict):
+                            ver = c.get("installed") or c.get("bundled") or "?"
+                            st = c.get("state") or "?"
+                            label = "%s %s (%s)" % (c.get("name") or cid, ver, st)
+                            if label not in seen:
+                                seen.add(label)
+                                entries.append((0, label))
+    entries.sort(key=lambda x: x[0])
+    return [label for _, label in entries[:6]]
+
+
+def _extract_wifi(wifi):
+    lines = []
+    for ln in wifi:
+        s = ln.strip()
+        if s.startswith("iface "):
+            lines.append(_clip(s, 140))
+    for ln in wifi:
+        s = ln.strip()
+        if s.startswith("verdict:"):
+            lines.append(_clip(s, 140))
+            break
+    return lines[:4]
+
+
+def _extract_usb(usb, fallback_lines):
+    src = usb if usb else fallback_lines
+    bits = []
+    for ln in src:
+        s = ln.strip()
+        if s.startswith(("udc:", "configfs:", "net:", "verdict:", "port_type:", "reason:")):
+            bits.append(_clip(s, 80))
+        if len(bits) >= 3:
+            break
+    return "; ".join(bits)
+
+
+def _extract_state(pt):
+    for ln in pt:
+        s = ln.strip()
+        if s.startswith("link.sock answer:") and "none (no linkd" not in s:
+            return _clip(s.split(":", 1)[1].strip(), 140)
+    return ""
+
+
+def _extract_errors(pt, wifi):
+    candidates = []
+    in_log = False
+    for ln in pt:
+        s = ln.strip()
+        if s.startswith("-- "):
+            in_log = not s.startswith("-- link files") and not s.startswith("-- logs:")
+            continue
+        if in_log:
+            if not s or s in ("(empty)", "(none)"):
+                continue
+            if s.startswith(("caps:", "player uid:", "settings:", "app version:")):
+                in_log = False
+                continue
+            candidates.append(s)
+    in_dm = False
+    for ln in wifi:
+        s = ln.strip()
+        if s.startswith("-- dmesg"):
+            in_dm = True
+            continue
+        if s.startswith("-- ") or s.startswith("verdict:"):
+            in_dm = False
+            continue
+        if in_dm and s and s != "(none)":
+            candidates.append(s)
+    errs = []
+    seen = set()
+    for ln in candidates:
+        if ERROR_LINE_RE.search(ln):
+            c = _clip(ln, 110)
+            if c not in seen:
+                seen.add(c)
+                errs.append(c)
+    if errs:
+        return errs[-8:]
+    tail = []
+    for ln in candidates[-4:]:
+        c = _clip(ln, 110)
+        if c not in seen:
+            seen.add(c)
+            tail.append(c)
+    return tail
+
+
+def _render_body(fields, errors, footer):
+    parts = list(fields)
+    if errors:
+        parts.append("")
+        parts.append("### Recent errors / state")
+        parts.extend("- " + e for e in errors)
+    parts.append("")
+    parts.append(footer)
+    return "\n".join(parts)
+
+
+REDACTED_MAC_RE = re.compile(r"(?<![0-9A-Fa-f])(?:(?:[0-9a-f]{2}[:-]){3}xx[:-]xx[:-]xx|[0-9a-f]{4}\.[0-9a-f]{2}xx\.xxxx)(?![0-9A-Fa-f])")
+
+
+def compact_summary(raw, filename="pixeltether-diag.txt", hosts=(), users=(), keep=()):
+    """Build a compact, redacted Markdown summary from a diagnostics report."""
+    raw = "" if raw is None else str(raw)
+    sections = _parse_sections(raw)
+    ex_hosts, ex_users, ex_keep = _extract_identity_from_raw(raw, sections)
+    red = Redactor(set(hosts) | ex_hosts, set(users) | ex_users, set(keep) | ex_keep)
+
+    def clean(s):
+        out = red.text(s)
+        out = REDACTED_MAC_RE.sub("<mac>", out)
+        return HEX_SECRET_RE.sub("<hex>", out).strip()
+
+    dev = sections.get("device") or []
+    wifi = sections.get("wifi") or []
+    usb = sections.get("usb") or []
+    sw = sections.get("software") or []
+    pt = sections.get("pixeltether") or []
+
+    device, compat = _extract_device(dev)
+    firmware = _extract_firmware(dev)
+    kernel = _extract_kernel(dev)
+    app_ver = _extract_app_version(pt)
+    cores = _extract_cores(sw)
+    wifi_lines = _extract_wifi(wifi)
+    usb_line = _extract_usb(usb, sections.get("") or [])
+    state_line = _extract_state(pt)
+    errors = _extract_errors(pt, wifi)
+
+    device_c = _clip(clean(device), 48) or "unknown"
+    compat_c = _clip(clean(compat), 80) if compat else ""
+    firmware_c = _clip(clean(firmware), 32) or "unknown"
+    kernel_c = _clip(clean(kernel), 60) if kernel else ""
+    app_ver_c = _clip(clean(app_ver), 24) or "?"
+    cores_c = [clean(x) for x in cores if clean(x)]
+    wifi_c = [clean(x) for x in wifi_lines if clean(x)]
+    usb_c = clean(usb_line) if usb_line else ""
+    state_c = clean(state_line) if state_line else ""
+    errors_c = [clean(x) for x in errors if clean(x)]
+
+    base_name = os.path.basename(str(filename or "pixeltether-diag.txt")) or "pixeltether-diag.txt"
+    footer = "(full diagnostics file kept on the console: %s)" % clean(base_name)
+    title = "Diagnostics: %s / %s / PixelTether %s" % (device_c, firmware_c, app_ver_c)
+
+    fields = []
+    dev_val = device_c + (" (%s)" % compat_c if compat_c and compat_c.lower() != device_c.lower() else "")
+    fields.append("- **Device:** %s" % dev_val)
+    fields.append("- **Firmware:** %s" % firmware_c)
+    if kernel_c:
+        fields.append("- **Kernel:** %s" % kernel_c)
+    fields.append("- **PixelTether:** %s" % app_ver_c)
+    if cores_c:
+        fields.append("- **Cores:** %s" % "; ".join(cores_c))
+    for i, wl in enumerate(wifi_c):
+        fields.append("- **Wi-Fi%s:** %s" % ("" if i == 0 else " (%d)" % (i + 1), wl))
+    if usb_c:
+        fields.append("- **USB:** %s" % usb_c)
+    if state_c:
+        fields.append("- **State:** %s" % state_c)
+
+    return {
+        "title": title,
+        "device": device_c,
+        "firmware": firmware_c,
+        "kernel": kernel_c,
+        "app_version": app_ver_c,
+        "cores": cores_c,
+        "wifi": wifi_c,
+        "usb": usb_c,
+        "state": state_c,
+        "errors": errors_c,
+        "fields": fields,
+        "footer": footer,
+        "body": _render_body(fields, errors_c, footer),
+    }
+
+
+def _encode_discussion_url(title, body, category=None, base_url=None):
+    import contract
+    cat = contract.DIAG_DISCUSSION_CATEGORY if category is None else category
+    base = contract.DIAG_DISCUSSION_URL if base_url is None else base_url
+    q = urllib.parse.urlencode([("category", cat), ("title", title), ("body", body)])
+    return "%s?%s" % (base, q)
+
+
+def build_discussion_url(raw, filename="pixeltether-diag.txt", hosts=(), users=(), keep=(), max_bytes=None):
+    """Build a pre-filled GitHub Discussions URL <= max_bytes (default 2300), trimming least important
+    body lines first while always keeping the closing diagnostics-file notice."""
+    import contract
+    limit = contract.DIAG_URL_MAX_BYTES if max_bytes is None else int(max_bytes)
+    info = compact_summary(raw, filename=filename, hosts=hosts, users=users, keep=keep)
+    title = info["title"]
+    fields = list(info["fields"])
+    errors = list(info["errors"])
+    footer = info["footer"]
+
+    url = _encode_discussion_url(title, _render_body(fields, errors, footer))
+    # 1. Drop oldest error/state lines first
+    while len(url.encode("utf-8")) > limit and errors:
+        errors.pop(0)
+        url = _encode_discussion_url(title, _render_body(fields, errors, footer))
+    # 2. Drop least important summary fields from the bottom (State, USB, extra Wi-Fi, ...)
+    while len(url.encode("utf-8")) > limit and fields:
+        fields.pop()
+        url = _encode_discussion_url(title, _render_body(fields, errors, footer))
+    # 3. Last resort: trim footer/title if max_bytes is extremely small
+    if len(url.encode("utf-8")) > limit:
+        body = footer
+        url = _encode_discussion_url(title, body)
+        while len(url.encode("utf-8")) > limit and len(body) > 0:
+            body = body[:-1]
+            url = _encode_discussion_url(title, body)
+        while len(url.encode("utf-8")) > limit and len(title) > 0:
+            title = title[:-1]
+            url = _encode_discussion_url(title, body)
+    return url
 
 
 def main(argv=None):

@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.9.1 — 2026-12-10 (pre-release, AI-generated, being tested on real consoles)
+
+Diagnostics -> "upload it?" -> QR to a pre-filled GitHub Discussion (category Diagnósticos, anonymized summary <= 2300
+bytes URL, vendored qrcodegen 1.8.0 MIT); phone-room "phone did not answer / battery saving" message; CI: package layout
+test skipped without ARM builds, session.json owner under sudo. Bundles gpSP 2.0.1. Evidence: PC suites.
+
+## gpsp-v2.0.1 — 2026-12-10 (core release for PixelTether 0.9.x, pre-release, AI-generated, not run on hardware)
+
+Phone room close reasons shown on the console (pt_host client). Emulation unchanged.
+
+## android-v0.2.1 — 2026-12-10 (PixelTether Room for Android, pre-release, AI-generated, not run on a phone)
+
+Field fixes: bundled cores were stripped by the Android build (trust check failed: nothing could play) -> kept
+byte-exact + build check; reusable pairing keys; PT1 probes ignored; refusal reasons delivered; phone = Player 1; start
+alone; different ROMs per player; Update official cores feedback. Evidence: PC x86_64 (room_sess, solo, diff, mixed).
+
 ## android-v0.2.0 — 2026-12-10 (PixelTether Room for Android, pre-release, AI-generated, not run on a phone)
 
 Phone as a player (GBA, own screen/audio, on-screen or gamepad controls), in-game menu without pause (core options with

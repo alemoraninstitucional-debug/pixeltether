@@ -87,6 +87,65 @@ class PhoneRoomListUI(UITestCase):
         texts = [r.text for r in app.screen.rows(app) if r.text]
         self.assertIn("4   8   2   7", texts)
 
+    def test_phone_room_timeout_shows_phone_message_and_console_keeps_old_message(self):
+        want_phone = {
+            "en": "The phone did not answer. Check that PixelTether Room is open on the phone and not paused by battery saving.",
+            "es": "El celular no respondió. Revisa que PixelTether Room siga abierta en el celular y que el ahorro de batería no la haya pausado.",
+        }
+        want_console = {
+            "en": "Alpha did not answer.",
+            "es": "Alpha no respondió.",
+        }
+        for lang in ("en", "es"):
+            self.set_status(state="idle")
+            # Phone room timeout during join
+            app, scr = self.open_search(lang=lang)
+            self.scenario({"wifi-direct connect": {"reply": {"started": True}},
+                           "wifi-direct stop": {"reply": {"stopped": True}}})
+            app.handle(A)                                  # join phone room (first item)
+            self.pump(app)
+            self.clock.advance(TransportScreen.CALL_TIMEOUT_S + 1)
+            app.tick()
+            self.pump(app)
+            self.assertIsNotNone(app.dialog, lang)
+            self.assertEqual(app.dialog.text, want_phone[lang], lang)
+
+            # PairScreen error with msg.phone_pair_timeout
+            self.set_status(state="idle")
+            app2, _scr2 = self.open_search(lang=lang)
+            self.scenario({
+                "wifi-direct connect": {"reply": {"started": True}},
+                "pair status": {"reply": {"state": "pending", "code": "4827", "local_confirmed": True,
+                                          "authenticated": True, "seconds_left": 115, "error": None}},
+            })
+            app2.handle(A)
+            self.pump(app2)
+            self.set_status(state="pairing", transport="wifi-direct", role="guest", peer_name="ZetaPhone",
+                            peer_kind="android_host", pair_code="4827")
+            app2.refresh_status()
+            app2.tick()
+            self.pump(app2)
+            self.assertEqual(type(app2.screen).__name__, "PairScreen")
+            self.set_status(state="error", message="msg.phone_pair_timeout")
+            app2.refresh_status()
+            app2.tick()
+            self.pump(app2)
+            self.assertIn(want_phone[lang], [r.text for r in app2.screen.rows(app2) if r.text])
+
+            # Console room timeout keeps existing message
+            self.set_status(state="idle")
+            app3, scr3 = self.open_search(lang=lang)
+            self.scenario({"wifi-direct connect": {"reply": {"started": True}},
+                           "wifi-direct stop": {"reply": {"stopped": True}}})
+            scr3.sel_id = "room:aaaa"
+            app3.handle(A)                                 # join console room
+            self.pump(app3)
+            self.clock.advance(TransportScreen.CALL_TIMEOUT_S + 1)
+            app3.tick()
+            self.pump(app3)
+            self.assertIsNotNone(app3.dialog, lang)
+            self.assertEqual(app3.dialog.text, want_console[lang], lang)
+
 
 if __name__ == "__main__":
     unittest.main()

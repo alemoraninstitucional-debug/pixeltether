@@ -92,7 +92,7 @@
     <string name="save_none">No save chosen: a new one is kept inside the app</string>
     <string name="rom_need">Choose a game first, or turn off \"Play on this phone\".</string>
     <string name="err_local_rom">Could not read the game file. Choose it again.</string>
-    <string name="err_local">The phone\'s game could not be added (%1$d).</string>
+    <string name="err_local">The phone\'s game could not be added: %1$s.</string>
     <string name="weak_title">This phone may be too slow</string>
     <string name="weak_msg">This phone has %1$d CPU cores and %2$.1f GB of RAM. Running several Game Boy Advance games at full speed may not work well. We recommend pairing only one console (2 players).</string>
     <string name="weak_nojit">The recompiler is not allowed on this phone, so games run slower.</string>
@@ -145,4 +145,26 @@
     <string name="ctl_press">Press the button on the gamepad for %1$s</string>
     <string name="ctl_row">%1$s: %2$s</string>
     <string name="ctl_unset">not set</string>
+    <string name="st_phone">(this phone)</string>
+    <string name="cores_err_net">no internet connection, or GitHub cannot be reached</string>
+    <string name="cores_err_timeout">GitHub took too long to answer</string>
+    <string name="cores_err_tls">the secure connection failed (%1$s)</string>
+    <string name="cores_err_limit">GitHub refused the request (HTTP %1$d, too many requests): try again in a few minutes</string>
+    <string name="cores_release">Reading the release %1$s…</string>
+    <string name="cores_downloading">Downloading the cores of %1$s…</string>
+    <string name="cores_none">%1$d official gpSP core releases found (%2$s), but none publishes a list of Android builds yet, so there is nothing to add. This app already plays with the gpSP builds: %3$s.</string>
+    <string name="cores_found">%1$d trusted builds listed by the official releases; %2$d cores downloaded; %3$d of them are new to this phone. Bundled in this app: %4$s.</string>
+    <string name="cores_room_open">The update takes effect the next time you open the room.</string>
+    <string name="local_err_read">could not read the game file (%1$s)</string>
+    <string name="local_err_perm">the app lost the permission to read the game file: choose the game again (%1$s)</string>
+    <string name="local_err_big">the game is %1$d MiB; the limit is 32 MiB</string>
+    <string name="local_err_small">the file is only %1$d bytes: too small to be a GBA game</string>
+    <string name="local_err_zip">this is a .zip file: unzip it and choose the .gba file</string>
+    <string name="local_err_mem">not enough memory to load the game</string>
+    <string name="local_rc_1">bad argument, a game is already running, or the phone\'s game was already added (-1)</string>
+    <string name="local_rc_2">no trusted core in this app for the phone\'s game (-2): reinstall the app</string>
+    <string name="local_rc_3">the phone\'s core and a console\'s core use a different link protocol (-3)</string>
+    <string name="local_rc_4">the room is full (-4)</string>
+    <string name="local_rc_5">not a GBA game: wrong size or the cartridge header check failed (-5); use an unzipped, unmodified .gba</string>
+    <string name="local_rc_x">unknown error (%1$d)</string>
 </resources>

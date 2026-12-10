@@ -5,7 +5,9 @@
  * audio, a spectator tap on a remote slot gives frames (on / off / every 2nd frame) without breaking the
  * hashes, a free core option changes while playing and a locked one is refused.
  *
- *   room_local <core.so> <rom.gba> <remote consoles 1..3> <frames> <cache dir> [--delay D]
+ *   room_local <core.so> <rom.gba> <remote consoles 0..3> <frames> <cache dir> [--delay D]
+ * With 0 consoles the phone plays alone (Start with nobody else in the room). The phone is always slot 0 (Player 1),
+ * named in the roster from the moment it was added, consoles take slots 1..3.
  *
  * Prints RESULT room_local=PASS/FAIL. */
 #define _GNU_SOURCE
@@ -87,6 +89,7 @@ static unsigned audio_rate;
 static uint32_t local_seq, spec_seq, spec_n, spec_off_seq, half_seq0, half_frame0;
 static unsigned lw, lh, sw, sh;
 static int phase, opt_done;
+static unsigned nrem;                    /* remote consoles */
 static uint8_t vbuf[512 * 512 * 2];
 static int16_t abuf[8192 * 2];
 
@@ -107,13 +110,13 @@ static void drain_local(struct pth_host *H, unsigned D, uint32_t maxplayed, uint
   fi.seq = local_seq;
   if (pth_host_frame(H, 0, vbuf, sizeof(vbuf), &fi) == 1) { local_seq = fi.seq; lw = fi.w; lh = fi.h; CHECK(fi.fmt == PTH_PIX_RGB565 && fi.pitch == fi.w * 2, "local frame format"); }
   /* spectator tap on remote slot 1: on until 200, off 200..300, every 2nd frame from 300 */
-  if (phase == 0 && maxplayed >= 2) { CHECK(pth_host_set_tap(H, 1, PTH_TAP_ALL) == 0, "tap on"); phase = 1; }
-  if (phase == 1 && maxplayed >= 200) { CHECK(pth_host_set_tap(H, 1, PTH_TAP_OFF) == 0, "tap off");
+  if (nrem && phase == 0 && maxplayed >= 2) { CHECK(pth_host_set_tap(H, 1, PTH_TAP_ALL) == 0, "tap on"); phase = 1; }
+  if (nrem && phase == 1 && maxplayed >= 200) { CHECK(pth_host_set_tap(H, 1, PTH_TAP_OFF) == 0, "tap off");
     struct pth_frame_info lf;                          /* the newest frame grabbed before the switch */
     memset(&lf, 0, sizeof(lf)); lf.seq = spec_seq;
     if (pth_host_frame(H, 1, vbuf, sizeof(vbuf), &lf) == 1) { spec_seq = lf.seq; spec_n++; }
     spec_off_seq = spec_seq; phase = 2; }
-  if (phase == 2 && maxplayed >= 300) {
+  if (nrem && phase == 2 && maxplayed >= 300) {
     CHECK(spec_seq == spec_off_seq, "frames kept coming after the tap was switched off (%u vs %u)", spec_seq, spec_off_seq);
     struct pth_player_stats ps[4];
     int m = pth_host_stats(H, ps, 4);
@@ -121,7 +124,7 @@ static void drain_local(struct pth_host *H, unsigned D, uint32_t maxplayed, uint
     CHECK(pth_host_set_tap(H, 1, PTH_TAP_HALF) == 0, "tap half");
     half_seq0 = spec_seq; phase = 3;
   }
-  if (phase >= 1) {
+  if (nrem && phase >= 1) {
     struct pth_frame_info sf;
     memset(&sf, 0, sizeof(sf));
     sf.seq = spec_seq;
@@ -411,7 +414,8 @@ int main(int argc, char **argv)
   const char *core = pos[0], *rom = pos[1], *cache = pos[4];
   const unsigned n = (unsigned)atoi(pos[2]);
   const uint32_t frames = (uint32_t)atoi(pos[3]);
-  if (n < 1 || n > 3) { fprintf(stderr, "remote consoles must be 1..3\n"); return 2; }
+  if (n > 3) { fprintf(stderr, "remote consoles must be 0..3\n"); return 2; }
+  nrem = n;
 
   size_t rom_n = 0;
   uint8_t *rom_b = slurp(rom, &rom_n);
@@ -424,8 +428,16 @@ int main(int argc, char **argv)
     /* each console runs some normal frames before pressing R2 */
     for (unsigned k = 0; k < 30 + 7 * s; k++) C[s].run();
   }
-  const char *build = C[0].build_id();
-  const unsigned link_abi = C[0].link_abi();
+  const char *build;
+  unsigned link_abi;
+  if (n) { build = C[0].build_id(); link_abi = C[0].link_abi(); }
+  else {                                                /* phone alone: identity of the core file itself (never run here) */
+    void *h0 = dlopen(core, RTLD_NOW | RTLD_LOCAL);
+    bid_fn b0 = h0 ? (bid_fn)dlsym(h0, "retro_pt_build_id") : NULL;
+    abi_fn a0 = h0 ? (abi_fn)dlsym(h0, "retro_pt_link_abi") : NULL;
+    if (!b0 || !a0) { fprintf(stderr, "core lacks build id / link abi\n"); return 2; }
+    build = b0(); link_abi = a0();
+  }
 
   /* trusted list */
   struct pth_trusted_core trusted[8];
@@ -469,12 +481,50 @@ int main(int argc, char **argv)
     CHECK(pth_host_set_core_option(H, "gpsp_color_correction", "enabled") == 0, "option before the game");
     uint8_t sha[32];
     CHECK(pth_host_room_game(H, sha) == 0, "room game is the local one");
+    /* Player 1 is the phone from the room's opening, under its own name (never "free") */
+    struct pth_player_stats ps0[4];
+    const int m0 = pth_host_stats(H, ps0, 4);
+    CHECK(m0 == 1 && ps0[0].slot == 0 && !strcmp(ps0[0].name, "ThisPhone") && ps0[0].state == 3,
+          "phone is Player 1 right after add_local (%d entries, slot %d, '%s')", m0, m0 ? ps0[0].slot : -1, m0 ? ps0[0].name : "");
+    CHECK(pth_host_add_local(H, &lcfg) == -1, "a second local player is refused");
   }
   pthread_t th;
   pthread_create(&th, NULL, server_main, H);
   {
     struct timespec ts = { 0, 200000000 };
     nanosleep(&ts, NULL);
+  }
+
+  if (n == 0) {
+    pth_host_start_game(H);                  /* nobody else: the phone starts its game alone */
+    const double ts0 = now_s();
+    int lf = 0;
+    while (now_s() - ts0 < 120 && lf < (int)frames) {
+      struct pth_player_stats q[4];
+      const int m = pth_host_stats(H, q, 4);
+      for (int i = 0; i < m; i++) if (q[i].slot == 0) lf = (int)q[i].frame;
+      drain_local(H, (unsigned)D, (uint32_t)lf, NULL);
+      struct timespec ts = { 0, 1000000 };
+      nanosleep(&ts, NULL);
+    }
+    drain_local(H, (unsigned)D, (uint32_t)frames, NULL);
+    struct pth_player_stats q[4];
+    const int m = pth_host_stats(H, q, 4);
+    int alone = 0, lfr = 0;
+    for (int i = 0; i < m; i++) if (q[i].slot == 0) { lfr = (int)q[i].frame; alone = !strcmp(q[i].name, "ThisPhone"); }
+    CHECK(m == 1 && alone, "phone-only game: %d players", m);
+    CHECK(lfr >= (int)frames, "phone alone ran %d frames", lfr);
+    CHECK(local_seq >= frames && lw == 240 && lh == 160, "local video: %u frames, %ux%u", local_seq, lw, lh);
+    CHECK(audio_total > (unsigned long)frames * 400, "audio samples %lu", audio_total);
+    CHECK(opt_done, "options checked");
+    printf("local alone: %d frames, video %u frames %ux%u, audio %lu samples\n", lfr, local_seq, lw, lh, audio_total);
+    pth_host_stop(H);
+    pthread_join(th, NULL);
+    pth_host_free(H);
+    pth_lr_free(lr);
+    free(rom_b);
+    printf("RESULT room_local=%s\n", lfail ? "FAIL" : "PASS");
+    return lfail;
   }
 
   /* Pair all consoles with the phone server first, then press R2 on one frame per console. */
@@ -571,6 +621,10 @@ int main(int argc, char **argv)
     CHECK(run > 100 && got > run * 0.4 && got < run * 0.6, "every-2nd-frame tap ratio");
   }
   for (int i = 0; i < k; i++) if (ps[i].slot == 0) local_frames = (int)ps[i].frame;
+  for (int i = 0; i < k; i++) {
+    if (ps[i].slot == 0) CHECK(!strcmp(ps[i].name, "ThisPhone"), "slot 0 is the phone, not '%s'", ps[i].name);
+    else CHECK(!strncmp(ps[i].name, "Console", 7) && ps[i].slot >= 1, "consoles take slots 2-4: slot %d '%s'", ps[i].slot, ps[i].name);
+  }
   if (paced) CHECK(dt > frames / 59.7275 * 0.9, "paced mode ran at real time (%.1f s for %u frames)", dt, frames);
   CHECK(phase == 3, "tap phases ran (%d)", phase);
   CHECK(opt_done, "options checked");

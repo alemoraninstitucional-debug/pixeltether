@@ -94,6 +94,9 @@ class PackageTests(unittest.TestCase):
                 continue
             self.assertIsNone(re.search(rb"nintendo|game[ _-]?boy", z.read(n), re.I), n)
 
+    @unittest.skipUnless(os.path.isfile(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "..", "..",
+                                                  "build", "gpsp-arm64", "gpsp_libretro.so")),
+                         "the ARM core builds are not present (e.g. GitHub CI builds x86_64 only)")
     def test_core_layout_variants_and_probe_slots(self):
         z = zipfile.ZipFile(os.path.join(self.d1, "pixeltether.zip"))
         names = z.namelist()

@@ -6,9 +6,14 @@ environment (PT_PORT_DIAG ...) ONLY for tests; production never sets them.
 import ipaddress
 import os
 
-APP_VERSION = "0.9.0"      # semantic version; must match packaging/build_package.py VERSION
+APP_VERSION = "0.9.1"      # semantic version; must match packaging/build_package.py VERSION
 PROTO = "pt7"           # pairing handshake protocol id (contract section 3)
 APP_NAME = "PixelTether"
+
+GITHUB_REPO = "alemoraninstitucional-debug/pixeltether"
+DIAG_DISCUSSION_CATEGORY = "diagnosticos"
+DIAG_DISCUSSION_URL = "https://github.com/%s/discussions/new" % GITHUB_REPO
+DIAG_URL_MAX_BYTES = 2300
 
 HOST = "192.168.77.1"
 GUEST = "192.168.77.2"

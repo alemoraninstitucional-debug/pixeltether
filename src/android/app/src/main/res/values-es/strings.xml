@@ -92,7 +92,7 @@
     <string name="save_none">Sin guardado: se conserva uno nuevo dentro de la app</string>
     <string name="rom_need">Elige primero un juego, o desactiva \"Jugar en este celular\".</string>
     <string name="err_local_rom">No se pudo leer el archivo del juego. Elígelo de nuevo.</string>
-    <string name="err_local">No se pudo añadir el juego del celular (%1$d).</string>
+    <string name="err_local">No se pudo añadir el juego del celular: %1$s.</string>
     <string name="weak_title">Este celular puede ser lento</string>
     <string name="weak_msg">Este celular tiene %1$d núcleos de CPU y %2$.1f GB de RAM. Ejecutar varios juegos de Game Boy Advance a toda velocidad puede no funcionar bien. Recomendamos emparejar solo una consola (2 jugadores).</string>
     <string name="weak_nojit">El recompilador no está permitido en este celular, así que los juegos van más lentos.</string>
@@ -145,4 +145,26 @@
     <string name="ctl_press">Pulsa el botón del mando para %1$s</string>
     <string name="ctl_row">%1$s: %2$s</string>
     <string name="ctl_unset">sin asignar</string>
+    <string name="st_phone">(este celular)</string>
+    <string name="cores_err_net">sin conexión a internet, o no se puede llegar a GitHub</string>
+    <string name="cores_err_timeout">GitHub tardó demasiado en responder</string>
+    <string name="cores_err_tls">falló la conexión segura (%1$s)</string>
+    <string name="cores_err_limit">GitHub rechazó la solicitud (HTTP %1$d, demasiadas solicitudes): inténtalo en unos minutos</string>
+    <string name="cores_release">Leyendo la versión %1$s…</string>
+    <string name="cores_downloading">Descargando los núcleos de %1$s…</string>
+    <string name="cores_none">Se encontraron %1$d versiones oficiales del núcleo gpSP (%2$s), pero ninguna publica aún una lista de builds de Android, así que no hay nada que añadir. Esta app ya funciona con los builds de gpSP: %3$s.</string>
+    <string name="cores_found">%1$d builds de confianza listados por las versiones oficiales; %2$d núcleos descargados; %3$d son nuevos para este celular. Incluidos en esta app: %4$s.</string>
+    <string name="cores_room_open">La actualización se aplica la próxima vez que abras la sala.</string>
+    <string name="local_err_read">no se pudo leer el archivo del juego (%1$s)</string>
+    <string name="local_err_perm">la app perdió el permiso para leer el archivo del juego: elígelo de nuevo (%1$s)</string>
+    <string name="local_err_big">el juego pesa %1$d MiB; el límite es 32 MiB</string>
+    <string name="local_err_small">el archivo tiene solo %1$d bytes: es demasiado pequeño para ser un juego de GBA</string>
+    <string name="local_err_zip">es un archivo .zip: descomprímelo y elige el archivo .gba</string>
+    <string name="local_err_mem">no hay memoria suficiente para cargar el juego</string>
+    <string name="local_rc_1">argumento inválido, ya hay un juego en marcha, o el juego del celular ya estaba añadido (-1)</string>
+    <string name="local_rc_2">esta app no tiene un núcleo de confianza para el juego del celular (-2): reinstálala</string>
+    <string name="local_rc_3">el núcleo del celular y el de una consola usan otro protocolo de enlace (-3)</string>
+    <string name="local_rc_4">la sala está llena (-4)</string>
+    <string name="local_rc_5">no es un juego de GBA: tamaño incorrecto o falló la comprobación de la cabecera (-5); usa un .gba sin comprimir ni modificar</string>
+    <string name="local_rc_x">error desconocido (%1$d)</string>
 </resources>

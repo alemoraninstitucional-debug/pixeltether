@@ -247,12 +247,14 @@ class MainActivity : PadActivity() {
         val s = RoomState
         val open = s.phase == RoomState.Phase.OPEN || s.phase == RoomState.Phase.PLAYING
         status.text = s.message.ifEmpty { getString(R.string.status_closed) }
-        hint.text = if (open) getString(R.string.hint_console, s.ssid.removePrefix("DIRECT-PT-")) else s.trustStatus
+        hint.text = (if (open) getString(R.string.hint_console, s.ssid.removePrefix("DIRECT-PT-")) else s.trustStatus) +
+            (if (open && s.lastIssue.isNotEmpty()) "\n" + s.lastIssue else "")
         openClose.text = getString(if (open || s.phase == RoomState.Phase.OPENING) R.string.close_room else R.string.open_room)
         name.isEnabled = !open && s.phase != RoomState.Phase.OPENING
-        val ready = s.slots.count { it.state == 3 } +
-            (if (s.localSlot in 0..3 && s.slots[s.localSlot].state != 3) 1 else 0)
-        start.isEnabled = s.phase == RoomState.Phase.OPEN && ready >= 2
+        // Start with the phone playing: 1 player is enough (it plays alone); without it two consoles are needed
+        val localOn = s.localSlot in 0..3
+        val ready = s.slots.withIndex().count { (i, sl) -> sl.state == 3 && i != s.localSlot } + (if (localOn) 1 else 0)
+        start.isEnabled = s.phase == RoomState.Phase.OPEN && ready >= (if (localOn) 1 else 2)
         renderOptions()
         gameScreen.isEnabled = s.phase == RoomState.Phase.PLAYING
         // the screen stays on while consoles are in the room
@@ -269,7 +271,7 @@ class MainActivity : PadActivity() {
             val st = when (sl.state) {
                 1 -> getString(R.string.st_joined); 2 -> getString(R.string.st_uploading); 3 -> getString(R.string.st_ready)
                 4 -> getString(R.string.st_playing); 5 -> getString(R.string.st_gone); else -> ""
-            }
+            }.let { if (i == s.localSlot && sl.state in 3..4) getString(R.string.st_phone) + " " + it else it }
             t.text = getString(R.string.player_row, i + 1, who, st)
             if (sl.state == 2 && sl.progress in 0..99) {
                 uploading = true
@@ -325,12 +327,45 @@ class MainActivity : PadActivity() {
         }
     }
 
+    private var coresBusy = false
+
+    /** "Update official cores": a progress dialog while it runs, then the result (or the error) in a dialog */
     private fun refreshCores() {
+        if (coresBusy) return
+        coresBusy = true
+        val btn = findViewById<MaterialButton>(R.id.cores)
+        btn.isEnabled = false
+        val dp = resources.displayMetrics.density
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((24 * dp).toInt(), (16 * dp).toInt(), (24 * dp).toInt(), (8 * dp).toInt())
+        }
+        val label = TextView(this).apply { text = getString(R.string.cores_checking) }
+        val bar = LinearProgressIndicator(this).apply {
+            isIndeterminate = true; max = 100
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                .apply { topMargin = (16 * dp).toInt() }
+        }
+        box.addView(label); box.addView(bar)
+        val dlg = MaterialAlertDialogBuilder(this).setTitle(R.string.update_cores).setView(box).setCancelable(false).show()
         RoomState.trustStatus = getString(R.string.cores_checking); render()
         Thread {
-            val r = try { TrustList.refresh(this, RoomService.roomDir(this).apply { mkdirs() }) }
-                    catch (e: Exception) { getString(R.string.cores_failed, e.javaClass.simpleName) }
-            runOnUiThread { RoomState.trustStatus = getString(R.string.cores_result, r); render() }
+            val res = TrustList.refresh(this, RoomService.roomDir(this).apply { mkdirs() }) { msg, pct ->
+                runOnUiThread {
+                    label.text = msg
+                    if (pct in 0..100) { bar.isIndeterminate = false; bar.setProgressCompat(pct, true) } else bar.isIndeterminate = true
+                }
+            }
+            runOnUiThread {
+                coresBusy = false
+                btn.isEnabled = true
+                RoomState.trustStatus = getString(R.string.cores_result, res.text)
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                try { dlg.dismiss() } catch (_: Exception) {}
+                render()
+                val note = if (res.ok && RoomService.running) "\n\n" + getString(R.string.cores_room_open) else ""
+                showMessage(R.string.update_cores, getString(R.string.cores_result, res.text) + note)
+            }
         }.start()
     }
 

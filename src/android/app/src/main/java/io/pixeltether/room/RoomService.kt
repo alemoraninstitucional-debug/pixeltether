@@ -128,17 +128,67 @@ class RoomService : Service(), WifiDirectRoom.Callback {
         if (u == null) null else contentResolver.openInputStream(u)?.use { it.readBytes() }
     } catch (_: Exception) { null }
 
+    /** a reason in words (shown as is) */
+    private class LocalError(msg: String) : Exception(msg)
+
+    /** the game of "Play on this phone", read with its exact size (a 32 MiB game must not be copied around) */
+    private fun readRom(u: android.net.Uri?): ByteArray {
+        if (u == null) throw LocalError(getString(R.string.rom_none))
+        try {
+            contentResolver.openFileDescriptor(u, "r").use { pfd ->
+                if (pfd == null) throw LocalError(getString(R.string.local_err_read, "no file descriptor"))
+                val size = pfd.statSize
+                if (size > TrustList.MAX_ROM) throw LocalError(getString(R.string.local_err_big, size / (1024 * 1024)))
+                if (size in 0..0xBF) throw LocalError(getString(R.string.local_err_small, size))
+                java.io.FileInputStream(pfd.fileDescriptor).use { inp ->
+                    val buf = if (size > 0) ByteArray(size.toInt()) else ByteArray(0)
+                    var n = 0
+                    if (size > 0) {
+                        while (n < buf.size) { val k = inp.read(buf, n, buf.size - n); if (k < 0) break; n += k }
+                        if (n != buf.size) throw LocalError(getString(R.string.local_err_read, "$n / ${buf.size} bytes"))
+                        return checkRom(buf)
+                    }
+                    val all = inp.readBytes()                     // size unknown (a provider that does not say)
+                    if (all.size > TrustList.MAX_ROM) throw LocalError(getString(R.string.local_err_big, all.size / (1024 * 1024)))
+                    if (all.size < 0xC0) throw LocalError(getString(R.string.local_err_small, all.size.toLong()))
+                    return checkRom(all)
+                }
+            }
+        } catch (e: LocalError) { throw e
+        } catch (e: SecurityException) { throw LocalError(getString(R.string.local_err_perm, e.message ?: ""))
+        } catch (e: java.io.FileNotFoundException) { throw LocalError(getString(R.string.local_err_perm, e.message ?: ""))
+        } catch (e: OutOfMemoryError) { throw LocalError(getString(R.string.local_err_mem))
+        } catch (e: Exception) { throw LocalError(getString(R.string.local_err_read, e.javaClass.simpleName + ": " + (e.message ?: ""))) }
+    }
+
+    private fun checkRom(b: ByteArray): ByteArray {
+        if (b.size >= 4 && b[0] == 'P'.code.toByte() && b[1] == 'K'.code.toByte()) throw LocalError(getString(R.string.local_err_zip))
+        return b
+    }
+
+    private fun localReason(rc: Int): String = when (rc) {
+        -1 -> getString(R.string.local_rc_1)
+        -2 -> getString(R.string.local_rc_2)
+        -3 -> getString(R.string.local_rc_3)
+        -4 -> getString(R.string.local_rc_4)
+        -5 -> getString(R.string.local_rc_5)
+        else -> getString(R.string.local_rc_x, rc)
+    }
+
     /** "Play on this phone": the ROM (and optional save) chosen on the main screen becomes the local slot */
     private fun addLocalPlayer() {
         RoomState.localSlot = -1
         RoomState.message = ""
         if (!RoomPrefs.playLocal(this)) return
-        val rom = readUri(RoomPrefs.romUri(this))
-        if (rom == null || rom.isEmpty()) { RoomState.message = getString(R.string.err_local_rom); return }
-        val save = readUri(RoomPrefs.saveUri(this))?.takeIf { it.isNotEmpty() }
+        val rom = try { readRom(RoomPrefs.romUri(this)) }
+                  catch (e: LocalError) { RoomState.message = getString(R.string.err_local, e.message); return }
+        val save = try { readUri(RoomPrefs.saveUri(this))?.takeIf { it.isNotEmpty() } } catch (_: Throwable) { null }
             ?: File(roomDir(this), "local.sav").takeIf { it.isFile }?.readBytes()
-        val rc = NativeHost.addLocal(rom, save, name.take(31))
-        if (rc >= 0) RoomState.localSlot = rc else RoomState.message = getString(R.string.err_local, rc)
+        val rc = try { NativeHost.addLocal(rom, save, name.take(31)) } catch (e: Throwable) { Int.MIN_VALUE }
+        if (rc >= 0) {
+            RoomState.localSlot = rc            // Player 1 from the room's opening, under the phone's name
+            RoomState.slots[rc].apply { this.name = this@RoomService.name; state = 3; progress = -1 }
+        } else RoomState.message = getString(R.string.err_local, localReason(rc))
     }
 
     /** battery save of the phone's game: back to the chosen save file, else app-private storage */
@@ -197,7 +247,10 @@ class RoomService : Service(), WifiDirectRoom.Callback {
                 RoomState.phase = RoomState.Phase.OPEN; RoomState.message = getString(R.string.status_ended)
                 RoomState.slots.forEach { it.progress = -1 }
             }
-            NativeHost.EV_NOTICE, NativeHost.EV_ERROR -> RoomState.message = e.text
+            NativeHost.EV_NOTICE -> RoomState.message = e.text
+            NativeHost.EV_ERROR, NativeHost.EV_REFUSED -> {        // the reason a console could not join / the game could not start
+                RoomState.message = e.text; RoomState.lastIssue = e.text
+            }
             NativeHost.EV_RESYNC -> if (e.slot in 0..3) RoomState.slots[e.slot].resyncs++
         }
         RoomState.changed()

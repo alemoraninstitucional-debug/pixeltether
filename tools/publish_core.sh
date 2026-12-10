@@ -43,7 +43,10 @@ git push -q origin main
 NOTES=$V/tmp/release-notes-$TAG.md
 { cat "$V/packaging/RELEASE-NOTES-$TAG.md"; printf '\n## SHA-256\n```\n'; cat "$D/SHA256SUMS"; printf '```\n\n';
   echo "Component manifest (read by the PixelTether app's core updater):"; echo
-  python3 "$V/packaging/components.py" notes "$D/components.json"; } > "$NOTES"
+  python3 "$V/packaging/components.py" notes "$D/components.json"
+  # Android twins this core can link with (read by the phone app's "Update official cores", TrustList.kt): one line per
+  # build "sha256 size link_abi arm64-v8a gpsp X.Y.Z src:<12hex>" in $D/pt-trust.txt (tools/build_android.sh prints them)
+  if [ -f "$D/pt-trust.txt" ]; then printf '\n```pt-trust\n'; cat "$D/pt-trust.txt"; printf '```\n'; fi; } > "$NOTES"
 cd "$A"
 gh release create "$TAG" -R "$REPO" --prerelease --latest=false \
   --title "$NAME $CV — core for PixelTether $SERIES.x" --notes-file "$NOTES" $ASSETS

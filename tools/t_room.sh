@@ -2,13 +2,14 @@
 # t_room.sh: phone-room loopback (server + 2/4 consoles on 127.0.0.1)
 V=/root/gbl/v07; B=$V/build/pt_host-x86_64; T=$V/tmp/room; mkdir -p $T
 CORE=$V/build/gpsp-x86_64/gpsp_libretro.so
-for N in 16; do
+for N in 16 8; do
   arm-none-eabi-as --defsym N=$N -o $T/m.o $V/tests/roms/siomulti.s && arm-none-eabi-ld -Ttext=0x08000000 -o $T/m.elf $T/m.o \
     && arm-none-eabi-objcopy -O binary $T/m.elf $T/siomulti$N.gba && python3 $V/tools/gba_header_fix.py $T/siomulti$N.gba
 done
 run() { rm -rf $T/cache; mkdir -p $T/cache; (cd $T && timeout 300 $B/room_loop $CORE $T/siomulti16.gba "$@" 2> $T/last.err | tail -3); }
 runc() { rm -rf $T/cache; mkdir -p $T/cache; (cd $T && timeout 300 $B/room_core $CORE $T/siomulti16.gba "$@" 2> $T/last_core.err | tail -3); }
 runl() { rm -rf $T/cache; mkdir -p $T/cache; (cd $T && timeout 300 $B/room_local $CORE $T/siomulti16.gba "$@" 2> $T/last_local.err | tail -4); }
+sess() { rm -rf $T/sess; mkdir -p $T/sess; timeout 280 $B/room_sess $T/sess 2> $T/last_sess.err | tail -3; }
 case "${1:-all}" in
   all)
     echo "== 2 players, D=2"; run 2 600 $T/cache --delay 2
@@ -19,7 +20,15 @@ case "${1:-all}" in
     echo "== room_core 4 players, D=2"; runc 4 600 $T/cache --delay 2
     echo "== room_local: phone player + 1 console, D=2"; runl 1 600 $T/cache --delay 2
     echo "== room_local: phone player + 3 consoles, D=2"; runl 3 600 $T/cache --delay 2
-    echo "== room_local: phone player + 1 console, paced real-time pad"; runl 1 400 $T/cache --delay 2 --paced ;;
+    echo "== room_local: phone player + 1 console, paced real-time pad"; runl 1 400 $T/cache --delay 2 --paced
+    echo "== room_local: phone alone (Start with nobody else), phone = Player 1"; runl 0 400 $T/cache --delay 2
+    echo "== room_core: DIFFERENT games (siomulti N=16 / N=8), 2 players"; runc 2 600 $T/cache --delay 2 --rom2 $T/siomulti8.gba
+    echo "== room_core: different games, 4 players"; runc 4 600 $T/cache --delay 2 --rom2 $T/siomulti8.gba
+    echo "== room_sess: pairing reuse, refusals with reasons, 32 MiB upload, different games, slot 0, no solo console"; sess ;;
+  sess) sess ;;
+  solo) runl 0 400 $T/cache --delay 2 ;;
+  diff) echo "== different games, 2 players"; runc 2 600 $T/cache --delay 2 --rom2 $T/siomulti8.gba
+        echo "== different games, 4 players"; runc 4 600 $T/cache --delay 2 --rom2 $T/siomulti8.gba ;;
   mixed)   # consoles on two official builds in one room: published 2.0.0 (build/x86-twins) + the current build
     OLD=$V/build/x86-twins/gpsp-2.0.0-d1405bc3116f-x86_64.so
     echo "== mixed room: console 1 = current, console 2 = 2.0.0 (both trusted + bundled by the server)"
