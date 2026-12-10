@@ -40,7 +40,9 @@ Core install strategies (``core_install``; research 2026-12-04, sources read fro
 Selection (``register``): es_overlay = es_systems_pixeltether_<system>.cfg in the user ES dir adds the core to
 the system's emulator list (ES-next SystemData::loadAdditionnalConfig replaces <emulators> per system;
 getCore() ignores <system>.core when the core is not in that list); muos_manifest = user system definition
-in <store>/info/manifest/core/<namespace>/<system>.json (MustardOS script/var/manifest.sh, frontend coredb.c).
+in <store>/info/manifest/core/<namespace>/<system>.json (MustardOS script/var/manifest.sh, frontend coredb.c);
+es_systems_cfg (ArkOS / dArkOS) = our <core> appended to the retroarch core list of each system in the es_systems.cfg
+that EmulationStation reads (user file first, else /etc/emulationstation).
 """
 import os
 
@@ -270,8 +272,8 @@ def _ark_family(root, osr):
     return {
         "id": fid, "version": osr.get("VERSION_ID") or osr.get("VERSION"),
         "cores_dir": base + "/cores", "core_info_dir": base + "/cores",
-        "core_install": {"strategy": "dir", "register": None, "frontend_restart": True,
-                         "select_via": "es_settings.cfg + es_systems.cfg core list (set-default step)"},
+        "core_install": {"strategy": "dir", "register": "es_systems_cfg", "frontend_restart": True,
+                         "select_via": "es_systems.cfg core list (install) + es_settings.cfg (set-default step)"},
         "default_assign": {"adapter": "es_systems",
                            "method": "es_systems.cfg -L core + playlist default_core_path",
                            "es_settings": "/home/ark/.emulationstation/es_settings.cfg",

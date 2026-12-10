@@ -298,15 +298,19 @@ def build_custom_es():
 
 class ArkFamily(FwBase):
     kind = "arkos"
+    # the fake ArkOS es_systems.cfg is the old -L layout without per-system core lists: nothing to register there;
+    # the dArkOS fake (%CORE% + <emulators>) gets its core-list entries at install
+    want_reg = ([], None)
 
     def test_install_in_cores_dir_selection_comes_with_set_default(self):
         rc, r = self.run_cmd("install")
         self.assertEqual(rc, 0, r)
-        self.assertEqual(r["registered"], [])
+        self.assertEqual(r["registered"], self.want_reg[0])   # dArkOS: selectable in EmulationStation after install
         self.assertEqual(r["strategy"], "dir")
         self.assertEqual(len(os.listdir(os.path.join(self.root, "home/ark/.config/retroarch/cores"))), 4)
         p = r["install_plan"]
-        self.assertEqual((p["register"], p["persistent"]), (None, True))
+        self.assertEqual((p["register"], p["persistent"]), ("es_systems_cfg", True))
+        self.assertEqual(r.get("register_mechanism"), "es_systems_cfg")
         self.assertIn("set-default", p["select_via"])
         rc, r = self.run_cmd("set-default")
         self.assertEqual(rc, 0, r)
@@ -314,6 +318,7 @@ class ArkFamily(FwBase):
 
 class DarkosFamily(ArkFamily):
     kind = "darkos"
+    want_reg = (["es_systems_cfg"], None)
 
 
 class NoRemount(unittest.TestCase):

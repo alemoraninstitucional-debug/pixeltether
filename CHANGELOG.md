@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.8.5 — 2026-12-10 (pre-release, AI-generated, being tested on real consoles)
+
+- ArkOS / dArkOS: installing a PixelTether core adds it to EmulationStation's core list (last retroarch entry, default
+  unchanged); uninstall removes only that line; the core check reports a missing entry (Repair re-adds it). Field
+  cause: RG353V diagnostics showed snes_pixeltether installed but "registered": [] (never selectable).
+- dArkOS has two systems named "snes": the block whose <path> matches is used (also for Set as default).
+- Bundled cores: gpSP 1.2.0 / Gambatte 1.2.0 (R2 link button, L2 fast forward). CI workflow added.
+- Evidence: backend + UI suites on PC, simulated dArkOS tree with the real es_systems.cfg excerpt. Not on hardware.
+
 ## gpsp-v1.2.0 — 2026-12-10 (core release for PixelTether 0.8.x, pre-release, AI-generated, not run on hardware)
 
 The link button is now **R2** (same start / cancel / end behavior L2 had) and **L2 held = fast forward** when there is no link (off and blocked from the moment a link starts until it ends). Save states, cheats and reset are unchanged: free with no link, during a link they end it first. Why: N64 games use L2 as Z on these handhelds, so R2 can be the link button in every core. Older cores still use L2; mixed versions still link.

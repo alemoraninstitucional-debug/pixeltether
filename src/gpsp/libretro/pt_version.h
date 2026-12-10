@@ -3,7 +3,7 @@
  * uses the separate protocol label in replica_net.c (PT_LINK_COMPAT), not this. */
 #ifndef PT_VERSION_H
 #define PT_VERSION_H
-#define PT_APP_VERSION "0.8.4"
+#define PT_APP_VERSION "0.8.5"
 /* This core's own version (v0.8.2+), independent of the app version: the in-app core updater compares it with
  * the release's component manifest. Embedded as "PixelTether-core gpsp X.Y.Z" (backend/coreversion.py reads it;
  * packaging/build_package.py checks it against the built .so). Bump it whenever the core changes. */

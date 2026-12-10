@@ -909,8 +909,15 @@ def check(ctx, keys=None):
                 rp = os.path.realpath(ctx.full(ie["path"]))
                 if item["state"] == "ok" and (not os.path.isfile(rp) or _sha256(rp) != ie["sha256"]):
                     item["state"] = "modified"
+        reg = registrar_for(ctx)
+        if core_e and reg is not None and reg.reverify and item["state"] != "missing":
+            try:                        # e.g. a dArkOS update rewrote es_systems.cfg: `install` re-adds the entry
+                item["registration"] = "missing" if reg.plan(ctx, [key], man) else "ok"
+            except (CoreError, OSError):
+                item["registration"] = None
         item["duplicates"] = sorted(x["path"] for x in cen["leftovers"] if x["core"] == key)
-        item["needs_repair"] = item["state"] in CHECK_REPAIR or bool(item["duplicates"])
+        item["needs_repair"] = (item["state"] in CHECK_REPAIR or bool(item["duplicates"])
+                                or item.get("registration") == "missing")
         out[key] = item
     res = {"cores": out, "needs_repair": any(i["needs_repair"] for i in out.values()),
            "bak_cores": cen["bak_cores"], "count": cen["count"]}
@@ -1306,12 +1313,30 @@ _CMD_RE = re.compile(r"(<command>)(.*?)(</command>)", re.S)
 _L_RE = re.compile(r"(-L\s+)(\"[^\"]*\"|'[^']*'|\S+)")
 
 
-def _es_find(text, sysname):
+def _es_find_all(text, sysname):
+    """Every <system> block named ``sysname`` (dArkOS lists two named "snes": SuFami Turbo, then the real SNES)."""
+    out = []
     for m in _SYS_RE.finditer(text):
         n = re.search(r"<name>\s*([^<]*?)\s*</name>", m.group(0))
         if n and n.group(1).lower() == sysname:
-            return m
-    return None
+            out.append(m)
+    return out
+
+
+def _es_pick(text, sysname):
+    """The block to use: the only one, or among several the one whose <path> ends in /<sysname>/ (case-insensitive),
+    else the first."""
+    found = _es_find_all(text, sysname)
+    if len(found) > 1:
+        for m in found:
+            p = re.search(r"<path>\s*([^<]*?)\s*</path>", m.group(0))
+            if p and (p.group(1).rstrip("/") + "/").lower().endswith("/%s/" % sysname.lower()):
+                return m
+    return found[0] if found else None
+
+
+def _es_find(text, sysname):
+    return _es_pick(text, sysname)
 
 
 def _kv_re(key, style):
@@ -1593,6 +1618,11 @@ def _reg_unsupported(why):
 
 class Registrar:
     name = ""
+    reverify = False          # True: a plan is never skipped because the manifest remembers it (the file is the truth)
+
+    def merged(self, prev, p, recs):
+        """(cores, changes) to record for plan ``p`` applied as ``recs`` when the manifest already holds ``prev``."""
+        return p["cores"], recs
 
     def plan(self, ctx, keys, man):
         """[{name, cores, changes}] for the systems that list one of ``keys``; raises CoreError(REG_UNSUPPORTED)."""
@@ -1763,7 +1793,142 @@ class MuosManifestRegistrar(Registrar):
                    for k in cores)
 
 
-REGISTRARS = {"es_overlay": EsOverlayRegistrar(), "muos_manifest": MuosManifestRegistrar()}
+def _es_ra_cores(blk):
+    """(start, end) of the inside of <cores> of the <emulator name="retroarch"> in a <system> block, else None
+    (retroarch32 and the other emulators are never touched)."""
+    em = re.search(r'<emulator\s+name="retroarch"[^>]*>', blk)
+    end = blk.find("</emulator>", em.end()) if em else -1
+    if end < 0:
+        return None
+    cm = re.search(r"<cores>", blk[em.end():end])
+    if not cm:
+        return None
+    a = em.end() + cm.end()
+    b = blk.find("</cores>", a, end)
+    return (a, b) if b >= 0 else None
+
+
+def _es_listed(inner, short):
+    return re.search(r"<core(\s[^>]*)?>\s*%s\s*</core>" % re.escape(short), inner) is not None
+
+
+def _es_unlist(text, system, short, inserted):
+    """``text`` without the <core>short</core> line we added to the retroarch list of ``system`` (nothing else)."""
+    m = _es_find(text, system)
+    span = _es_ra_cores(m.group(0)) if m else None
+    if not span:
+        return text
+    blk = m.group(0)
+    inner = blk[span[0]:span[1]]
+    if inserted and inserted in inner:
+        inner = inner.replace(inserted, "", 1)
+    else:                                  # re-indented since: still our line by name
+        inner = re.sub(r"\r?\n[ \t]*<core(?:\s[^>]*)?>\s*%s\s*</core>" % re.escape(short), "", inner, count=1)
+    return text[:m.start()] + blk[:span[0]] + inner + blk[span[1]:] + text[m.end():]
+
+
+class EsSystemsCfgRegistrar(Registrar):
+    """ArkOS / dArkOS: our <core> as the LAST entry of the <emulator name="retroarch"> list of each system in the
+    es_systems.cfg EmulationStation reads (the same file choice as EsAdapter), so it is selectable. One "file"-like
+    change for the whole file, journaled like the others. Undo removes only our lines from the CURRENT file."""
+    name = "es_systems_cfg"
+    reverify = True
+
+    def _cfg(self, ctx):
+        try:
+            return ADAPTERS["es_systems"]._cfg(ctx)
+        except CoreError as e:
+            raise _reg_unsupported(e.detail or e.key)
+
+    def plan(self, ctx, keys, man):
+        cfg = self._cfg(ctx)
+        text = _read_text(cfg)
+        added, covered = [], set()
+        for k in keys:
+            short = CORES[k]["short"]
+            for system in CORES[k]["systems"]:
+                m = _es_find(text, system)
+                span = _es_ra_cores(m.group(0)) if m else None
+                if not span:
+                    continue
+                covered.add(k)
+                blk = m.group(0)
+                inner = blk[span[0]:span[1]]
+                if _es_listed(inner, short):
+                    continue
+                last = inner.rfind("</core>")
+                if last >= 0:                      # after the last entry, same indent / line ending
+                    pos = span[0] + last + len("</core>")
+                    ls = blk.rfind("\n", 0, span[0] + last) + 1
+                    indent = re.match(r"[ \t]*", blk[ls:]).group(0)
+                    sep = "\r\n" if blk[max(ls - 2, 0):ls] == "\r\n" else "\n"
+                else:
+                    pos = span[0]
+                    ls = blk.rfind("\n", 0, span[0]) + 1
+                    indent = re.match(r"[ \t]*", blk[ls:]).group(0) + "  "
+                    sep = "\r\n" if blk[max(ls - 2, 0):ls] == "\r\n" else "\n"
+                ins = "%s%s<core>%s</core>" % (sep, indent, short)
+                text = text[:m.start()] + blk[:pos] + ins + blk[pos:] + text[m.end():]
+                added.append([k, system, short, ins])
+        if not covered:
+            raise _reg_unsupported("no system with a retroarch <cores> list in %s" % cfg)
+        if not added:
+            return []
+        return [{"name": self.name, "cores": sorted({a[0] for a in added}), "changes": [
+            {"type": "es_cores", "target": cfg, "new": _enc(text), "added": added, "mode": None}]}]
+
+    def merged(self, prev, p, recs):
+        new = {(a[0], a[1], a[2]) for r in recs for a in r.get("added", [])}
+        old = []
+        for r in prev.get("changes", []):         # entries re-added now (the file was rewritten meanwhile) are replaced
+            r = dict(r, added=[a for a in r.get("added", []) if (a[0], a[1], a[2]) not in new])
+            if r["added"]:
+                old.append(r)
+        return sorted(set(prev.get("cores", [])) | set(p["cores"])), old + recs
+
+    def verify(self, ctx, name, cores):
+        try:
+            text = _read_text(self._cfg(ctx))
+        except (OSError, CoreError):
+            return False
+        hit = False
+        for k in cores:
+            for system in CORES[k]["systems"]:
+                m = _es_find(text, system)
+                span = _es_ra_cores(m.group(0)) if m else None
+                if not span:
+                    continue
+                hit = True
+                if not _es_listed(m.group(0)[span[0]:span[1]], CORES[k]["short"]):
+                    return False
+        return hit
+
+    def unregister(self, ctx, txn, reg, keys):
+        """Remove only our lines of ``keys`` from the current file(s); forget them in the record ``reg``."""
+        by = {}
+        for rec in reg["changes"]:
+            for a in rec.get("added", []):
+                if a[0] in keys:
+                    by.setdefault((rec["target"], rec.get("mode")), []).append(a)
+        for (rel, mode), items in sorted(by.items(), key=lambda x: x[0][0]):
+            target = os.path.join(ctx.root, rel)
+            if not os.path.isfile(target):
+                continue
+            snap = _snap(ctx, target, "reg-" + self.name)
+            txn.cleanup(snap)
+            txn.undo({"op": "restore", "target": target, "backup": snap, "mode": mode})
+            text = _read_text(target)
+            for a in items:
+                text = _es_unlist(text, a[1], a[2], a[3])
+            _atomic_write(target, _enc(text), mode)
+        for rec in reg["changes"]:
+            rec["added"] = [a for a in rec.get("added", []) if a[0] not in keys]
+        reg["changes"] = [r for r in reg["changes"] if r["added"]]
+        reg["cores"] = [c for c in reg.get("cores", []) if c not in keys]
+
+
+REGISTRARS = {"es_overlay": EsOverlayRegistrar(), "muos_manifest": MuosManifestRegistrar(),
+              "es_systems_cfg": EsSystemsCfgRegistrar()}
 
 
 def registrar_for(ctx):
@@ -1778,8 +1943,8 @@ def _plan_registrations(ctx, keys, man):
         return [], []
     try:
         plans = [p for p in reg.plan(ctx, keys, man)
-                 if not (man["registrations"].get(p["name"]) and
-                         set(p["cores"]) <= set(man["registrations"][p["name"]].get("cores", [])))]
+                 if reg.reverify or not (man["registrations"].get(p["name"]) and
+                                         set(p["cores"]) <= set(man["registrations"][p["name"]].get("cores", [])))]
         for p in plans:
             for ch in p["changes"]:
                 _target_ok(ctx, ch["target"])
@@ -1796,7 +1961,9 @@ def _apply_registrations(ctx, txn, man, plans):
     names = []
     for p in plans:
         recs = [_apply_change(ctx, txn, ch, "reg-" + p["name"], i) for i, ch in enumerate(p["changes"])]
-        man["registrations"][p["name"]] = {"adapter": reg.name, "cores": p["cores"], "changes": recs,
+        prev = man["registrations"].get(p["name"])
+        cores, recs = reg.merged(prev, p, recs) if prev else (p["cores"], recs)
+        man["registrations"][p["name"]] = {"adapter": reg.name, "cores": cores, "changes": recs,
                                            "created": int(time.time())}
         if not reg.verify(ctx, p["name"], p["cores"]):
             raise CoreError("msg.core_install_failed", "registration verification failed: %s" % p["name"])
@@ -1814,7 +1981,13 @@ def _unregister(ctx, man, keys, drop_hook=True):
     txn = Txn(ctx)
     try:
         for n in names:
-            for rec in reversed(man["registrations"][n]["changes"]):
+            reg = man["registrations"][n]
+            if reg.get("adapter") == EsSystemsCfgRegistrar.name:      # only our <core> lines, from the file as it is now
+                REGISTRARS[reg["adapter"]].unregister(ctx, txn, reg, set(keys))
+                if not reg["cores"]:
+                    del man["registrations"][n]
+                continue
+            for rec in reversed(reg["changes"]):
                 target = os.path.join(ctx.root, rec["target"])
                 snap = _snap(ctx, target, "reg-" + n) if os.path.exists(target) else None
                 if snap:
@@ -2180,7 +2353,8 @@ def _apply_change(ctx, txn, ch, system, idx):
     rec = {"type": ch["type"], "target": os.path.relpath(target, ctx.root), "existed": meta["existed"],
            "backup": os.path.basename(meta["backup"]) if meta["backup"] else None,
            "orig_sha256": meta.get("orig_sha256"), "mode": meta["mode"], "sha_after": _sha_bytes(ch["new"])}
-    for k in ("keys", "added_nl", "system", "orig_command", "set_command", "style", "inserted", "created", "block_sha"):
+    for k in ("keys", "added_nl", "system", "orig_command", "set_command", "style", "inserted", "created", "block_sha",
+              "added"):
         if k in ch:
             rec[k] = ch[k]
     return rec
@@ -2224,6 +2398,13 @@ def _restore_change(ctx, rec, force=False):
         if m and rec["inserted"] in m.group(0):
             blk = m.group(0).replace(rec["inserted"], "", 1)
             _atomic_write(target, _enc(text[:m.start()] + blk + text[m.end():]), rec.get("mode"))
+    elif t == "es_cores":                   # EsSystemsCfgRegistrar: only our <core> lines, from the file as it is now
+        if not os.path.exists(target):
+            return
+        text = _read_text(target)
+        for a in rec.get("added", []):
+            text = _es_unlist(text, a[1], a[2], a[3])
+        _atomic_write(target, _enc(text), rec.get("mode"))
     elif t == "kv":
         if not os.path.exists(target):
             return

@@ -389,6 +389,12 @@ class EsSettingsFlow(EsDefaultFlow):
         self.write(self.es, self.read(self.es).decode().replace("<path>/roms/gb</path>", "<path>/x/gb</path>"))
         self.assertEqual(self.run_cmd("restore")[0], 0)
         self.assertIn("/x/gb", self.read(self.es).decode())
+        # restore undoes the defaults; the core-list entries added at install stay until uninstall (es_systems_cfg)
+        txt = self.read(self.es).decode()
+        self.assertEqual((txt.count("<core>gpsp_pixeltether</core>"), txt.count("<core>gambatte_pixeltether</core>")),
+                         (1, 2), txt)
+        self.assertEqual(self.run_cmd("uninstall")[0], 0)
+        self.assertIn("/x/gb", self.read(self.es).decode())
         self.assertNotIn("pixeltether", self.read(self.es).decode())
 
     def test_user_changed_command_after_us_refuses(self):

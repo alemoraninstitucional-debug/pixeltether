@@ -1,0 +1,4 @@
+.chg
+src/app/pixeltether/backend/cores.py
+src/app/pixeltether/backend/firmware.py
+src/app/pixeltether/backend/tests/test_firmware_detect.py

@@ -68,7 +68,7 @@ class CoreInstallStrategyTests(unittest.TestCase):
             return firmware.detect(d)
 
     def test_strategy_matrix(self):
-        want = {"muos": ("dir", "muos_manifest"), "arkos": ("dir", None), "darkos": ("dir", None),
+        want = {"muos": ("dir", "muos_manifest"), "arkos": ("dir", "es_systems_cfg"), "darkos": ("dir", "es_systems_cfg"),
                 "rocknix": ("overlay", "es_overlay"), "unofficialos": ("overlay", "es_overlay"),
                 "amberelec": ("overlay", "es_overlay"), "knulli": ("boot_overlay", "es_overlay")}
         for kind, (strat, reg) in want.items():
