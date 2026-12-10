@@ -13,7 +13,7 @@ Outputs (transparent background, crisp pixels, looping GIFs; each must stay unde
   pixelthe-logo.gif         small animated logo
   cable-otg-dc.gif          OTG gives power -> DC receives; OTG to OTG crossed out
   cable-otg-adapter.gif     OTG adapter + USB-A to USB-C cable into the other console's DC port
-  l2-ingame.gif             in game: L2 on both consoles, "Waiting...", then linked and playing
+  l2-ingame.gif             in game: R2 on both consoles, "Waiting...", then linked and playing
   wifi-rooms.gif            Wi-Fi rooms found: floating Pixelthes (mode "float"), the selected room glows + sparkles
 Same input, same bytes: no clock, no randomness.
 """
@@ -147,15 +147,15 @@ def cross(c, cx, cy, u, n, color=RED):
         c.rect(cx + i * u - u, cy - i * u - u, 2 * u, 2 * u, color)
 
 
-def l2_button(c, x, y, u, pressed):
-    """The L2 shoulder button: amber and lowered when pressed."""
+def link_button(c, x, y, u, pressed):
+    """The R2 shoulder button: amber and lowered when pressed."""
     dy = u if pressed else 0
     body = art.AMBER if pressed else art.mix(art.PLUG, WHITE, 0.25)
     c.rect(x + u, y + dy, 9 * u, u, art.INK)
     c.rect(x, y + u + dy, 11 * u, 6 * u, art.INK)
     c.rect(x + u, y + u + dy, 9 * u, 5 * u, body)
     f = max(1, u - 1)
-    text(c, x + (11 * u - text_w("L2", f)) // 2, y + u + dy + (5 * u - 5 * f) // 2, "L2", f, art.INK, outline=body)
+    text(c, x + (11 * u - text_w("R2", f)) // 2, y + u + dy + (5 * u - 5 * f) // 2, "R2", f, art.INK, outline=body)
 
 
 # ------------------------------------------------------------------ encoders
@@ -462,16 +462,16 @@ def pic_l2():
         lh = hop(i, 10, 2) if st in ("solo", "linked") else 0
         rh = hop(i + 5, 10, 2) if st in ("solo", "a", "linked") else 0
         two(c, u, lx, rx, y, buddy.BODY, art.BODY[2], lface, rface, lh, rh)
-        l2_button(c, lx - 4 * u, y - 9 * u, u, st == "a" and i < 4)
-        l2_button(c, rx - 4 * u, y - 9 * u, u, st == "b" and i < 4)
+        link_button(c, lx - 4 * u, y - 9 * u, u, st == "a" and i < 4)
+        link_button(c, rx - 4 * u, y - 9 * u, u, st == "b" and i < 4)
         if st == "solo":
-            text_c(c, W // 2, 2 * u, "PRESS L2 ON BOTH CONSOLES", 2, TEAL)
+            text_c(c, W // 2, 2 * u, "PRESS R2 ON BOTH CONSOLES", 2, TEAL)
         elif st == "a":
             text_c(c, W // 2, 2 * u, "WAITING" + "." * (1 + i // 3 % 3), 2, art.AMBER)
             text_c(c, lx + 8 * u, y + 27 * u, "PAUSED", 2, art.AMBER)
-            text_c(c, lx + 8 * u, y + 33 * u, "L2 = CANCEL", 2, WHITE)
+            text_c(c, lx + 8 * u, y + 33 * u, "R2 = CANCEL", 2, WHITE)
         elif st == "b":
-            text_c(c, W // 2, 2 * u, "L2 ON THE OTHER ONE TOO", 2, art.AMBER)
+            text_c(c, W // 2, 2 * u, "R2 ON THE OTHER ONE TOO", 2, art.AMBER)
         else:
             text_c(c, W // 2, 2 * u, "LINKED! PLAYING TOGETHER", 2, TEAL)
             lvl = 1 + i % 3

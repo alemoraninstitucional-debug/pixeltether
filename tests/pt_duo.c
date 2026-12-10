@@ -14,8 +14,8 @@
  *             reset resume it; then session files appear and A+B link
  *   wait_fatal   both trigger, ROM sharing off: the real incompatibility
  *             ends the wait on both consoles and both games resume
- *   l2        the L2 link toggle: start + pause, cancel, link, end, edge only;
- *             R2 is never taken: it reaches the frontend as fast forward
+ *   l2        the R2 link toggle: start + pause, cancel, link, end, edge only;
+ *             L2 is never taken for link: it reaches the frontend as fast forward
  * Options: DRC=enabled|disabled, ROM_A, ROM_B, SHARE=true|false.
  * Per-console asymmetries (divergence hunting; X = A or B):
  *   SYSDIR_X  system directory (gba_bios.bin), default "."
@@ -69,11 +69,11 @@ struct dev {
   /* MEM=guest in PROC mode: main asks B to measure itself */
   volatile int mem_req;
   volatile long mem_rss, mem_pss;
-  volatile int l2;          /* L2 held (link toggle) */
-  volatile int r2;          /* R2 held (frontend fast forward) */
+  volatile int l2;          /* L2 held (frontend fast forward) */
+  volatile int r2;          /* R2 held (link toggle) */
   volatile int ff_support;  /* answer SET_FASTFORWARDING_OVERRIDE */
   volatile int ff_calls, ff_on;   /* override calls seen, last fastforward value */
-  volatile int desc_l2_link, desc_r2_ff, desc_r2_link;   /* input descriptors seen */
+  volatile int desc_r2_link, desc_l2_ff, desc_l2_link;   /* input descriptors seen */
   volatile int nserial;     /* SET_VARIABLE gpsp_serial calls */
   char serial_buf[32];
   volatile int msgs_l2hint, msgs_r2any;
@@ -181,8 +181,8 @@ static bool env_common(struct dev *d, unsigned cmd, void *data)
     if (strstr(m->msg, "Waiting for the other")) d->msgs_waiting++;
     if (strstr(m->msg, "Link cancelled")) d->msgs_cancel++;
     if (strstr(m->msg, "different link methods")) d->msgs_method++;
-    if (strstr(m->msg, "L2 = cancel")) d->msgs_l2hint++;
-    if (strstr(m->msg, "R2")) d->msgs_r2any++;
+    if (strstr(m->msg, "R2 = cancel")) d->msgs_l2hint++;
+    if (strstr(m->msg, "L2")) d->msgs_r2any++;
     if (strstr(m->msg, "No link yet")) d->msgs_nolink++;
     if (strstr(m->msg, "Trying again")) d->msgs_retry++;
     else if (strstr(m->msg, "could not start")) d->msgs_failed++;
@@ -204,11 +204,11 @@ static bool env_common(struct dev *d, unsigned cmd, void *data)
     return true;
   case RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS: {
     const struct retro_input_descriptor *x = data;
-    d->desc_l2_link = d->desc_r2_ff = d->desc_r2_link = 0;
+    d->desc_r2_link = d->desc_l2_ff = d->desc_l2_link = 0;
     for (; x && x->description; x++) {
-      if (x->id == RETRO_DEVICE_ID_JOYPAD_L2 && strstr(x->description, "Link")) d->desc_l2_link++;
-      if (x->id == RETRO_DEVICE_ID_JOYPAD_R2 && strstr(x->description, "Fast Forward")) d->desc_r2_ff++;
       if (x->id == RETRO_DEVICE_ID_JOYPAD_R2 && strstr(x->description, "Link")) d->desc_r2_link++;
+      if (x->id == RETRO_DEVICE_ID_JOYPAD_L2 && strstr(x->description, "Fast Forward")) d->desc_l2_ff++;
+      if (x->id == RETRO_DEVICE_ID_JOYPAD_L2 && strstr(x->description, "Link")) d->desc_l2_link++;
     }
     return true;
   }
@@ -224,7 +224,7 @@ static void audio(int16_t l, int16_t r) { (void)l; (void)r; }
 static size_t batch(const int16_t *a, size_t n) { (void)a; return n; }
 static void poll_cb(void) {}
 
-/* Buttons change every few frames; never X/Y (turbo), L2 (link) or R2 (fast-forward). */
+/* Buttons change every few frames; never X/Y (turbo), R2 (link) or L2 (fast-forward). */
 static uint16_t pad_for(struct dev *d)
 {
   uint32_t x = (d->frame / 5) * 2654435761u ^ d->seed;
@@ -475,7 +475,7 @@ int main(int argc, char **argv)
     unsetenv("PT_MUOS_FAKE_IFADDR");
     setenv("PT_MUOS_LINK_FILE", "/nonexistent/pt_muos_link", 1);
   }
-  const bool r2 = !strcmp(scenario, "l2");   /* the link-toggle scenario (L2) */
+  const bool r2 = !strcmp(scenario, "l2");   /* the link-toggle scenario (R2) */
   if (r2) proc_mode = 1;
   if (!strcmp(scenario, "wrongkey") || !strcmp(scenario, "wait") || !strcmp(scenario, "wait_nopeer") || nolink || fatal) proc_mode = 1;   /* B needs its own environment */
   D = mmap(NULL, 2 * sizeof(struct dev), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
@@ -616,46 +616,46 @@ int main(int argc, char **argv)
   }
   if (r2) {
     int bad = 0;
-#define PRESS(i) do { D[i].l2 = 1; usleep(400000); D[i].l2 = 0; usleep(300000); } while (0)
+#define PRESS(i) do { D[i].r2 = 1; usleep(400000); D[i].r2 = 0; usleep(300000); } while (0)
     sleep(1);
-    EXPECT(D[0].desc_l2_link == 1 && D[0].desc_r2_ff == 1 && D[0].desc_r2_link == 0,
-           "descriptors: L2 = Link, R2 = Fast Forward (l2=%d r2ff=%d r2link=%d)", D[0].desc_l2_link, D[0].desc_r2_ff, D[0].desc_r2_link);
-    /* R2 is never intercepted: it reaches the frontend as fast forward, no link action */
-#define PRESS_R2(i, on) do { int c0 = D[i].ff_calls; D[i].r2 = 1; for (int k = 0; k < 20 && D[i].ff_calls == c0; k++) usleep(50000); \
-      on = D[i].ff_on; D[i].r2 = 0; for (int k = 0; k < 20 && D[i].ff_on; k++) usleep(50000); usleep(200000); } while (0)
+    EXPECT(D[0].desc_r2_link == 1 && D[0].desc_l2_ff == 1 && D[0].desc_l2_link == 0,
+           "descriptors: R2 = Link, L2 = Fast Forward (r2=%d l2ff=%d l2link=%d)", D[0].desc_r2_link, D[0].desc_l2_ff, D[0].desc_l2_link);
+    /* L2 is fast forward: it reaches the frontend as fast forward, no link action */
+#define PRESS_L2(i, on) do { int c0 = D[i].ff_calls; D[i].l2 = 1; for (int k = 0; k < 20 && D[i].ff_calls == c0; k++) usleep(50000); \
+      on = D[i].ff_on; D[i].l2 = 0; for (int k = 0; k < 20 && D[i].ff_on; k++) usleep(50000); usleep(200000); } while (0)
     { int on = 0, ser = D[0].nserial, w = D[0].msgs_waiting;
-      PRESS_R2(0, on);
-      EXPECT(on == 1 && D[0].ff_on == 0, "R2 reaches the frontend: fast forward on while held, off on release (on=%d now=%d)", on, D[0].ff_on);
-      EXPECT(D[0].nserial == ser && D[0].msgs_waiting == w, "R2 starts no link (serial sets %d -> %d, waiting %d -> %d)", ser, D[0].nserial, w, D[0].msgs_waiting); }
-    PRESS(0);                                                          /* A: L2 -> link mode + wait */
+      PRESS_L2(0, on);
+      EXPECT(on == 1 && D[0].ff_on == 0, "L2 reaches the frontend: fast forward on while held, off on release (on=%d now=%d)", on, D[0].ff_on);
+      EXPECT(D[0].nserial == ser && D[0].msgs_waiting == w, "L2 starts no link (serial sets %d -> %d, waiting %d -> %d)", ser, D[0].nserial, w, D[0].msgs_waiting); }
+    PRESS(0);                                                          /* A: R2 -> link mode + wait */
     sleep(1);
-    EXPECT(D[0].msgs_waiting >= 1 && D[0].msgs_l2hint >= 1, "L2 starts the wait, message with the L2 hint (waiting=%d hint=%d)", D[0].msgs_waiting, D[0].msgs_l2hint);
+    EXPECT(D[0].msgs_waiting >= 1 && D[0].msgs_l2hint >= 1, "R2 starts the wait, message with the wait hint (waiting=%d hint=%d)", D[0].msgs_waiting, D[0].msgs_l2hint);
     EXPECT(D[0].nserial == 1 && !strcmp(D[0].serial, "mul_twin"), "Link Cable Mode set to Two local GBAs (%s, %d)", D[0].serial, D[0].nserial);
     { uint32_t f0 = PROG(0); sleep(2); EXPECT(PROG(0) == f0, "game paused while waiting (%u -> %u)", f0, PROG(0)); }
-    EXPECT(!D[0].ff_on, "L2 never turns fast forward on (%d)", D[0].ff_on);
-    PRESS(0);                                                          /* A: L2 again -> cancel */
+    EXPECT(!D[0].ff_on, "R2 never turns fast forward on (%d)", D[0].ff_on);
+    PRESS(0);                                                          /* A: R2 again -> cancel */
     sleep(1);
     EXPECT(D[0].msgs_cancel == 1, "second press cancels: 'Link cancelled' (%d)", D[0].msgs_cancel);
     EXPECT(!strcmp(D[0].serial, "disabled"), "Link Cable Mode given back (%s)", D[0].serial);
     { uint32_t f0 = PROG(0); sleep(2); EXPECT(PROG(0) > f0, "game resumed after cancel (%u -> %u)", f0, PROG(0)); }
-    D[0].l2 = 1; sleep(2);                                             /* held for 2 s: one action only */
-    EXPECT(D[0].msgs_cancel == 1 && D[0].nserial == 3, "held L2 acts once (cancel=%d serial sets=%d)", D[0].msgs_cancel, D[0].nserial);
-    D[0].l2 = 0; usleep(300000);
-    PRESS(1);                                                          /* B: L2 -> both linked */
+    D[0].r2 = 1; sleep(2);                                             /* held for 2 s: one action only */
+    EXPECT(D[0].msgs_cancel == 1 && D[0].nserial == 3, "held R2 acts once (cancel=%d serial sets=%d)", D[0].msgs_cancel, D[0].nserial);
+    D[0].r2 = 0; usleep(300000);
+    PRESS(1);                                                          /* B: R2 -> both linked */
     for (int i = 0; i < 30 && !(D[0].msgs_connected && D[1].msgs_connected); i++) sleep(1);
-    EXPECT(D[0].msgs_connected && D[1].msgs_connected, "L2 on both consoles links them (A=%d B=%d)", D[0].msgs_connected, D[1].msgs_connected);
+    EXPECT(D[0].msgs_connected && D[1].msgs_connected, "R2 on both consoles links them (A=%d B=%d)", D[0].msgs_connected, D[1].msgs_connected);
     { uint32_t a0 = PROG(0), b0 = PROG(1); sleep(2);
       EXPECT(PROG(0) > a0 && PROG(1) > b0, "both running linked (A %u -> %u, B %u -> %u)", a0, PROG(0), b0, PROG(1)); }
     report("l2-linked");
     EXPECT(linked_ok, "session is up on both (hashes checked)");
-    PRESS(0);                                                          /* A: L2 while linked -> end */
+    PRESS(0);                                                          /* A: R2 while linked -> end */
     for (int i = 0; i < 50 && !(D[0].msgs_disconnected && D[1].msgs_disconnected); i++) usleep(100000);
-    EXPECT(D[0].msgs_disconnected >= 1 && D[1].msgs_disconnected >= 1, "L2 while linked ends the session on both (A=%d B=%d)", D[0].msgs_disconnected, D[1].msgs_disconnected);
+    EXPECT(D[0].msgs_disconnected >= 1 && D[1].msgs_disconnected >= 1, "R2 while linked ends the session on both (A=%d B=%d)", D[0].msgs_disconnected, D[1].msgs_disconnected);
     EXPECT(!strcmp(D[0].serial, "disabled"), "A: Link Cable Mode given back after the session (%s)", D[0].serial);
     { uint32_t a0 = PROG(0), b0 = PROG(1); sleep(2);
       EXPECT(PROG(0) > a0 && PROG(1) > b0, "both keep running unlinked (A %u -> %u, B %u -> %u)", a0, PROG(0), b0, PROG(1)); }
     EXPECT(D[0].msgs_connected == 1 && D[1].msgs_connected == 1, "no silent reconnect");
-    EXPECT(D[0].msgs_r2any == 0 && D[1].msgs_r2any == 0, "no message mentions R2 (A=%d B=%d)", D[0].msgs_r2any, D[1].msgs_r2any);
+    EXPECT(D[0].msgs_r2any == 0 && D[1].msgs_r2any == 0, "no message mentions L2 (A=%d B=%d)", D[0].msgs_r2any, D[1].msgs_r2any);
     printf("RESULT l2=%s", bad ? "FAIL" : "PASS"); putchar(10);
     D[0].stop = D[1].stop = 1;
     pthread_join(t[0], NULL);

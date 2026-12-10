@@ -467,22 +467,25 @@ Then start the game in RetroArch with the PixelTether core on **both** consoles.
 7. To cancel while waiting, change **Start Link Connection** again (*Link cancelled*). Switching **Link Cable Mode** away
    from *Two local GBAs*, resetting or loading a state also cancels the wait, and the game resumes at once.
 
-**Shortcut: L2 (both cores).** In the PixelTether gpSP and Gambatte cores, **L2** is the link button (*Link: start /
-cancel / end* in RetroArch's controls list). L2 is not a GBA / GB button, so the game never needed it.
-- **L2 while not linked** does steps 2-3 for you: it sets *Two local GBAs* (gpSP) or *Direct Link Auto* (Gambatte) if
-  needed, starts the link connection and the game pauses while it waits (*Waiting for the other console... L2 =
-  cancel.*). Press L2 on the other console too.
-- **L2 while waiting** cancels the wait (*Link cancelled*); the game resumes at once.
-- **L2 while linked** ends the link cleanly on **both** consoles (*Cable Link disconnected. Normal controls restored.*).
-  If L2 had set the link mode, the previous value comes back.
-One press is one action (holding L2 does nothing more).
+**Shortcut: R2 (all PixelTether cores).** In every PixelTether core (gpSP for GBA, Gambatte for GB/GBC, and the
+NES / SNES / Neo Geo link cores; gpSP/Gambatte 1.2.0+, link cores 1.1.0+), **R2** is the link button (*Link: start /
+cancel / end* in RetroArch's controls list). N64 games use L2 as the Z trigger on these handhelds, so R2 is the one
+link button that can be the same in every present and future core.
+- **R2 while not linked** does steps 2-3 for you: it sets *Two local GBAs* (gpSP) or *Direct Link Auto* (Gambatte) if
+  needed, starts the link connection and the game pauses while it waits (*Waiting for the other console... R2 =
+  cancel.*). Press R2 on the other console too.
+- **R2 while waiting** cancels the wait (*Link cancelled*); the game resumes at once.
+- **R2 while linked** ends the link cleanly on **both** consoles (*Cable Link disconnected. Normal controls restored.*).
+  If R2 had set the link mode, the previous value comes back.
+One press is one action (holding R2 does nothing more).
 
-**R2 is never touched by the cores.** Up to v0.8.0 the gpSP core used R2 as its link button and swallowed it. Since
-v0.8.1 R2 goes to RetroArch unchanged, so a fast-forward binding on R2 works again. As always, fast-forward while
-linked ends the link on both consoles first (see *When does the link disconnect?*).
+**L2 = fast forward while held (no link only).** Holding **L2** fast-forwards the game only when there is no link.
+While a link is starting or active, fast forward is off and RetroArch's own fast-forward hotkey is blocked; it comes
+back when the link ends. *(Update both consoles: older cores — up to gpSP/Gambatte 1.1.x and link cores 1.0.x — still
+use L2. Mixed versions still link; only the button differs per console.)*
 
 <p align="center">
-  <img src="assets/l2-ingame.gif" width="420" alt="Two Pixelthes in game: L2 on both, waiting, then linked">
+  <img src="assets/l2-ingame.gif" width="420" alt="Two Pixelthes in game: R2 on both, waiting, then linked">
 </p>
 
 Optional: **Cable Link Input Buffer** (0-3 or *Automatic*, default 2). Lower is more responsive but needs a better network.
@@ -505,19 +508,19 @@ Optional: **Cable Link Input Buffer** (0-3 or *Automatic*, default 2). Lower is 
    cut, some games still trade with a sibling version). A v0.8.0 Gambatte core on the other side still links; it only
    skips this check.
 4. If the other console does not answer within about 20 s with a PixelTether connection, switch the mode away and back to
-   retry (or press **L2**: while L2 waits it keeps retrying until the other console answers or you press L2 again).
+   retry (or press **R2**: while R2 waits it keeps retrying until the other console answers or you press R2 again).
    On muOS Device Link it retries by itself every 2 s.
 
 **Messages you may see (gpSP)**
 
 | Message | What it means |
 |---|---|
-| Waiting for the other console... Choose Start Link Connection or press L2 on the other console too. L2 = cancel. | This console is frozen until the other one chooses *Start Link Connection* (or presses L2) too. Press L2 or change the option again to cancel. |
+| Waiting for the other console... Choose Start Link Connection or press R2 on the other console too. R2 = cancel. | This console is frozen until the other one chooses *Start Link Connection* (or presses R2) too. Press R2 or change the option again to cancel. |
 | No link yet: connect both consoles in PixelTether first. Waiting... | Still waiting, but there is no PixelTether connection (or muOS Device Link) yet. Connect both consoles in the PixelTether app; the wait continues by itself. |
 | Cable Link could not start. Trying again... | A start attempt failed (for example a timeout); the console keeps waiting and tries again. |
 | The other game is not available on this console. | The other console's game is not here and ROM sharing is off. The wait ends and the game resumes. |
 | Receiving game from the other console... NN% | The other console did not have the game; it is being sent to RAM only. |
-| Link cancelled | You pressed L2 or changed the option again while waiting. |
+| Link cancelled | You pressed R2 or changed the option again while waiting. |
 | Set Link Cable Mode to Two local GBAs first | *Link Cable Mode* is not *Two local GBAs*. |
 | Already linked | The link is already running. |
 
@@ -525,13 +528,15 @@ Optional: **Cable Link Input Buffer** (0-3 or *Automatic*, default 2). Lower is 
 
 | Message | What it means |
 |---|---|
-| Waiting for the other console... Press L2 on the other console too. L2 = cancel. | You pressed L2: the game is paused until the other console links. L2 again cancels. |
-| Link cancelled. | You pressed L2 again while waiting. |
+| Waiting for the other console... Press R2 on the other console too. R2 = cancel. | You pressed R2: the game is paused until the other console links. R2 again cancels. |
+| Link cancelled. | You pressed R2 again while waiting. |
 | The other console is running a different game: &lt;name&gt; | Both cores are v0.8.1 and the two games' SHA-256 differ. The link stays up. |
 
-**Session rules.** While linked, **fast-forward, pause and save states end the session** (like opening the RetroArch
-menu). Both consoles should use the same PixelTether version. Mixed v0.8.0 / v0.8.1 cores still link (tested with
-the v0.8.0 release cores on PC and under QEMU), but only v0.8.1 has the L2 button and the extra checks.
+**Session rules.** While a link is starting or active, **fast-forward is off and RetroArch's own fast-forward hotkey
+is blocked** (it comes back when the link ends); **pause, save/load states, cheats and reset end the session** on both
+consoles first, then run (like opening the RetroArch menu). Update both consoles: older cores (up to gpSP/Gambatte
+1.1.x and link cores 1.0.x) still use L2. Mixed versions still link; only the button differs per console (and v0.8.0
+cores lack the extra checks).
 
 ### Rules of use
 - Both consoles must run the **same PixelTether version** and the same core.
@@ -548,8 +553,9 @@ the v0.8.0 release cores on PC and under QEMU), but only v0.8.1 has the L2 butto
 | Situation | What happens |
 |---|---|
 | **Opening the RetroArch quick menu / main menu** on either console | After 400 ms the link ends on **both** consoles; both games keep running single-player. (Intentional: the menu hotkey is never blocked — it is *the* way to leave the link.) |
-| **Save state / load state** | Link ends on both, then the state is saved / loaded. |
-| **Fast-forward, rewind, slow motion, frame advance** | Link ends on both, then the function runs. |
+| **Save state / load state** | Work normally with no link; during a link, the link ends on both first, then the state is saved / loaded. |
+| **Fast-forward (L2 or RetroArch hotkey)** | Off and blocked while a link is starting or active; comes back when the link ends. |
+| **Rewind, slow motion, frame advance** | Link ends on both, then the function runs. |
 | **Cheats** (apply or reset) | Link ends on both, then the cheats apply. |
 | **Reset** | Link ends on both, then the game resets. |
 | **The other console goes silent for 3 s** (out of range, cable pulled, powered off, crashed) | Link ends: *"Cable Link disconnected. Normal controls restored."* |
@@ -573,7 +579,7 @@ The link cores write a log **next to your game**, in a `pixeltether-logs` folder
   consoles, size and checksum of the save memory) and every link event. A copy also goes to `/tmp/pixeltether/`.
 - Gambatte (v0.8.1) also logs both consoles' identity (core version, game name, size, SHA-256: *same game on both
   consoles* or a *WARNING* when they differ), its link options, a stats line every 30 s (time up, transfers,
-  unanswered transfers, bytes, bad frames) and **why the link closed**, for example *closed: ended with L2 on this
+  unanswered transfers, bytes, bad frames) and **why the link closed**, for example *closed: ended with R2 on this
   console*, *the other console closed the link*, *frontend function on this console (save/load state, cheat or
   reset)*, *this console's frontend stopped running the game > 400 ms (menu or pause)* or *timeout: the other
   console stopped answering*. A link you close yourself is logged as such, not as an error.
@@ -1092,24 +1098,27 @@ Después inicia el juego en RetroArch con el core de PixelTether en **ambas** co
    Mode** a otro valor distinto de *Two local GBAs*, reiniciar o cargar un estado también cancela la espera, y el juego
    continúa al instante.
 
-**Atajo: L2 (los dos cores).** En los cores gpSP y Gambatte de PixelTether, **L2** es el botón del enlace (*Link:
-start / cancel / end* en la lista de controles de RetroArch). L2 no es un botón de GBA / GB, así que el juego nunca lo
-necesitó.
-- **L2 sin enlace** hace por ti los pasos 2-3: pone *Two local GBAs* (gpSP) o *Direct Link Auto* (Gambatte) si hace
-  falta, inicia la conexión y el juego se pausa mientras espera (*Esperando a la otra consola... L2 = cancelar.*).
-  Pulsa L2 también en la otra consola.
-- **L2 mientras esperas** cancela la espera (*Enlace cancelado*); el juego continúa al instante.
-- **L2 con el enlace activo** lo cierra limpiamente en **las dos** consolas (*Cable Link desconectado. Funciones normales
-  restauradas.*). Si fue L2 quien cambió el modo de enlace, vuelve el valor anterior.
-Cada pulsación es una sola acción (mantener L2 no hace nada más).
+**Atajo: R2 (todos los cores de PixelTether).** En todos los cores de PixelTether (gpSP para GBA, Gambatte para
+GB/GBC y los cores de enlace de NES / SNES / Neo Geo; gpSP/Gambatte 1.2.0+, cores de enlace 1.1.0+), **R2** es el botón
+del enlace (*Link: start / cancel / end* en la lista de controles de RetroArch). Los juegos de N64 usan L2 como gatillo
+Z en estas portátiles, así que R2 es el único botón de enlace que puede ser el mismo en todos los cores actuales y
+futuros.
+- **R2 sin enlace** hace por ti los pasos 2-3: pone *Two local GBAs* (gpSP) o *Direct Link Auto* (Gambatte) si hace
+  falta, inicia la conexión y el juego se pausa mientras espera (*Esperando a la otra consola... R2 = cancelar.*).
+  Pulsa R2 también en ella.
+- **R2 mientras esperas** cancela la espera (*Enlace cancelado*); el juego continúa al instante.
+- **R2 con el enlace activo** lo cierra limpiamente en **las dos** consolas (*Cable Link desconectado. Funciones normales
+  restauradas.*). Si fue R2 quien cambió el modo de enlace, vuelve el valor anterior.
+Cada pulsación es una sola acción (mantener R2 no hace nada más).
 
-**Los cores nunca tocan R2.** Hasta la v0.8.0 el core gpSP usaba R2 como botón del enlace y se lo quedaba. Desde la
-v0.8.1 R2 llega a RetroArch sin cambios, así que un avance rápido asignado a R2 vuelve a funcionar. Como siempre, el
-avance rápido con el enlace activo primero cierra el enlace en las dos consolas (ver *¿Cuándo se desconecta el
-enlace?*).
+**L2 = avance rápido mientras se mantiene pulsado (solo sin enlace).** Mantener **L2** activa el avance rápido solo
+cuando no hay enlace. Mientras el enlace se está iniciando o está activo, el avance rápido queda apagado y el atajo
+propio de avance rápido de RetroArch queda bloqueado; vuelve cuando termina el enlace. *(Actualiza las dos consolas: los
+cores anteriores — hasta gpSP/Gambatte 1.1.x y cores de enlace 1.0.x — siguen usando L2. Las versiones mezcladas siguen
+enlazando; solo cambia el botón en cada consola.)*
 
 <p align="center">
-  <img src="assets/l2-ingame.gif" width="420" alt="Dos Pixelthe en el juego: L2 en las dos, espera y enlace">
+  <img src="assets/l2-ingame.gif" width="420" alt="Dos Pixelthe en el juego: R2 en las dos, espera y enlace">
 </p>
 
 Opcional: **Cable Link Input Buffer** (0-3 o *Automatic*, por defecto 2). Menos es más reactivo pero necesita una mejor red.
@@ -1132,19 +1141,19 @@ Opcional: **Cable Link Input Buffer** (0-3 o *Automatic*, por defecto 2). Menos 
    se corta: algunos juegos intercambian con su versión hermana). Un core Gambatte v0.8.0 al otro lado sigue
    enlazando; solo se salta esta comprobación.
 4. Si la otra consola no responde en unos 20 s con una conexión de PixelTether, cambia el modo a otro valor y vuelve a
-   ponerlo para reintentar (o pulsa **L2**: mientras L2 espera sigue reintentando hasta que la otra consola responda o
-   pulses L2 otra vez). Con muOS Device Link reintenta solo cada 2 s.
+   ponerlo para reintentar (o pulsa **R2**: mientras R2 espera sigue reintentando hasta que la otra consola responda o
+   pulses R2 otra vez). Con muOS Device Link reintenta solo cada 2 s.
 
 **Mensajes que puedes ver (gpSP)**
 
 | Mensaje (en inglés si RetroArch está en inglés) | Qué significa |
 |---|---|
-| Esperando a la otra consola... Elige Start Link Connection o pulsa L2 también en la otra consola. L2 = cancelar. *(Waiting for the other console... L2 = cancel.)* | Esta consola está congelada hasta que la otra elija también *Start Link Connection* (o pulse L2). Pulsa L2 o cambia la opción otra vez para cancelar. |
+| Esperando a la otra consola... Elige Start Link Connection o pulsa R2 también en ella. R2 = cancelar. *(Waiting for the other console... R2 = cancel.)* | Esta consola está congelada hasta que la otra elija también *Start Link Connection* (o pulse R2). Pulsa R2 o cambia la opción otra vez para cancelar. |
 | Aún no hay enlace: conecta primero ambas consolas en PixelTether. Esperando... *(No link yet: connect both consoles in PixelTether first.)* | Sigue esperando, pero aún no hay conexión de PixelTether (ni muOS Device Link). Conecta ambas consolas en la app PixelTether; la espera continúa sola. |
 | No se pudo iniciar Cable Link. Reintentando... *(Cable Link could not start. Trying again...)* | Falló un intento de inicio (por ejemplo, un tiempo de espera); la consola sigue esperando y lo vuelve a intentar. |
 | El juego de la otra consola no está disponible en esta. *(The other game is not available on this console.)* | El juego de la otra consola no está aquí y compartir la ROM está desactivado. La espera termina y el juego continúa. |
 | Recibiendo juego de la otra consola... NN% *(Receiving game...)* | La otra consola no tenía el juego; se le envía solo a la RAM. |
-| Enlace cancelado *(Link cancelled)* | Pulsaste L2 o cambiaste la opción otra vez mientras esperabas. |
+| Enlace cancelado *(Link cancelled)* | Pulsaste R2 o cambiaste la opción otra vez mientras esperabas. |
 | Primero pon Link Cable Mode en Two local GBAs *(Set Link Cable Mode to Two local GBAs first)* | *Link Cable Mode* no está en *Two local GBAs*. |
 | Ya conectado *(Already linked)* | El enlace ya está en marcha. |
 
@@ -1152,14 +1161,16 @@ Opcional: **Cable Link Input Buffer** (0-3 o *Automatic*, por defecto 2). Menos 
 
 | Mensaje (en inglés si RetroArch está en inglés) | Qué significa |
 |---|---|
-| Esperando a la otra consola... Pulsa L2 también en la otra consola. L2 = cancelar. | Pulsaste L2: el juego está en pausa hasta que la otra consola enlace. L2 otra vez cancela. |
-| Enlace cancelado. | Pulsaste L2 otra vez mientras esperabas. |
+| Esperando a la otra consola... Pulsa R2 también en ella. R2 = cancelar. | Pulsaste R2: el juego está en pausa hasta que la otra consola enlace. R2 otra vez cancela. |
+| Enlace cancelado. | Pulsaste R2 otra vez mientras esperabas. |
 | La otra consola está ejecutando otro juego: &lt;nombre&gt; | Los dos cores son v0.8.1 y el SHA-256 de los dos juegos es distinto. El enlace sigue. |
 
-**Reglas de la sesión.** Mientras estás enlazado, **avance rápido, pausa y guardados de estado terminan la sesión** (como
-abrir el menú de RetroArch). Las dos consolas deberían usar la misma versión de PixelTether. Cores v0.8.0 y v0.8.1
-mezclados siguen enlazando (probado con los cores de la versión v0.8.0 en PC y bajo QEMU), pero solo la v0.8.1 tiene
-el botón L2 y las comprobaciones nuevas.
+**Reglas de la sesión.** Mientras el enlace se está iniciando o está activo, **el avance rápido queda apagado y el
+atajo propio de avance rápido de RetroArch queda bloqueado** (vuelve al terminar el enlace); **pausa, guardados/cargas
+de estado, trucos y reset terminan la sesión** primero en las dos consolas y luego se ejecutan (como abrir el menú de
+RetroArch). Actualiza las dos consolas: los cores anteriores (hasta gpSP/Gambatte 1.1.x y cores de enlace 1.0.x) siguen
+usando L2. Las versiones mezcladas siguen enlazando; solo cambia el botón en cada consola (y los cores v0.8.0 no tienen
+las comprobaciones nuevas).
 
 ### Reglas de uso
 - Las dos consolas deben tener **la misma versión de PixelTether** y el mismo core.
@@ -1175,8 +1186,9 @@ el botón L2 y las comprobaciones nuevas.
 | Situación | Qué pasa |
 |---|---|
 | **Abrir el Quick Menu / menú de RetroArch** en cualquiera de las dos | A los 400 ms el enlace termina en **las dos** consolas; ambos juegos siguen en un jugador. (Intencional: el atajo del menú nunca se bloquea; es *la* forma de salir del enlace.) |
-| **Guardar / cargar estado** | El enlace termina en las dos y luego se guarda / carga el estado. |
-| **Avance rápido, rebobinar, cámara lenta, avance por frame** | El enlace termina en las dos y luego se ejecuta la función. |
+| **Guardar / cargar estado** | Funcionan con normalidad sin enlace; durante un enlace, primero termina en las dos y luego se guarda / carga el estado. |
+| **Avance rápido (L2 o atajo de RetroArch)** | Apagado y bloqueado mientras el enlace se inicia o está activo; vuelve al terminar el enlace. |
+| **Rebobinar, cámara lenta, avance por frame** | El enlace termina en las dos y luego se ejecuta la función. |
 | **Trucos** (aplicar o quitar) | El enlace termina en las dos y luego se aplican. |
 | **Reset** | El enlace termina en las dos y luego se reinicia el juego. |
 | **La otra consola deja de responder 3 s** (fuera de alcance, cable desconectado, apagada, colgada) | Termina el enlace: *"Cable Link desconectado. Funciones normales restauradas."* |
@@ -1202,7 +1214,7 @@ Los cores de enlace escriben un registro **junto a tu juego**, en una carpeta `p
 - Gambatte (v0.8.1) registra además la identidad de las dos consolas (versión del core, nombre del juego, tamaño,
   SHA-256: *same game on both consoles* o un *WARNING* si son distintos), sus opciones de enlace, una línea de
   estadísticas cada 30 s (tiempo activo, transferencias, transferencias sin respuesta, bytes, tramas erróneas) y **por
-  qué se cerró el enlace**, por ejemplo *closed: ended with L2 on this console*, *the other console closed the link*,
+  qué se cerró el enlace**, por ejemplo *closed: ended with R2 on this console*, *the other console closed the link*,
   *frontend function on this console (save/load state, cheat or reset)*, *this console's frontend stopped running the
   game > 400 ms (menu or pause)* o *timeout: the other console stopped answering*. Un enlace que cierras tú queda
   registrado como tal, no como un error.

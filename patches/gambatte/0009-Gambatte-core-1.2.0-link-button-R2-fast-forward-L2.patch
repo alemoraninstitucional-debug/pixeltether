@@ -1,0 +1,336 @@
+From 36bfb5ab8c22a81a7c8b906f342f251f67d1b856 Mon Sep 17 00:00:00 2001
+From: root <root@DESKTOP-AM1HM4M.localdomain>
+Date: Thu, 10 Dec 2026 09:38:04 -0600
+Subject: [PATCH 9/9] Gambatte core 1.2.0: link button R2, fast forward L2
+
+- src/gambatte/libgambatte/libretro/libretro.cpp: R2 link toggle, L2 fast forward held, input descriptors, EN/ES notices
+- tests/gambatte/gb_duo.c: l2 scenario on R2/L2; link scenario no longer pins the app version in the identity line
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ libgambatte/libretro/libretro.cpp    | 128 +++++++++++++--------------
+ libgambatte/libretro/pt_directlink.h |   2 +-
+ 2 files changed, 65 insertions(+), 65 deletions(-)
+
+diff --git a/libgambatte/libretro/libretro.cpp b/libgambatte/libretro/libretro.cpp
+index 05c6960..e8fa7d6 100644
+--- a/libgambatte/libretro/libretro.cpp
++++ b/libgambatte/libretro/libretro.cpp
+@@ -1522,7 +1522,7 @@ static void update_input_state(void)
+          res |= (ret & (1 << input::btn_map[i].snes)) ? input::btn_map[i].gb : 0;
+ 
+       libretro_ff_enabled = libretro_supports_ff_override &&
+-            (ret & (1 << RETRO_DEVICE_ID_JOYPAD_R2));
++            (ret & (1 << RETRO_DEVICE_ID_JOYPAD_L2));
+ 
+       turbo_a = (ret & (1 << RETRO_DEVICE_ID_JOYPAD_X));
+       turbo_b = (ret & (1 << RETRO_DEVICE_ID_JOYPAD_Y));
+@@ -1539,7 +1539,7 @@ static void update_input_state(void)
+          res |= input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, input::btn_map[i].snes) ? input::btn_map[i].gb : 0;
+ 
+       libretro_ff_enabled = libretro_supports_ff_override &&
+-            input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2);
++            input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2);
+ 
+       turbo_a = input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_X);
+       turbo_b = input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_Y);
+@@ -1694,7 +1694,7 @@ static void pt_notify(PtMsg m)
+       "Connection not found. Connect both consoles in PixelTether first.",
+       "Connection not found. The link was lost: reconnect both consoles in PixelTether.",
+       "Connection not found. PixelTether is linked but the session cannot be read (see core-gambatte.log).",
+-      "Waiting for the other console... Press L2 on the other console too. L2 = cancel.",
++      "Waiting for the other console... Press R2 on the other console too. R2 = cancel.",
+       "Link cancelled.",
+       "Link connected (infrared only).",
+       "Infrared is off on the other console (or its core is older than 1.1.0)." };
+@@ -1710,7 +1710,7 @@ static void pt_notify(PtMsg m)
+       "Conexi\xc3\xb3n no encontrada. Conecta primero ambas consolas en PixelTether.",
+       "Conexi\xc3\xb3n no encontrada. Se perdi\xc3\xb3 el enlace: vuelve a conectar ambas consolas en PixelTether.",
+       "Conexi\xc3\xb3n no encontrada. PixelTether est\xc3\xa1 enlazado pero no se puede leer la sesi\xc3\xb3n (ver core-gambatte.log).",
+-      "Esperando a la otra consola... Pulsa L2 tambi\xc3\xa9n en la otra consola. L2 = cancelar.",
++      "Esperando a la otra consola... Pulsa R2 tambi\xc3\xa9n en la otra consola. R2 = cancelar.",
+       "Enlace cancelado.",
+       "Enlace conectado (solo infrarrojos).",
+       "El infrarrojo est\xc3\xa1 apagado en la otra consola (o su core es anterior a 1.1.0)." };
+@@ -1886,18 +1886,18 @@ static bool pt_link_start(const PtStatus &st)
+    return gb_pt_link.start(st);
+ }
+ 
+-/* ---- L2 = link toggle (PixelTether v0.8.1).  R2 is never touched: it stays the
+- * frontend's fast forward exactly as upstream.  L2 is not a Game Boy button here.
++/* ---- R2 = link toggle (PixelTether v0.8.1).  L2 is fast forward.
++ * Neither R2 nor L2 is a Game Boy button here.
+  *  idle    -> Link mode "Direct Link Auto" (option kept in sync) + start; the game
+  *             pauses until the other console answers;
+  *  waiting -> cancel, the game resumes, the option goes back;
+  *  linked  -> end the session (the other console sees it and ends too).
+- * Edge-triggered: holding L2 acts once. */
+-static bool pt_l2_btn_prev = false;
+-static bool pt_l2_waiting  = false;   /* started with L2, not linked yet: game paused */
+-static bool pt_l2_set_mode = false;   /* L2 switched gambatte_gb_link_mode */
+-static char pt_l2_prev_mode[48];
+-static unsigned long long pt_l2_next_notice = 0;
++ * Edge-triggered: holding R2 acts once. */
++static bool pt_r2_btn_prev = false;
++static bool pt_r2_waiting  = false;   /* started with R2, not linked yet: game paused */
++static bool pt_r2_set_mode = false;   /* R2 switched gambatte_gb_link_mode */
++static char pt_r2_prev_mode[48];
++static unsigned long long pt_r2_next_notice = 0;
+ 
+ static void pt_set_link_mode(const char *value)
+ {
+@@ -1907,33 +1907,33 @@ static void pt_set_link_mode(const char *value)
+    environ_cb(RETRO_ENVIRONMENT_SET_VARIABLE, &var);
+ }
+ 
+-/* give the link mode back if L2 had set it */
+-static void pt_l2_restore_mode(void)
++/* give the link mode back if R2 had set it */
++static void pt_r2_restore_mode(void)
+ {
+-   if (!pt_l2_set_mode)
++   if (!pt_r2_set_mode)
+       return;
+-   pt_l2_set_mode = false;
+-   pt_set_link_mode(pt_l2_prev_mode);
++   pt_r2_set_mode = false;
++   pt_set_link_mode(pt_r2_prev_mode);
+ }
+ 
+-static void pt_l2_start(void)
++static void pt_r2_start(void)
+ {
+    PtStatus st;
+    if (!pt_link_mode_is_direct())
+    {
+       struct retro_variable var = {0};
+       var.key = "gambatte_gb_link_mode";
+-      snprintf(pt_l2_prev_mode, sizeof(pt_l2_prev_mode), "%s",
++      snprintf(pt_r2_prev_mode, sizeof(pt_r2_prev_mode), "%s",
+                environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value ? var.value : "Not Connected");
+       gb_direct_prev = true;   /* set first: the echoed option update does not start a second link */
+-      pt_l2_set_mode = true;
++      pt_r2_set_mode = true;
+       pt_set_link_mode("Direct Link Auto");
+    }
+-   pt_l2_waiting = true;
+-   gb_pt_series_notified = true;   /* L2 shows its own waiting notice */
++   pt_r2_waiting = true;
++   gb_pt_series_notified = true;   /* R2 shows its own waiting notice */
+    pt_msg_shown[PT_MSG_WAITING] = false;    /* a new press always shows it (no 3 s rate limit) */
+    pt_msg_shown[PT_MSG_CANCELLED] = false;
+-   pt_link_note("L2: start link connection");
++   pt_link_note("R2: start link connection");
+    if (pt_read_status(st) && pt_link_start(st))
+    {
+       gb_pt_last_muos = st.transport == "muos";
+@@ -1948,49 +1948,49 @@ static void pt_l2_start(void)
+                 : PT_MSG_WAITING);
+       gb_pt_muos_wait = true;   /* keep looking quietly (every 2 s) while waiting */
+    }
+-   pt_l2_next_notice = pt_clock_ms() + 4000;
++   pt_r2_next_notice = pt_clock_ms() + 4000;
+ }
+ 
+-static void pt_l2_cancel(void)
++static void pt_r2_cancel(void)
+ {
+    pt_msg_shown[PT_MSG_CANCELLED] = false;
+-   pt_link_note("L2: wait cancelled");
+-   gb_pt_link.stop("cancelled with L2");
++   pt_link_note("R2: wait cancelled");
++   gb_pt_link.stop("cancelled with R2");
+    gb.setSerialIO(NULL);
+    gb_pt_muos_wait = false;
+-   pt_l2_waiting   = false;
+-   pt_l2_restore_mode();
++   pt_r2_waiting   = false;
++   pt_r2_restore_mode();
+    pt_notify(PT_MSG_CANCELLED);
+ }
+ 
+-static void pt_l2_press(void)
++static void pt_r2_press(void)
+ {
+    if (gb_pt_link.linked())
+    {
+-      pt_link_note("L2: session ended");
+-      gb_pt_link.endLink("ended with L2 on this console");
++      pt_link_note("R2: session ended");
++      gb_pt_link.endLink("ended with R2 on this console");
+       pt_handle_event(gb_pt_link.poll());   /* EV_DROPPED: notice, controls restored, mode given back */
+    }
+-   else if (pt_l2_waiting || gb_pt_link.active() || gb_pt_muos_wait)
+-      pt_l2_cancel();
++   else if (pt_r2_waiting || gb_pt_link.active() || gb_pt_muos_wait)
++      pt_r2_cancel();
+    else
+-      pt_l2_start();
++      pt_r2_start();
+ }
+ 
+-static void pt_l2_tick(void)
++static void pt_r2_tick(void)
+ {
+-   bool l2;
++   bool r2;
+    if (!input_state_cb || !rom_loaded)
+       return;
+    input_poll_cb();
+-   l2 = input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2) != 0;
+-   if (l2 && !pt_l2_btn_prev)
+-      pt_l2_press();
+-   pt_l2_btn_prev = l2;
+-   if (pt_l2_waiting && !gb_pt_link.linked() && pt_clock_ms() >= pt_l2_next_notice)
++   r2 = input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2) != 0;
++   if (r2 && !pt_r2_btn_prev)
++      pt_r2_press();
++   pt_r2_btn_prev = r2;
++   if (pt_r2_waiting && !gb_pt_link.linked() && pt_clock_ms() >= pt_r2_next_notice)
+    {
+       pt_notify(PT_MSG_WAITING);
+-      pt_l2_next_notice = pt_clock_ms() + 4000;
++      pt_r2_next_notice = pt_clock_ms() + 4000;
+    }
+ }
+ #else
+@@ -2846,8 +2846,8 @@ static void check_variables(bool startup)
+    if (!direct_now)
+    {
+       gb_pt_link.stop("link mode switched off in core options");
+-      pt_l2_waiting  = false;
+-      pt_l2_set_mode = false;
++      pt_r2_waiting  = false;
++      pt_r2_set_mode = false;
+    }
+    else if (startup || !gb_direct_prev)
+    {
+@@ -3092,7 +3092,7 @@ bool retro_load_game(const struct retro_game_info *info)
+       { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_SELECT, "Select" },
+       { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_START,  "Start" },
+ #ifdef PT_DIRECTLINK
+-      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2,     "Link: start / cancel / end" },
++      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2,     "Link: start / cancel / end" },
+ #endif
+       { 0 },
+    };
+@@ -3108,9 +3108,9 @@ bool retro_load_game(const struct retro_game_info *info)
+       { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_X,      "Turbo A" },
+       { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_SELECT, "Select" },
+       { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_START,  "Start" },
+-      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2,     "Fast Forward" },
++      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2,     "Fast Forward" },
+ #ifdef PT_DIRECTLINK
+-      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2,     "Link: start / cancel / end" },
++      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2,     "Link: start / cancel / end" },
+ #endif
+       { 0 },
+    };
+@@ -3129,7 +3129,7 @@ bool retro_load_game(const struct retro_game_info *info)
+       { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L,      "Prev. Internal Palette" },
+       { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R,      "Next Internal Palette" },
+ #ifdef PT_DIRECTLINK
+-      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2,     "Link: start / cancel / end" },
++      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2,     "Link: start / cancel / end" },
+ #endif
+       { 0 },
+    };
+@@ -3147,9 +3147,9 @@ bool retro_load_game(const struct retro_game_info *info)
+       { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_START,  "Start" },
+       { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L,      "Prev. Internal Palette" },
+       { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R,      "Next Internal Palette" },
+-      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2,     "Fast Forward" },
++      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2,     "Fast Forward" },
+ #ifdef PT_DIRECTLINK
+-      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2,     "Link: start / cancel / end" },
++      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2,     "Link: start / cancel / end" },
+ #endif
+       { 0 },
+    };
+@@ -3291,8 +3291,8 @@ bool retro_load_game_special(unsigned, const struct retro_game_info*, size_t) {
+ void retro_unload_game()
+ {
+ #ifdef PT_DIRECTLINK
+-   pt_l2_restore_mode();
+-   pt_l2_waiting = false;
++   pt_r2_restore_mode();
++   pt_r2_waiting = false;
+    gb_pt_link.stop("content unloaded (game closed on this console)");
+    gb.setSerialIO(NULL);
+    gb_direct_prev = false;
+@@ -3445,12 +3445,12 @@ static void pt_handle_event(PtLink::Event e)
+    {
+       gb_pt_series_notified = false;
+       gb_pt_muos_wait = false;
+-      pt_l2_waiting = false;
++      pt_r2_waiting = false;
+       pt_notify(pt_cable_on() ? PT_MSG_CONNECTED : PT_MSG_IR_ONLY);
+       pt_prot_begin();
+    }
+-   else if (e == PtLink::EV_FAILED && pt_l2_waiting)
+-      gb_pt_muos_wait = true;   /* L2 wait: keep listening quietly until L2 cancels */
++   else if (e == PtLink::EV_FAILED && pt_r2_waiting)
++      gb_pt_muos_wait = true;   /* R2 wait: keep listening quietly until R2 cancels */
+    else if (e == PtLink::EV_FAILED)
+    {
+       if (!gb_pt_series_notified)
+@@ -3462,18 +3462,18 @@ static void pt_handle_event(PtLink::Event e)
+    else if (e == PtLink::EV_AUTH_FAILED || e == PtLink::EV_VERSION)
+    {
+       pt_notify(e == PtLink::EV_AUTH_FAILED ? PT_MSG_AUTH : PT_MSG_VERSION);
+-      if (pt_l2_waiting && !gb_pt_link.active())
++      if (pt_r2_waiting && !gb_pt_link.active())
+       {  /* final for this pair of consoles: stop waiting */
+-         pt_l2_waiting = false;
++         pt_r2_waiting = false;
+          gb_pt_muos_wait = false;
+-         pt_l2_restore_mode();
++         pt_r2_restore_mode();
+       }
+    }
+    else if (e == PtLink::EV_DROPPED)
+    {
+       gb.setSerialIO(NULL);
+-      pt_l2_waiting = false;
+-      pt_l2_restore_mode();
++      pt_r2_waiting = false;
++      pt_r2_restore_mode();
+       pt_prot_end(true);
+    }
+ }
+@@ -3497,7 +3497,7 @@ void retro_run()
+    }
+ #endif
+ #ifdef PT_DIRECTLINK
+-   pt_l2_tick();
++   pt_r2_tick();
+    /* muOS Device Link hot-plug: while direct mode is on and no link info was
+     * available, look again at most every PT_MUOS_RECHECK_MS (never busy-poll). */
+    if (gb_pt_muos_wait && !gb_pt_link.active())
+@@ -3526,8 +3526,8 @@ void retro_run()
+       if (gb_pt_link.takeIrMissing())
+          pt_notify(PT_MSG_IR_MISSING);
+    }
+-   if (pt_l2_waiting && !gb_pt_link.linked())
+-   {  /* L2 wait: the game is paused until the other console answers (or L2 cancels) */
++   if (pt_r2_waiting && !gb_pt_link.linked())
++   {  /* R2 wait: the game is paused until the other console answers (or R2 cancels) */
+       video_cb(NULL, VIDEO_WIDTH, VIDEO_HEIGHT, VIDEO_PITCH * sizeof(gambatte::video_pixel_t));
+       gb_pt_link.runEnd();
+       pt_handle_event(gb_pt_link.poll());
+diff --git a/libgambatte/libretro/pt_directlink.h b/libgambatte/libretro/pt_directlink.h
+index 04b0854..1431777 100644
+--- a/libgambatte/libretro/pt_directlink.h
++++ b/libgambatte/libretro/pt_directlink.h
+@@ -70,7 +70,7 @@
+ #define PT_GB_APP_VERSION "0.8.4"       /* PixelTether release of this core (checked by build_package.py) */
+ /* This core's own version (v0.8.2+), independent of the app version; embedded as "PixelTether-core gambatte X.Y.Z"
+  * (read by backend/coreversion.py, checked by build_package.py). Bump it whenever the core changes. */
+-#define PT_GB_CORE_VERSION "1.1.0"
++#define PT_GB_CORE_VERSION "1.2.0"
+ #define PT_GB_CORE_ID "PixelTether-core gambatte " PT_GB_CORE_VERSION
+ extern const char pt_gb_core_id[];
+ 
+-- 
+2.43.0
+

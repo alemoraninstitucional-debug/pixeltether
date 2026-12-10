@@ -28,11 +28,14 @@
   hidden copy uses them. The RTC is pinned to a deterministic clock for the session.
 - Divergence: on the first hash mismatch both consoles dump both GBAs (failing frame and previous check) to
   `<ROM folder>/pixeltether-logs/divergence/` before ending the link; `tools/pt_divdiff.py` compares two dumps.
-- L2 in the visible core toggles the link (start + wait / cancel / END_REQ; v0.8.1). R2 is never intercepted:
-  it reaches the frontend unchanged (upstream fast-forward override).
+- R2 in the visible core toggles the link (start + wait / cancel / END_REQ; gpSP 1.2.0+ and every PixelTether core;
+  L2 was used from v0.8.1 up to gpSP/Gambatte 1.1.x, moved because N64 games use L2 as the Z trigger on these
+  handhelds). L2 fast-forwards while held when there is no link; while a link is starting or active, fast-forward is
+  off and RetroArch's own fast-forward hotkey is blocked, returning when the link ends.
 - End: END_REQ/ACK/COMMIT on both sides. Quick menu (core not run for > 400 ms) or any
-  game-altering frontend function (save/load state, FF, rewind, slow motion, frame advance, cheats,
-  reset) ends the link on both consoles; no silent reconnect.
+  game-altering frontend function (save/load state, rewind, slow motion, frame advance, cheats,
+  reset) ends the link on both consoles, then runs; no silent reconnect. (Fast-forward is off and blocked during a
+  link instead of ending it.)
 - Memory: the hidden copy is **parked** between sessions (deinit, .bss scrubbed, .data restored,
   JIT range kept reserved), because glibc < 2.34 cannot reuse `dlmopen` namespaces.
 
@@ -43,10 +46,12 @@ types and oversize frames are rejected; packets from other addresses are dropped
 
 ## Gambatte Direct Link Auto (`src/gambatte/PIXELTETHER.md`)
 Real-time serial link over TCP with mutual HMAC-SHA256 authentication and framed traffic; the same
-session.json key; the same protection rules (game-altering functions end the link). v0.8.1: L2 starts (setting
-*Direct Link Auto*), cancels or ends the link and the game pauses while waiting; every close is logged with its reason,
-plus 30 s stats; an identity side channel (TCP 56401, HMAC, 6 s deadline) compares the two games without changing
-the serial protocol (v0.8.0 cores still link).
+session.json key; the same protection rules (save/load state, cheats and reset end the link first, then run;
+fast-forward is off and blocked while starting or linked). R2 starts (setting *Direct Link Auto*), cancels or ends the
+link and the game pauses while waiting, while L2 fast-forwards while held with no link (Gambatte 1.2.0+; L2 was used
+from v0.8.1 up to gpSP/Gambatte 1.1.x). Every close is logged with its reason, plus 30 s stats; an identity side
+channel (TCP 56401, HMAC, 6 s deadline) compares the two games without changing the serial protocol (older cores still
+link; only the button differs per console).
 
 ## Board facts (`backend/board.py`, v0.8.1)
 `legacy_port()` classifies the OTG port as `usb-c` / `legacy` / `unknown` from read-only sysfs and device-tree facts;

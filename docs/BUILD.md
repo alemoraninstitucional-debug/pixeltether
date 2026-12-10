@@ -40,8 +40,8 @@ bash scripts/test_all.sh quick    # without the gpSP battery
   protection scenarios, 100 link/unlink cycles; ARM under `qemu-aarch64`/`qemu-arm` with the buster sysroot.
 - gpSP between two different consoles: `tools/t_asym.sh [x86_64|arm64]` (one factor differs at a time: save
   memory, BIOS, options, sound rate, RTC...), `tools/t_divdump.sh [x86_64|arm64]` (core log next to the ROM,
-  first-divergence dump, `tools/pt_divdiff.py`, read-only ROM folder) and `SCENARIO=l2` of `pt_duo` (L2 toggle; R2 reaches the frontend unchanged).
-- Gambatte L2 / identity: `tools/t_gambatte.sh` scenarios `l2` and `sameid`; mixed versions against the released
+  first-divergence dump, `tools/pt_divdiff.py`, read-only ROM folder) and `SCENARIO=l2` of `pt_duo` (R2 link toggle; L2 fast-forwards while held when unlinked and is blocked during wait/link — up to gpSP/Gambatte 1.1.x, L2 was the link toggle and R2 reached the frontend unchanged).
+- Gambatte R2 / identity: `tools/t_gambatte.sh` scenarios `l2` and `sameid`; mixed versions against the released
   v0.8.0 cores: `tools/t_mixver.sh` (gpSP) and `tools/t_mixver_gambatte.sh [x86_64|arm64]`.
 - README pictures: `python3 tools/render_gifs.py --verify` (Pixelthe logo and GIFs in `assets/`, each < 300 KB);
   app previews: `src/app/pixeltether/tools/render_previews.py`.

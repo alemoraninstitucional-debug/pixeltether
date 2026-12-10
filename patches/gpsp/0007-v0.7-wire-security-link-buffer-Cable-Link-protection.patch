@@ -1,7 +1,7 @@
 From 6bd3e02ed044c79f1d3937d9d2475a1cc7b0e055 Mon Sep 17 00:00:00 2001
 From: pixeltether <dev@pixeltether.local>
 Date: Thu, 3 Dec 2026 19:56:48 -0600
-Subject: [PATCH 7/7] v0.7: wire security, link buffer, Cable Link protection,
+Subject: [PATCH 7/9] v0.7: wire security, link buffer, Cable Link protection,
  park on all glibc
 
 HMAC-tagged protocol v2 with session.json key, per-type limits and peer filtering; gpsp_link_buffer 0-3/auto; game-altering frontend functions end a replicated link on both consoles; hidden copy parked on every glibc with M_ARENA_MAX=1 and __ctype_init on shadow threads; scratch/BIOS freed in deinit.

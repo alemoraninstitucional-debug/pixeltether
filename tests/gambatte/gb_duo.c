@@ -15,7 +15,7 @@
  *              tools/t_utun.sh overrides per console: GB_NETNS_A/B, GB_LOCAL_A/B, GB_PEER_A/B,
  *              GB_VIA_A/B (status.json usb_via) and GB_SERVER_DIGITS)
  *              auth badkey rawpeer protect throttle wire
- *              l2 (L2 link toggle, R2 = frontend fast forward), sameid (identity, same game)
+ *              l2 (R2 link toggle, L2 = frontend fast forward), sameid (identity, same game)
  *              ir (1.1.0 infrared, ROMs ir_tx.gbc / ir_rx.gbc): GB_IR_A/B=0|1, GB_CABLE_A/B=0|1 set the
  *              core options "Infrared (GBC)" / "Link Cable (PixelTether)"; GB_EXPECT_IR=0|1 overrides
  *              the expected infrared result (mixed versions)
@@ -1113,31 +1113,31 @@ int main(int argc, char **argv)
 		char bc[32];
 #define HOLD(k, mask) do { snprintf(bc, sizeof(bc), "BTN %u", (unsigned)(mask)); cmd_R(k, bc, 5000); } while (0)
 #define TAP(k, mask) do { HOLD(k, mask); cmd_R(k, "RUN_MS 250", 10000); HOLD(k, 0); cmd_R(k, "RUN_MS 250", 10000); } while (0)
-		const char *wait_en = "Waiting for the other console... Press L2 on the other console too. L2 = cancel.";
-		const char *wait_es = "Esperando a la otra consola... Pulsa L2 tambi\xc3\xa9n en la otra consola. L2 = cancelar.";
+		const char *wait_en = "Waiting for the other console... Press R2 on the other console too. R2 = cancel.";
+		const char *wait_es = "Esperando a la otra consola... Pulsa R2 tambi\xc3\xa9n en la otra consola. R2 = cancelar.";
 		send_cmd(A, "GO"); check(wait_R(A, 20000), "A loaded (link mode Not Connected)");
 		send_cmd(B, "GO"); check(wait_R(B, 20000), "B loaded (link mode Not Connected)");
 		cmd_R(A, "RUN_MS 300", 10000);
-		/* R2: the frontend's fast forward, untouched, never a link action */
-		HOLD(A, R2); cmd_R(A, "RUN_MS 300", 10000); cmd_R(A, "FF", 5000);
-		check(kv(A, "set") == 1 && kv(A, "last_ff") == 1, "R2 held: fast-forward override on, as upstream (set=%ld last_ff=%ld)", kv(A, "set"), kv(A, "last_ff"));
+		/* L2: the frontend's fast forward, never a link action */
+		HOLD(A, L2); cmd_R(A, "RUN_MS 300", 10000); cmd_R(A, "FF", 5000);
+		check(kv(A, "set") == 1 && kv(A, "last_ff") == 1, "L2 held: fast-forward override on (set=%ld last_ff=%ld)", kv(A, "set"), kv(A, "last_ff"));
 		HOLD(A, 0); cmd_R(A, "RUN_MS 300", 10000); cmd_R(A, "FF", 5000);
-		check(kv(A, "rel") == 1 && kv(A, "last_ff") == 0, "R2 released: fast forward off (rel=%ld)", kv(A, "rel"));
+		check(kv(A, "rel") == 1 && kv(A, "last_ff") == 0, "L2 released: fast forward off (rel=%ld)", kv(A, "rel"));
 		cmd_R(A, "OPT", 5000);
-		check(kv(A, "sets") == 0 && count_msg(A, "Waiting") == 0, "R2 changed no option and started no link");
-		/* L2: start + pause */
-		TAP(A, L2);
-		check(count_msg(A, wait_en) >= 1, "L2 starts the link: '%s'", wait_en);
+		check(kv(A, "sets") == 0 && count_msg(A, "Waiting") == 0, "L2 changed no option and started no link");
+		/* R2: start + pause */
+		TAP(A, R2);
+		check(count_msg(A, wait_en) >= 1, "R2 starts the link: '%s'", wait_en);
 		cmd_R(A, "OPT", 5000);
 		check(strstr(A->rline, "mode=Direct Link Auto") && kv(A, "sets") == 1, "core option set to Direct Link Auto (%s)", A->rline);
 		snap(A, "A"); long fr0 = kv(A, "fr");
 		cmd_R(A, "RUN_MS 1000", 10000);
 		check(kv(A, "fr") == fr0, "game paused while waiting (fr %ld -> %ld)", fr0, kv(A, "fr"));
 		cmd_R(A, "FF", 5000);
-		check(kv(A, "set") == 1, "L2 never touches fast forward (set=%ld)", kv(A, "set"));
+		check(kv(A, "set") == 1, "R2 never touches fast forward (set=%ld)", kv(A, "set"));
 		/* second press: cancel */
-		TAP(A, L2);
-		check(count_msg(A, "Link cancelled.") == 1, "second L2 press cancels: 'Link cancelled.'");
+		TAP(A, R2);
+		check(count_msg(A, "Link cancelled.") == 1, "second R2 press cancels: 'Link cancelled.'");
 		cmd_R(A, "OPT", 5000);
 		check(strstr(A->rline, "mode=Not Connected") && kv(A, "sets") == 2, "option given back (%s)", A->rline);
 		snap(A, "A"); fr0 = kv(A, "fr");
@@ -1145,27 +1145,27 @@ int main(int argc, char **argv)
 		check(kv(A, "fr") > fr0, "game resumed after cancel (fr %ld -> %ld)", fr0, kv(A, "fr"));
 		/* held: one action only */
 		int w0 = count_msg(A, wait_en);
-		HOLD(A, L2); cmd_R(A, "RUN_MS 1500", 10000);
-		check(count_msg(A, wait_en) == w0 + 1 && count_msg(A, "Link cancelled.") == 1, "L2 held 1.5 s acts once (waiting %d -> %d)", w0, count_msg(A, wait_en));
+		HOLD(A, R2); cmd_R(A, "RUN_MS 1500", 10000);
+		check(count_msg(A, wait_en) == w0 + 1 && count_msg(A, "Link cancelled.") == 1, "R2 held 1.5 s acts once (waiting %d -> %d)", w0, count_msg(A, wait_en));
 		HOLD(A, 0); cmd_R(A, "RUN_MS 200", 10000);
-		/* B presses L2 too: both linked */
-		TAP(B, L2);
-		check(count_msg(B, wait_es) >= 1 || count_msg(B, "Cable Link conectado.") >= 1, "B (Spanish): L2 starts the link");
+		/* B presses R2 too: both linked */
+		TAP(B, R2);
+		check(count_msg(B, wait_es) >= 1 || count_msg(B, "Cable Link conectado.") >= 1, "B (Spanish): R2 starts the link");
 		snap(A, "A"); snap(B, "B");
 		snprintf(bc, sizeof(bc), "RUN_OK %ld 30000", kv(A, "ok") + 60); send_cmd(A, bc);
 		snprintf(bc, sizeof(bc), "RUN_OK %ld 30000", kv(B, "ok") + 60); send_cmd(B, bc);
 		check(wait_R(A, 40000) && !strncmp(A->rline, "reached", 7) && wait_R(B, 40000) && !strncmp(B->rline, "reached", 7),
-		      "L2 on both consoles: linked and exchanging (+60 transfers)");
+		      "R2 on both consoles: linked and exchanging (+60 transfers)");
 		check(count_msg(A, "Cable Link connected.") == 1 && count_msg(B, "Cable Link conectado.") == 1, "connected notice once on each");
 		cmd_R(B, "OPT", 5000);
 		check(strstr(B->rline, "mode=Direct Link Auto") != NULL, "B option in sync (%s)", B->rline);
-		/* L2 while linked: the session ends on both */
-		TAP(A, L2);
+		/* R2 while linked: the session ends on both */
+		TAP(A, R2);
 		send_cmd(B, "RUN_MS 800"); wait_R(B, 10000);
 		cmd_R(A, "RUN_MS 300", 10000);
-		check(count_msg(A, "Cable Link disconnected. Normal controls restored.") == 1, "A: L2 ended the session (notice)");
+		check(count_msg(A, "Cable Link disconnected. Normal controls restored.") == 1, "A: R2 ended the session (notice)");
 		check(count_msg(B, "Cable Link desconectado. Funciones normales restauradas.") == 1, "B: the session ended there too (Spanish notice)");
-		check(count_log(A, "closed: ended with L2 on this console") == 1, "A log: close reason 'ended with L2 on this console'");
+		check(count_log(A, "closed: ended with R2 on this console") == 1, "A log: close reason 'ended with R2 on this console'");
 		check(count_log(B, "closed: the other console closed the link") == 1, "B log: close reason 'the other console closed the link'");
 		cmd_R(A, "OPT", 5000);
 		check(strstr(A->rline, "mode=Not Connected") != NULL, "A: option given back after the session (%s)", A->rline);
@@ -1174,11 +1174,11 @@ int main(int argc, char **argv)
 		/* no relink by itself */
 		send_cmd(A, "RUN_MS 2500"); send_cmd(B, "RUN_MS 2500"); wait_R(A, 20000); wait_R(B, 20000);
 		check(count_msg(A, "Cable Link connected.") == 1 && count_msg(B, "Cable Link conectado.") == 1, "no silent reconnect");
-		/* R2 after the session: still fast forward only */
+		/* L2 after the session: still fast forward only */
 		int wa = count_msg(A, "Waiting");
-		HOLD(A, R2); cmd_R(A, "RUN_MS 300", 10000); HOLD(A, 0); cmd_R(A, "RUN_MS 300", 10000); cmd_R(A, "FF", 5000);
-		check(kv(A, "set") == 2 && kv(A, "rel") == 2 && count_msg(A, "Waiting") == wa, "R2 again: fast forward on/off, no link action (set=%ld rel=%ld)", kv(A, "set"), kv(A, "rel"));
-		check(count_msg(A, "R2") == 0 && count_msg(B, "R2") == 0, "no message mentions R2");
+		HOLD(A, L2); cmd_R(A, "RUN_MS 300", 10000); HOLD(A, 0); cmd_R(A, "RUN_MS 300", 10000); cmd_R(A, "FF", 5000);
+		check(kv(A, "set") == 2 && kv(A, "rel") == 2 && count_msg(A, "Waiting") == wa, "L2 again: fast forward on/off, no link action (set=%ld rel=%ld)", kv(A, "set"), kv(A, "rel"));
+		check(count_msg(A, "L2") == 0 && count_msg(B, "L2") == 0, "no message mentions L2");
 		dump_msgs("A", A); dump_msgs("B", B);
 		quit_child(A); quit_child(B);
 		goto done;
@@ -1419,16 +1419,19 @@ int main(int argc, char **argv)
 		/* identity exchange finishes within 6 s; stats every 1 s in this scenario */
 		send_cmd(A, *old ? "RUN_MS 7000" : "RUN_MS 2500"); send_cmd(B, *old ? "RUN_MS 7000" : "RUN_MS 2500");
 		wait_R(A, 30000); wait_R(B, 30000);
-		snprintf(want, sizeof(want), "identity, this console: core=gambatte-pt0.8.2 rom=%s", nrom);
-		check(count_log(N, want) == 1, "%s logged its own identity at connect", N == A ? "A" : "B");
+		/* the version in the identity is the app version the core was built for: not pinned here */
+		snprintf(want, sizeof(want), "rom=%s size=", nrom);
+		check(count_log(N, "identity, this console: core=gambatte-pt") == 1 && count_log(N, want) == 1,
+		      "%s logged its own identity at connect", N == A ? "A" : "B");
 		check(count_log(N, "stats: up ") >= 1, "periodic stats line while linked (%d)", count_log(N, "stats: up "));
 		check(count_log(N, "options, this console: ") == 1, "link options logged");
 		if (*old) {
 			check(count_log(N, "identity of the other console not received") == 1, "v0.8.1 console next to a v0.8.0 core (%s): identity 'not received', link unaffected", old);
 			check(count_msg(N, "different game") == 0, "no different-game notice without an identity");
 		} else {
-			check(count_log(A, "identity, other console: core=gambatte-pt0.8.2 rom=link_slave.gb") == 1 &&
-			      count_log(B, "identity, other console: core=gambatte-pt0.8.2 rom=link_master.gb") == 1, "both consoles logged the other's identity");
+			check(count_log(A, "identity, other console: core=gambatte-pt") == 1 && count_log(A, "rom=link_slave.gb size=") == 1 &&
+			      count_log(B, "identity, other console: core=gambatte-pt") == 1 && count_log(B, "rom=link_master.gb size=") == 1,
+			      "both consoles logged the other's identity");
 			check(count_log(A, "WARNING: the other console is running a different game: link_slave.gb") == 1, "A log: different-game warning");
 			check(count_msg(A, "The other console is running a different game: link_slave.gb") == 1 &&
 			      count_msg(B, "The other console is running a different game: link_master.gb") == 1, "on-screen notice on both: 'The other console is running a different game: <name>'");

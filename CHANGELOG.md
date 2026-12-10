@@ -1,5 +1,30 @@
 # Changelog
 
+## gpsp-v1.2.0 — 2026-12-10 (core release for PixelTether 0.8.x, pre-release, AI-generated, not run on hardware)
+
+The link button is now **R2** (same start / cancel / end behavior L2 had) and **L2 held = fast forward** when there is no link (off and blocked from the moment a link starts until it ends). Save states, cheats and reset are unchanged: free with no link, during a link they end it first. Why: N64 games use L2 as Z on these handhelds, so R2 can be the link button in every core. Older cores still use L2; mixed versions still link.
+- Evidence: x86_64 (l2 scenario PASS) and arm64 under QEMU (l2 scenario PASS). Not run on a console or in RetroArch.
+
+## gambatte-v1.2.0 — 2026-12-10 (core release for PixelTether 0.8.x, pre-release, AI-generated, not run on hardware)
+
+The link button is now **R2** (same start / cancel / end behavior L2 had) and **L2 held = fast forward** when there is no link (off and blocked from the moment a link starts until it ends). Save states, cheats and reset are unchanged: free with no link, during a link they end it first. Why: N64 games use L2 as Z on these handhelds, so R2 can be the link button in every core. Older cores still use L2; mixed versions still link.
+- Evidence: x86_64: l2, protect, throttle, stall, link scenarios (183+27 checks, 0 failed). Not run on a console or in RetroArch.
+
+## nes-v1.1.0 — 2026-12-10 (core release for PixelTether 0.8.x, pre-release, AI-generated, not run on hardware)
+
+The link button is now **R2** (same start / cancel / end behavior L2 had) and **L2 held = fast forward** when there is no link (off and blocked from the moment a link starts until it ends). Save states, cheats and reset are unchanged: free with no link, during a link they end it first. Why: N64 games use L2 as Z on these handhelds, so R2 can be the link button in every core. Older cores still use L2; mixed versions still link.
+- Evidence: x86_64 lock tests with FCEUmm and Snes9x built from libretro source (run, diffrom, menu, nostock: PASS); arm64/armhf builds compiled, not run. Not run on a console or in RetroArch.
+
+## snes-v1.1.0 — 2026-12-10 (core release for PixelTether 0.8.x, pre-release, AI-generated, not run on hardware)
+
+The link button is now **R2** (same start / cancel / end behavior L2 had) and **L2 held = fast forward** when there is no link (off and blocked from the moment a link starts until it ends). Save states, cheats and reset are unchanged: free with no link, during a link they end it first. Why: N64 games use L2 as Z on these handhelds, so R2 can be the link button in every core. Older cores still use L2; mixed versions still link.
+- Evidence: x86_64 lock tests with FCEUmm and Snes9x built from libretro source (run, diffrom, menu, nostock: PASS); arm64/armhf builds compiled, not run. Not run on a console or in RetroArch.
+
+## neogeo-v1.1.0 — 2026-12-10 (core release for PixelTether 0.8.x, pre-release, AI-generated, not run on hardware)
+
+The link button is now **R2** (same start / cancel / end behavior L2 had) and **L2 held = fast forward** when there is no link (off and blocked from the moment a link starts until it ends). Save states, cheats and reset are unchanged: free with no link, during a link they end it first. Why: N64 games use L2 as Z on these handhelds, so R2 can be the link button in every core. Older cores still use L2; mixed versions still link.
+- Evidence: x86_64 lock tests with FCEUmm and Snes9x built from libretro source (run, diffrom, menu, nostock: PASS); arm64/armhf builds compiled, not run. Not run on a console or in RetroArch.
+
 ## v0.8.4 — 2026-12-06 (pre-release, AI-generated, being tested on real consoles)
 
 Hotfix for Wi-Fi rooms (field logs: RG35XX-H muOS, Miyoo Flip Knulli, RG353V dArkOS). Checked on PC (test suite,

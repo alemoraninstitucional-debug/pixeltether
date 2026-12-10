@@ -56,24 +56,29 @@ Choose the same method on both: **Wi-Fi** (Wi-Fi Direct style, no router), **Cab
 
 ### 4. Play
 - **GBA (gpSP):** *Quick Menu > Core Options > Link Cable Mode > Two local GBAs*, then *Start Link Connection* on
-  both consoles, or just press **L2** on both.
-  gpSP core 1.1.0: *Link Cable Mode > Two local GBAs (Wireless Adapter)* on both consoles gives each GBA a
-  Wireless Adapter instead of the cable (for games that use the adapter). **L2** uses the adapter when *Link Cable
-  Mode* is *GBA Wireless Adapter* or *Two local GBAs (Wireless Adapter)*. Different methods on the two consoles:
-  notice *"The consoles use different link methods"*.
-- **NES, SNES, Neo Geo (link cores 1.0.0, installed with *Check for update*):** open the same game (the very same
-  ROM file) on both consoles with *PixelTether Link (FCEUmm / Snes9x / FBNeo)* and press **L2** on both. They need
-  the stock FCEUmm / Snes9x / FBNeo core installed; the host is Player 1, the guest Player 2; when the link ends the
-  guest is back in its own game. Neo Geo needs your own `neogeo.zip` (BIOS) on both consoles.
-- **GB/GBC (Gambatte):** *Core Options > Game Link Mode > Direct Link Auto* on both, or press **L2** on both.
-  Gambatte core 1.1.0: *Core Options > Infrared (GBC)* on both consoles carries the Game Boy Color infrared port
+  both consoles, or just press **R2** on both.
+  gpSP core 1.1.0+: *Link Cable Mode > Two local GBAs (Wireless Adapter)* on both consoles gives each GBA a
+  Wireless Adapter instead of the cable (for games that use the adapter). **R2** (L2 up to gpSP/Gambatte 1.1.x) uses
+  the adapter when *Link Cable Mode* is *GBA Wireless Adapter* or *Two local GBAs (Wireless Adapter)*. Different
+  methods on the two consoles: notice *"The consoles use different link methods"*.
+- **NES, SNES, Neo Geo (link cores 1.1.0, installed with *Check for update*):** open the same game (the very same
+  ROM file) on both consoles with *PixelTether Link (FCEUmm / Snes9x / FBNeo)* and press **R2** on both (1.0.x link
+  cores used L2). They need the stock FCEUmm / Snes9x / FBNeo core installed; the host is Player 1, the guest Player 2;
+  when the link ends the guest is back in its own game. Neo Geo needs your own `neogeo.zip` (BIOS) on both consoles.
+- **GB/GBC (Gambatte):** *Core Options > Game Link Mode > Direct Link Auto* on both, or press **R2** on both.
+  Gambatte core 1.1.0+: *Core Options > Infrared (GBC)* on both consoles carries the Game Boy Color infrared port
   over the same connection as the cable (both work together). *Link Cable (PixelTether)* off = infrared only.
   A console with infrared off or an older core: notice *"Infrared is off on the other console"*; the cable
   still works.
-- **L2** (both cores): not linked → start and wait (the game pauses); waiting → cancel; linked → end the link on both.
-  **R2** is never used by the cores: it stays whatever RetroArch makes it (e.g. fast-forward).
-- Opening the RetroArch menu, save/load state, fast-forward, rewind, cheats or reset end the link on both consoles
-  first; each console keeps playing alone.
+- **R2** (every PixelTether core — gpSP/Gambatte 1.2.0+, link cores 1.1.0+): not linked → start and wait (the game
+  pauses); waiting → cancel; linked → end the link on both. One press is one action. (N64 games use L2 as the Z
+  trigger on these handhelds, so R2 is the one link button across all present and future cores. Update both consoles:
+  older cores up to gpSP/Gambatte 1.1.x and link cores 1.0.x still use L2; mixed versions still link, only the button
+  differs per console.)
+- **L2** (no link only): fast-forward while held. While a link is starting or active, fast-forward is off and
+  RetroArch's own fast-forward hotkey is blocked; it comes back when the link ends.
+- Save/load state, cheats and reset work normally with no link; during a link they (and opening the RetroArch menu or
+  rewind) end the link on both consoles first, then run, and each console keeps playing alone.
 
 ### 5. When something goes wrong
 - *Settings & status > Diagnostics > Save full report* writes `pixeltether-diag.txt` (anonymised; includes the
@@ -135,24 +140,32 @@ Elige el mismo método en las dos: **Wi-Fi** (estilo Wi-Fi Direct, sin router), 
 
 ### 4. Jugar
 - **GBA (gpSP):** *Menú rápido > Opciones del core > Link Cable Mode > Two local GBAs* y después *Start Link
-  Connection* en las dos consolas, o simplemente pulsa **L2** en las dos.
-  Core gpSP 1.1.0: *Link Cable Mode > Two local GBAs (Wireless Adapter)* en las dos consolas pone a cada GBA un
-  adaptador inalámbrico (Wireless Adapter) en lugar del cable (para juegos que usan el adaptador). **L2** usa el
-  adaptador si *Link Cable Mode* es *GBA Wireless Adapter* o *Two local GBAs (Wireless Adapter)*. Métodos distintos
-  en las dos consolas: aviso *"Las consolas usan métodos de enlace distintos"*.
-- **NES, SNES, Neo Geo (cores de enlace 1.0.0, se instalan con *Buscar actualización*):** abre el mismo juego (la
-  misma ROM) en las dos consolas con *PixelTether Link (FCEUmm / Snes9x / FBNeo)* y pulsa **L2** en las dos. Necesitan
-  el core original FCEUmm / Snes9x / FBNeo instalado; el anfitrión es el Jugador 1 y el invitado el Jugador 2; al
-  terminar el enlace el invitado vuelve a su propio juego. Neo Geo necesita tu propia `neogeo.zip` (BIOS) en las dos.
-- **GB/GBC (Gambatte):** *Opciones del core > Game Link Mode > Direct Link Auto* en las dos, o pulsa **L2** en las dos.
-  Core Gambatte 1.1.0: *Opciones del core > Infrarrojo (GBC)* en las dos consolas lleva el puerto de infrarrojos
+  Connection* en las dos consolas, o simplemente pulsa **R2** en las dos.
+  Core gpSP 1.1.0+: *Link Cable Mode > Two local GBAs (Wireless Adapter)* en las dos consolas pone a cada GBA un
+  adaptador inalámbrico (Wireless Adapter) en lugar del cable (para juegos que usan el adaptador). **R2** (L2 hasta
+  gpSP/Gambatte 1.1.x) usa el adaptador si *Link Cable Mode* es *GBA Wireless Adapter* o *Two local GBAs (Wireless
+  Adapter)*. Métodos distintos en las dos consolas: aviso *"Las consolas usan métodos de enlace distintos"*.
+- **NES, SNES, Neo Geo (cores de enlace 1.1.0, se instalan con *Buscar actualización*):** abre el mismo juego (la
+  misma ROM) en las dos consolas con *PixelTether Link (FCEUmm / Snes9x / FBNeo)* y pulsa **R2** en las dos (los cores
+  de enlace 1.0.x usaban L2). Necesitan el core original FCEUmm / Snes9x / FBNeo instalado; el anfitrión es el
+  Jugador 1 y el invitado el Jugador 2; al terminar el enlace el invitado vuelve a su propio juego. Neo Geo necesita
+  tu propia `neogeo.zip` (BIOS) en las dos.
+- **GB/GBC (Gambatte):** *Opciones del core > Game Link Mode > Direct Link Auto* en las dos, o pulsa **R2** en las dos.
+  Core Gambatte 1.1.0+: *Opciones del core > Infrarrojo (GBC)* en las dos consolas lleva el puerto de infrarrojos
   de Game Boy Color por la misma conexión que el cable (funcionan a la vez). *Cable de enlace (PixelTether)*
   desactivado = solo infrarrojos. Si la otra consola tiene el infrarrojo apagado o un core anterior: aviso
   *"El infrarrojo está apagado en la otra consola"*; el cable sigue funcionando.
-- **L2** (los dos cores): sin enlace → empieza y espera (el juego se pausa); esperando → cancela; enlazado → cierra el
-  enlace en las dos. Los cores nunca usan **R2**: queda para lo que RetroArch le asigne (p. ej. avance rápido).
-- Abrir el menú de RetroArch, guardar/cargar estado, avance rápido, rebobinar, trucos o reset cierran antes el enlace
-  en las dos consolas; cada una sigue jugando sola.
+- **R2** (todos los cores de PixelTether — gpSP/Gambatte 1.2.0+, cores de enlace 1.1.0+): sin enlace → empieza y espera
+  (el juego se pausa); esperando → cancela; enlazado → cierra el enlace en las dos. Una pulsación es una acción. (Los
+  juegos de N64 usan L2 como gatillo Z en estas portátiles, así que R2 es el único botón de enlace común a todos los
+  cores actuales y futuros. Actualiza las dos consolas: los cores anteriores hasta gpSP/Gambatte 1.1.x y cores de
+  enlace 1.0.x siguen usando L2; las versiones mezcladas siguen enlazando y solo cambia el botón en cada consola.)
+- **L2** (solo sin enlace): avance rápido mientras se mantiene pulsado. Mientras el enlace se inicia o está activo, el
+  avance rápido queda apagado y el atajo propio de avance rápido de RetroArch queda bloqueado; vuelve al terminar el
+  enlace.
+- Guardar/cargar estado, trucos y reset funcionan con normalidad sin enlace; durante un enlace (igual que abrir el menú
+  de RetroArch o rebobinar) cierran antes el enlace en las dos consolas y luego se ejecutan, y cada consola sigue
+  jugando sola.
 
 ### 5. Si algo falla
 - *Configuración y estado > Diagnóstico > Guardar informe completo* escribe `pixeltether-diag.txt` (anonimizado;

@@ -1,11 +1,11 @@
 /* Two-console bench for the PixelTether lockstep link cores (nes/snes/neogeo_pixeltether_libretro.so).
  * Two child processes ("consoles" A and B), each dlopen()s the link core, which loads the stock core from
  * PTL_STOCK_DIR. Each has its own PixelTether session files (A host, B guest, 127.0.0.1, same key).
- * Pads: pseudo-random per console (L2 is driven by the scenario).
+ * Pads: pseudo-random per console (R2 is driven by the scenario).
  *
- * SCENARIO=run (default): B starts later (its own game is behind), both press L2, they link, play FRAMES
- *   linked frames, RAM at one linked frame is compared, A presses L2 to end; B must be back in its own game.
- * SCENARIO=diffrom: ROM_B differs: both press L2 -> both refuse with "different games".
+ * SCENARIO=run (default): B starts later (its own game is behind), both press R2, they link, play FRAMES
+ *   linked frames, RAM at one linked frame is compared, A presses R2 to end; B must be back in its own game.
+ * SCENARIO=diffrom: ROM_B differs: both press R2 -> both refuse with "different games".
  * Env: CORE, ROM_A, ROM_B, FRAMES, STOCK (dir), RAM_OFF (offset of the test bytes, default 0x10), WORK (dir).
  * Output: "ok:"/"FAIL:" lines and "RESULT <scenario>=PASS|FAIL". */
 #define _GNU_SOURCE
@@ -24,7 +24,7 @@
 #include "libretro.h"
 
 struct con {
-  volatile int hold, l2, quit, loaded, load_failed;
+  volatile int hold, r2, quit, loaded, load_failed;
   volatile uint32_t frames;            /* retro_run calls */
   volatile int state; volatile uint32_t lframe, hashes;
   volatile int snap_at; volatile int snap_done;
@@ -43,7 +43,7 @@ static void on_msg(const char *m)
   if (strstr(m, "Player 1")) c->m_p1++;
   if (strstr(m, "Player 2")) c->m_p2++;
   if (strstr(m, "different games")) c->m_diff++;
-  if (strstr(m, "Link ended (L2)")) c->m_ended++;
+  if (strstr(m, "Link ended (R2)")) c->m_ended++;
   if (strstr(m, "other console ended")) c->m_peer++;
   if (strstr(m, "stock emulator core")) c->m_nostock++;
   if (strstr(m, "needs neogeo.zip")) c->m_nobios++;
@@ -118,9 +118,9 @@ static void child(int i, const char *core, const char *rom, const char *dir)
   while (!C[i].quit) {
     if (C[i].hold) { usleep(2000); continue; }
     seed = seed * 1103515245u + 12345u;
-    cur_pad = (uint16_t)((seed >> 16) & 0x0FF3);             /* B, Y, d-pad, A, X, L, R (no START/SELECT/L2) */
+    cur_pad = (uint16_t)((seed >> 16) & 0x0FF3);             /* B, Y, d-pad, A, X, L, R (no START/SELECT/L2/R2) */
     if ((seed >> 8) & 1) cur_pad = 0;
-    if (C[i].l2) cur_pad = 1u << RETRO_DEVICE_ID_JOYPAD_L2;
+    if (C[i].r2) cur_pad = 1u << RETRO_DEVICE_ID_JOYPAD_R2;
     p_retro_run();
     C[i].frames++;
     char s[128];
@@ -175,7 +175,7 @@ static int both_snap(void) { return C[0].snap_done && C[1].snap_done; }
 static int diff_both(void) { return C[0].m_diff && C[1].m_diff; }
 static int a_ahead(void) { return C[0].frames >= target; }
 
-static void press(int i) { C[i].l2 = 1; usleep(150000); C[i].l2 = 0; usleep(100000); }
+static void press(int i) { C[i].r2 = 1; usleep(150000); C[i].r2 = 0; usleep(100000); }
 
 int main(void)
 {
@@ -211,7 +211,7 @@ int main(void)
   press(0); press(1);
   if (!strcmp(sc, "nobios")) {
     CHECK(C[0].m_nobios >= 1 && C[1].m_nobios >= 1, "missing neogeo.zip: notice at load on both");
-    CHECK(C[0].m_nobios >= 2 && C[0].state == 0, "L2 without the BIOS: notice again, no wait ('%s')", C[0].last);
+    CHECK(C[0].m_nobios >= 2 && C[0].state == 0, "R2 without the BIOS: notice again, no wait ('%s')", C[0].last);
     goto out;
   }
   if (!strcmp(sc, "biosdiff")) {
@@ -260,9 +260,9 @@ int main(void)
           C[0].cmagic[0], C[0].cmagic[1], C[1].cmagic[0], C[1].cmagic[1]);
   }
   press(0);
-  CHECK(wait_for(both_idle, 10000), "L2 on A ends the link on both");
+  CHECK(wait_for(both_idle, 10000), "R2 on A ends the link on both");
   usleep(500000);
-  CHECK(C[0].m_ended >= 1 && C[1].m_peer >= 1, "notices: A 'ended (L2)', B 'other console ended'");
+  CHECK(C[0].m_ended >= 1 && C[1].m_peer >= 1, "notices: A 'ended (R2)', B 'other console ended'");
   unsigned a_cnt = C[0].ram[4] | C[0].ram[5] << 8, b_cnt = C[1].ram[4] | C[1].ram[5] << 8;
   CHECK(b_cnt < a_cnt && b_cnt + 120 < a_cnt, "B is back in its own game (B counter %u, A counter %u)", b_cnt, a_cnt);
   uint32_t a0 = C[0].frames, b0 = C[1].frames; usleep(500000);

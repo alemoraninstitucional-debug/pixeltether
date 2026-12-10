@@ -305,12 +305,12 @@ static const char *text(unsigned id)
     "The other game is not available on this console.",
     "Insufficient memory for replicated Cable Link.", "Cable Link could not start.",
     "Set Link Cable Mode to Two local GBAs first", "Already linked", "Link cancelled",
-    "Waiting for the other console... Choose Start Link Connection or press L2 on the other console too. L2 = cancel.",
-    "No link yet: connect both consoles in PixelTether first. Waiting for the other console... L2 = cancel.",
-    "Cable Link could not start. Trying again... L2 = cancel.",
-    "No link yet: PixelTether is not running. Open PixelTether and connect both consoles. Waiting for the other console... L2 = cancel.",
-    "No link yet: the link was lost. Reconnect both consoles in PixelTether. Waiting for the other console... L2 = cancel.",
-    "No link yet: PixelTether is linked but this core cannot read the session (see core-gpsp.log). Waiting... L2 = cancel.",
+    "Waiting for the other console... Choose Start Link Connection or press R2 on the other console too. R2 = cancel.",
+    "No link yet: connect both consoles in PixelTether first. Waiting for the other console... R2 = cancel.",
+    "Cable Link could not start. Trying again... R2 = cancel.",
+    "No link yet: PixelTether is not running. Open PixelTether and connect both consoles. Waiting for the other console... R2 = cancel.",
+    "No link yet: the link was lost. Reconnect both consoles in PixelTether. Waiting for the other console... R2 = cancel.",
+    "No link yet: PixelTether is linked but this core cannot read the session (see core-gpsp.log). Waiting... R2 = cancel.",
     "The consoles use different link methods: set Link Cable Mode to the same value on both (Two local GBAs, or Two local GBAs (Wireless Adapter); the adapter needs core 1.1.0 on both)." };
   static const char *es[] = {
     "Buscando conexión...", "Conexión no encontrada.",
@@ -319,12 +319,12 @@ static const char *text(unsigned id)
     "El juego de la otra consola no está disponible en esta.",
     "Memoria insuficiente para iniciar Cable Link replicado.", "No se pudo iniciar Cable Link.",
     "Primero pon Link Cable Mode en Two local GBAs", "Ya conectado", "Enlace cancelado",
-    "Esperando a la otra consola... Elige Start Link Connection o pulsa L2 también en la otra consola. L2 = cancelar.",
-    "Aún no hay enlace: conecta primero ambas consolas en PixelTether. Esperando a la otra consola... L2 = cancelar.",
-    "No se pudo iniciar Cable Link. Reintentando... L2 = cancelar.",
-    "Aún no hay enlace: PixelTether no está en marcha. Abre PixelTether y conecta ambas consolas. Esperando a la otra consola... L2 = cancelar.",
-    "Aún no hay enlace: se perdió el enlace. Vuelve a conectar ambas consolas en PixelTether. Esperando a la otra consola... L2 = cancelar.",
-    "Aún no hay enlace: PixelTether está enlazado pero este core no puede leer la sesión (ver core-gpsp.log). Esperando... L2 = cancelar.",
+    "Esperando a la otra consola... Elige Start Link Connection o pulsa R2 también en la otra consola. R2 = cancelar.",
+    "Aún no hay enlace: conecta primero ambas consolas en PixelTether. Esperando a la otra consola... R2 = cancelar.",
+    "No se pudo iniciar Cable Link. Reintentando... R2 = cancelar.",
+    "Aún no hay enlace: PixelTether no está en marcha. Abre PixelTether y conecta ambas consolas. Esperando a la otra consola... R2 = cancelar.",
+    "Aún no hay enlace: se perdió el enlace. Vuelve a conectar ambas consolas en PixelTether. Esperando a la otra consola... R2 = cancelar.",
+    "Aún no hay enlace: PixelTether está enlazado pero este core no puede leer la sesión (ver core-gpsp.log). Esperando... R2 = cancelar.",
     "Las consolas usan métodos de enlace distintos: pon el mismo Link Cable Mode en ambas (Two local GBAs, o Two local GBAs (Wireless Adapter); el adaptador necesita el core 1.1.0 en ambas)." };
   return rp.spanish ? es[id] : en[id];
 }

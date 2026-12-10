@@ -34,15 +34,20 @@ physical console unless it says so. Nothing new in v0.8.1 or v0.8.2 has run on a
   second mapped cache near the second copy; the mmap path on real kernels is unverified.
 - Mixed ARM32 / ARM64 pairs: the protocol and state hashes are architecture-independent by design, but a mixed pair
   has only been run as x86_64 ↔ QEMU.
-- L2 is the link button (v0.8.1). It is not a GBA button; a user who bound a RetroArch hotkey to L2 gets both the
-  hotkey and the link action. R2 is never touched by the core (local test: `pt_duo SCENARIO=l2`; not yet physical).
-- While L2 waits for the other console, RetroArch fast-forward cancels the wait (the existing rule: game-altering
-  functions end the link first).
+- **R2** is the link button in every PixelTether core (gpSP/Gambatte 1.2.0+, link cores 1.1.0+; up to gpSP/Gambatte
+  1.1.x and link cores 1.0.x it was L2, moved because N64 games use L2 as the Z trigger on these handhelds). It is not
+  a GBA button; a user who bound a RetroArch hotkey to R2 gets both the hotkey and the link action. **L2** is fast
+  forward while held when there is no link. Mixed versions still link; only the button differs per console. Evidence:
+  local test (`pt_duo SCENARIO=l2`); not yet physical.
+- While a link is starting (waiting) or active, fast-forward is off and RetroArch's own fast-forward hotkey is blocked;
+  it comes back when the link ends. (Up to gpSP/Gambatte 1.1.x, RetroArch fast-forward cancelled the wait.)
 
 ## Gambatte
 - Direct Link is a real-time TCP link, not lockstep: timing-sensitive games may desync over slow links.
-- L2 (v0.8.1) pauses the game while it waits: the core keeps showing the last frame and does not run the emulation
-  until the link is up or L2 cancels. Evidence: local and QEMU harness (`gb_duo` scenario `l2`), not physical.
+- **R2** (Gambatte 1.2.0+; L2 from v0.8.1 up to gpSP/Gambatte 1.1.x) pauses the game while it waits: the core keeps
+  showing the last frame and does not run the emulation until the link is up or R2 cancels. **L2** fast-forwards while
+  held when there is no link; while starting or linked, fast-forward is off and RetroArch's own fast-forward hotkey is
+  blocked. Evidence: local harness (`gb_duo` scenario `l2`; QEMU for up to 1.1.x), not physical.
 - The identity exchange (TCP 56401 next to the serial link) needs that port to be reachable between the consoles.
   If it is blocked, the link still works and the log says the other console's identity was not received.
 - The utun relay carries the identity port: in the PC relay test (`tools/t_utun.sh`, scenario `relay`) both consoles

@@ -20,8 +20,9 @@
  *     before the link, the frontend sees the guest's own save memory during
  *     the link, and the link end puts the guest back where it was.
  *
- * L2 (never passed to the game): not linked -> wait for the other console
+ * R2 (never passed to the game): not linked -> wait for the other console
  * (the game pauses); waiting -> cancel; linked -> end the link on both.
+ * L2 (never passed to the game): hold for fast forward when not linked.
  * Reset, loading a state and cheats end the link on both consoles, then run.
  * Opening the frontend menu during the link ends it (the other console would
  * otherwise wait).
@@ -61,7 +62,7 @@
 #include "pt_muos_link.h"
 #include "ptlock_cfg.h"
 
-#define PTL_VERSION "1.0.1"
+#define PTL_VERSION "1.1.0"
 #define PTL_PORT 56400
 #define PTL_DELAY 2
 #define PTL_HASH_EVERY 120
@@ -146,7 +147,8 @@ static size_t own_snap_len;
 static uint8_t *sram_sh;
 static size_t sram_sh_len;
 static bool sram_pull;                  /* the frontend may have written it (.srm load): copy into the stock core */
-static bool l2_prev;
+static bool r2_prev;
+static bool ff_failed, ff_held;
 static long long last_run_ms;
 static uint8_t last_frame[1024 * 1024 * 2];
 static unsigned lf_w, lf_h; static size_t lf_pitch; static bool lf_have;
@@ -172,17 +174,17 @@ static bool end_notify;         /* tell the other console */
 static int wait_notice;         /* last waiting notice shown */
 
 /* ---- messages ---------------------------------------------------------- */
-enum { M_WAITING, M_WAIT_NOLINK, M_LINKED_P1, M_LINKED_P2, M_CANCELLED, M_END_L2, M_END_PEER, M_END_MENU,
+enum { M_WAITING, M_WAIT_NOLINK, M_LINKED_P1, M_LINKED_P2, M_CANCELLED, M_END_R2, M_END_PEER, M_END_MENU,
        M_END_LOST, M_END_DIVERGED, M_END_FUNCTION, M_DIFF_GAME, M_DIFF_CORE, M_DIFF_SYSTEM, M_DIFF_BIOS,
        M_NO_BIOS, M_NO_STOCK, M_UNTRUSTED, M_PREPARING, M_NONE };
 
 static const char *msg_text(int id)
 {
   static const char *en[] = {
-    "Waiting for the other console... press L2 on it too. L2 = cancel.",
-    "No link yet: connect both consoles in PixelTether first. Waiting... L2 = cancel.",
+    "Waiting for the other console... press R2 on it too. R2 = cancel.",
+    "No link yet: connect both consoles in PixelTether first. Waiting... R2 = cancel.",
     "Link connected: you are Player 1.", "Link connected: you are Player 2.",
-    "Link cancelled.", "Link ended (L2). Normal play restored.",
+    "Link cancelled.", "Link ended (R2). Normal play restored.",
     "The other console ended the link. Normal play restored.",
     "Link ended: the menu was opened. Normal play restored.",
     "Link lost: no data from the other console. Normal play restored.",
@@ -197,10 +199,10 @@ static const char *msg_text(int id)
     "Cannot link: the other console could not prove the session key. Reconnect in PixelTether.",
     "Preparing the link...", "" };
   static const char *es[] = {
-    "Esperando a la otra consola... pulsa L2 también en ella. L2 = cancelar.",
-    "Aún no hay enlace: conecta primero las dos consolas en PixelTether. Esperando... L2 = cancelar.",
+    "Esperando a la otra consola... pulsa R2 también en ella. R2 = cancelar.",
+    "Aún no hay enlace: conecta primero las dos consolas en PixelTether. Esperando... R2 = cancelar.",
     "Enlace conectado: eres el Jugador 1.", "Enlace conectado: eres el Jugador 2.",
-    "Enlace cancelado.", "Enlace terminado (L2). Juego normal restaurado.",
+    "Enlace cancelado.", "Enlace terminado (R2). Juego normal restaurado.",
     "La otra consola terminó el enlace. Juego normal restaurado.",
     "Enlace terminado: se abrió el menú. Juego normal restaurado.",
     "Enlace perdido: no llegan datos de la otra consola. Juego normal restaurado.",
@@ -224,6 +226,14 @@ static void show(int id, unsigned frames)
     struct retro_message m = { msg_text(id), frames };
     fe_env(RETRO_ENVIRONMENT_SET_MESSAGE, &m);
   }
+}
+
+static void ff_set(bool fastforward, bool inhibit)
+{
+  if (ff_failed || !fe_env) return;
+  struct retro_fastforwarding_override o = { 0.0f, fastforward, true, inhibit };
+  if (!fe_env(RETRO_ENVIRONMENT_SET_FASTFORWARDING_OVERRIDE, &o))
+    ff_failed = true;
 }
 
 static void log_hook(const char *line)
@@ -331,8 +341,9 @@ static int16_t stock_input(unsigned port, unsigned device, unsigned index, unsig
   if (st != ST_RUN) {
     if (port == 0 && (device & RETRO_DEVICE_MASK) == RETRO_DEVICE_JOYPAD) {
       int16_t v = fe_input ? fe_input(port, device, index, id) : 0;
-      if (id == RETRO_DEVICE_ID_JOYPAD_MASK) return (int16_t)(v & ~(1 << RETRO_DEVICE_ID_JOYPAD_L2));
-      return id == RETRO_DEVICE_ID_JOYPAD_L2 ? 0 : v;
+      if (id == RETRO_DEVICE_ID_JOYPAD_MASK)
+        return (int16_t)(v & ~((1 << RETRO_DEVICE_ID_JOYPAD_R2) | (1 << RETRO_DEVICE_ID_JOYPAD_L2)));
+      return (id == RETRO_DEVICE_ID_JOYPAD_R2 || id == RETRO_DEVICE_ID_JOYPAD_L2) ? 0 : v;
     }
     return fe_input ? fe_input(port, device, index, id) : 0;
   }
@@ -720,9 +731,11 @@ static void start_wait(void)
   memset(hash_own_f, 0, sizeof(hash_own_f)); memset(hash_peer_f, 0, sizeof(hash_peer_f));
   hashes_ok = 0;
   st = ST_WAIT;
+  ff_held = false;
+  ff_set(false, true);
   last_run_ms = pt_li_now_ms();
   if (pthread_create(&nthread, NULL, net_main, NULL) == 0) nthread_up = true;
-  pt_li_logf("L2: waiting for the other console");
+  pt_li_logf("R2: waiting for the other console");
 }
 
 static void sram_setup(void)
@@ -768,6 +781,8 @@ static void end_session(int msg, bool notify)
     sram_mirror();
   }
   if (was != ST_IDLE) {
+    ff_held = false;
+    ff_set(false, false);
     pt_li_logf("session end: %s (frames %u, hash checks %u)", msg_text(msg), frame, hashes_ok);
     show(msg, 300);
   }
@@ -952,6 +967,9 @@ RETRO_API void retro_set_input_state(retro_input_state_t cb) { fe_input = cb; if
 
 RETRO_API void retro_init(void)
 {
+  r2_prev = false;
+  ff_failed = false;
+  ff_held = false;
   if (fe_env) {
     unsigned lang = RETRO_LANGUAGE_ENGLISH;
     if (fe_env(RETRO_ENVIRONMENT_GET_LANGUAGE, &lang)) spanish = lang == RETRO_LANGUAGE_SPANISH;
@@ -1088,6 +1106,7 @@ RETRO_API bool retro_load_game_special(unsigned type, const struct retro_game_in
 RETRO_API void retro_unload_game(void)
 {
   if (st != ST_IDLE) end_session(M_END_FUNCTION, true);
+  if (ff_held) { ff_held = false; ff_set(false, false); }
   game_loaded = false;
   if (S.lib) S.unload_game();
   free(sram_sh); sram_sh = NULL; sram_sh_len = 0; sram_pull = false;
@@ -1139,10 +1158,11 @@ RETRO_API void retro_run(void)
   last_run_ms = pt_li_now_ms();
   if (fe_poll) fe_poll();
   uint16_t pad = read_local_pad();
+  bool r2 = (pad >> RETRO_DEVICE_ID_JOYPAD_R2) & 1;
   bool l2 = (pad >> RETRO_DEVICE_ID_JOYPAD_L2) & 1;
-  pad &= (uint16_t)~(1u << RETRO_DEVICE_ID_JOYPAD_L2);
-  bool press = l2 && !l2_prev;
-  l2_prev = l2;
+  pad &= (uint16_t)~((1u << RETRO_DEVICE_ID_JOYPAD_R2) | (1u << RETRO_DEVICE_ID_JOYPAD_L2));
+  bool press = r2 && !r2_prev;
+  r2_prev = r2;
 
   if (end_req) {
     int m = end_req; bool notify = end_notify;
@@ -1151,7 +1171,11 @@ RETRO_API void retro_run(void)
   if (press) {
     if (st == ST_IDLE) start_wait();
     else if (st == ST_WAIT && !net_ready) { end_session(M_CANCELLED, false); }
-    else { end_session(M_END_L2, true); }
+    else { end_session(M_END_R2, true); }
+  }
+  if (st == ST_IDLE && l2 != ff_held) {
+    ff_held = l2;
+    ff_set(l2, false);
   }
   if (st == ST_WAIT || st == ST_SYNC) {
     if (st == ST_WAIT && wait_notice >= 0) { show(wait_notice, 600); wait_notice = -1; }

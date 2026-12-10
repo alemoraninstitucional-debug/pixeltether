@@ -1,7 +1,7 @@
 From 8042d8840f1c0f20e35fdd42390a63157f3607d5 Mon Sep 17 00:00:00 2001
 From: pixeltether <dev@pixeltether.local>
 Date: Thu, 3 Dec 2026 14:40:52 -0600
-Subject: [PATCH 3/7] Direct Link: pt7 wire security (mutual HMAC-SHA256 auth,
+Subject: [PATCH 3/9] Direct Link: pt7 wire security (mutual HMAC-SHA256 auth,
  framed traffic)
 
 Bind to status.json local_ip, session_id/session_key handshake with version

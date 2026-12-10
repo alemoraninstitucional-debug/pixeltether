@@ -1,0 +1,33 @@
+# Free host-side checks for every push and pull request. Nothing here proves hardware behavior:
+# no USB, Wi-Fi radio, firmware or console is involved (see ESTADO-REAL.md for evidence levels).
+name: CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  app-tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install SDL2 (UI tests use the dummy video driver)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libsdl2-2.0-0 libsdl2-ttf-2.0-0 libsdl2-image-2.0-0
+      - name: Backend unit tests
+        working-directory: src/app/pixeltether/backend
+        run: python3 -m unittest discover -s tests -q
+      - name: UI unit tests
+        working-directory: src/app/pixeltether
+        run: |
+          mkdir -p "$RUNNER_TEMP/t"
+          PT_TEST_TMP="$RUNNER_TEMP/t" SDL_VIDEODRIVER=dummy python3 -m unittest discover -s tests -p 'test_ui_*.py'
+  cores-x86_64:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Lockstep link cores (NES/SNES/Neo Geo)
+        run: mkdir -p out && make -C src/ptlock OUT="$PWD/out" CC=gcc
+      - name: gpSP core
+        run: make -C src/gpsp platform=unix -j"$(nproc)"
+      - name: Gambatte core
+        run: make -C src/gambatte -f Makefile.libretro platform=unix HAVE_NETWORK=1 -j"$(nproc)"
