@@ -260,6 +260,12 @@ static bool load_stock(void)
   const char *over = getenv("PTL_STOCK_DIR");     /* tests */
   if (over && *over) snprintf(dir, sizeof(dir), "%s", over);
   for (unsigned i = 0; cands[i] && !S.lib; i++) {
+#ifdef __ANDROID__
+    /* an APK only extracts lib*.so files into nativeLibraryDir: the stock core ships as lib<name>.so */
+    snprintf(path, sizeof(path), "%s/lib%s", dir, cands[i]);
+    S.lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+    if (S.lib) { snprintf(S.file, sizeof(S.file), "lib%s", cands[i]); break; }
+#endif
     snprintf(path, sizeof(path), "%s/%s", dir, cands[i]);
     S.lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     if (S.lib) snprintf(S.file, sizeof(S.file), "%s", cands[i]);

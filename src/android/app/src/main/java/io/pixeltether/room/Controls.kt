@@ -9,16 +9,18 @@ import android.view.MotionEvent
 object GamepadMap {
     const val B = 0; const val SELECT = 2; const val START = 3
     const val UP = 4; const val DOWN = 5; const val LEFT = 6; const val RIGHT = 7
-    const val A = 8; const val L = 10; const val R = 11
+    const val A = 8; const val X = 9; const val Y = 1; const val L = 10; const val R = 11
 
-    val BITS = intArrayOf(A, B, L, R, START, SELECT, UP, DOWN, LEFT, RIGHT)
-    val LABELS = intArrayOf(io.pixeltether.room.R.string.gba_a, io.pixeltether.room.R.string.gba_b, io.pixeltether.room.R.string.gba_l, io.pixeltether.room.R.string.gba_r, io.pixeltether.room.R.string.gba_start,
+    val BITS = intArrayOf(A, B, X, Y, L, R, START, SELECT, UP, DOWN, LEFT, RIGHT)
+    val LABELS = intArrayOf(io.pixeltether.room.R.string.gba_a, io.pixeltether.room.R.string.gba_b, io.pixeltether.room.R.string.pad_x, io.pixeltether.room.R.string.pad_y, io.pixeltether.room.R.string.gba_l, io.pixeltether.room.R.string.gba_r, io.pixeltether.room.R.string.gba_start,
         io.pixeltether.room.R.string.gba_select, io.pixeltether.room.R.string.gba_up, io.pixeltether.room.R.string.gba_down, io.pixeltether.room.R.string.gba_left, io.pixeltether.room.R.string.gba_right)
 
     /** bit -> keycode. Android keycodes are positional: BUTTON_A = bottom face button, BUTTON_B = right one. */
     fun preset(nintendo: Boolean): Map<Int, Int> = mapOf(
         A to (if (nintendo) KeyEvent.KEYCODE_BUTTON_B else KeyEvent.KEYCODE_BUTTON_A),
         B to (if (nintendo) KeyEvent.KEYCODE_BUTTON_A else KeyEvent.KEYCODE_BUTTON_B),
+        X to (if (nintendo) KeyEvent.KEYCODE_BUTTON_Y else KeyEvent.KEYCODE_BUTTON_X),
+        Y to (if (nintendo) KeyEvent.KEYCODE_BUTTON_X else KeyEvent.KEYCODE_BUTTON_Y),
         L to KeyEvent.KEYCODE_BUTTON_L1, R to KeyEvent.KEYCODE_BUTTON_R1,
         START to KeyEvent.KEYCODE_BUTTON_START, SELECT to KeyEvent.KEYCODE_BUTTON_SELECT,
         UP to KeyEvent.KEYCODE_DPAD_UP, DOWN to KeyEvent.KEYCODE_DPAD_DOWN,

@@ -5,7 +5,7 @@ project(pthost_jni C ASM)
 set(PTH ${CMAKE_SOURCE_DIR}/../../../../../pt_host)
 
 add_library(pthost_jni SHARED
-  pthost_jni.c
+  pthost_jni.c frontend_jni.c ${PTH}/adapters/libretro/pt_frontend.c
   ${PTH}/src/crypto.c ${PTH}/src/pair.c ${PTH}/src/proto.c ${PTH}/src/coro.c ${PTH}/src/coro_switch.S
   ${PTH}/src/linked.c ${PTH}/src/server.c ${PTH}/src/trust.c
   ${PTH}/adapters/libretro/pth_libretro.c)

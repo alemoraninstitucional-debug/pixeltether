@@ -1,7 +1,7 @@
 From 78797a64a47938788653d99c0515a035a8c6930f Mon Sep 17 00:00:00 2001
 From: PixelTether <noreply@pixeltether.invalid>
 Date: Thu, 10 Dec 2026 15:33:12 -0600
-Subject: [PATCH 15/15] gpSP core 2.1.0: own library name, save continuity
+Subject: [PATCH 15/16] gpSP core 2.1.0: own library name, save continuity
 
 ---
  libretro/libretro.c    |  21 ++++-

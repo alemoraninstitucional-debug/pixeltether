@@ -4,4 +4,9 @@
         <item name="colorPrimary">#9D8CF0</item>
         <item name="colorSecondary">#43D1C0</item>
     </style>
+
+    <!-- start-up theme of MainActivity: dark window while the app starts; Android 12+ adds the system splash (values-v31) -->
+    <style name="Theme.PixelTether.Splash" parent="Theme.PixelTether">
+        <item name="android:windowBackground">@color/splash_bg</item>
+    </style>
 </resources>

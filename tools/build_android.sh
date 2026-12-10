@@ -49,6 +49,22 @@ done <<EOF2
 $CORES
 EOF2
 cp $V/licenses/* $A/assets/licenses/
+# Play screen (offline play of every PixelTether core): Gambatte, the three lockstep link cores and the stock cores
+# they load from their own directory (APK: only lib*.so are extracted, so they ship as lib<name>.so; ptlock finds them
+# under __ANDROID__). FBNeo (81 MB) is not shipped. assets/play_cores.txt lists "<sha256> <file>"; the app checks it
+# before it loads any of them (Cores.resolve) and this script checks the packaged bytes below.
+PC=$A/assets/play_cores.txt
+echo "# cores of the Play screen: sha256 file (tools/build_android.sh); the app refuses a core that differs" > $PC
+addplay() { # source name
+  [ -f "$1" ] || { echo "no $1 (run tools/build_gambatte.sh / build_ptlock.sh android-arm64)"; exit 1; }
+  cp "$1" $A/jniLibs/arm64-v8a/$2
+  echo "$(sha256sum "$1" | cut -c1-64) $2" >> $PC
+}
+addplay $CORE libgpsp_pt_${BUILD##*src:}.so
+addplay $V/build/gambatte-android-arm64/gambatte_pixeltether_libretro.so libgambatte_pixeltether_libretro.so
+for sy in nes snes neogeo; do addplay $V/build/ptlock-android-arm64/${sy}_pixeltether_libretro.so lib${sy}_pixeltether_libretro.so; done
+addplay $V/build/ptlock-android-arm64/fceumm_libretro.so libfceumm_libretro.so
+addplay $V/build/ptlock-android-arm64/snes9x_libretro.so libsnes9x_libretro.so
 cd $W/android
 # release build signed with the private key (outside the tree) when present; else debug
 PROPS=${PT_SIGNING_PROPS:-/root/gbl/private/android-signing/signing.properties}
@@ -67,7 +83,7 @@ cp $APK $OUT
 (cd $V/dist/android && sha256sum $(basename $OUT) > $(basename $OUT).sha256)
 # The bundled twins are trusted by the sha256 of the exact file. The packaged libraries must be byte-identical to the
 # ones listed (a stripped library does not match: every bundled core would be refused at run time, see build.gradle.kts).
-CHK=$(mktemp -d); (cd $CHK && unzip -q -o $OUT 'lib/arm64-v8a/libgpsp_pt_*.so')
+CHK=$(mktemp -d); (cd $CHK && unzip -q -o $OUT 'lib/arm64-v8a/*.so')
 BAD=0
 while read -r sha size labi abi build; do
   case "$sha" in ''|'#'*) continue ;; esac
@@ -75,9 +91,15 @@ while read -r sha size labi abi build; do
   GOT=$(sha256sum $CHK/lib/arm64-v8a/libgpsp_pt_$HEX.so 2>/dev/null | cut -c1-64)
   if [ "$GOT" != "$sha" ]; then echo "APK CORE MISMATCH: libgpsp_pt_$HEX.so in the APK is $GOT, trusted list says $sha"; BAD=1; fi
 done < $A/assets/trusted_cores.txt
+while read -r sha name; do
+  case "$sha" in ''|'#'*) continue ;; esac
+  GOT=$(sha256sum $CHK/lib/arm64-v8a/$name 2>/dev/null | cut -c1-64)
+  if [ "$GOT" != "$sha" ]; then echo "APK PLAY CORE MISMATCH: $name in the APK is $GOT, play_cores.txt says $sha"; BAD=1; fi
+done < $A/assets/play_cores.txt
 rm -rf $CHK
 [ $BAD = 0 ] || { echo "APK BUILD FAILED (bundled cores differ from the trusted list)"; exit 1; }
 echo "bundled cores in the APK match the trusted list byte for byte"
+echo "play cores in the APK match assets/play_cores.txt byte for byte: $(grep -vc "^#" $A/assets/play_cores.txt) files"
 $ANDROID_HOME/build-tools/34.0.0/apksigner verify --print-certs $OUT | head -3
 unzip -l $OUT | grep -E '\.so$|assets/(trusted|bundled)'
 echo "APK OK $OUT $(stat -c %s $OUT) bytes; cores: $(tr "\n" " " < $A/assets/bundled_core.txt) (current sha256=$SHA)"

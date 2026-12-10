@@ -1,5 +1,11 @@
 # Changelog
 
+## android-v0.3.0 — 2026-12-10 (PixelTether Room for Android, pre-release, AI-generated, not run on a phone)
+
+In-app libretro frontend (pt_frontend.c): offline play of gpSP, Gambatte, NES/SNES lock cores (+ FCEUmm/Snes9x as
+lib*.so); per-game SRAM, 3 state slots, non-pausing menu; animated Pixelthe intro; gamepad focus everywhere; Exit.
+Evidence: t_frontend.sh PASS (gpsp, gambatte, nes, snes on x86_64); Android UI compiled only.
+
 ## gpsp-v2.2.0 — 2026-12-10 (core release for PixelTether 0.9.x, pre-release, AI-generated, not run on hardware)
 
 One console can play in a phone room with the phone only as the server (twin replay with 1 side; resync from an

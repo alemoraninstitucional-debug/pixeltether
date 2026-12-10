@@ -28,7 +28,8 @@ import com.google.android.material.textfield.TextInputEditText
 import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : PadActivity() {
-    companion object { private var gameLaunched = false }
+    companion object { private var gameLaunched = false; private var introShown = false }
+    private var intro: IntroView? = null
 
     private lateinit var buddy: PixeltheView
     private lateinit var status: TextView
@@ -143,6 +144,8 @@ class MainActivity : PadActivity() {
         findViewById<MaterialButton>(R.id.pickSave).setOnClickListener { savePicker.launch(arrayOf("*/*")) }
         findViewById<MaterialButton>(R.id.settings).setOnClickListener { startActivity(Intent(this, SettingsActivity::class.java)) }
         gameScreen.setOnClickListener { startActivity(Intent(this, GameActivity::class.java)) }
+        findViewById<MaterialButton>(R.id.play).setOnClickListener { startActivity(Intent(this, PlayActivity::class.java)) }
+        findViewById<MaterialButton>(R.id.exitApp).setOnClickListener { exitApp() }
         renderOptions()
         val box = findViewById<LinearLayout>(R.id.players)
         for (i in 0 until 4) {
@@ -171,6 +174,45 @@ class MainActivity : PadActivity() {
         if (savedInstanceState == null && Updater.shouldAutoCheck(this)) {
             checkForUpdates(manual = false)
         }
+        openClose.requestFocus()
+        if (savedInstanceState == null && !introShown && IntroView.animationsOn(this)) {
+            introShown = true
+            val v = IntroView(this) { intro = null; openClose.requestFocus() }
+            intro = v
+            findViewById<ViewGroup>(android.R.id.content).addView(v, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        }
+    }
+
+    /** any key or gamepad button skips the intro */
+    override fun dispatchKeyEvent(e: android.view.KeyEvent): Boolean {
+        val v = intro
+        if (v != null) { if (e.action == android.view.KeyEvent.ACTION_DOWN) v.skip(); return true }
+        return super.dispatchKeyEvent(e)
+    }
+
+    /** closes the app cleanly: with a room open the consoles lose the game, so it asks first */
+    private fun exitApp() {
+        val roomOn = RoomState.phase == RoomState.Phase.OPEN || RoomState.phase == RoomState.Phase.PLAYING ||
+            RoomState.phase == RoomState.Phase.OPENING
+        if (!roomOn) { doExit(); return }
+        MaterialAlertDialogBuilder(this).setTitle(R.string.exit_app).setMessage(R.string.exit_room_confirm)
+            .setPositiveButton(R.string.exit_app) { _, _ -> doExit() }
+            .setNegativeButton(android.R.string.cancel, null).showPad()
+    }
+
+    private fun doExit() {
+        // close the room first (saves the phone game, releases the Wi-Fi Direct group and the wake / Wi-Fi locks),
+        // then stop the service and remove the task
+        if (RoomState.phase != RoomState.Phase.CLOSED && RoomState.phase != RoomState.Phase.FAILED)
+            RoomService.send(this, RoomService.ACTION_CLOSE)
+        Thread {
+            var n = 0
+            while (n++ < 40 && RoomState.phase != RoomState.Phase.CLOSED && RoomState.phase != RoomState.Phase.FAILED) Thread.sleep(100)
+            runOnUiThread {
+                stopService(Intent(this, RoomService::class.java))
+                finishAndRemoveTask()
+            }
+        }.start()
     }
 
     override fun onStart() {
@@ -299,14 +341,14 @@ class MainActivity : PadActivity() {
             askDialog = MaterialAlertDialogBuilder(this).setTitle(R.string.ask_title)
                 .setMessage(getString(R.string.ask_text, who)).setCancelable(false)
                 .setPositiveButton(R.string.accept) { _, _ -> answer(peer, true) }
-                .setNegativeButton(R.string.reject) { _, _ -> answer(peer, false) }.show()
+                .setNegativeButton(R.string.reject) { _, _ -> answer(peer, false) }.showPad()
         }
         if (s.stationLost && lostDialog == null) {
             lostDialog = MaterialAlertDialogBuilder(this).setTitle(R.string.lost_title)
                 .setMessage(R.string.err_concurrency).setCancelable(false)
                 .setPositiveButton(R.string.close_room) { _, _ -> RoomService.send(this, RoomService.ACTION_CLOSE) }
                 .setNegativeButton(R.string.keep_room) { _, _ -> RoomState.stationLost = false; RoomState.changed() }
-                .setOnDismissListener { lostDialog = null }.show()
+                .setOnDismissListener { lostDialog = null }.showPad()
         }
         val avail = Updater.availableRelease
         if (avail != null) {
@@ -374,7 +416,7 @@ class MainActivity : PadActivity() {
             "== $f ==\n" + assets.open("licenses/$f").bufferedReader().readText()
         }
         MaterialAlertDialogBuilder(this).setTitle(R.string.licenses).setMessage(text)
-            .setPositiveButton(android.R.string.ok, null).show()
+            .setPositiveButton(android.R.string.ok, null).showPad()
     }
 
     private fun checkForUpdates(manual: Boolean) {
@@ -451,7 +493,7 @@ class MainActivity : PadActivity() {
             .setPositiveButton(R.string.update_now) { _, _ -> beginUpdate(release) }
             .setNegativeButton(R.string.update_later, null)
             .setOnDismissListener { updateDialog = null }
-            .show()
+            .showPad()
     }
 
     private fun beginUpdate(release: Updater.ReleaseInfo) {
@@ -484,7 +526,7 @@ class MainActivity : PadActivity() {
                     }
                 }
                 .setNegativeButton(android.R.string.cancel, null)
-                .show()
+                .showPad()
             return
         }
         downloadAndInstall(release)
@@ -520,7 +562,7 @@ class MainActivity : PadActivity() {
             .setView(box)
             .setCancelable(false)
             .setNegativeButton(android.R.string.cancel) { _, _ -> cancel.set(true) }
-            .show()
+            .showPad()
 
         Updater.startDownloadAndInstall(this, release, cancel, object : Updater.DownloadCallback {
             override fun onProgress(stage: Updater.Stage, percent: Int) {
@@ -597,6 +639,6 @@ class MainActivity : PadActivity() {
             .setTitle(titleRes)
             .setMessage(message)
             .setPositiveButton(android.R.string.ok, null)
-            .show()
+            .showPad()
     }
 }

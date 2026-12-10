@@ -1,7 +1,7 @@
 From 89b2d66a721b7069f2cfdd3113c95fffdaf00246 Mon Sep 17 00:00:00 2001
 From: gbl <gbl@local>
 Date: Thu, 3 Dec 2026 09:30:22 -0600
-Subject: [PATCH 01/15] v0.5 gpsp-link-generico.patch
+Subject: [PATCH 01/16] v0.5 gpsp-link-generico.patch
 
 ---
  Makefile.common                  |   1 +

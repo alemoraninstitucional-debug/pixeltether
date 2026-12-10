@@ -1,0 +1,57 @@
+From b4ad2907251ebc480f55147fded0bbf0d2a58c61 Mon Sep 17 00:00:00 2001
+From: PixelTether <noreply@pixeltether.invalid>
+Date: Thu, 10 Dec 2026 15:52:12 -0600
+Subject: [PATCH 16/16] gpSP core 2.2.0: one console in a phone room
+
+---
+ libretro/pt_version.h | 2 +-
+ twin_link.c           | 8 +++++++-
+ 2 files changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/libretro/pt_version.h b/libretro/pt_version.h
+index 3a7714c..6c497a4 100644
+--- a/libretro/pt_version.h
++++ b/libretro/pt_version.h
+@@ -7,6 +7,6 @@
+ /* This core's own version (v0.8.2+), independent of the app version: the in-app core updater compares it with
+  * the release's component manifest. Embedded as "PixelTether-core gpsp X.Y.Z" (backend/coreversion.py reads it;
+  * packaging/build_package.py checks it against the built .so). Bump it whenever the core changes. */
+-#define PT_CORE_VERSION "2.1.0"
++#define PT_CORE_VERSION "2.2.0"
+ #define PT_CORE_ID "PixelTether-core gpsp " PT_CORE_VERSION
+ #endif
+diff --git a/twin_link.c b/twin_link.c
+index 7fecae2..bb9926a 100644
+--- a/twin_link.c
++++ b/twin_link.c
+@@ -590,13 +590,15 @@ static void replay_boundary(void)
+  * attached its instance (same machine state, same frame). Clears the feed. */
+ void twin_replay_attach(unsigned side, unsigned nsides)
+ {
+-  if (nsides < 2 || nsides > PT_LINK_MAX_SIDES || side >= nsides)
++  if (nsides < 1 || nsides > PT_LINK_MAX_SIDES || side >= nsides)
+     return;
+   memset(&tw, 0, sizeof(tw));
+   tx.head = tx.tail = 0;
+   tx.run_left = 0;
+   tx.err = 0;
+   tx.records = 0;
++  if (nsides == 1)
++    return;                 /* alone in the room: an unconnected cable, no link (as the host instance, never attached) */
+   tw.replay = true;
+   tw.nsides = nsides;
+   tw.side = side;
+@@ -645,6 +647,10 @@ bool twin_link_state_set(const void *buf, size_t size)
+   if (!buf || size != sizeof(ls))
+     return false;
+   memcpy(&ls, buf, sizeof(ls));
++  if (ls.magic == TWIN_LS_MAGIC && !(ls.flags & 1) && ls.nsides == 0) {
++    twin_replay_attach(0, 1);   /* the host instance was never linked (one player alone) */
++    return true;
++  }
+   if (ls.magic != TWIN_LS_MAGIC || !(ls.flags & 1) || ls.nsides < 2 || ls.nsides > PT_LINK_MAX_SIDES ||
+       ls.side >= ls.nsides)
+     return false;
+-- 
+2.43.0
+

@@ -23,8 +23,8 @@ android {
         applicationId = "io.pixeltether.room"
         minSdk = 29
         targetSdk = 34
-        versionCode = 5
-        versionName = "0.2.3"
+        versionCode = 6
+        versionName = "0.3.0"
         ndk { abiFilters += listOf("arm64-v8a") }
         externalNativeBuild { cmake { arguments += listOf("-DANDROID_STL=none") } }
     }
@@ -61,6 +61,8 @@ android {
             // Gradle plugin strips native libraries when packaging, which changes the bytes: every bundled core then
             // failed the trust check ("no trusted core" for the phone's player, consoles refused). Never strip them.
             keepDebugSymbols += "**/libgpsp_pt_*.so"
+            // every core the Play screen loads is verified by sha256 (assets/play_cores.txt): keep the bytes
+            keepDebugSymbols += "**/lib*_libretro.so"
         }
     }
     compileOptions {
