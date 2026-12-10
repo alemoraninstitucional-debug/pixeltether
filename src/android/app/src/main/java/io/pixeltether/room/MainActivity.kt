@@ -251,10 +251,10 @@ class MainActivity : PadActivity() {
             (if (open && s.lastIssue.isNotEmpty()) "\n" + s.lastIssue else "")
         openClose.text = getString(if (open || s.phase == RoomState.Phase.OPENING) R.string.close_room else R.string.open_room)
         name.isEnabled = !open && s.phase != RoomState.Phase.OPENING
-        // Start with the phone playing: 1 player is enough (it plays alone); without it two consoles are needed
+        // Start with 1 ready player: the phone alone, or a single console (unconnected link cable)
         val localOn = s.localSlot in 0..3
         val ready = s.slots.withIndex().count { (i, sl) -> sl.state == 3 && i != s.localSlot } + (if (localOn) 1 else 0)
-        start.isEnabled = s.phase == RoomState.Phase.OPEN && ready >= (if (localOn) 1 else 2)
+        start.isEnabled = s.phase == RoomState.Phase.OPEN && ready >= 1
         renderOptions()
         gameScreen.isEnabled = s.phase == RoomState.Phase.PLAYING
         // the screen stays on while consoles are in the room

@@ -1,7 +1,7 @@
 From c64173a37441c41159ecbcde238e3ba99c414c03 Mon Sep 17 00:00:00 2001
 From: root <root@DESKTOP-AM1HM4M.localdomain>
 Date: Thu, 10 Dec 2026 14:59:23 -0600
-Subject: [PATCH 12/12] PT_GB_APP_VERSION 0.9.1
+Subject: [PATCH 12/13] PT_GB_APP_VERSION 0.9.1
 
 ---
  libgambatte/libretro/pt_directlink.h | 2 +-

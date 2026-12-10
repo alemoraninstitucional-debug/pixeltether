@@ -1,7 +1,7 @@
 From 4fd8dd30b4cdf24ad2e8b71fb1dfb46f705d18fb Mon Sep 17 00:00:00 2001
 From: pixeltether <dev@pixeltether.local>
 Date: Thu, 3 Dec 2026 10:45:50 -0600
-Subject: [PATCH 06/14] twin_link: time-bounded lockstep spin (20us, clamp
+Subject: [PATCH 06/15] twin_link: time-bounded lockstep spin (20us, clamp
  >=5us)
 
 Paced CPU 3.5% -> 3.1% of one core (solo 1.3%); unpaced throughput unchanged. Regressions: x86_64 duo 4/4, armhf restore 2/2, arm64 campaign 28/28.

@@ -431,11 +431,10 @@ static int start_game(struct pth_host *h)
     for (int i = 0; i < MAXC; i++)
       if (h->cn[i].st == C_READY && h->cn[i].slot == s && n < PTH_MAX_PLAYERS) order[n++] = i;
   }
-  /* the phone alone is a game (no cable partner); a console alone has nothing to link (its core replays a
-   * link of >= 2 sides), so it needs the phone or another console */
-  if (n < 1 || (n < 2 && !h->lc.on)) {
-    if (n == 1) SFAIL(h, "start: one console alone has nothing to link: add the phone as a player or wait for another console");
-    else SFAIL(h, "start: no player is ready");
+  /* one player alone (the phone, or a single console) is a game with an unconnected cable: nothing is linked
+   * and the console replays its own game (its core stays unlinked, as this instance does) */
+  if (n < 1) {
+    SFAIL(h, "start: no player is ready");
     return -1;
   }
   h->n = (unsigned)n;

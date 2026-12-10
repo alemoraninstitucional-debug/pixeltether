@@ -342,7 +342,7 @@ int main(int argc, char **argv)
   const char *core = pos[0], *rom = pos[1], *cache = pos[4];
   const unsigned n = (unsigned)atoi(pos[2]);
   const uint32_t frames = (uint32_t)atoi(pos[3]);
-  if (n < 2 || n > MAX_CON) { fprintf(stderr, "players must be 2..4\n"); return 2; }
+  if (n < 1 || n > MAX_CON) { fprintf(stderr, "players must be 1..4\n"); return 2; }
 
   size_t rom_n = 0;
   uint8_t *rom_b = slurp(rom, &rom_n);
@@ -542,7 +542,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "console %u: feed err=%d left=%zu phone_feed_err=%u\n", s, ferr, left, c->feed_err);
         c->bad = 1;
       }
-      if (recs == 0) {
+      if (recs == 0 && n >= 2) {      /* one console alone: unconnected cable, nothing to replay */
         fprintf(stderr, "console %u: no link transcript records replayed\n", s);
         c->bad = 1;
       }

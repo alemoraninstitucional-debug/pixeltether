@@ -1,7 +1,7 @@
 From bc7a4b05755559e034245c19be462b1863669d3b Mon Sep 17 00:00:00 2001
 From: pixeltether <dev@pixeltether.local>
 Date: Thu, 3 Dec 2026 19:11:12 -0600
-Subject: [PATCH 06/12] Direct Link: read session_id/session_key only from
+Subject: [PATCH 06/13] Direct Link: read session_id/session_key only from
  session.json
 
 session.json (0600, owned by the user or root) next to the status.json in

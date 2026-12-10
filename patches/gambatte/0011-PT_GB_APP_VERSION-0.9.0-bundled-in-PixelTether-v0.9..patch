@@ -1,7 +1,7 @@
 From 837dc1cef90eb1bd049036a1d7d7542012cc2016 Mon Sep 17 00:00:00 2001
 From: root <root@DESKTOP-AM1HM4M.localdomain>
 Date: Thu, 10 Dec 2026 11:42:46 -0600
-Subject: [PATCH 11/12] PT_GB_APP_VERSION 0.9.0 (bundled in PixelTether v0.9.0)
+Subject: [PATCH 11/13] PT_GB_APP_VERSION 0.9.0 (bundled in PixelTether v0.9.0)
 
 ---
  libgambatte/libretro/pt_directlink.h | 2 +-

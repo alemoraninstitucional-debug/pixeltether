@@ -187,7 +187,7 @@ static void on_msg(struct pth_client *c, uint8_t t, const uint8_t *b, size_t n)
     return;
   case PTH_START:
     c->players = pth_r_u8(&r); c->slot = pth_r_u8(&r); c->delay = pth_r_u8(&r); c->hash_every = pth_r_u16(&r);
-    if (r.err || c->players < 2 || c->players > 4 || c->delay < 1 || c->delay > 8) { fail(c, "bad start%s", NULL); return; }
+    if (r.err || c->players < 1 || c->players > 4 || c->delay < 1 || c->delay > 8) { fail(c, "bad start%s", NULL); return; }
     for (int i = 0; i < TRING; i++) { free(c->tx[i]); c->tx[i] = NULL; c->txf[i] = UINT32_MAX; }
     c->phase = PTH_C_PLAYING;
     c->in_next = c->delay;                  /* frames 0..delay-1 have no buttons on both sides */

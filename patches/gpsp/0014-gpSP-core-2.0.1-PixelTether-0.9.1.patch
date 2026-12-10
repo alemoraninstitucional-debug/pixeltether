@@ -1,7 +1,7 @@
 From aac8b8c854f1750c5464580df30973b37db23b81 Mon Sep 17 00:00:00 2001
 From: PixelTether <noreply@pixeltether.invalid>
 Date: Thu, 10 Dec 2026 14:59:23 -0600
-Subject: [PATCH 14/14] gpSP core 2.0.1 (PixelTether 0.9.1)
+Subject: [PATCH 14/15] gpSP core 2.0.1 (PixelTether 0.9.1)
 
 ---
  libretro/pt_version.h | 4 ++--

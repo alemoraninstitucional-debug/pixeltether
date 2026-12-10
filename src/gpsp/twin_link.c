@@ -590,13 +590,15 @@ static void replay_boundary(void)
  * attached its instance (same machine state, same frame). Clears the feed. */
 void twin_replay_attach(unsigned side, unsigned nsides)
 {
-  if (nsides < 2 || nsides > PT_LINK_MAX_SIDES || side >= nsides)
+  if (nsides < 1 || nsides > PT_LINK_MAX_SIDES || side >= nsides)
     return;
   memset(&tw, 0, sizeof(tw));
   tx.head = tx.tail = 0;
   tx.run_left = 0;
   tx.err = 0;
   tx.records = 0;
+  if (nsides == 1)
+    return;                 /* alone in the room: an unconnected cable, no link (as the host instance, never attached) */
   tw.replay = true;
   tw.nsides = nsides;
   tw.side = side;
@@ -645,6 +647,10 @@ bool twin_link_state_set(const void *buf, size_t size)
   if (!buf || size != sizeof(ls))
     return false;
   memcpy(&ls, buf, sizeof(ls));
+  if (ls.magic == TWIN_LS_MAGIC && !(ls.flags & 1) && ls.nsides == 0) {
+    twin_replay_attach(0, 1);   /* the host instance was never linked (one player alone) */
+    return true;
+  }
   if (ls.magic != TWIN_LS_MAGIC || !(ls.flags & 1) || ls.nsides < 2 || ls.nsides > PT_LINK_MAX_SIDES ||
       ls.side >= ls.nsides)
     return false;

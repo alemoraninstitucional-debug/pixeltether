@@ -1,5 +1,14 @@
 # Changelog
 
+## gpsp-v2.2.0 — 2026-12-10 (core release for PixelTether 0.9.x, pre-release, AI-generated, not run on hardware)
+
+One console can play in a phone room with the phone only as the server (twin replay with 1 side; resync from an
+unlinked host instance). Evidence: PC (t_room single 1 console + corruption resync, all room cases, l2 x86_64 + arm64 QEMU).
+
+## android-v0.2.3 — 2026-12-10 (PixelTether Room for Android, pre-release, AI-generated, not run on a phone)
+
+Start with one ready player (phone not playing); bundles gpSP 2.2.0 / 2.1.0 / 2.0.1 / 2.0.0. READMEs brought up to date.
+
 ## gpsp-v2.1.0 — 2026-12-10 (core release for PixelTether 0.9.x, pre-release, AI-generated, not run on hardware)
 
 Own library_name "gpSP PixelTether" when loaded from gpsp_pixeltether_libretro.so (stock name kept when it replaced

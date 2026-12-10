@@ -12,19 +12,19 @@
 
 <p align="center"><b><a href="#english">English</a></b> · <b><a href="#español">Español</a></b></p>
 
-> **Status / Estado: v0.8.2 pre-release, AI-generated, now being tested on real consoles. / pre-release v0.8.2, generado con IA, en pruebas en consolas reales.**
-> Everything was verified on PC builds, ARM builds under QEMU emulation, loopback networking and simulated firmware.
-> Todo se verificó con compilaciones de PC, compilaciones ARM bajo emulación QEMU, red local simulada y firmwares simulados.
+> **Status / Estado: v0.9.1 pre-release, AI-generated, now being tested on real consoles (field reports: RG353V dArkOS, Miyoo Flip Knulli, RG35XX-H muOS). / pre-release v0.9.1, generado con IA, en pruebas en consolas reales (informes de campo: RG353V dArkOS, Miyoo Flip Knulli, RG35XX-H muOS).**
+> Everything was verified on PC builds, ARM builds under QEMU emulation, loopback networking and simulated firmware; phone rooms (Android) are PC-tested and not yet confirmed on a phone.
+> Todo se verificó con compilaciones de PC, compilaciones ARM bajo emulación QEMU, red local simulada y firmwares simulados; las salas del celular (Android) se probaron en PC y aún no están confirmadas en un celular.
 
 ---
 
 ## English
 
-**Contents:** [⚠️ WARNING: R36S USERS](#r36s-warning) · [What is PixelTether?](#what-is-pixeltether) ·
+**Contents:** [⚠️ WARNING: R36S USERS](#r36s-warning) · [What's new](#whats-new) · [What is PixelTether?](#what-is-pixeltether) ·
 [Meet Pixelthe](#meet-pixelthe) · [Download](#download) · [Install by firmware](#install-by-firmware) ·
 [Help make PixelTether work on more consoles](#help-make-pixeltether-work-on-more-consoles) · [The app](#the-app) ·
 [How to use it](#how-to-use-it) · [Cable usage](#cable-usage) · [How to use the link cores](#how-to-use-the-link-cores) ·
-[Rules of use](#rules-of-use) · [When does the link disconnect?](#when-does-the-link-disconnect) ·
+[Phone rooms (Android)](#phone-rooms-android) · [Rules of use](#rules-of-use) · [When does the link disconnect?](#when-does-the-link-disconnect) ·
 [Troubleshooting: core logs](#troubleshooting-core-logs) · [How it was built](#how-it-was-built) ·
 [Build from source](#build-from-source) · [License](#license)
 
@@ -63,19 +63,28 @@ Read this before you plug a cable into an R36S (or a clone):
 
 More details: [Cable usage](#cable-usage) · [KNOWN-ISSUES](docs/KNOWN-ISSUES.md).
 
-### What is PixelTether?
-Remember linking two handhelds with a link cable to trade, battle or play co-op? **PixelTether brings
-that back to modern Linux retro handhelds**: two consoles running RetroArch connect by a
-**USB-C ↔ USB-C cable** or by **Wi-Fi** (Wi-Fi Direct, local hotspot or home Wi-Fi), and GB/GBC/GBA
-games use their link-cable features as if a real cable joined them.
+<a id="whats-new"></a>
+### What's new
+- **Console app v0.9.1:** after *Diagnostics*, if the console has internet, the app offers a **QR code** that opens a pre-filled post in the **Diagnósticos** GitHub Discussions (anonymized summary; the full file stays on the console); clearer phone-room timeout message (check that *PixelTether Room* is open and not paused by battery saving); bundles gpSP 2.0.1.
+- **Core releases (gpSP 2.2.0, Gambatte 1.3.0, NES/SNES/Neo Geo 1.1.0):** installed via *Settings & status > Check for update*. When installed as their own file, gpSP and Gambatte call themselves **gpSP PixelTether** and **Gambatte PixelTether** (separate options and per-core save folders; saves are copied from the old folder, never moved; replaced stock files keep the stock name). **R2** is the link button in every core and **L2** held = fast forward when not linked. gpSP 2.2.0 also carries its Android build for phone rooms.
+- **PixelTether Room `android-v0.2.3` (Android):** phone rooms for 2 to 4 players in GBA — play on the phone as Player 1 (on-screen controls or gamepad) or host for consoles, different games allowed, start alone, background players video/audio off by default, in-game menu without pausing, battery keep-alive, and *Update official cores* downloads Android builds from core releases. *PC-tested, not yet confirmed on a phone.*
+- **v0.9.0 / v0.8.5 / v0.8.4 / v0.8.3:** console support for phone rooms (v0.9.0); ArkOS / dArkOS automatic registration of link cores in EmulationStation (v0.8.5); 2.4 GHz rooms and Wi-Fi room stability fixes (v0.8.4); *Settings & status* and the **Wi-Fi** manager with on-screen keyboard (v0.8.3).
 
-It has three parts:
+### What is PixelTether?
+Remember linking handhelds with a link cable to trade, battle or play co-op? **PixelTether brings
+that back to modern Linux retro handhelds**: two consoles running RetroArch connect by a
+**USB-C ↔ USB-C cable** or by **Wi-Fi** (Wi-Fi rooms, local hotspot or home Wi-Fi) — or 2 to 4 players link in GBA
+through an **Android phone room** — and GB/GBC/GBA (plus NES/SNES/Neo Geo) games play linked together.
+
+It has these parts:
 
 | Part | What it does |
 |---|---|
-| **PixelTether app** (PortMaster / muOS) | A simple menu (English or Spanish) that connects the two consoles, shows latency and signal, installs the link cores and checks RetroArch settings. |
-| **gpSP PixelTether core** (GBA) | *Two local GBAs* link mode: each console runs **both** GBAs (yours, plus a hidden copy of your friend's) in perfect sync. Only button presses travel over the connection, so the link is exact and the fast recompiler (DRC) stays on. |
-| **Gambatte PixelTether core** (GB/GBC) | *Direct Link Auto*: the classic serial link over an authenticated connection. |
+| **PixelTether app** (PortMaster / muOS, v0.9.1) | A simple menu (English or Spanish) that connects consoles (or joins a phone room), shows latency and signal, manages Wi-Fi, installs and updates link cores, and checks RetroArch settings. |
+| **gpSP PixelTether core** (GBA, 2.1.0) | *Two local GBAs* link mode (cable or Wireless Adapter): each console runs **both** GBAs (yours, plus a hidden copy of your friend's) in perfect sync, with the fast recompiler (DRC) on. Also joins 2–4 player GBA **phone rooms** (gpSP 2.x). |
+| **Gambatte PixelTether core** (GB/GBC, 1.3.0) | *Direct Link Auto*: the classic serial link plus GBC infrared over an authenticated connection. |
+| **NES / SNES / Neo Geo link cores** (1.1.0) | Installed through *Check for update*: 2-player lockstep link wrapping the stock FCEUmm, Snes9x or FBNeo core (keeps the guest's own `.srm` save untouched during the link). |
+| **PixelTether Room** (Android, `android-v0.2.3`) | Optional Android 10+ (arm64) app that opens a Wi-Fi Direct room and runs the GBA link server for 2 to 4 players (with the phone optionally playing as Player 1). *PC-tested, not yet confirmed on a phone.* |
 
 ### Meet Pixelthe
 
@@ -106,30 +115,37 @@ on firmwares such as muOS, ArkOS, dArkOS, ROCKNIX, Knulli, AmberELEC and others 
 silhouettes; device names are only used to describe the shape. PixelTether is not affiliated with any maker.
 
 ### Download
-Get the files from **[Releases](../../releases)**:
+Get the files from **[Releases](../../releases)** (console app **v0.9.1**):
 
 | File | For |
 |---|---|
-| `pixeltether.zip` | PortMaster app (most firmwares). Includes both cores. |
-| `PixelTether-v0.8.2.muxapp` | muOS app. Includes both cores. |
-| `PixelTether-v0.8.2-gpSP-core.zip` | the gpSP link core alone (aarch64 + armhf), for manual install |
-| `PixelTether-v0.8.2-Gambatte-core.zip` | the Gambatte link core alone (aarch64 + armhf), for manual install |
-| `PixelTether-v0.8.2-Source.zip` | source code snapshot |
+| `pixeltether.zip` | PortMaster app (most firmwares). Includes gpSP (2.0.1) and Gambatte cores. |
+| `PixelTether-v0.9.1.muxapp` | muOS app. Includes gpSP (2.0.1) and Gambatte cores. |
+| `PixelTether-v0.9.1-gpSP-core.zip` | the gpSP link core alone (aarch64 + armhf), for manual install |
+| `PixelTether-v0.9.1-Gambatte-core.zip` | the Gambatte link core alone (aarch64 + armhf), for manual install |
+| `PixelTether-v0.9.1-Source.zip` | source code snapshot |
+
+**Separate core and Android releases** (also in **[Releases](../../releases)**):
+- **Cores** (installed automatically by *Settings & status > Check for update*): **gpSP 2.2.0** (`gpsp-v2.2.0`),
+  **Gambatte 1.3.0** (`gambatte-v1.3.0`), and the **NES / SNES / Neo Geo link cores 1.1.0** (`nes-v1.1.0`, `snes-v1.1.0`,
+  `neogeo-v1.1.0`).
+- **Phone rooms (Android):** `PixelTether-Room-android-v0.2.3.apk` (release `android-v0.2.3`, Android 10+, arm64,
+  release-signed, self-updating).
 
 Checksums are listed in the release notes.
 
-**Updates.** PixelTether can update itself: *Settings & status > Check for update*. It also checks quietly
+**Updates.** PixelTether can update both itself and its cores: *Settings & status > Check for update*. It also checks quietly
 for about 5 s each time it starts, but only when the console already has internet (it never turns Wi-Fi on or
-changes your network); it says nothing when you are up to date or offline. When a newer version exists, a small
-console jumps happily above *New version X.Y.Z available. Update?* (A = update, B = later). The update downloads
+changes your network); it says nothing when you are up to date or offline. When a newer app or core version exists, a small
+console jumps happily above the update prompt (A = update, B = later). An app update downloads
 the same `pixeltether.zip` (PortMaster) or `.muxapp` (muOS) as this page, checks it (size, SHA-256 from GitHub
 when GitHub gives one, zip integrity, layout and version), keeps your settings and logs, keeps the previous
-version in a `.bak` folder inside the app folder (since v0.8.2 without its cores, so no firmware ever finds a second
-copy there), and restarts the app. If anything fails, the installed version
-is left as it was. It never installs cores by itself: when the new version brings new link cores, it offers the
-usual *Install cores* step after the restart. The package is not signed, so the check proves it arrived intact
-from this project's GitHub releases, not who built it. Versions are numbered `0.8.0`, `0.8.1`... and every
-release stays available.
+version in a `.bak` folder inside the app folder (without its cores, so no firmware ever finds a second
+copy there), and restarts the app. A core-only update downloads only the changed core zips (e.g. gpSP 2.2.0, Gambatte
+1.3.0, or the NES / SNES / Neo Geo link cores 1.1.0) and installs them without restarting the app. If anything fails, the
+installed version is left as it was. Console packages are not signed, so the check proves the file arrived intact
+from this project's GitHub releases, not who built it (the Android APK is release-signed). Versions are numbered
+`0.8.x`, `0.9.0`, `0.9.1`... and every release stays available.
 
 No games, BIOS images or RetroArch are included. Use your own legally obtained games.
 
@@ -141,23 +157,37 @@ The app finds the firmware by itself and installs the link cores where that firm
 
 | Firmware | Install the app | Where the link cores go | Status |
 |---|---|---|---|
-| **muOS** | Copy `PixelTether-v0.8.2.muxapp` to the SD card (`ARCHIVE` folder), then *Applications > Archive Manager* and install it. | `/opt/muos/share/core`, plus a muOS core manifest so the core appears in the core list | field report (RG35XX-H) |
-| **ArkOS** | PortMaster: copy `pixeltether.zip` to `/roms/ports/PortMaster/autoinstall/` (or `/roms2/...` on two-card setups) and open PortMaster; or unzip it into `/roms/ports/`. | `/home/ark/.config/retroarch/cores` (`retroarch32` on 32-bit setups) | untested |
-| **dArkOS** | as ArkOS | as ArkOS | field report (RG353V) |
+| **muOS** | Copy `PixelTether-v0.9.1.muxapp` to the SD card (`ARCHIVE` folder), then *Applications > Archive Manager* and install it. | `/opt/muos/share/core`, plus a muOS core manifest so the core appears in the core list | field report (RG35XX-H) |
+| **ArkOS** | PortMaster: copy `pixeltether.zip` to `/roms/ports/PortMaster/autoinstall/` (or `/roms2/...` on two-card setups) and open PortMaster; or unzip it into `/roms/ports/`. | `/home/ark/.config/retroarch/cores` (`retroarch32` on 32-bit setups), plus added to EmulationStation's core list (default unchanged; restart EmulationStation to pick `snes_pixeltether`, `nes_pixeltether`, etc.) | untested |
+| **dArkOS** | as ArkOS | as ArkOS (picks the matching `/roms/snes` block when two `snes` systems exist) | field report (RG353V) |
 | **ROCKNIX** | PortMaster: `pixeltether.zip` to `/storage/roms/ports/PortMaster/autoinstall/`, or unzip into `/storage/roms/ports/`. | `/storage/cores` (RetroArch loads them through the `/tmp/cores` overlay) | untested |
 | **Knulli** | PortMaster (enable it in the device settings): `pixeltether.zip` to `/userdata/roms/ports/PortMaster/autoinstall/`, or unzip into `/userdata/roms/ports/`. | `/userdata/system/pixeltether/cores`, mounted over the read-only core folder at boot (marked, removable block) | field report (Miyoo Flip) |
 | **AmberELEC** | as ROCKNIX (`/storage/roms/ports/`) | `/storage/cores` (via `/tmp/cores`) | untested |
 | **UnofficialOS** | as ROCKNIX (`/storage/roms/ports/`) | `/storage/cores` (via `/tmp/cores`); its emulator names are unverified | untested |
 | **Other firmware with PortMaster / manual** | Unzip `pixeltether.zip` into the ports folder (it holds `PixelTether.sh` and `pixeltether/`) and start *PixelTether* from Ports. | If the app cannot find the core folder, use the core zips: copy `aarch64/` (64-bit RetroArch) or `armhf/` (32-bit) `*_pixeltether_libretro.so` and the `.info` file into RetroArch's core folder. | untested |
 
-After installing the cores, pick them in RetroArch (*Load Core* or *Set Core Association*) for your GBA / GB / GBC
-games. **Cores > Replace system cores** is the alternative that swaps the system gpSP / Gambatte cores (with a backup
-you can restore). Checking the console's permissions: *Settings & status > Permissions and compatibility*.
+After installing the cores, pick them in RetroArch (*Load Core* or *Set Core Association*) — or, on **ArkOS / dArkOS**,
+restart EmulationStation and pick `snes_pixeltether`, `nes_pixeltether`, `neogeo_pixeltether`, etc. in the system or
+game core options (if a firmware update rewrites `es_systems.cfg`, *Repair cores* adds the entries back).
+
+**Core names & saves (gpSP 2.2.0 / Gambatte 1.3.0):** when installed as their own file, the cores call themselves
+**gpSP PixelTether** and **Gambatte PixelTether**, so RetroArch keeps their core options, overrides and per-core
+save/state folders separate from the stock cores. With RetroArch's *sort saves by core* enabled, if the new folder has
+no save for a game but the old stock-named folder (`gpSP` / `Gambatte`) does, the core **copies** it automatically
+(never moves, never overwrites). **Cores > Replace system cores** is the alternative that swaps the system gpSP /
+Gambatte files (with a backup you can restore); a replaced stock file keeps its stock name (`gpSP` / `Gambatte`) so
+nothing moves. Checking the console's permissions: *Settings & status > Permissions and compatibility*.
 
 ### Help make PixelTether work on more consoles
 PixelTether is being tested on only three real consoles so far, so reports from real consoles are the most useful
-help there is. **Post a comment in the [Compatibility reports thread](https://github.com/alemoraninstitucional-debug/pixeltether/issues/1)** (pinned). If you prefer a
-separate issue, [open a compatibility report](../../issues/new?template=compatibility-report.md). All reports carry the
+help there is.
+
+**Quick share via QR (v0.9.1):** after running *Settings & status > Diagnostics*, if the console has internet, the app
+asks whether to upload it. On yes, it shows a **QR code**: scan it with your phone and GitHub opens a pre-filled post in
+the **Diagnósticos** GitHub Discussions (requires a GitHub account). The post holds only a short anonymized summary (no
+MAC, IP, network names, host or user names); the full `pixeltether-diag.txt` file stays on the console.
+
+You can also **post a comment in the [Compatibility reports thread](https://github.com/alemoraninstitucional-debug/pixeltether/issues/1)** (pinned), or [open a compatibility report](../../issues/new?template=compatibility-report.md). All reports carry the
 [compatibility](../../issues?q=label%3Acompatibility) label.
 
 Please tell us:
@@ -217,18 +247,23 @@ muOS → install the `.muxapp` from Applications → Archive Manager.
 <img align="right" src="docs/screenshots/en_install_cores.png" width="280" alt="Install cores">
 
 Open **PixelTether** → **Cores**. The app copies the gpSP and Gambatte PixelTether cores
-next to RetroArch's cores. Alternative, in the same screen: **Replace system cores** finds your system's
-gpSP/Gambatte cores on any partition and replaces them, keeping a backup you can bring back at any time with
-**Restore system cores**. If they are already ours it says *"Cores already installed."*
-Since v0.8.2 every install, update and app start also removes **leftover copies of older PixelTether versions**
+next to RetroArch's cores (installed as their own files, gpSP 2.2.0 and Gambatte 1.3.0 call themselves **gpSP
+PixelTether** and **Gambatte PixelTether**, with separate options and per-core save folders; existing saves in the old
+stock-named folder are copied, never moved or overwritten). On **ArkOS / dArkOS**, installing a link core also adds it
+to EmulationStation's core list (default unchanged; restart EmulationStation to select `snes_pixeltether`, etc.).
+Alternative, in the same screen: **Replace system cores** finds your system's gpSP/Gambatte cores on any partition and
+replaces them, keeping the stock core name and a backup you can bring back at any time with **Restore system cores**. If
+they are already ours it says *"Cores already installed."*
+Every install, update and app start also removes **leftover copies of older PixelTether versions**
 (an older info folder, another cores folder, temporary files of an interrupted install, core copies in the
-updater's `.bak`), so exactly one gpSP and one Gambatte PixelTether core remain. Only files proven to be ours are
+updater's `.bak`), so no duplicate PixelTether cores remain. Only files proven to be ours are
 removed (our file names plus the PixelTether marker inside); stock and foreign cores are never touched, and every
 removal is logged in `cores.log`. *Diagnostics* shows **Cores installed: N** and lists any duplicate it finds.
-Each core also has **its own version** (*"Cores: gpSP 1.0.0 OK / Gambatte 1.0.0 OK"* in *Settings & status*).
-*Check for update* finds new core versions too and then downloads **only the changed cores** (*"Only cores: Gambatte
-1.0.1, 480 KB. Update?"*), with the same checks as app updates; a modified or corrupt core is fixed with **Repair
-cores**. Core releases are separate GitHub pre-releases (`gpsp-v1.x.y`, `gambatte-v1.x.y`).
+Each core also has **its own version** (*"Cores: gpSP 2.2.0 OK / Gambatte 1.3.0 OK"* in *Settings & status*).
+*Check for update* finds new core versions too — including **gpSP 2.2.0**, **Gambatte 1.3.0**, and the **NES / SNES /
+Neo Geo link cores 1.1.0** — and downloads **only the changed cores** with the same checks as app updates; a modified or
+corrupt core (or a missing EmulationStation entry on ArkOS / dArkOS) is fixed with **Repair cores**. Core releases are
+separate GitHub pre-releases (`gpsp-v2.x.y`, `gambatte-v1.x.y`, `nes-v1.x.y`, `snes-v1.x.y`, `neogeo-v1.x.y`).
 <br clear="right">
 
 **3. Connect the two consoles** (same method on both):
@@ -236,7 +271,7 @@ cores**. Core releases are separate GitHub pre-releases (`gpsp-v1.x.y`, `gambatt
 | Method | Best for | How |
 |---|---|---|
 | **Cable** (USB-C) | lowest latency | **Cable** on both, then the 3 steps below. Charge-only cables do not work. **Never connect two ports that are both giving power.** |
-| **Wi-Fi Direct** | default, no router | Open **Wi-Fi** on both consoles. On one choose **Create room**: it waits showing *"Waiting... I'm &lt;name&gt;"* (Pixelthe looks around) until the other one joins or you press **B**. On the other choose **Search rooms**: the rooms nearby appear by themselves as floating Pixelthes, one per room; pick **Join &lt;name&gt;**. The room asks *"&lt;name&gt; wants to link. Accept? A=Yes B=No"*. **Yes** links them (accepting is the consent, the session key is still agreed by authenticated pairing); **No** shows *"&lt;name&gt; declined"* on the other one; no answer in 60 s: *"&lt;name&gt; did not answer"*. No code to type. Radios that cannot run an access point (join-only) go straight to **Search rooms**. (Not real Wi-Fi P2P: the room is a PixelTether access point on 2.4 GHz channel 6, or the channel NetworkManager picks when it refuses that one.) |
+| **Wi-Fi Direct** | default, no router | Open **Wi-Fi** on both consoles. On one choose **Create room**: it waits showing *"Waiting... I'm &lt;name&gt;"* (Pixelthe looks around) until the other one joins or you press **B**. On the other choose **Search rooms**: nearby console rooms and Android phone rooms (**Android server**) appear as floating Pixelthes, one per room; pick **Join &lt;name&gt;**. The room asks *"&lt;name&gt; wants to link. Accept? A=Yes B=No"*. **Yes** links them (accepting is the consent, the session key is still agreed by authenticated pairing); **No** shows *"&lt;name&gt; declined"* on the other one; no answer in 60 s: *"&lt;name&gt; did not answer"* (for phone rooms, the message also reminds you to check that *PixelTether Room* is open and not paused by battery saving). No code to type. Radios that cannot run an access point show *"This chip can only join"* and go straight to **Search rooms**. (Console rooms run on **2.4 GHz, channel 6** for reliability; the Wi-Fi country no longer affects rooms.) |
 | **SoftAP** (local hotspot) | no Wi-Fi Direct | Console 1: **Start SoftAP (host)**. Console 2: **Join the other console's SoftAP**. |
 | **LAN** | same home Wi-Fi | **Start LAN connection** on both. |
 
@@ -246,7 +281,7 @@ R36S: it has no built-in Wi-Fi. Wi-Fi links need a USB Wi-Fi adapter in its OTG 
 **Optimized** (default: game packets first, no background scans, Wi-Fi power saving untouched) or **Turbo** (also turns
 power saving off: more battery, restored when you disconnect). **B keeps the highlighted mode.** Not asked for USB.
 
-**Wi-Fi section (v0.8.3).** *Settings & status > Wi-Fi*: switch Wi-Fi on or off, see the current network (name, IP,
+**Wi-Fi section.** *Settings & status > Wi-Fi*: switch Wi-Fi on or off, see the current network (name, IP,
 signal), **Search networks** (strongest first, with a padlock, signal bars and the band) and join one. Secured networks
 open an **on-screen keyboard** (D-pad moves, A types, B deletes, X shows / hides the password, Y switches abc / ABC /
 123 / #+=, Start confirms, Select cancels). Hidden networks: *Other network...*. **Forget network** removes a saved one.
@@ -255,15 +290,11 @@ settings see them; the password never appears in a command line or a log. A netw
 goes back to after a room. Where the firmware's Wi-Fi tool is not supported the screen says *"Use your system's Wi-Fi
 settings"*.
 
-**Wi-Fi band.** *Settings & status > Wi-Fi > Wi-Fi band*: **2.4 GHz** (default, the most compatible) or **5 GHz** for
-the rooms this console creates. 5 GHz usually has less interference and latency, but a shorter range through walls. It
-is greyed out only when the radio cannot host a room on 5 GHz. The Wi-Fi country is handled **automatically**: many
-consoles fall back to the world region (00) when they leave your network to create a room, which forbids 5 GHz; the
-app then sets the country it learned from your Wi-Fi network, or the one the access points nearby advertise, only for
-the room (put back when the room closes), and never uses radar (DFS) channels. If no country can be determined, the
-room opens on 2.4 GHz and says why. An optional override is under *Wi-Fi > Advanced > Wi-Fi country*. *Search rooms*
-finds rooms on both bands and shows the band of each. Some consoles only see 2.4 GHz: if the other console cannot find
-your room, switch back to 2.4 GHz.
+**Wi-Fi rooms & band (v0.8.4).** Console Wi-Fi rooms always use **2.4 GHz (channel 6)** so every console can find and
+reach them reliably regardless of radio limits or Wi-Fi country. *Search rooms* scans every band your radio supports
+(so it can also find 5 GHz Android phone rooms). The *Wi-Fi band* option in *Settings & status > Wi-Fi* (and the
+optional ISO-sorted country list under *Wi-Fi > Advanced > Wi-Fi country*) now applies only to other links, not console
+rooms.
 
 <p align="center">
   <img src="docs/screenshots/v082/640x480_en_wifi_room_host.png" width="260" alt="Room waiting: Pixelthe looks around">
@@ -423,10 +454,11 @@ start your game in RetroArch with the PixelTether core.
   <img src="docs/screenshots/en_main_end.png" width="300" alt="Exit keeping connection">
 </p>
 
-**6. In the game:** **GBA:** *Quick Menu → Core Options → Link Cable Mode → Two local GBAs*.
-**GB/GBC:** *Core Options → Direct Link Auto*. Both players need the game, or the owner can allow sending it
-(*Connection status → Allow sending my game to the other console*); the receiving console keeps it only in memory
-and discards it when the link ends.
+**6. In the game:** press **R2** on both consoles (in every PixelTether core) to start, cancel or end the link — or
+use Core Options manually (**GBA:** *Quick Menu → Core Options → Link Cable Mode → Two local GBAs*; **GB/GBC:** *Core
+Options → Direct Link Auto*). Hold **L2** for fast forward when not linked. In console-to-console GBA, both players need
+the game, or the owner can allow sending it (*Connection status → Allow sending my game to the other console*); the
+receiving console keeps it only in memory and discards it when the link ends.
 
 **7. Play!** When you are done, open the RetroArch menu (the link ends on both consoles) or choose **Disconnect** in the app.
 
@@ -503,13 +535,26 @@ Optional: **Cable Link Input Buffer** (0-3 or *Automatic*, default 2). Lower is 
 1. Open **Quick Menu > Core Options** and set **Show Game Link Settings** to *enabled*, then **reopen the Quick Menu**.
 2. Set **Game Link Mode** to **Direct Link Auto**. It connects when you choose it, or when the game loads if it is
    already set.
-3. Each console needs **its own copy of the game**. When both consoles run v0.8.1 cores they compare their games
-   (SHA-256): if they differ, both show *The other console is running a different game: &lt;name&gt;* (the link is not
+3. Each console needs **its own copy of the game**. When both consoles run v0.8.1+ cores (Gambatte 1.0.0+) they compare
+   their games (SHA-256): if they differ, both show *The other console is running a different game: &lt;name&gt;* (the link is not
    cut, some games still trade with a sibling version). A v0.8.0 Gambatte core on the other side still links; it only
    skips this check.
 4. If the other console does not answer within about 20 s with a PixelTether connection, switch the mode away and back to
    retry (or press **R2**: while R2 waits it keeps retrying until the other console answers or you press R2 again).
    On muOS Device Link it retries by itself every 2 s.
+5. **GBC Infrared (Gambatte 1.1.0+):** under *Game Link* options you can enable **Infrared (GBC)** alongside or instead
+   of **Link Cable (PixelTether)** over the same connection.
+
+**Other link cores (NES / SNES / Neo Geo 1.1.0, installed via *Check for update*):** *PixelTether Link (FCEUmm)*,
+*PixelTether Link (Snes9x)* and *PixelTether Link (FBNeo)* wrap the stock core in 2-player lockstep (host = Player 1,
+guest = Player 2, same ROM required; Neo Geo requires your own `neogeo.zip`, never shipped). Use **R2** to start, cancel
+or end the link and hold **L2** for fast forward when not linked; the guest's own `.srm` save stays frozen and untouched
+during the link. *Evidence: NES/SNES tested on PC (and NES under arm64 QEMU) with homebrew ROMs; Neo Geo tested on PC
+with a stand-in core only (untested with FBNeo or real Neo Geo games).*
+
+**GBA Wireless Adapter (gpSP 1.1.0+):** set *Link Cable Mode* to **Two local GBAs (Wireless Adapter)** on both consoles
+to link two GBAs via the Wireless Adapter over the same deterministic twin session (*PC and arm64 QEMU tested with
+homebrew test ROMs; commercial games untested*).
 
 **Messages you may see (gpSP)**
 
@@ -530,13 +575,62 @@ Optional: **Cable Link Input Buffer** (0-3 or *Automatic*, default 2). Lower is 
 |---|---|
 | Waiting for the other console... Press R2 on the other console too. R2 = cancel. | You pressed R2: the game is paused until the other console links. R2 again cancels. |
 | Link cancelled. | You pressed R2 again while waiting. |
-| The other console is running a different game: &lt;name&gt; | Both cores are v0.8.1 and the two games' SHA-256 differ. The link stays up. |
+| The other console is running a different game: &lt;name&gt; | Both cores are v0.8.1+ (Gambatte 1.0.0+) and the two games' SHA-256 differ. The link stays up. |
 
 **Session rules.** While a link is starting or active, **fast-forward is off and RetroArch's own fast-forward hotkey
 is blocked** (it comes back when the link ends); **pause, save/load states, cheats and reset end the session** on both
 consoles first, then run (like opening the RetroArch menu). Update both consoles: older cores (up to gpSP/Gambatte
 1.1.x and link cores 1.0.x) still use L2. Mixed versions still link; only the button differs per console (and v0.8.0
 cores lack the extra checks).
+
+<a id="phone-rooms-android"></a>
+### Phone rooms (Android)
+
+> **Honest evidence note:** *PixelTether Room* (`android-v0.2.3`) and phone-room mode in gpSP 2.x have been **PC-tested
+> only** (x86_64 with the real gpSP core and link server: 2 and 4 players, solo start, different games, mixed versions,
+> resync, untrusted core refusal, plus arm64 replay under QEMU). **Nothing in phone rooms is confirmed on a physical
+> phone yet** — Wi-Fi Direct behavior, real-world speed and battery use are still unverified. **GBA only for now**
+> (GB/GBC, NES, SNES and Neo Geo are planned for later).
+
+With **PixelTether Room** (`android-v0.2.3`, Android 10+, arm64), an Android phone opens a Wi-Fi Direct room and acts as
+the GBA link server for **2 to 4 players** — either hosting for consoles alone, or joining the game itself as **Player 1**.
+
+- **Install the APK:** download `PixelTether-Room-android-v0.2.3.apk` from **[Releases](../../releases)** onto the phone
+  and open it (Android asks once to allow installs from your browser or file manager). The APK is **release-signed**
+  with the PixelTether release key, so later versions install right over it. **Self-update:** the app checks `android-v*`
+  releases (at most every 6 h, or *Check for update*), verifies SHA-256 and the signing key, and asks Android to confirm.
+- **Open a room:** enter a room name and choose the main-screen options (remembered):
+  - **Band:** 2.4 GHz or 5 GHz (5 GHz only if the phone supports it; keeps the phone's normal Wi-Fi on when supported).
+  - **Connection quality:** Normal / Optimized / Turbo (Turbo turns power saving off and keeps CPU/Wi-Fi awake).
+  - **Turn off video and audio of the background players** (ON by default): when ON and the phone is not playing, only
+    the server and player status screen run (no video taps, no audio); when OFF and not playing, the other games appear
+    in a spectator grid (video only, never remote audio).
+  - A capability check warns if the phone may be too weak to host multiple GBAs (and recommends pairing only one console).
+- **Phone as Player 1 (optional):** enable *Play on this phone*, pick your GBA ROM (and optionally its `.sav`/`.srm`
+  save) on the main screen. When it plays, **the phone is always Player 1** from the moment the room opens, with only
+  its own screen and audio. Play with **on-screen controls** or a **native gamepad** (auto-switches when a gamepad
+  connects or disconnects; per-gamepad button mapping with Nintendo / Xbox presets; every screen works with touch and
+  gamepad).
+- **In-game menu that does not pause:** open it with the corner button, Select+Start, or the gamepad's Mode button to
+  change live **core options** (link-unsafe options are locked), configure controls, check connection status, or end the
+  game without pausing emulation.
+- **Consoles join:** on each console (PixelTether v0.9.0+ / v0.9.1), open *Wi-Fi > Search rooms*. The phone appears as
+  **Android server** (`DIRECT-PT-<name>`). Join it — the console takes a fixed `192.168.49.100–249` address with **no
+  gateway and no DNS** (leaving the console's own internet and emulators untouched) — and accept the console on the
+  phone.
+- **Play (2 to 4 players, different games, start alone):** on each console, open a GBA game with **gpSP PixelTether 2.x**
+  (2.0.0 / 2.0.1 / 2.1.0) and press **R2**. Each console uploads its own game and save state to the phone (progress shown
+  in % on screen) and waits. You can link **2 to 4 players**, **start alone** (only the phone, a single console with the phone as server — consoles on gpSP 2.2.0 —, or phone + any consoles),
+  and play **different games per player** (a notice is shown). Tap **Start** on the phone: the phone runs the linked
+  GBAs while each console draws its own game and sends only its buttons (~2 frames of input delay). Press **R2** again
+  to leave on that console and keep playing from there. The phone never sends a GBA game to a console.
+- **Update official cores:** *PixelTether Room* only runs trusted official gpSP builds (`android-v0.2.3` bundles gpSP
+  2.1.0, 2.0.1 and 2.0.0). Tap *Update official cores* to download and verify Android builds listed in newer official
+  core releases, so you do not need a new APK when consoles update gpSP.
+- **Battery saving advice:** while a room is open, *PixelTether Room* runs as a foreground service with WakeLock and
+  WifiLock. On the first room it offers to turn off Android battery optimization and shows tips for OEMs (Xiaomi/MIUI
+  *Autostart / No restrictions*, Samsung *Never sleeping apps*, Huawei *App launch*). If a console reports that the phone
+  did not answer, make sure *PixelTether Room* is still open and not paused by battery saving.
 
 ### Rules of use
 - Both consoles must run the **same PixelTether version** and the same core.
@@ -577,7 +671,7 @@ The link cores write a log **next to your game**, in a `pixeltether-logs` folder
   The log starts empty each time you load a game and is capped at about 512 KB. It records the session identity
   (core build, recompiler or interpreter, BIOS official or built-in with its checksum, game checksum, the options of both
   consoles, size and checksum of the save memory) and every link event. A copy also goes to `/tmp/pixeltether/`.
-- Gambatte (v0.8.1) also logs both consoles' identity (core version, game name, size, SHA-256: *same game on both
+- Gambatte (v0.8.1+ / 1.0.0+) also logs both consoles' identity (core version, game name, size, SHA-256: *same game on both
   consoles* or a *WARNING* when they differ), its link options, a stats line every 30 s (time up, transfers,
   unanswered transfers, bytes, bad frames) and **why the link closed**, for example *closed: ended with R2 on this
   console*, *the other console closed the link*, *frontend function on this console (save/load state, cheat or
@@ -642,11 +736,11 @@ Game console and format names are used only to say which games the cores accept.
 
 ## Español
 
-**Contenido:** [⚠️ ADVERTENCIA: USUARIOS DE R36S](#advertencia-r36s) · [¿Qué es PixelTether?](#qué-es-pixeltether) ·
+**Contenido:** [⚠️ ADVERTENCIA: USUARIOS DE R36S](#advertencia-r36s) · [Novedades](#novedades) · [¿Qué es PixelTether?](#qué-es-pixeltether) ·
 [Conoce a Pixelthe](#conoce-a-pixelthe) · [Descarga](#descarga) · [Instalación por firmware](#instalación-por-firmware) ·
 [Ayuda a que PixelTether funcione en más consolas](#ayuda-a-que-pixeltether-funcione-en-más-consolas) · [La app](#la-app) ·
 [Cómo se usa](#cómo-se-usa) · [Uso del cable](#uso-del-cable) · [Cómo usar los cores de enlace](#cómo-usar-los-cores-de-enlace) ·
-[Reglas de uso](#reglas-de-uso) · [¿Cuándo se desconecta el enlace?](#cuándo-se-desconecta-el-enlace) ·
+[Salas del celular (Android)](#salas-del-celular-android) · [Reglas de uso](#reglas-de-uso) · [¿Cuándo se desconecta el enlace?](#cuándo-se-desconecta-el-enlace) ·
 [Solución de problemas: registros de los cores](#solución-de-problemas-registros-de-los-cores) · [Cómo se hizo](#cómo-se-hizo) ·
 [Compilar desde el código](#compilar-desde-el-código) · [Licencia](#licencia)
 
@@ -685,19 +779,29 @@ Lee esto antes de enchufar un cable a una R36S (o a un clon):
 
 Más detalles: [Uso del cable](#uso-del-cable) · [KNOWN-ISSUES](docs/KNOWN-ISSUES.md).
 
-### ¿Qué es PixelTether?
-¿Recuerdas conectar dos portátiles con un cable link para intercambiar, combatir o jugar en cooperativo?
-**PixelTether trae eso a las portátiles retro con Linux**: dos consolas con RetroArch se conectan con un
-**cable USB-C ↔ USB-C** o por **Wi-Fi** (Wi-Fi Direct, punto de acceso local o la Wi-Fi de casa), y los juegos
-de GB/GBC/GBA usan sus funciones de cable link como si un cable real las uniera.
+<a id="novedades"></a>
+### Novedades
+- **App de consola v0.9.1:** después de *Diagnóstico*, si la consola tiene internet, la app ofrece un **código QR** que abre una publicación ya rellenada en las discusiones **Diagnósticos** de GitHub (resumen anónimo; el archivo completo queda en la consola); mensaje más claro si el celular no responde en una sala del celular (revisar que *PixelTether Room* siga abierta y sin ahorro de batería); incluye gpSP 2.0.1.
+- **Releases de cores (gpSP 2.2.0, Gambatte 1.3.0, NES/SNES/Neo Geo 1.1.0):** se instalan con *Configuración y estado > Buscar actualización*. Instalados como archivo propio, gpSP y Gambatte se llaman **gpSP PixelTether** y **Gambatte PixelTether** (opciones y carpetas de saves por core aparte; los saves se copian de la carpeta antigua, nunca se mueven; los archivos del sistema reemplazados conservan su nombre original). **R2** es el botón de enlace en todos los cores y **L2** mantenido = avance rápido cuando no hay enlace. gpSP 2.2.0 incluye también su compilación para Android para salas del celular.
+- **PixelTether Room `android-v0.2.3` (Android):** salas del celular de 2 a 4 jugadores en GBA — juega en el celular como Jugador 1 (controles en pantalla o control físico) o úsalo como anfitrión para consolas, permite juegos distintos por jugador, empezar solo, video/audio de jugadores en segundo plano apagados por defecto, menú en el juego sin pausar, protección contra ahorro de batería y *Update official cores* descarga las compilaciones Android desde los releases de cores. *Probado en PC, aún sin confirmar en un celular.*
+- **v0.9.0 / v0.8.5 / v0.8.4 / v0.8.3:** soporte de consolas para salas del celular (v0.9.0); registro automático de los cores de enlace en EmulationStation en ArkOS / dArkOS (v0.8.5); salas en 2,4 GHz y correcciones de estabilidad Wi-Fi (v0.8.4); *Configuración y estado* y sección **Wi-Fi** con teclado en pantalla (v0.8.3).
 
-Tiene tres partes:
+### ¿Qué es PixelTether?
+¿Recuerdas conectar portátiles con un cable link para intercambiar, combatir o jugar en cooperativo?
+**PixelTether trae eso a las portátiles retro con Linux**: dos consolas con RetroArch se conectan con un
+**cable USB-C ↔ USB-C** o por **Wi-Fi** (salas Wi-Fi, punto de acceso local o la Wi-Fi de casa) — o de 2 a 4
+jugadores se enlazan en GBA mediante una **sala del celular Android** — y los juegos de GB/GBC/GBA (más
+NES/SNES/Neo Geo) funcionan enlazados.
+
+Tiene estas partes:
 
 | Parte | Qué hace |
 |---|---|
-| **App PixelTether** (PortMaster / muOS) | Un menú sencillo (inglés o español) que conecta las dos consolas, muestra latencia y señal, instala los cores de enlace y revisa los ajustes de RetroArch. |
-| **Core gpSP PixelTether** (GBA) | Modo *Two local GBAs*: cada consola ejecuta **las dos** GBA (la tuya y una copia oculta de la de tu amigo) perfectamente sincronizadas. Por la conexión solo viajan los botones, así que el enlace es exacto y el recompilador rápido (DRC) sigue activo. |
-| **Core Gambatte PixelTether** (GB/GBC) | *Direct Link Auto*: el enlace serie clásico sobre una conexión autenticada. |
+| **App PixelTether** (PortMaster / muOS, v0.9.1) | Un menú sencillo (inglés o español) que conecta consolas (o se une a una sala del celular), muestra latencia y señal, gestiona el Wi-Fi, instala y actualiza los cores de enlace y revisa los ajustes de RetroArch. |
+| **Core gpSP PixelTether** (GBA, 2.1.0) | Modo *Two local GBAs* (cable o Wireless Adapter): cada consola ejecuta **las dos** GBA (la tuya y una copia oculta de la de tu amigo) perfectamente sincronizadas, con el recompilador rápido (DRC) activo. También se une a **salas del celular** de 2 a 4 jugadores en GBA (gpSP 2.x). |
+| **Core Gambatte PixelTether** (GB/GBC, 1.3.0) | *Direct Link Auto*: el enlace serie clásico más el infrarrojo de GBC sobre una conexión autenticada. |
+| **Cores de enlace NES / SNES / Neo Geo** (1.1.0) | Se instalan desde *Buscar actualización*: enlace lockstep de 2 jugadores sobre el core original FCEUmm, Snes9x o FBNeo (mantiene intacto el `.srm` propio del invitado durante el enlace). |
+| **PixelTether Room** (Android, `android-v0.2.3`) | App opcional de Android 10+ (arm64) que abre una sala Wi-Fi Direct y corre el servidor de enlace de GBA para 2 a 4 jugadores (con el celular jugando opcionalmente como Jugador 1). *Probado en PC, aún sin confirmar en un celular.* |
 
 ### Conoce a Pixelthe
 
@@ -728,30 +832,38 @@ firmwares como muOS, ArkOS, dArkOS, ROCKNIX, Knulli, AmberELEC y otros con PortM
 siluetas genéricas; los nombres de dispositivos solo describen la forma. PixelTether no está afiliado a ningún fabricante.
 
 ### Descarga
-Los archivos están en **[Releases](../../releases)**:
+Los archivos están en **[Releases](../../releases)** (app de consola **v0.9.1**):
 
 | Archivo | Para |
 |---|---|
-| `pixeltether.zip` | app para PortMaster (la mayoría de firmwares). Incluye los dos cores. |
-| `PixelTether-v0.8.2.muxapp` | app para muOS. Incluye los dos cores. |
-| `PixelTether-v0.8.2-gpSP-core.zip` | solo el core de enlace gpSP (aarch64 + armhf), para instalar a mano |
-| `PixelTether-v0.8.2-Gambatte-core.zip` | solo el core de enlace Gambatte (aarch64 + armhf), para instalar a mano |
-| `PixelTether-v0.8.2-Source.zip` | copia del código fuente |
+| `pixeltether.zip` | app para PortMaster (la mayoría de firmwares). Incluye gpSP (2.0.1) y Gambatte. |
+| `PixelTether-v0.9.1.muxapp` | app para muOS. Incluye gpSP (2.0.1) y Gambatte. |
+| `PixelTether-v0.9.1-gpSP-core.zip` | solo el core de enlace gpSP (aarch64 + armhf), para instalar a mano |
+| `PixelTether-v0.9.1-Gambatte-core.zip` | solo el core de enlace Gambatte (aarch64 + armhf), para instalar a mano |
+| `PixelTether-v0.9.1-Source.zip` | copia del código fuente |
+
+**Releases aparte de cores y Android** (también en **[Releases](../../releases)**):
+- **Cores** (se instalan solos con *Configuración y estado > Buscar actualización*): **gpSP 2.2.0** (`gpsp-v2.2.0`),
+  **Gambatte 1.3.0** (`gambatte-v1.3.0`) y los **cores de enlace de NES / SNES / Neo Geo 1.1.0** (`nes-v1.1.0`,
+  `snes-v1.1.0`, `neogeo-v1.1.0`).
+- **Salas del celular (Android):** `PixelTether-Room-android-v0.2.3.apk` (release `android-v0.2.3`, Android 10+, arm64,
+  firmada con la llave de publicación y con actualización propia).
 
 Las sumas de verificación están en las notas de la versión.
 
-**Actualizaciones.** PixelTether puede actualizarse solo: *Configuración y estado > Buscar actualización*. También
-lo comprueba en silencio unos 5 s cada vez que arranca, pero solo si la consola ya tiene internet (nunca enciende
-el Wi-Fi ni cambia tu red); no dice nada si ya estás al día o sin conexión. Cuando hay una versión más nueva, una
-consolita salta contenta encima de *Nueva versión X.Y.Z disponible. ¿Actualizar?* (A = actualizar, B = más tarde).
-La actualización descarga el mismo `pixeltether.zip` (PortMaster) o `.muxapp` (muOS) de esta página, lo comprueba
-(tamaño, SHA-256 de GitHub cuando GitHub lo da, integridad del zip, estructura y versión), conserva tus ajustes y
-registros, guarda la versión anterior en una carpeta `.bak` dentro de la carpeta de la app (desde la v0.8.2 sin sus
-cores, para que ningún firmware encuentre ahí una segunda copia) y reinicia la app. Si
-algo falla, la versión instalada queda como estaba. Nunca instala cores por su cuenta: si la versión nueva trae
-cores de enlace nuevos, ofrece el paso habitual *Instalar cores* después de reiniciar. El paquete no está firmado:
-la comprobación garantiza que llegó entero desde las versiones de GitHub de este proyecto, no quién lo compiló. Las
-versiones se numeran `0.8.0`, `0.8.1`... y todas siguen disponibles.
+**Actualizaciones.** PixelTether puede actualizar tanto la app como los cores: *Configuración y estado > Buscar
+actualización*. También lo comprueba en silencio unos 5 s cada vez que arranca, pero solo si la consola ya tiene
+internet (nunca enciende el Wi-Fi ni cambia tu red); no dice nada si ya estás al día o sin conexión. Cuando hay una
+versión más nueva de la app o de algún core, una consolita salta contenta encima del aviso (A = actualizar, B = más
+tarde). Una actualización de la app descarga el mismo `pixeltether.zip` (PortMaster) o `.muxapp` (muOS) de esta página,
+lo comprueba (tamaño, SHA-256 de GitHub cuando GitHub lo da, integridad del zip, estructura y versión), conserva tus
+ajustes y registros, guarda la versión anterior en una carpeta `.bak` dentro de la carpeta de la app (sin sus cores,
+para que ningún firmware encuentre ahí una segunda copia) y reinicia la app. Una actualización solo de cores descarga
+únicamente los zip de los cores que cambiaron (por ejemplo gpSP 2.2.0, Gambatte 1.3.0 o los cores de enlace NES / SNES /
+Neo Geo 1.1.0) y los instala sin reiniciar la app. Si algo falla, la versión instalada queda como estaba. Los paquetes
+de consola no están firmados: la comprobación garantiza que llegaron enteros desde las versiones de GitHub de este
+proyecto, no quién los compiló (la APK de Android sí está firmada). Las versiones se numeran `0.8.x`, `0.9.0`,
+`0.9.1`... y todas siguen disponibles.
 
 No incluye juegos, BIOS ni RetroArch. Usa tus propios juegos obtenidos legalmente.
 
@@ -763,24 +875,40 @@ La app detecta sola el firmware e instala los cores de enlace donde los carga el
 
 | Firmware | Instalar la app | Dónde van los cores de enlace | Estado |
 |---|---|---|---|
-| **muOS** | Copia `PixelTether-v0.8.2.muxapp` a la SD (carpeta `ARCHIVE`) y después *Aplicaciones > Archive Manager* para instalarlo. | `/opt/muos/share/core`, más un manifiesto de cores de muOS para que el core salga en la lista | informe de campo (RG35XX-H) |
-| **ArkOS** | PortMaster: copia `pixeltether.zip` a `/roms/ports/PortMaster/autoinstall/` (o `/roms2/...` con dos tarjetas) y abre PortMaster; o descomprímelo en `/roms/ports/`. | `/home/ark/.config/retroarch/cores` (`retroarch32` en sistemas de 32 bits) | sin probar |
-| **dArkOS** | como ArkOS | como ArkOS | informe de campo (RG353V) |
+| **muOS** | Copia `PixelTether-v0.9.1.muxapp` a la SD (carpeta `ARCHIVE`) y después *Aplicaciones > Archive Manager* para instalarlo. | `/opt/muos/share/core`, más un manifiesto de cores de muOS para que el core salga en la lista | informe de campo (RG35XX-H) |
+| **ArkOS** | PortMaster: copia `pixeltether.zip` a `/roms/ports/PortMaster/autoinstall/` (o `/roms2/...` con dos tarjetas) y abre PortMaster; o descomprímelo en `/roms/ports/`. | `/home/ark/.config/retroarch/cores` (`retroarch32` en sistemas de 32 bits), y además se añaden a la lista de cores de EmulationStation (sin cambiar tu core por defecto; reinicia EmulationStation para elegir `snes_pixeltether`, `nes_pixeltether`, etc.) | sin probar |
+| **dArkOS** | como ArkOS | como ArkOS (elige el bloque `/roms/snes` que corresponde cuando hay dos sistemas llamados `snes`) | informe de campo (RG353V) |
 | **ROCKNIX** | PortMaster: `pixeltether.zip` a `/storage/roms/ports/PortMaster/autoinstall/`, o descomprímelo en `/storage/roms/ports/`. | `/storage/cores` (RetroArch los carga por la superposición `/tmp/cores`) | sin probar |
 | **Knulli** | PortMaster (actívalo en los ajustes del equipo): `pixeltether.zip` a `/userdata/roms/ports/PortMaster/autoinstall/`, o descomprímelo en `/userdata/roms/ports/`. | `/userdata/system/pixeltether/cores`, montados sobre la carpeta de cores de solo lectura al arrancar (bloque marcado y desmontable) | informe de campo (Miyoo Flip) |
 | **AmberELEC** | como ROCKNIX (`/storage/roms/ports/`) | `/storage/cores` (por `/tmp/cores`) | sin probar |
 | **UnofficialOS** | como ROCKNIX (`/storage/roms/ports/`) | `/storage/cores` (por `/tmp/cores`); sus nombres de emulador no están verificados | sin probar |
 | **Otro firmware con PortMaster / a mano** | Descomprime `pixeltether.zip` en la carpeta de ports (contiene `PixelTether.sh` y `pixeltether/`) y abre *PixelTether* desde Ports. | Si la app no encuentra la carpeta de cores, usa los zip de cores: copia `aarch64/` (RetroArch de 64 bits) o `armhf/` (32 bits) `*_pixeltether_libretro.so` y el archivo `.info` a la carpeta de cores de RetroArch. | sin probar |
 
-Después de instalar los cores, elígelos en RetroArch (*Cargar núcleo* o *Asociar núcleo*) para tus juegos de GBA / GB
-/ GBC. **Cores > Reemplazar cores del sistema** es la alternativa que cambia los cores gpSP / Gambatte del sistema (con
-una copia que puedes restaurar). Para revisar los permisos de la consola: *Configuración y estado > Permisos y
-compatibilidad*.
+Después de instalar los cores, elígelos en RetroArch (*Cargar núcleo* o *Asociar núcleo*) — o, en **ArkOS / dArkOS**,
+reinicia EmulationStation y elige `snes_pixeltether`, `nes_pixeltether`, `neogeo_pixeltether`, etc. en la opción de
+core del sistema o del juego (si una actualización del firmware reescribe `es_systems.cfg`, *Reparar cores* vuelve a
+añadir las entradas).
+
+**Nombres de cores y saves (gpSP 2.2.0 / Gambatte 1.3.0):** instalados como archivo propio, los cores se llaman
+**gpSP PixelTether** y **Gambatte PixelTether**, así RetroArch mantiene sus opciones, ajustes y carpetas de saves y
+estados aparte de los cores originales. Con *ordenar saves por núcleo* activado en RetroArch, si la carpeta nueva no
+tiene el save del juego pero la vieja con el nombre original (`gpSP` / `Gambatte`) sí, el core lo **copia** solo
+(nunca lo mueve ni sobrescribe). **Cores > Reemplazar cores del sistema** es la alternativa que cambia los archivos gpSP
+/ Gambatte del sistema (con una copia que puedes restaurar); un archivo original reemplazado conserva su nombre original
+(`gpSP` / `Gambatte`) y nada tuyo se mueve. Para revisar los permisos de la consola: *Configuración y estado > Permisos
+y compatibilidad*.
 
 ### Ayuda a que PixelTether funcione en más consolas
 Por ahora PixelTether solo se está probando en tres consolas reales, así que los informes desde consolas reales son
-la mejor ayuda posible. **Deja un comentario en el [hilo de informes de compatibilidad](https://github.com/alemoraninstitucional-debug/pixeltether/issues/1)** (fijado). Si
-prefieres un issue aparte, [abre un informe de compatibilidad](../../issues/new?template=compatibility-report.md). Todos los informes llevan la
+la mejor ayuda posible.
+
+**Envío rápido con QR (v0.9.1):** después de *Configuración y estado > Diagnóstico*, si la consola tiene internet, la
+app pregunta si quieres subirlo. Si dices que sí, muestra un **código QR**: escanéalo con tu celular y GitHub abre una
+publicación ya rellenada en las discusiones **Diagnósticos** (necesitas una cuenta de GitHub). La publicación lleva solo
+un resumen corto y anónimo (sin MAC, IP, nombres de red, de equipo ni de usuario); el archivo completo
+`pixeltether-diag.txt` queda en la consola.
+
+También puedes **dejar un comentario en el [hilo de informes de compatibilidad](https://github.com/alemoraninstitucional-debug/pixeltether/issues/1)** (fijado), o [abrir un informe de compatibilidad](../../issues/new?template=compatibility-report.md). Todos los informes llevan la
 etiqueta [compatibility](../../issues?q=label%3Acompatibility).
 
 Cuéntanos:
@@ -840,20 +968,26 @@ muOS → instala el `.muxapp` desde Aplicaciones → Archive Manager.
 <img align="right" src="docs/screenshots/es_install_cores.png" width="280" alt="Instalar cores">
 
 Abre **PixelTether** → **Cores**. La app copia los cores gpSP y Gambatte PixelTether junto
-a los cores de RetroArch. Alternativa, en la misma pantalla: **Reemplazar cores del sistema** busca los cores
-gpSP/Gambatte del sistema en cualquier partición y los reemplaza, guardando una copia que puedes devolver cuando
-quieras con **Restaurar cores del sistema**. Si ya son los nuestros responde *"Cores ya instalados."*
-Desde la v0.8.2 cada instalación, actualización e inicio de la app borra además **copias sobrantes de versiones
+a los cores de RetroArch (instalados como archivos propios, gpSP 2.2.0 y Gambatte 1.3.0 se llaman **gpSP PixelTether** y
+**Gambatte PixelTether**, con opciones y carpetas de saves por core aparte; los saves de la carpeta antigua con el nombre
+original se copian, nunca se mueven ni sobrescriben). En **ArkOS / dArkOS**, instalar un core de enlace lo añade además a
+la lista de cores de EmulationStation (sin cambiar tu core por defecto; reinicia EmulationStation para elegir
+`snes_pixeltether`, etc.). Alternativa, en la misma pantalla: **Reemplazar cores del sistema** busca los cores
+gpSP/Gambatte del sistema en cualquier partición y los reemplaza, manteniendo su nombre original y guardando una copia
+que puedes devolver cuando quieras con **Restaurar cores del sistema**. Si ya son los nuestros responde *"Cores ya
+instalados."*
+Cada instalación, actualización e inicio de la app borra además **copias sobrantes de versiones
 anteriores de PixelTether** (una carpeta de info antigua, otra carpeta de cores, temporales de una instalación
-interrumpida, copias de cores en el `.bak` del actualizador), así que queda exactamente un core gpSP y uno Gambatte de
-PixelTether. Solo se borran archivos que se demuestra que son nuestros (nuestros nombres de archivo y la marca
+interrumpida, copias de cores en el `.bak` del actualizador), así que no quedan copias duplicadas de PixelTether. Solo
+se borran archivos que se demuestra que son nuestros (nuestros nombres de archivo y la marca
 PixelTether dentro); los cores del sistema y los ajenos nunca se tocan, y cada borrado queda en `cores.log`.
 *Diagnóstico* muestra **Cores instalados: N** y lista cualquier duplicado que encuentre.
-Cada core tiene además **su propia versión** (*"Cores: gpSP 1.0.0 OK / Gambatte 1.0.0 OK"* en *Diagnóstico y
-estado*). *Buscar actualización* encuentra también versiones nuevas de los cores y entonces descarga **solo los cores
-que cambiaron** (*"Solo cores: Gambatte 1.0.1, 480 KB. ¿Actualizar?"*), con las mismas comprobaciones que las
-actualizaciones de la app; un core modificado o dañado se arregla con **Reparar cores**. Los releases de cores son
-pre-releases aparte en GitHub (`gpsp-v1.x.y`, `gambatte-v1.x.y`).
+Cada core tiene además **su propia versión** (*"Cores: gpSP 2.2.0 OK / Gambatte 1.3.0 OK"* en *Configuración y
+estado*). *Buscar actualización* encuentra también versiones nuevas de los cores — incluidos **gpSP 2.2.0**, **Gambatte
+1.3.0** y los **cores de enlace de NES / SNES / Neo Geo 1.1.0** — y descarga **solo los cores que cambiaron** con las
+mismas comprobaciones que las actualizaciones de la app; un core modificado o dañado (o una entrada perdida de
+EmulationStation en ArkOS / dArkOS) se arregla con **Reparar cores**. Los releases de cores son pre-releases aparte en
+GitHub (`gpsp-v2.x.y`, `gambatte-v1.x.y`, `nes-v1.x.y`, `snes-v1.x.y`, `neogeo-v1.x.y`).
 <br clear="right">
 
 **3. Conecta las dos consolas** (el mismo método en las dos):
@@ -861,7 +995,7 @@ pre-releases aparte en GitHub (`gpsp-v1.x.y`, `gambatte-v1.x.y`).
 | Método | Mejor para | Cómo |
 |---|---|---|
 | **Cable** (USB-C) | menor latencia | **Cable** en las dos, y luego los 3 pasos de abajo. Los cables solo de carga no sirven. **Nunca conectes dos puertos que estén dando energía.** |
-| **Wi-Fi Direct** | por defecto, sin router | Abre **Wi-Fi** en las dos consolas. En una elige **Crear sala**: espera mostrando *"Esperando... soy &lt;nombre&gt;"* (Pixelthe mira a los lados) hasta que la otra se una o pulses **B**. En la otra elige **Buscar salas**: las salas cercanas aparecen solas como Pixelthes flotando, uno por sala; elige **Unirse a &lt;nombre&gt;**. La sala pregunta *"&lt;nombre&gt; quiere enlazarse. ¿Aceptar? A=Sí B=No"*. **Sí** las enlaza (aceptar es el consentimiento; la clave de sesión se sigue acordando con el emparejamiento autenticado); **No** muestra *"&lt;nombre&gt; rechazó el enlace"* en la otra; sin respuesta en 60 s: *"&lt;nombre&gt; no respondió"*. Sin códigos que escribir. Las radios que no pueden crear un punto de acceso (solo unirse) van directas a **Buscar salas**. (No es Wi-Fi P2P real: la sala es un punto de acceso de PixelTether en el canal 6 de 2,4 GHz, o en el que elija NetworkManager si rechaza ese.) |
+| **Wi-Fi Direct** | por defecto, sin router | Abre **Wi-Fi** en las dos consolas. En una elige **Crear sala**: espera mostrando *"Esperando... soy &lt;nombre&gt;"* (Pixelthe mira a los lados) hasta que la otra se una o pulses **B**. En la otra elige **Buscar salas**: las salas de consolas cercanas y las salas de celular Android (**Servidor Android**) aparecen como Pixelthes flotando, uno por sala; elige **Unirse a &lt;nombre&gt;**. La sala pregunta *"&lt;nombre&gt; quiere enlazarse. ¿Aceptar? A=Sí B=No"*. **Sí** las enlaza (aceptar es el consentimiento; la clave de sesión se sigue acordando con el emparejamiento autenticado); **No** muestra *"&lt;nombre&gt; rechazó el enlace"* en la otra; sin respuesta en 60 s: *"&lt;nombre&gt; no respondió"* (en salas del celular, el mensaje también recuerda revisar que *PixelTether Room* siga abierta y que el ahorro de batería no la haya pausado). Sin códigos que escribir. Las radios que no pueden crear un punto de acceso muestran *"Este chip solo puede unirse"* y van directas a **Buscar salas**. (Las salas de consola usan **2,4 GHz, canal 6** por fiabilidad; el país Wi-Fi ya no afecta a las salas.) |
 | **SoftAP** (punto de acceso local) | sin Wi-Fi Direct | Consola 1: **Iniciar SoftAP (anfitrión)**. Consola 2: **Unirse al SoftAP de la otra consola**. |
 | **LAN** | misma Wi-Fi de casa | **Iniciar conexión LAN** en las dos. |
 
@@ -872,7 +1006,7 @@ cambios), **Optimizado** (por defecto: primero los paquetes del juego, sin búsq
 Wi-Fi intacto) o **Turbo** (además quita el ahorro de energía: más batería, se restaura al desconectar). **B deja el
 modo marcado.** Con USB no se pregunta.
 
-**Sección Wi-Fi (v0.8.3).** *Configuración y estado > Wi-Fi*: enciende o apaga el Wi-Fi, mira la red actual (nombre, IP,
+**Sección Wi-Fi.** *Configuración y estado > Wi-Fi*: enciende o apaga el Wi-Fi, mira la red actual (nombre, IP,
 señal), **Buscar redes** (la más fuerte primero, con candado, barras de señal y banda) y conéctate. Las redes con
 contraseña abren un **teclado en pantalla** (la cruceta mueve, A escribe, B borra, X muestra / oculta la contraseña, Y
 cambia abc / ABC / 123 / #+=, Start confirma, Select cancela). Redes ocultas: *Otra red...*. **Olvidar red** borra una
@@ -881,15 +1015,11 @@ que la configuración Wi-Fi del sistema las ve; la contraseña nunca aparece en 
 La red elegida aquí es a la que vuelve la consola después de una sala. Donde la herramienta Wi-Fi del firmware no está
 soportada, la pantalla dice *"Usa la configuración Wi-Fi de tu sistema"*.
 
-**Banda Wi-Fi.** *Configuración y estado > Wi-Fi > Banda Wi-Fi*: **2.4 GHz** (por defecto, la más compatible) o
-**5 GHz** para las salas que crea esta consola. 5 GHz suele tener menos interferencias y latencia, pero menos alcance a
-través de paredes. Solo sale en gris si la radio no puede crear una sala en 5 GHz. El país Wi-Fi se maneja **solo**:
-muchas consolas vuelven a la región mundial (00) al salir de tu red para crear la sala, y esa región prohíbe 5 GHz;
-entonces la app pone el país que aprendió de tu red Wi-Fi, o el que anuncian las redes cercanas, solo para la sala (se
-quita al cerrarla), y nunca usa canales de radar (DFS). Si no se puede saber el país, la sala se abre en 2.4 GHz y
-dice por qué. Hay un ajuste opcional en *Wi-Fi > Avanzado > País Wi-Fi*. *Buscar salas* encuentra salas en las dos
-bandas y muestra la banda de cada una. Hay consolas que solo ven 2.4 GHz: si la otra consola no encuentra tu sala,
-vuelve a 2.4 GHz.
+**Salas Wi-Fi y banda (v0.8.4).** Las salas Wi-Fi entre consolas usan siempre **2,4 GHz (canal 6)** para que cualquier
+consola pueda verlas y unirse sin problemas, sin depender de límites de radio ni del país Wi-Fi. *Buscar salas* escanea
+todas las bandas que soporte tu radio (así también encuentra salas de celular Android en 5 GHz). La opción *Banda Wi-Fi*
+en *Configuración y estado > Wi-Fi* (y la lista opcional de países ordenada por código ISO en *Wi-Fi > Avanzado > País
+Wi-Fi*) aplica ahora solo a otros enlaces, no a las salas de consola.
 
 <p align="center">
   <img src="docs/screenshots/v082/640x480_es_wifi_room_host.png" width="260" alt="Sala esperando: Pixelthe mira a los lados">
@@ -998,7 +1128,7 @@ muOS tiene su propio enlace USB, **Device Link**. PixelTether funciona con él d
 1. En las dos consolas, instala los cores una vez: abre **PixelTether → Cores → Instalar / actualizar cores**.
 2. En las dos: **Configuración → Conectividad → Direct Link → "USB Cable" = Activado**.
 3. Conecta un cable USB-C **de datos** entre los puertos USB de las dos consolas. muOS decide quién da energía.
-4. Espera a que muOS muestre el enlace como emparejado. Opcional: abre **PixelTether → Estado y diagnóstico** para ver *"Enlace USB: muOS Device Link"*.
+4. Espera a que muOS muestre el enlace como emparejado. Opcional: abre **PixelTether → Configuración y estado** para ver *"Enlace USB: muOS Device Link"*.
 5. Abre el juego en las dos. GBA usa el core gpSP con el enlace activado; GB/GBC usa Gambatte con *Direct Link* elegido en las opciones del core.
    Se encuentran solas (gpSP busca unos 10 s; Gambatte reintenta cada 2 s).
 
@@ -1023,7 +1153,7 @@ sin pantalla de emparejamiento. Para jugar en enlace GB/GBA la consola muOS debe
 instala el `.muxapp` de PixelTether). Si PixelTether también está abierto en la consola muOS, se usa el emparejamiento
 normal.
 
-Requisitos en la otra consola: TUN más FunctionFS (para recibir) o acceso a USB host (para dar energía). **Estado y diagnóstico →
+Requisitos en la otra consola: TUN más FunctionFS (para recibir) o acceso a USB host (para dar energía). **Configuración y estado →
 Permisos y compatibilidad** indica si "muOS Device Link" es compatible.
 
 **C. Solución de problemas**
@@ -1035,7 +1165,7 @@ Permisos y compatibilidad** indica si "muOS Device Link" es compatible.
   Diagnostics* desde Ports) y adjunta `pixeltether-diag.txt` cuando abras un issue. El informe está anonimizado
   (sin MAC, IP, nombres de redes Wi-Fi, números de serie ni usuarios) y se puede compartir.
 
-**La app.** El menú principal es una cuadrícula: **Wi-Fi, Cable, AP y LAN, Estado y diagnóstico, Cores, Salir**, con iconos animados.
+**La app.** El menú principal es una cuadrícula: **Wi-Fi, Cable, AP y LAN, Configuración y estado, Cores, Salir**, con iconos animados.
 Pulsa **Y** para cambiar el idioma entre inglés y español. Tu consola recibe un nombre divertido al azar
 ("Tu consola se llama blue123"); usa **Nuevo nombre de consola** para otro. Los controles siguen el mapeo SDL de PortMaster
 sin pregunta en el primer uso (la calibración es opcional). La app escribe un registro real, `pixeltether.log`.
@@ -1052,10 +1182,12 @@ abre tu juego en RetroArch con el core PixelTether.
   <img src="docs/screenshots/es_main_end.png" width="300" alt="Salir manteniendo la conexión">
 </p>
 
-**6. En el juego:** **GBA:** *Quick Menu → Opciones del core → Link Cable Mode → Two local GBAs*.
-**GB/GBC:** *Opciones del core → Direct Link Auto*. Los dos jugadores necesitan el juego, o el dueño puede permitir
-enviarlo (*Estado de la conexión → Permitir enviar mi juego a la otra consola*); la consola que lo recibe lo guarda
-solo en memoria y lo descarta al terminar el enlace.
+**6. En el juego:** pulsa **R2** en ambas consolas (en todos los cores de PixelTether) para iniciar, cancelar o terminar
+el enlace — o usa las Opciones del core a mano (**GBA:** *Quick Menu → Opciones del core → Link Cable Mode → Two local
+GBAs*; **GB/GBC:** *Opciones del core → Direct Link Auto*). Mantén **L2** para avance rápido cuando no hay enlace. En GBA
+de consola a consola, los dos jugadores necesitan el juego, o el dueño puede permitir enviarlo (*Estado de la conexión →
+Permitir enviar mi juego a la otra consola*); la consola que lo recibe lo guarda solo en memoria y lo descarta al
+terminar el enlace.
 
 **7. ¡A jugar!** Para terminar, abre el menú de RetroArch (el enlace termina en las dos consolas) o elige **Desconectar** en la app.
 
@@ -1136,13 +1268,27 @@ Opcional: **Cable Link Input Buffer** (0-3 o *Automatic*, por defecto 2). Menos 
 1. Abre **Menú rápido > Opciones del core** y pon **Show Game Link Settings** en *enabled*; después **vuelve a abrir el
    Menú rápido**.
 2. Pon **Game Link Mode** en **Direct Link Auto**. Conecta al elegirlo, o al cargar el juego si ya estaba puesto.
-3. Cada consola necesita **su propia copia del juego**. Cuando las dos consolas usan cores v0.8.1 comparan sus juegos
-   (SHA-256): si son distintos, las dos muestran *La otra consola está ejecutando otro juego: &lt;nombre&gt;* (el enlace no
-   se corta: algunos juegos intercambian con su versión hermana). Un core Gambatte v0.8.0 al otro lado sigue
-   enlazando; solo se salta esta comprobación.
+3. Cada consola necesita **su propia copia del juego**. Cuando las dos consolas usan cores v0.8.1+ (Gambatte 1.0.0+)
+   comparan sus juegos (SHA-256): si son distintos, las dos muestran *La otra consola está ejecutando otro juego:
+   &lt;nombre&gt;* (el enlace no se corta: algunos juegos intercambian con su versión hermana). Un core Gambatte v0.8.0
+   al otro lado sigue enlazando; solo se salta esta comprobación.
 4. Si la otra consola no responde en unos 20 s con una conexión de PixelTether, cambia el modo a otro valor y vuelve a
    ponerlo para reintentar (o pulsa **R2**: mientras R2 espera sigue reintentando hasta que la otra consola responda o
    pulses R2 otra vez). Con muOS Device Link reintenta solo cada 2 s.
+5. **Infrarrojo GBC (Gambatte 1.1.0+):** en las opciones *Game Link* puedes activar **Infrarrojo (GBC)** junto con
+   **Cable de enlace (PixelTether)** o en su lugar, usando la misma conexión.
+
+**Otros cores de enlace (NES / SNES / Neo Geo 1.1.0, instalados con *Buscar actualización*):** *PixelTether Link
+(FCEUmm)*, *PixelTether Link (Snes9x)* y *PixelTether Link (FBNeo)* envuelven el core original en lockstep para 2
+jugadores (anfitrión = Jugador 1, invitado = Jugador 2, misma ROM requerida; Neo Geo requiere tu propio `neogeo.zip`,
+nunca incluido). Usa **R2** para iniciar, cancelar o terminar el enlace y mantén **L2** para avance rápido sin enlace;
+el archivo `.srm` del invitado permanece congelado e intacto durante el enlace. *Evidencia: NES/SNES probados en PC (y
+NES en arm64 bajo QEMU) con ROMs homebrew; Neo Geo probado en PC solo con un core sustituto (sin probar con FBNeo ni con
+juegos reales de Neo Geo).*
+
+**Wireless Adapter de GBA (gpSP 1.1.0+):** pon *Link Cable Mode* en **Two local GBAs (Wireless Adapter)** en ambas
+consolas para enlazar dos GBA por Wireless Adapter sobre la misma sesión determinista (*probado en PC y arm64 bajo QEMU
+con ROMs de prueba homebrew; juegos comerciales sin probar*).
 
 **Mensajes que puedes ver (gpSP)**
 
@@ -1163,7 +1309,7 @@ Opcional: **Cable Link Input Buffer** (0-3 o *Automatic*, por defecto 2). Menos 
 |---|---|
 | Esperando a la otra consola... Pulsa R2 también en ella. R2 = cancelar. | Pulsaste R2: el juego está en pausa hasta que la otra consola enlace. R2 otra vez cancela. |
 | Enlace cancelado. | Pulsaste R2 otra vez mientras esperabas. |
-| La otra consola está ejecutando otro juego: &lt;nombre&gt; | Los dos cores son v0.8.1 y el SHA-256 de los dos juegos es distinto. El enlace sigue. |
+| La otra consola está ejecutando otro juego: &lt;nombre&gt; | Los dos cores son v0.8.1+ (Gambatte 1.0.0+) y el SHA-256 de los dos juegos es distinto. El enlace sigue. |
 
 **Reglas de la sesión.** Mientras el enlace se está iniciando o está activo, **el avance rápido queda apagado y el
 atajo propio de avance rápido de RetroArch queda bloqueado** (vuelve al terminar el enlace); **pausa, guardados/cargas
@@ -1171,6 +1317,63 @@ de estado, trucos y reset terminan la sesión** primero en las dos consolas y lu
 RetroArch). Actualiza las dos consolas: los cores anteriores (hasta gpSP/Gambatte 1.1.x y cores de enlace 1.0.x) siguen
 usando L2. Las versiones mezcladas siguen enlazando; solo cambia el botón en cada consola (y los cores v0.8.0 no tienen
 las comprobaciones nuevas).
+
+<a id="salas-del-celular-android"></a>
+### Salas del celular (Android)
+
+> **Nota honesta de evidencia:** *PixelTether Room* (`android-v0.2.3`) y el modo sala del celular en gpSP 2.x se han
+> **probado solo en PC** (x86_64 con el core gpSP y el servidor de enlace reales: 2 y 4 jugadores, inicio solo, juegos
+> distintos, versiones mezcladas, resincronización y rechazo de cores no confiables, más reproducción arm64 bajo QEMU).
+> **Nada de las salas del celular está confirmado todavía en un celular físico**: el comportamiento real de Wi-Fi Direct,
+> la velocidad y el consumo de batería siguen sin verificar. **Solo GBA por ahora** (GB/GBC, NES, SNES y Neo Geo llegarán
+> más adelante).
+
+Con **PixelTether Room** (`android-v0.2.3`, Android 10+, arm64), un celular Android abre una sala Wi-Fi Direct y actúa
+como servidor de enlace de GBA para **2 a 4 jugadores** — ya sea solo como anfitrión para consolas o jugando también
+desde el celular como **Jugador 1**.
+
+- **Instalar la APK:** descarga `PixelTether-Room-android-v0.2.3.apk` desde **[Releases](../../releases)** en el celular
+  y ábrela (Android pide una vez permitir instalaciones desde tu navegador o gestor de archivos). La APK está **firmada
+  con la llave de publicación** de PixelTether, así que las versiones siguientes se instalan encima. **Autoactualización:**
+  la app revisa las versiones `android-v*` (como mucho cada 6 h, o *Check for update*), verifica el SHA-256 y la llave
+  de firma, y Android te pide confirmar.
+- **Abrir una sala:** escribe un nombre de sala y elige las opciones en la pantalla principal (se recuerdan):
+  - **Banda:** 2,4 GHz o 5 GHz (5 GHz solo si el celular la soporta; mantiene el Wi-Fi normal del celular si el equipo
+    lo permite).
+  - **Calidad de conexión:** Normal / Optimizada / Turbo (Turbo desactiva el ahorro de energía y mantiene CPU y Wi-Fi
+    despiertos).
+  - **Desactivar video y audio de los jugadores en segundo plano** (activada por defecto): activada y sin jugar en el
+    celular, corre solo el servidor y la pantalla de estado (sin capturas de video ni audio); desactivada y sin jugar,
+    muestra las otras partidas en cuadrícula de espectador (solo video, nunca el audio remoto).
+  - Una comprobación de capacidad avisa si el celular puede quedarse corto para alojar varias GBA (entonces recomienda
+    emparejar solo una consola).
+- **El celular como Jugador 1 (opcional):** activa *Jugar en este celular* y elige tu ROM de GBA (y si quieres su
+  archivo `.sav`/`.srm`) en la pantalla principal. Cuando juega, **el celular es siempre el Jugador 1** desde que se
+  abre la sala, con solo su propia pantalla y su propio audio. Juega con **controles en pantalla** o un **control físico**
+  (cambia solo al conectar o desconectar un control; mapeo por control con distribuciones Nintendo o Xbox; todas las
+  pantallas funcionan con táctil y con control).
+- **Menú en el juego que no pausa:** se abre con el botón de la esquina, Select+Start o el botón Mode del control para
+  cambiar en vivo **opciones del core** (las que podrían romper el enlace están bloqueadas), configurar controles, ver
+  el estado de la conexión o terminar la partida sin pausar la emulación.
+- **Cómo se unen las consolas:** en cada consola (PixelTether v0.9.0+ / v0.9.1), abre *Wi-Fi > Buscar salas*. El celular
+  aparece como **Servidor Android** (`DIRECT-PT-<nombre>`). Únete — la consola toma una dirección fija
+  `192.168.49.100–249` **sin puerta de enlace ni DNS** (sin tocar su internet ni los emuladores) — y acepta la consola
+  en el celular.
+- **Jugar (2 a 4 jugadores, juegos distintos, empezar solo):** en cada consola abre un juego de GBA con **gpSP PixelTether
+  2.x** (2.0.0 / 2.0.1 / 2.1.0) y pulsa **R2**. Cada consola sube su propio juego y su estado al celular (el progreso se
+  ve en % en pantalla) y espera. Permite **2 a 4 jugadores**, **empezar solo** (solo el celular, una sola consola con el
+  celular como servidor —consolas con gpSP 2.2.0—, o celular más las consolas que haya) y usar **juegos distintos por jugador** (se muestra un aviso). Toca **Start** en el celular: el
+  celular corre las GBA enlazadas mientras cada consola dibuja su propio juego y solo envía sus botones (unos 2 cuadros
+  de retraso de entrada). Pulsa **R2** otra vez para salir en esa consola y seguir jugando desde ahí. El celular nunca
+  envía un juego de GBA a una consola.
+- **Update official cores:** *PixelTether Room* solo ejecuta compilaciones oficiales confiables de gpSP (`android-v0.2.3`
+  incluye gpSP 2.2.0, 2.0.1 y 2.0.0). Toca *Update official cores* para descargar y verificar las compilaciones Android
+  publicadas en nuevos releases oficiales de cores, sin necesitar una APK nueva cada vez que actualices gpSP en consola.
+- **Consejos sobre ahorro de batería:** mientras la sala está abierta, *PixelTether Room* corre como servicio en primer
+  plano con WakeLock y WifiLock. En la primera sala ofrece desactivar la optimización de batería de Android y muestra
+  consejos para cada fabricante (Xiaomi/MIUI *Inicio automático / Sin restricciones*, Samsung *Aplicaciones nunca en
+  suspensión*, Huawei *Inicio de aplicaciones*). Si una consola indica que el celular no respondió, revisa que
+  *PixelTether Room* siga abierta y no haya sido pausada por el ahorro de batería.
 
 ### Reglas de uso
 - Las dos consolas deben tener **la misma versión de PixelTether** y el mismo core.
@@ -1211,7 +1414,7 @@ Los cores de enlace escriben un registro **junto a tu juego**, en una carpeta `p
   la sesión (versión del core, recompilador o intérprete, BIOS oficial o integrada con su suma de control, suma de control
   del juego, las opciones de las dos consolas, tamaño y suma de control de la memoria de guardado) y cada evento del
   enlace. También se escribe una copia en `/tmp/pixeltether/`.
-- Gambatte (v0.8.1) registra además la identidad de las dos consolas (versión del core, nombre del juego, tamaño,
+- Gambatte (v0.8.1+ / 1.0.0+) registra además la identidad de las dos consolas (versión del core, nombre del juego, tamaño,
   SHA-256: *same game on both consoles* o un *WARNING* si son distintos), sus opciones de enlace, una línea de
   estadísticas cada 30 s (tiempo activo, transferencias, transferencias sin respuesta, bytes, tramas erróneas) y **por
   qué se cerró el enlace**, por ejemplo *closed: ended with R2 on this console*, *the other console closed the link*,

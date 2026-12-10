@@ -24,8 +24,11 @@ case "${1:-all}" in
     echo "== room_local: phone alone (Start with nobody else), phone = Player 1"; runl 0 400 $T/cache --delay 2
     echo "== room_core: DIFFERENT games (siomulti N=16 / N=8), 2 players"; runc 2 600 $T/cache --delay 2 --rom2 $T/siomulti8.gba
     echo "== room_core: different games, 4 players"; runc 4 600 $T/cache --delay 2 --rom2 $T/siomulti8.gba
+    echo "== room_core: ONE console, phone not playing (unconnected cable), D=2"; runc 1 600 $T/cache --delay 2
     echo "== room_sess: pairing reuse, refusals with reasons, 32 MiB upload, different games, slot 0, no solo console"; sess ;;
   sess) sess ;;
+  single) echo "== room_core: ONE console alone, D=2"; runc 1 600 $T/cache --delay 2
+          echo "== room_core: ONE console alone, corruption at 200 -> resync"; runc 1 600 $T/cache --corrupt 200 ;;
   solo) runl 0 400 $T/cache --delay 2 ;;
   diff) echo "== different games, 2 players"; runc 2 600 $T/cache --delay 2 --rom2 $T/siomulti8.gba
         echo "== different games, 4 players"; runc 4 600 $T/cache --delay 2 --rom2 $T/siomulti8.gba ;;

@@ -9,7 +9,7 @@
  *     is in the middle of a big upload (no TCP reset that swallows the reason);
  *   - a real 32 MiB game + state upload; two DIFFERENT games in one room (nothing is refused, only identical
  *     sha256 are stored once); the phone's player is slot 0 even when a console joined first; room full counts it;
- *   - a console alone cannot start (the server says why).
+ *   - start with nobody ready is refused (the server says why).
  *
  *   room_sess <cache dir>        Prints RESULT room_sess=PASS/FAIL. */
 #define _GNU_SOURCE
@@ -438,14 +438,14 @@ int main(int argc, char **argv)
     CHECK(pth_host_remove_local(H) == 0, "remove_local");
   }
 
-  /* ---- 8. a console alone cannot start; the phone says why (no emulator needed: refused before anything opens) */
-  close_client(&B); close_client(&C);
+  /* ---- 8. nobody ready: the phone says why (no emulator needed: refused before anything opens). One console alone
+   * is a valid game now (tools/t_room.sh single runs it with the real core) */
+  close_client(&A); close_client(&B); close_client(&C);
   msleep(300);
   mk = ev_mark();
   pth_host_start_game(H);
   msleep(300);
-  CHECK(ev_count(mk, PTH_EV_ERROR, -1, "alone") == 1 || ev_count(mk, PTH_EV_ERROR, -1, "start:") >= 1, "start with one console: reason shown to the phone");
-  close_client(&A);
+  CHECK(ev_count(mk, PTH_EV_ERROR, -1, "start:") >= 1, "start with nobody ready: reason shown to the phone");
 
   pth_host_stop(H);
   pthread_join(th, NULL);
