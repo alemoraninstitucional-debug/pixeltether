@@ -8,6 +8,7 @@ for N in 16; do
 done
 run() { rm -rf $T/cache; mkdir -p $T/cache; (cd $T && timeout 300 $B/room_loop $CORE $T/siomulti16.gba "$@" 2> $T/last.err | tail -3); }
 runc() { rm -rf $T/cache; mkdir -p $T/cache; (cd $T && timeout 300 $B/room_core $CORE $T/siomulti16.gba "$@" 2> $T/last_core.err | tail -3); }
+runl() { rm -rf $T/cache; mkdir -p $T/cache; (cd $T && timeout 300 $B/room_local $CORE $T/siomulti16.gba "$@" 2> $T/last_local.err | tail -4); }
 case "${1:-all}" in
   all)
     echo "== 2 players, D=2"; run 2 600 $T/cache --delay 2
@@ -15,7 +16,21 @@ case "${1:-all}" in
     echo "== 2 players, corruption at frame 200 -> resync"; run 2 600 $T/cache --corrupt 200
     echo "== untrusted core (empty trust list)"; : > $T/empty.trust; run 2 60 $T/cache --trust $T/empty.trust
     echo "== room_core 2 players, D=2"; runc 2 600 $T/cache --delay 2
-    echo "== room_core 4 players, D=2"; runc 4 600 $T/cache --delay 2 ;;
+    echo "== room_core 4 players, D=2"; runc 4 600 $T/cache --delay 2
+    echo "== room_local: phone player + 1 console, D=2"; runl 1 600 $T/cache --delay 2
+    echo "== room_local: phone player + 3 consoles, D=2"; runl 3 600 $T/cache --delay 2
+    echo "== room_local: phone player + 1 console, paced real-time pad"; runl 1 400 $T/cache --delay 2 --paced ;;
+  mixed)   # consoles on two official builds in one room: published 2.0.0 (build/x86-twins) + the current build
+    OLD=$V/build/x86-twins/gpsp-2.0.0-d1405bc3116f-x86_64.so
+    echo "== mixed room: console 1 = current, console 2 = 2.0.0 (both trusted + bundled by the server)"
+    runc 2 600 $T/cache --delay 2 --core2 $OLD
+    echo "== mixed room, 4 players (current,2.0.0,current,2.0.0)"
+    runc 4 600 $T/cache --delay 2 --core2 $OLD
+    echo "== mixed room, 2.0.0 not trusted -> its console must be REFUSED"
+    BCUR=$(strings -a $CORE | grep -m1 -E '^gpsp [0-9.]+ src:[0-9a-f]{12}$'); BOLD=$(strings -a $OLD | grep -m1 -E '^gpsp [0-9.]+ src:[0-9a-f]{12}$')
+    echo "$(sha256sum $CORE | cut -c1-64) $(stat -c %s $CORE) 2 x86_64 $BCUR" > $T/cur.trust
+    runc 2 60 $T/cache --delay 2 --core2 $OLD --trust $T/cur.trust ;;
+  local) shift; runl "$@" ;;
   core) shift; runc "$@" ;;
   *) run "$@" ;;
 esac

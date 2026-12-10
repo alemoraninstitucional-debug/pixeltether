@@ -22,7 +22,7 @@ import javax.crypto.spec.SecretKeySpec
  * watched after the group comes up and, if it drops, the caller is told (onStationLost) so the app can say so
  * clearly and offer to close the room, instead of silently leaving the user without internet.
  */
-class WifiDirectRoom(private val ctx: Context, private val cb: Callback) {
+class WifiDirectRoom(private val ctx: Context, private val cb: Callback, private val band5: Boolean = false) {
     interface Callback {
         fun onRoomUp(ssid: String, ownerIp: String)
         fun onRoomFailed(reason: Int, detail: String)
@@ -95,7 +95,8 @@ class WifiDirectRoom(private val ctx: Context, private val cb: Callback) {
         val config = WifiP2pConfig.Builder()
             .setNetworkName(ssid)
             .setPassphrase(pskFor(ssid))
-            .setGroupOperatingBand(WifiP2pConfig.GROUP_OWNER_BAND_2GHZ)   // the consoles' radios: 2.4 GHz
+            .setGroupOperatingBand(if (band5 && wifi.is5GHzBandSupported) WifiP2pConfig.GROUP_OWNER_BAND_5GHZ
+                                   else WifiP2pConfig.GROUP_OWNER_BAND_2GHZ)   // default 2.4 GHz: the consoles' radios
             .enablePersistentMode(false)
             .build()
         // a stale group of this app (crash) would block createGroup: remove it first, ignore the result

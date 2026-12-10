@@ -16,7 +16,7 @@ object NativeHost {
 
     @JvmStatic external fun jitProbe(): Boolean
     @JvmStatic external fun start(cacheDir: String, systemDir: String, name: String, abi: String, trusted: String,
-                                  bundledCorePath: String, bundledBuildId: String, bindIp: String,
+                                  bundledCorePaths: String, bundledBuildIds: String, bindIp: String,
                                   maxPlayers: Int, interpreter: Int, delay: Int): Int
     @JvmStatic external fun stop()
     @JvmStatic external fun answer(peer: Int, accept: Boolean): Int
@@ -24,6 +24,29 @@ object NativeHost {
     @JvmStatic external fun endGame(): Int
     @JvmStatic external fun nextEvent(): String?
     @JvmStatic external fun stats(): String
+
+    // the phone as a player (local slot of the link server)
+    /** slot >= 0, < 0 error (-2 no trusted core, -3 link rules differ, -4 room full). Call before startGame(). */
+    @JvmStatic external fun addLocal(rom: ByteArray, save: ByteArray?, name: String): Int
+    @JvmStatic external fun removeLocal(): Int
+    /** current pad, libretro joypad bits (B Y Select Start Up Down Left Right A X L R = bits 0..11) */
+    @JvmStatic external fun localInput(buttons: Int)
+    /** battery save of the local game (live, or the last one after the game); null when none */
+    @JvmStatic external fun localSave(): ByteArray?
+    /** newest not yet returned frame of [slot] into a direct buffer (tight rows, RGB565 for gpSP). 0 = nothing new,
+     *  else w | h shl 16 | pitchBytes shl 32 | format shl 48 (format 0 = RGB565) */
+    @JvmStatic external fun frame(slot: Int, buf: java.nio.ByteBuffer): Long
+    /** spectator view of any slot (the local slot is always on) */
+    @JvmStatic external fun setTap(slot: Int, on: Boolean): Boolean
+    /** 0 off, 1 every frame, 2 every second frame */
+    @JvmStatic external fun setTapMode(slot: Int, mode: Int): Boolean
+    /** interleaved stereo int16 of the local slot; returns stereo frames copied (samples = 2 x) */
+    @JvmStatic external fun audioRead(dst: ShortArray): Int
+    @JvmStatic external fun audioRate(): Int
+    /** JSON [{"key","desc","values":[..],"cur","def","locked"}] of the local core, "[]" while no game runs */
+    @JvmStatic external fun coreOptions(): String
+    /** false: unknown key / value, locked while playing, no local player */
+    @JvmStatic external fun setCoreOption(key: String, value: String): Boolean
 
     data class Event(val ev: Int, val slot: Int, val value: Int, val text: String)
     data class Player(val slot: Int, val state: Int, val name: String, val frame: Long, val lead: Long,

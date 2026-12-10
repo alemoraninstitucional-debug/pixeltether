@@ -31,7 +31,9 @@ mkdir -p $W/pt_host
 (cd $V/src/pt_host && tar --exclude=.git --exclude='*.o' --exclude='*.so' --exclude='*.d' -cf - src include) | (cd $W/pt_host && tar -xf -)
 rm -f "$out/gpsp_libretro.so"
 # build id (retro_pt_build_id): the same source gives the same id on every ABI (console and Android twin)
-srcid=$(cd $W && find . -type f \( -name '*.c' -o -name '*.cc' -o -name '*.h' -o -name '*.S' -o -name '*.s' -o -name 'Makefile*' -o -name '*.T' \) ! -name pt_srcid.h -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-12)
+# (the link server / client sources in ./pt_host are NOT part of the id: they never change the emulation, and a phone
+#  app update must keep accepting consoles that run an older official build; the wire is versioned by the link ABI)
+srcid=$(cd $W && find . -path ./pt_host -prune -o -type f \( -name '*.c' -o -name '*.cc' -o -name '*.h' -o -name '*.S' -o -name '*.s' -o -name 'Makefile*' -o -name '*.T' \) ! -name pt_srcid.h -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-12)
 echo "#define PT_SRC_ID \"$srcid\"" > $W/libretro/pt_srcid.h
 echo "source id $srcid"
 if [ $tc = buster ]; then

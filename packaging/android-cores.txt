@@ -1,0 +1,7 @@
+# Android twins of older official gpSP builds that the phone app must keep playing with (read by tools/build_android.sh).
+# The current tree's twin (build/gpsp-android-arm64) is always bundled first and is NOT listed here.
+# Format, one per line:  <label> <path to the twin .so, relative to the tree root or absolute>
+# The build id is read from the .so itself (strings 'gpsp X.Y.Z src:<12hex>'); duplicates are skipped.
+# A twin is reproduced by building the published source zip (gh release download gpsp-vX.Y.Z) with its own
+# tools/build_gpsp.sh android-arm64 (only V= and the output dir adapted), then stored under build/android-twins/.
+gpsp-2.0.0 build/android-twins/gpsp-2.0.0-d1405bc3116f-android-arm64.so

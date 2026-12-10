@@ -12,6 +12,13 @@ struct pth_lr_cfg {
   void *ctx;
 };
 
+/* Options that can change emulation state, timing or the link are "locked" (refused while a game runs). Rule
+ * (default-deny): locked when the key contains one of the hints in pth_libretro.c (serial, link, frameskip,
+ * overclock, clock, cpu, bios, boot, drc, dynarec, rtc, rumble, sound_rate, sprlim, turbo, region, timing, sync,
+ * overclock...); free only when it is a pure presentation option (color, filter, palette, shader, mixing,
+ * border, overlay, aspect, scal); every other key is locked. */
+int pth_lr_option_locked(const char *key);
+
 struct pth_lr;
 struct pth_lr *pth_lr_new(const struct pth_lr_cfg *c);
 const struct pth_backend *pth_lr_backend(struct pth_lr *lr);

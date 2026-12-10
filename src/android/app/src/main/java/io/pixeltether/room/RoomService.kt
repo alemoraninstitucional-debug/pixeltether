@@ -88,29 +88,68 @@ class RoomService : Service(), WifiDirectRoom.Callback {
         val note = notification(getString(R.string.note_opening))
         if (Build.VERSION.SDK_INT >= 34) startForeground(NOTE_ID, note, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
         else startForeground(NOTE_ID, note)
+        // locks for the room's whole life: the CPU stays awake (screen off) and, by quality, the Wi-Fi radio too
         wake = (getSystemService(POWER_SERVICE) as PowerManager).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,
-            "PixelTether:room").apply { acquire(6 * 3600_000L) }
-        wlock = (applicationContext.getSystemService(WIFI_SERVICE) as WifiManager)
-            .createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "PixelTether:room").apply { acquire() }
+            "PixelTether:room").apply { setReferenceCounted(false); acquire(6 * 3600_000L) }
+        val mode = when (RoomPrefs.quality(this)) {
+            RoomPrefs.Q_TURBO -> WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            RoomPrefs.Q_OPTIMIZED -> @Suppress("DEPRECATION") WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            else -> 0
+        }
+        wlock = if (mode == 0) null else (applicationContext.getSystemService(WIFI_SERVICE) as WifiManager)
+            .createWifiLock(mode, "PixelTether:room").apply { setReferenceCounted(false); acquire() }
         RoomState.reset(); RoomState.phase = RoomState.Phase.OPENING
         RoomState.message = getString(R.string.status_opening); RoomState.changed()
-        room = WifiDirectRoom(this, this).also { it.open(n) }
+        room = WifiDirectRoom(this, this, RoomPrefs.band5(this)).also { it.open(n) }
     }
 
     override fun onRoomUp(ssid: String, ownerIp: String) {
         val dir = roomDir(this).apply { mkdirs() }
         val sys = File(filesDir, "system").apply { mkdirs() }
         RoomState.jit = NativeHost.jitProbe()
-        val corePath = File(applicationInfo.nativeLibraryDir, "libgpsp_pt.so").absolutePath
+        // one twin per bundled official build: libgpsp_pt_<12 hex of the build id>.so
+        val ids = TrustList.bundledBuildIds(this)
+        val corePaths = ids.joinToString("\n") {
+            File(applicationInfo.nativeLibraryDir, "libgpsp_pt_${it.substringAfterLast(':')}.so").absolutePath }
         val rc = NativeHost.start(dir.absolutePath, sys.absolutePath, name, TrustList.ABI, TrustList.current(this),
-            corePath, TrustList.bundledBuildId(this), ownerIp, 4, if (RoomState.jit) 0 else 1, 2)
+            corePaths, ids.joinToString("\n"), ownerIp, 4, if (RoomState.jit) 0 else 1, 2)
         if (rc != 0) { close(getString(R.string.err_server, rc)); return }
         serverUp = true
+        addLocalPlayer()
         RoomState.phase = RoomState.Phase.OPEN; RoomState.ssid = ssid; RoomState.ownerIp = ownerIp
-        RoomState.message = getString(R.string.status_open, name)
+        if (RoomState.message.isEmpty() || RoomState.localSlot >= 0 || !RoomPrefs.playLocal(this))
+            RoomState.message = getString(R.string.status_open, name)
         getSystemService(NotificationManager::class.java).notify(NOTE_ID, notification(getString(R.string.status_open, name)))
         RoomState.changed()
         main.post(poll)
+    }
+
+    private fun readUri(u: android.net.Uri?): ByteArray? = try {
+        if (u == null) null else contentResolver.openInputStream(u)?.use { it.readBytes() }
+    } catch (_: Exception) { null }
+
+    /** "Play on this phone": the ROM (and optional save) chosen on the main screen becomes the local slot */
+    private fun addLocalPlayer() {
+        RoomState.localSlot = -1
+        RoomState.message = ""
+        if (!RoomPrefs.playLocal(this)) return
+        val rom = readUri(RoomPrefs.romUri(this))
+        if (rom == null || rom.isEmpty()) { RoomState.message = getString(R.string.err_local_rom); return }
+        val save = readUri(RoomPrefs.saveUri(this))?.takeIf { it.isNotEmpty() }
+            ?: File(roomDir(this), "local.sav").takeIf { it.isFile }?.readBytes()
+        val rc = NativeHost.addLocal(rom, save, name.take(31))
+        if (rc >= 0) RoomState.localSlot = rc else RoomState.message = getString(R.string.err_local, rc)
+    }
+
+    /** battery save of the phone's game: back to the chosen save file, else app-private storage */
+    private fun saveLocal() {
+        if (RoomState.localSlot < 0) return
+        val b = NativeHost.localSave() ?: return
+        val u = RoomPrefs.saveUri(this)
+        try {
+            if (u != null) { contentResolver.openOutputStream(u, "wt")?.use { it.write(b) }; return }
+        } catch (_: Exception) {}
+        try { File(roomDir(this).apply { mkdirs() }, "local.sav").writeBytes(b) } catch (_: Exception) {}
     }
 
     override fun onRoomFailed(reason: Int, detail: String) {
@@ -154,6 +193,7 @@ class RoomService : Service(), WifiDirectRoom.Callback {
             NativeHost.EV_PROGRESS -> if (e.slot in 0..3) RoomState.slots[e.slot].apply { progress = e.value; what = e.text }
             NativeHost.EV_STARTED -> { RoomState.phase = RoomState.Phase.PLAYING; RoomState.message = getString(R.string.status_playing, e.value) }
             NativeHost.EV_ENDED -> if (e.value == -1) { close(null); return } else {
+                saveLocal()
                 RoomState.phase = RoomState.Phase.OPEN; RoomState.message = getString(R.string.status_ended)
                 RoomState.slots.forEach { it.progress = -1 }
             }
@@ -164,7 +204,7 @@ class RoomService : Service(), WifiDirectRoom.Callback {
     }
 
     private fun close(error: String?) {
-        if (serverUp) { serverUp = false; NativeHost.stop() }
+        if (serverUp) { saveLocal(); serverUp = false; NativeHost.stop() }
         room?.close(); room = null
         cleanup()
         try { wake?.release() } catch (_: Exception) {}

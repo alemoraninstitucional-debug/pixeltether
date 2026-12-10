@@ -35,7 +35,11 @@ object TrustList {
         }.toList()
 
     fun bundledText(ctx: Context): String = ctx.assets.open("trusted_cores.txt").bufferedReader().readText()
-    fun bundledBuildId(ctx: Context): String = ctx.assets.open("bundled_core.txt").bufferedReader().readText().trim()
+    /** every build id bundled in this APK (one per line of assets/bundled_core.txt); the first is the current build */
+    fun bundledBuildIds(ctx: Context): List<String> =
+        ctx.assets.open("bundled_core.txt").bufferedReader().readLines().map { it.trim() }.filter { it.isNotEmpty() }
+    /** the build of this app's own local player */
+    fun bundledBuildId(ctx: Context): String = bundledBuildIds(ctx).first()
     private fun remoteFile(ctx: Context) = File(ctx.filesDir, "trusted_remote.txt")
 
     /** bundled + last fetched official list, as text for the native server */
@@ -72,7 +76,7 @@ object TrustList {
             val want = entries.filter { it.abi == ABI }
             val cores = File(cacheDir, "cores").apply { mkdirs() }
             if (want.isEmpty() || want.all { File(cores, "${it.sha256}.so").exists() }) continue
-            if (want.all { it.buildId == bundledBuildId(ctx) }) continue
+            if (want.all { it.buildId in bundledBuildIds(ctx) }) continue
             val assets = r.getJSONArray("assets")
             for (a in 0 until assets.length()) {
                 val asset = assets.getJSONObject(a)

@@ -22,6 +22,16 @@
 #define PTH_MAX_PLAYERS 4
 
 /* ---------------------------------------------------------------- emulator backend (adapter) */
+/* One core option (a libretro variable) of an instance. values = "a|b|c". */
+struct pth_option {
+  char key[48];
+  char desc[96];
+  char values[256];
+  char cur[48];            /* value in use */
+  char def[48];            /* the core's declared default */
+  int locked;              /* 1: changes emulation timing / state / the link: refused while a game runs */
+};
+
 struct pth_backend {
   void *ctx;
   /* a fresh instance for slot idx (0..3) of the core library at core_path (each slot may use another build) */
@@ -42,6 +52,10 @@ struct pth_backend {
   const char *(*core_build)(void *inst);  /* build id of this instance's core */
   const char *(*core_name)(void *ctx);
   void *(*ext)(void *inst, const char *symbol);   /* core-specific extension (retro_pt_*), NULL if absent */
+  /* optional: the core's options (libretro variables) of this instance; returns the count (<= max) */
+  int (*options)(void *inst, struct pth_option *out, int max);
+  /* optional: set one option; 0 = ok (the core sees it through GET_VARIABLE_UPDATE), -1 unknown key / bad value */
+  int (*set_option)(void *inst, const char *key, const char *value);
 };
 
 /* ---------------------------------------------------------------- linked instances scheduler */
@@ -111,6 +125,37 @@ struct pth_host_cfg {
   void *ctx;
 };
 
+/* ---------------------------------------------------------------- local player (the phone itself)
+ * The server device can be one of the players. Its instance runs inside the linked set like the uploaded ones
+ * (same scheduler, same input delay), but it is NOT headless: video and audio are produced.
+ *
+ * Slot numbers are the ones of pth_host_stats() (while a game runs they are 0..n-1 in roster order).
+ * Video: pixels exactly as the core gives them, after conversion to RGB565 when the core uses another format
+ *        (gpSP: RGB565, 240x160), copied tightly (pitch = width * 2) by pth_host_frame().
+ * Audio: interleaved stereo int16 at pth_host_audio_rate() Hz (gpSP: 32768 or 65536 Hz), local slot only. */
+#define PTH_PIX_RGB565 0
+
+struct pth_local_cfg {
+  const uint8_t *rom; size_t rom_size;      /* the game (copied) */
+  const uint8_t *save; size_t save_size;    /* optional battery save (SRAM / flash / EEPROM image) */
+  const uint8_t *state; size_t state_size;  /* optional twin state (same format as a console's upload); NULL = cold boot */
+  const char *name;                         /* display name in the roster */
+  const char *core_path;                    /* optional trusted core library; NULL = a bundled trusted build */
+  int explicit_input;                       /* 1: inputs only through pth_host_local_input(frame) (tests), unpaced;
+                                               0: the scheduler samples the pad set by pth_host_local_pad(), paced to
+                                               real time (59.7275 fps) with the same input delay as consoles */
+};
+
+enum { PTH_TAP_OFF = 0, PTH_TAP_ALL = 1, PTH_TAP_HALF = 2 };   /* PTH_TAP_HALF: render every 2nd frame (saves CPU) */
+
+struct pth_frame_info {
+  uint32_t seq;            /* in: last sequence the caller has (0 = none); out: sequence of the copied frame */
+  uint32_t frame;          /* emulated frame number of the copy */
+  unsigned w, h;
+  size_t pitch;            /* bytes per row of the copy (w * 2) */
+  int fmt;                 /* PTH_PIX_* */
+};
+
 struct pth_player_stats {
   int slot, state;             /* 0 empty, 1 joined, 2 uploading, 3 ready, 4 playing, 5 gone */
   char name[32];
@@ -135,6 +180,37 @@ int pth_core_trusted(const struct pth_trusted_core *list, unsigned n, const char
 int pth_file_sha256(const char *path, uint8_t out[32], uint64_t *size);
 const struct pth_trusted_core *pth_trust_find(const struct pth_trusted_core *list, unsigned n, const uint8_t sha[32],
                                               const char *abi, const char *build_id);
+/* --- local player (thread safe unless noted) */
+/* Reserve slot 0 (or the next free slot) for a local player. Not while a game runs. Returns the slot, or
+ * -1 bad arguments / game running / local already added, -2 no trusted core available, -3 link rules differ
+ * from a console already in the room, -4 room full. The game is also stored in the content cache, so a console
+ * that offers the same game uploads nothing; with a local player and no console game yet, the room's game is
+ * the local one (pth_host_room_game). */
+int pth_host_add_local(struct pth_host *h, const struct pth_local_cfg *cfg);
+int pth_host_remove_local(struct pth_host *h);                  /* not while a game runs */
+/* explicit mode: input for emulated frame `frame` (frames 0..delay-1 are zero-filled by the host, so the first
+ * call uses frame = pth_host_local_next_frame()). In order, no gaps. 0 ok, -1 too far ahead / gap / no game. */
+int pth_host_local_input(struct pth_host *h, uint32_t frame, uint32_t buttons);
+int64_t pth_host_local_next_frame(const struct pth_host *h);    /* -1 until the game runs */
+void pth_host_local_pad(struct pth_host *h, uint32_t buttons);  /* paced mode: current pad (libretro joypad bits) */
+/* the battery save of the local instance (live while playing, the last one after the game): copies up to cap
+ * bytes, returns the full size (0 = none) */
+size_t pth_host_local_save(struct pth_host *h, void *buf, size_t cap);
+/* sha256 of the room's game (local one, else the first console's); 0 = known, -1 = none yet */
+int pth_host_room_game(struct pth_host *h, uint8_t sha[32]);
+/* --- video / audio taps */
+int pth_host_set_tap(struct pth_host *h, int slot, int mode);   /* the local slot is always tapped; resets at game end */
+/* copy the newest frame of a tapped slot into buf (cap bytes). 1 = new frame copied, 0 = nothing newer than
+ * fi->seq, -1 = not tapped / no frame / buffer too small */
+int pth_host_frame(struct pth_host *h, int slot, void *buf, size_t cap, struct pth_frame_info *fi);
+size_t pth_host_audio_read(struct pth_host *h, int16_t *dst, size_t max_frames);   /* stereo frames; lock-free */
+unsigned pth_host_audio_rate(const struct pth_host *h);         /* Hz, 0 before the first frame */
+/* --- core options of the local instance (exists while a game runs) */
+int pth_host_core_options(struct pth_host *h, struct pth_option *out, int max);   /* count, -1 no local instance */
+/* 0 ok; -1 unknown key / value not allowed; -2 locked while a game runs; -3 no local player.
+ * Before the game starts the setting is kept and applied when the core opens (locked ones included). */
+int pth_host_set_core_option(struct pth_host *h, const char *key, const char *value);
+
 void pth_host_set_delay(struct pth_host *h, int delay);   /* input delay D (1-4) for the next game; default 2 */
 /* parse "sha256hex size link_abi abi build id..." lines (# comments); returns entries read */
 unsigned pth_trust_parse(const char *text, struct pth_trusted_core *out, unsigned max);

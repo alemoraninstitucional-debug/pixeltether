@@ -1,5 +1,12 @@
 # Changelog
 
+## android-v0.2.0 — 2026-12-10 (PixelTether Room for Android, pre-release, AI-generated, not run on a phone)
+
+Phone as a player (GBA, own screen/audio, on-screen or gamepad controls), in-game menu without pause (core options with
+link-unsafe ones locked), main-screen options (band, quality, background players video/audio off by default), control
+mapping (Nintendo/Xbox), battery keep-alive, capability warning; bundles the gpSP 2.0.0 twin (src:d1405bc3116f) and the
+current one (src:473dccb5b2d0). Evidence: native parts PC x86_64 (room_local, mixed room); app compiled only.
+
 ## v0.9.0 — 2026-12-10 (pre-release, AI-generated, first test of phone rooms)
 
 - Phone rooms: an Android phone with PixelTether Room (android-v0.1.0) is the link server for 2-4 consoles (GBA, gpSP

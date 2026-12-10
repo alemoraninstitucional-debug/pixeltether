@@ -1,7 +1,8 @@
 #!/bin/bash
 # build_android.sh: PixelTether Room APK (debug-signed) from src/android + src/pt_host + the Android twin of gpSP.
 # Output: dist/android/PixelTether-Room-android-v<ver>.apk (+ .sha256). Requires build/gpsp-android-arm64
-# (tools/build_gpsp.sh android-arm64). The trusted list bundled in the APK holds the bundled core's SHA-256.
+# (tools/build_gpsp.sh android-arm64) plus the older official twins of packaging/android-cores.txt (jniLibs/arm64-v8a/
+# libgpsp_pt_<12hex>.so). The trusted list bundled in the APK holds the SHA-256 of every bundled core.
 set -e
 V=/root/gbl/v07; W=$V/build/android-work
 export ANDROID_HOME=/opt/android-sdk ANDROID_SDK_ROOT=/opt/android-sdk
@@ -19,11 +20,34 @@ cp $V/src/gpsp/libretro/pt_sha256.h $W/pt_host/include/
 cp $V/src/gpsp/libretro/libretro-common/include/libretro.h $W/pt_host/include/
 A=$W/android/app/src/main
 mkdir -p $A/jniLibs/arm64-v8a $A/assets/licenses
-cp $CORE $A/jniLibs/arm64-v8a/libgpsp_pt.so
-SHA=$(sha256sum $CORE | cut -c1-64); SZ=$(stat -c %s $CORE)
-{ echo "# cores built from the same source as this APK (tools/build_android.sh)"
-  echo "$SHA $SZ $LABI arm64-v8a $BUILD"; } > $A/assets/trusted_cores.txt
-echo "$BUILD" > $A/assets/bundled_core.txt
+# bundled cores: the current build first (the phone's own local player uses it), then every twin listed in
+# packaging/android-cores.txt ("<label> <path>", path relative to the tree root or absolute; '#' comments)
+CORES="current:$CORE"
+while read -r label path _; do
+  case "$label" in ''|'#'*) continue ;; esac
+  case "$path" in /*) ;; *) path=$V/$path ;; esac
+  [ -f "$path" ] || { echo "android-cores.txt: $label: no $path"; exit 1; }
+  CORES="$CORES
+$label:$path"
+done < $V/packaging/android-cores.txt
+{ echo "# cores of the official builds this APK can play with (tools/build_android.sh, packaging/android-cores.txt)"; } > $A/assets/trusted_cores.txt
+: > $A/assets/bundled_core.txt
+SEEN=""; SHA=""
+while IFS=: read -r label path; do
+  [ -n "$path" ] || continue
+  B=$(strings -a $path | grep -m1 -E '^gpsp [0-9]+\.[0-9]+\.[0-9]+ src:[0-9a-f]{12}$')
+  [ -n "$B" ] || { echo "no build id in $path"; exit 1; }
+  case " $SEEN " in *" $B "*) echo "skip $label: build $B already bundled"; continue ;; esac
+  SEEN="$SEEN $B"
+  HEX=${B##*src:}
+  cp $path $A/jniLibs/arm64-v8a/libgpsp_pt_$HEX.so
+  S1=$(sha256sum $path | cut -c1-64); [ -n "$SHA" ] || SHA=$S1
+  echo "$S1 $(stat -c %s $path) $LABI arm64-v8a $B" >> $A/assets/trusted_cores.txt
+  echo "$B" >> $A/assets/bundled_core.txt
+  echo "bundled $label: $B sha256=$S1"
+done <<EOF2
+$CORES
+EOF2
 cp $V/licenses/* $A/assets/licenses/
 cd $W/android
 # release build signed with the private key (outside the tree) when present; else debug
@@ -43,5 +67,5 @@ cp $APK $OUT
 (cd $V/dist/android && sha256sum $(basename $OUT) > $(basename $OUT).sha256)
 $ANDROID_HOME/build-tools/34.0.0/apksigner verify --print-certs $OUT | head -3
 unzip -l $OUT | grep -E '\.so$|assets/(trusted|bundled)'
-echo "APK OK $OUT $(stat -c %s $OUT) bytes; core $BUILD sha256=$SHA"
+echo "APK OK $OUT $(stat -c %s $OUT) bytes; cores: $(tr "\n" " " < $A/assets/bundled_core.txt) (current sha256=$SHA)"
 echo "release body: sha256 $(cat $OUT.sha256)"

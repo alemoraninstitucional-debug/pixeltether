@@ -8,7 +8,12 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.net.wifi.WifiManager
+import android.provider.OpenableColumns
 import android.view.View
+import android.view.WindowManager
+import android.widget.Toast
+import com.google.android.material.button.MaterialButtonToggleGroup
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -22,7 +27,9 @@ import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.google.android.material.textfield.TextInputEditText
 import java.util.concurrent.atomic.AtomicBoolean
 
-class MainActivity : AppCompatActivity() {
+class MainActivity : PadActivity() {
+    companion object { private var gameLaunched = false }
+
     private lateinit var buddy: PixeltheView
     private lateinit var status: TextView
     private lateinit var hint: TextView
@@ -34,6 +41,39 @@ class MainActivity : AppCompatActivity() {
     private lateinit var stats: TextView
     private lateinit var updateBanner: TextView
     private lateinit var checkUpdateBtn: MaterialButton
+    private lateinit var bandGroup: MaterialButtonToggleGroup
+    private lateinit var qualityGroup: MaterialButtonToggleGroup
+    private lateinit var bgOff: MaterialSwitch
+    private lateinit var playLocal: MaterialSwitch
+    private lateinit var localBox: View
+    private lateinit var romText: TextView
+    private lateinit var saveText: TextView
+    private lateinit var gameScreen: MaterialButton
+    private val romPicker = registerForActivityResult(OpenDoc()) { u -> if (u != null) {
+        persist(u, false); RoomPrefs.setRom(this, u, displayName(u)); renderOptions() } }
+    private val savePicker = registerForActivityResult(OpenDoc()) { u -> if (u != null) {
+        persist(u, true); RoomPrefs.setSave(this, u, displayName(u)); renderOptions() } }
+
+    /** ACTION_OPEN_DOCUMENT asking for a persistable (read + write) grant */
+    class OpenDoc : ActivityResultContracts.OpenDocument() {
+        override fun createIntent(context: android.content.Context, input: Array<String>): Intent =
+            super.createIntent(context, input).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+    }
+
+    private fun persist(u: Uri, write: Boolean) {
+        try {
+            contentResolver.takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                (if (write) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0))
+        } catch (_: Exception) {
+            try { contentResolver.takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
+        }
+    }
+
+    private fun displayName(u: Uri): String = try {
+        contentResolver.query(u, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+            if (it.moveToFirst()) it.getString(0) else null } ?: u.lastPathSegment ?: "?"
+    } catch (_: Exception) { u.lastPathSegment ?: "?" }
     private val rows = ArrayList<Pair<TextView, LinearProgressIndicator>>()
     private var askDialog: AlertDialog? = null
     private var lostDialog: AlertDialog? = null
@@ -81,6 +121,29 @@ class MainActivity : AppCompatActivity() {
         name.setText(prefs.getString("name", Build.MODEL.take(22)))
         keep.isChecked = RoomService.keep(this)
         keep.setOnCheckedChangeListener { _, v -> RoomService.setKeep(this, v) }
+        bandGroup = findViewById(R.id.bandGroup); qualityGroup = findViewById(R.id.qualityGroup)
+        bgOff = findViewById(R.id.bgOff); playLocal = findViewById(R.id.playLocal)
+        localBox = findViewById(R.id.localBox); romText = findViewById(R.id.romText); saveText = findViewById(R.id.saveText)
+        gameScreen = findViewById(R.id.gameScreen)
+        val wifi = applicationContext.getSystemService(WIFI_SERVICE) as WifiManager
+        val has5 = wifi.is5GHzBandSupported
+        if (!has5) { RoomPrefs.setBand5(this, false); findViewById<View>(R.id.band5).isEnabled = false
+            findViewById<View>(R.id.bandNote).visibility = View.VISIBLE }
+        bandGroup.check(if (RoomPrefs.band5(this) && has5) R.id.band5 else R.id.band24)
+        bandGroup.addOnButtonCheckedListener { _, id, on -> if (on) RoomPrefs.setBand5(this, id == R.id.band5) }
+        qualityGroup.check(when (RoomPrefs.quality(this)) { RoomPrefs.Q_NORMAL -> R.id.q0; RoomPrefs.Q_TURBO -> R.id.q2; else -> R.id.q1 })
+        qualityGroup.addOnButtonCheckedListener { _, id, on ->
+            if (on) RoomPrefs.setQuality(this, when (id) { R.id.q0 -> RoomPrefs.Q_NORMAL; R.id.q2 -> RoomPrefs.Q_TURBO; else -> RoomPrefs.Q_OPTIMIZED })
+        }
+        bgOff.isChecked = RoomPrefs.bgOff(this)
+        bgOff.setOnCheckedChangeListener { _, v -> RoomPrefs.setBgOff(this, v) }
+        playLocal.isChecked = RoomPrefs.playLocal(this)
+        playLocal.setOnCheckedChangeListener { _, v -> RoomPrefs.setPlayLocal(this, v); renderOptions() }
+        findViewById<MaterialButton>(R.id.pickRom).setOnClickListener { romPicker.launch(arrayOf("*/*")) }
+        findViewById<MaterialButton>(R.id.pickSave).setOnClickListener { savePicker.launch(arrayOf("*/*")) }
+        findViewById<MaterialButton>(R.id.settings).setOnClickListener { startActivity(Intent(this, SettingsActivity::class.java)) }
+        gameScreen.setOnClickListener { startActivity(Intent(this, GameActivity::class.java)) }
+        renderOptions()
         val box = findViewById<LinearLayout>(R.id.players)
         for (i in 0 until 4) {
             val t = TextView(this).apply { textSize = 16f; setPadding(0, 8, 0, 4) }
@@ -90,7 +153,7 @@ class MainActivity : AppCompatActivity() {
         openClose.setOnClickListener {
             if (RoomState.phase == RoomState.Phase.OPEN || RoomState.phase == RoomState.Phase.PLAYING ||
                 RoomState.phase == RoomState.Phase.OPENING) RoomService.send(this, RoomService.ACTION_CLOSE)
-            else if (permissionsOk()) openRoom()
+            else if (permissionsOk()) preflight()
         }
         start.setOnClickListener { RoomService.send(this, RoomService.ACTION_START) }
         end.setOnClickListener { RoomService.send(this, RoomService.ACTION_END) }
@@ -133,6 +196,27 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
+    private fun renderOptions() {
+        val busy = RoomState.phase == RoomState.Phase.OPEN || RoomState.phase == RoomState.Phase.PLAYING ||
+            RoomState.phase == RoomState.Phase.OPENING
+        val has5 = (applicationContext.getSystemService(WIFI_SERVICE) as WifiManager).is5GHzBandSupported
+        findViewById<View>(R.id.band24).isEnabled = !busy
+        findViewById<View>(R.id.band5).isEnabled = !busy && has5
+        listOf(R.id.q0, R.id.q1, R.id.q2, R.id.pickRom, R.id.pickSave).forEach { findViewById<View>(it).isEnabled = !busy }
+        playLocal.isEnabled = !busy; bgOff.isEnabled = !busy
+        localBox.visibility = if (playLocal.isChecked) View.VISIBLE else View.GONE
+        romText.text = RoomPrefs.romName(this).ifEmpty { getString(R.string.rom_none) }
+        saveText.text = RoomPrefs.saveName(this).ifEmpty { getString(R.string.save_none) }
+    }
+
+    /** capability popup (weak phones), battery explanation (first open), then the room */
+    private fun preflight() {
+        if (RoomPrefs.playLocal(this) && RoomPrefs.romUri(this) == null) {
+            Toast.makeText(this, R.string.rom_need, Toast.LENGTH_LONG).show(); return
+        }
+        Preflight.capabilityStep(this) { Preflight.batteryStep(this, false) { openRoom() } }
+    }
+
     private fun openRoom() {
         val n = name.text?.toString()?.trim().orEmpty().ifEmpty { Build.MODEL.take(22) }
         getSharedPreferences("room", MODE_PRIVATE).edit().putString("name", n).apply()
@@ -155,7 +239,7 @@ class MainActivity : AppCompatActivity() {
         super.onRequestPermissionsResult(code, perms, res)
         val essential = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.NEARBY_WIFI_DEVICES
                         else Manifest.permission.ACCESS_FINE_LOCATION
-        if (checkSelfPermission(essential) == PackageManager.PERMISSION_GRANTED) openRoom()
+        if (checkSelfPermission(essential) == PackageManager.PERMISSION_GRANTED) preflight()
         else { RoomState.message = getString(R.string.err_permission); render() }
     }
 
@@ -166,7 +250,17 @@ class MainActivity : AppCompatActivity() {
         hint.text = if (open) getString(R.string.hint_console, s.ssid.removePrefix("DIRECT-PT-")) else s.trustStatus
         openClose.text = getString(if (open || s.phase == RoomState.Phase.OPENING) R.string.close_room else R.string.open_room)
         name.isEnabled = !open && s.phase != RoomState.Phase.OPENING
-        start.isEnabled = s.phase == RoomState.Phase.OPEN && s.slots.count { it.state == 3 } >= 2
+        val ready = s.slots.count { it.state == 3 } +
+            (if (s.localSlot in 0..3 && s.slots[s.localSlot].state != 3) 1 else 0)
+        start.isEnabled = s.phase == RoomState.Phase.OPEN && ready >= 2
+        renderOptions()
+        gameScreen.isEnabled = s.phase == RoomState.Phase.PLAYING
+        // the screen stays on while consoles are in the room
+        if (open || s.phase == RoomState.Phase.OPENING) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (s.phase == RoomState.Phase.PLAYING) {
+            if (!gameLaunched) { gameLaunched = true; startActivity(Intent(this, GameActivity::class.java)) }
+        } else gameLaunched = false
         end.isEnabled = s.phase == RoomState.Phase.PLAYING
         var uploading = false
         for (i in 0 until 4) {

@@ -25,7 +25,12 @@ static struct pth_host *H;
 static struct pth_lr *LR;
 static pthread_t T;
 static int running;
-static char cache_dir[512], name[64], bundled_path[512], bundled_build[64], sysdir[512];
+#define MAXBUNDLED 8
+static char cache_dir[512], name[64], sysdir[512];
+/* bundled twins, one per official build: parallel lists (first = the build of this app's own local player) */
+static char bundled_pbuf[MAXBUNDLED * 512], bundled_bbuf[MAXBUNDLED * 64];
+static const char *bundled_path[MAXBUNDLED], *bundled_build[MAXBUNDLED];
+static unsigned nbundled;
 static struct pth_trusted_core trusted[MAXTRUST];
 static unsigned ntrusted;
 
@@ -50,7 +55,9 @@ static void lr_log(void *ctx, const char *line) { __android_log_print(ANDROID_LO
 
 static const char *bundled(void *ctx, const char *build_id)
 {
-  return bundled_path[0] && !strcmp(build_id, bundled_build) ? bundled_path : NULL;
+  for (unsigned i = 0; i < nbundled; i++)
+    if (!strcmp(build_id, bundled_build[i])) return bundled_path[i];
+  return NULL;
 }
 
 static void *run(void *arg)
@@ -68,6 +75,23 @@ static void cstr(JNIEnv *e, jstring s, char *out, size_t cap)
   if (c) { snprintf(out, cap, "%s", c); (*e)->ReleaseStringUTFChars(e, s, c); }
 }
 
+/* newline-joined jstring -> non-empty lines (pointers into buf, which keeps the text) */
+static unsigned split_lines(JNIEnv *e, jstring s, char *buf, size_t cap, const char **lines, unsigned max)
+{
+  unsigned n = 0;
+  cstr(e, s, buf, cap);
+  for (char *p = buf; *p && n < max;) {
+    char *nl = strchr(p, '\n');
+    if (nl) *nl = 0;
+    size_t len = strlen(p);
+    while (len && p[len - 1] == '\r') p[--len] = 0;
+    if (len) lines[n++] = p;
+    if (!nl) break;
+    p = nl + 1;
+  }
+  return n;
+}
+
 /* Can this process map memory writable + executable (the recompiler's code cache)? */
 JNIEXPORT jboolean JNICALL Java_io_pixeltether_room_NativeHost_jitProbe(JNIEnv *e, jclass c)
 {
@@ -82,8 +106,8 @@ JNIEXPORT jboolean JNICALL Java_io_pixeltether_room_NativeHost_jitProbe(JNIEnv *
   return JNI_TRUE;
 }
 
-/* start(cacheDir, systemDir, name, abi, trustedText, bundledCorePath, bundledBuildId, bindIp, maxPlayers,
- *       interpreter, delay): 0 = running, <0 = error */
+/* start(cacheDir, systemDir, name, abi, trustedText, bundledCorePaths, bundledBuildIds, bindIp, maxPlayers,
+ *       interpreter, delay): 0 = running, <0 = error. bundledCorePaths / bundledBuildIds: newline-joined parallel lists. */
 JNIEXPORT jint JNICALL Java_io_pixeltether_room_NativeHost_start(JNIEnv *e, jclass c, jstring jcache, jstring jsys,
     jstring jname, jstring jabi, jstring jtrust, jstring jbpath, jstring jbbuild, jstring jbind, jint maxp,
     jint interp, jint delay)
@@ -94,8 +118,14 @@ JNIEXPORT jint JNICALL Java_io_pixeltether_room_NativeHost_start(JNIEnv *e, jcla
   cstr(e, jsys, sysdir, sizeof(sysdir));
   cstr(e, jname, name, sizeof(name));
   cstr(e, jabi, abi, sizeof(abi));
-  cstr(e, jbpath, bundled_path, sizeof(bundled_path));
-  cstr(e, jbbuild, bundled_build, sizeof(bundled_build));
+  nbundled = 0;
+  {
+    const char *pl[MAXBUNDLED], *bl[MAXBUNDLED];
+    unsigned np = split_lines(e, jbpath, bundled_pbuf, sizeof(bundled_pbuf), pl, MAXBUNDLED);
+    unsigned nb = split_lines(e, jbbuild, bundled_bbuf, sizeof(bundled_bbuf), bl, MAXBUNDLED);
+    for (unsigned i = 0; i < np && i < nb; i++) { bundled_path[i] = pl[i]; bundled_build[i] = bl[i]; }
+    nbundled = np < nb ? np : nb;
+  }
   cstr(e, jbind, bind, sizeof(bind));
   const char *t = jtrust ? (*e)->GetStringUTFChars(e, jtrust, NULL) : NULL;
   ntrusted = t ? pth_trust_parse(t, trusted, MAXTRUST) : 0;
@@ -184,4 +214,180 @@ JNIEXPORT jstring JNICALL Java_io_pixeltether_room_NativeHost_stats(JNIEnv *e, j
                           st[i].name, st[i].frame, st[i].lead, st[i].rtt_ms, st[i].resyncs, st[i].delay);
   }
   return (*e)->NewStringUTF(e, out);
+}
+
+/* ---------------------------------------------------------------- the phone as a player (src/pt_host local slot) */
+
+/* addLocal(rom, save?, name): slot >= 0, <0 error (see pth_host_add_local). The scheduler samples the pad set by
+ * localInput() (paced, same input delay as the consoles). */
+JNIEXPORT jint JNICALL Java_io_pixeltether_room_NativeHost_addLocal(JNIEnv *e, jclass c, jbyteArray jrom,
+    jbyteArray jsave, jstring jname)
+{
+  if (!running || !jrom) return -1;
+  const jsize rn = (*e)->GetArrayLength(e, jrom);
+  const jsize sn = jsave ? (*e)->GetArrayLength(e, jsave) : 0;
+  jbyte *rom = (*e)->GetByteArrayElements(e, jrom, NULL);
+  jbyte *save = sn ? (*e)->GetByteArrayElements(e, jsave, NULL) : NULL;
+  char nm[32];
+  cstr(e, jname, nm, sizeof(nm));
+  struct pth_local_cfg lc;
+  memset(&lc, 0, sizeof(lc));
+  lc.rom = (const uint8_t *)rom; lc.rom_size = (size_t)rn;
+  lc.save = (const uint8_t *)save; lc.save_size = (size_t)sn;
+  lc.name = nm;
+  int rc = rom ? pth_host_add_local(H, &lc) : -1;
+  if (rom) (*e)->ReleaseByteArrayElements(e, jrom, rom, JNI_ABORT);
+  if (save) (*e)->ReleaseByteArrayElements(e, jsave, save, JNI_ABORT);
+  return rc;
+}
+
+JNIEXPORT jint JNICALL Java_io_pixeltether_room_NativeHost_removeLocal(JNIEnv *e, jclass c)
+{
+  return running ? pth_host_remove_local(H) : -1;
+}
+
+/* current pad of the phone's player (libretro joypad bits: B Y Select Start Up Down Left Right A X L R) */
+JNIEXPORT void JNICALL Java_io_pixeltether_room_NativeHost_localInput(JNIEnv *e, jclass c, jint buttons)
+{
+  if (running) pth_host_local_pad(H, (uint32_t)buttons);
+}
+
+/* battery save of the local game (live while playing, last one after), null when none */
+JNIEXPORT jbyteArray JNICALL Java_io_pixeltether_room_NativeHost_localSave(JNIEnv *e, jclass c)
+{
+  if (!running) return NULL;
+  size_t n = pth_host_local_save(H, NULL, 0);
+  if (!n) return NULL;
+  uint8_t *b = malloc(n);
+  if (!b) return NULL;
+  n = pth_host_local_save(H, b, n);
+  jbyteArray r = (*e)->NewByteArray(e, (jsize)n);
+  if (r) (*e)->SetByteArrayRegion(e, r, 0, (jsize)n, (const jbyte *)b);
+  free(b);
+  return r;
+}
+
+static uint32_t frame_seq[PTH_MAX_PLAYERS];
+
+/* frame(slot, directBuffer): copies the newest frame NOT yet returned for that slot (tightly packed rows, RGB565
+ * little endian for gpSP). Returns 0 when there is nothing new / not tapped / buffer too small, else
+ * w | h << 16 | pitchBytes << 32 | format << 48 (format 0 = RGB565). */
+JNIEXPORT jlong JNICALL Java_io_pixeltether_room_NativeHost_frame(JNIEnv *e, jclass c, jint slot, jobject buf)
+{
+  if (!running || slot < 0 || slot >= PTH_MAX_PLAYERS || !buf) return 0;
+  void *p = (*e)->GetDirectBufferAddress(e, buf);
+  const jlong cap = (*e)->GetDirectBufferCapacity(e, buf);
+  if (!p || cap <= 0) return 0;
+  struct pth_frame_info fi;
+  memset(&fi, 0, sizeof(fi));
+  fi.seq = frame_seq[slot];
+  if (pth_host_frame(H, slot, p, (size_t)cap, &fi) != 1) return 0;
+  frame_seq[slot] = fi.seq;
+  return (jlong)fi.w | ((jlong)fi.h << 16) | ((jlong)(fi.pitch & 0xFFFF) << 32) | ((jlong)(fi.fmt & 0xFF) << 48);
+}
+
+/* spectator view of any slot: on = every frame; the local slot is always tapped */
+JNIEXPORT jboolean JNICALL Java_io_pixeltether_room_NativeHost_setTap(JNIEnv *e, jclass c, jint slot, jboolean on)
+{
+  if (!running) return JNI_FALSE;
+  if (slot >= 0 && slot < PTH_MAX_PLAYERS) frame_seq[slot] = 0;
+  return pth_host_set_tap(H, slot, on ? PTH_TAP_ALL : PTH_TAP_OFF) == 0;
+}
+
+/* mode 0 off, 1 every frame, 2 every second frame (saves CPU) */
+JNIEXPORT jboolean JNICALL Java_io_pixeltether_room_NativeHost_setTapMode(JNIEnv *e, jclass c, jint slot, jint mode)
+{
+  if (!running) return JNI_FALSE;
+  if (slot >= 0 && slot < PTH_MAX_PLAYERS) frame_seq[slot] = 0;
+  return pth_host_set_tap(H, slot, mode) == 0;
+}
+
+/* audioRead(dst): fills dst with interleaved stereo samples; returns STEREO FRAMES copied (samples = 2 x) */
+JNIEXPORT jint JNICALL Java_io_pixeltether_room_NativeHost_audioRead(JNIEnv *e, jclass c, jshortArray dst)
+{
+  if (!running || !dst) return 0;
+  const jsize cap = (*e)->GetArrayLength(e, dst) / 2;
+  int16_t tmp[2048 * 2];
+  jsize done = 0;
+  while (done < cap) {
+    size_t want = (size_t)(cap - done) < 2048 ? (size_t)(cap - done) : 2048;
+    size_t n = pth_host_audio_read(H, tmp, want);
+    if (!n) break;
+    (*e)->SetShortArrayRegion(e, dst, done * 2, (jsize)n * 2, (const jshort *)tmp);
+    done += (jsize)n;
+  }
+  return done;
+}
+
+JNIEXPORT jint JNICALL Java_io_pixeltether_room_NativeHost_audioRate(JNIEnv *e, jclass c)
+{
+  return running ? (jint)pth_host_audio_rate(H) : 0;
+}
+
+/* growable JSON text */
+struct jb { char *p; size_t n, cap; };
+static void jb_add(struct jb *b, const char *s, size_t k)
+{
+  if (b->n + k + 1 > b->cap) {
+    size_t cap = (b->n + k + 1) * 2;
+    char *p = realloc(b->p, cap);
+    if (!p) return;
+    b->p = p; b->cap = cap;
+  }
+  memcpy(b->p + b->n, s, k);
+  b->n += k;
+  b->p[b->n] = 0;
+}
+static void jb_str(struct jb *b, const char *s)
+{
+  jb_add(b, "\"", 1);
+  for (; *s; s++) {
+    char t[8];
+    if (*s == '"' || *s == '\\') { t[0] = '\\'; t[1] = *s; jb_add(b, t, 2); }
+    else if ((unsigned char)*s < 0x20) { int k = snprintf(t, sizeof(t), "\\u%04x", (unsigned char)*s); jb_add(b, t, (size_t)k); }
+    else jb_add(b, s, 1);
+  }
+  jb_add(b, "\"", 1);
+}
+
+/* coreOptions(): JSON array of the local instance's options (empty while no game runs):
+ * [{"key":..,"desc":..,"values":["a","b"],"cur":..,"def":..,"locked":true|false}, ...] */
+JNIEXPORT jstring JNICALL Java_io_pixeltether_room_NativeHost_coreOptions(JNIEnv *e, jclass c)
+{
+  struct jb b = { NULL, 0, 0 };
+  jb_add(&b, "[", 1);
+  struct pth_option *o = running ? malloc(sizeof(*o) * 128) : NULL;
+  int n = o ? pth_host_core_options(H, o, 128) : -1;
+  for (int i = 0; i < n; i++) {
+    if (i) jb_add(&b, ",", 1);
+    jb_add(&b, "{\"key\":", 7); jb_str(&b, o[i].key);
+    jb_add(&b, ",\"desc\":", 8); jb_str(&b, o[i].desc);
+    jb_add(&b, ",\"values\":[", 11);
+    char v[256];
+    snprintf(v, sizeof(v), "%s", o[i].values);
+    for (char *s = v, *t; s; s = t ? t + 1 : NULL) {
+      t = strchr(s, '|');
+      if (t) *t = 0;
+      if (s != v) jb_add(&b, ",", 1);
+      jb_str(&b, s);
+    }
+    jb_add(&b, "],\"cur\":", 8); jb_str(&b, o[i].cur);
+    jb_add(&b, ",\"def\":", 7); jb_str(&b, o[i].def);
+    jb_add(&b, o[i].locked ? ",\"locked\":true}" : ",\"locked\":false}", o[i].locked ? 14 : 15);
+  }
+  jb_add(&b, "]", 1);
+  free(o);
+  jstring r = (*e)->NewStringUTF(e, b.p ? b.p : "[]");
+  free(b.p);
+  return r;
+}
+
+/* setCoreOption(key, value): true = applied (or kept for the next game when none runs); false = unknown key or
+ * value, locked while playing, or no local player */
+JNIEXPORT jboolean JNICALL Java_io_pixeltether_room_NativeHost_setCoreOption(JNIEnv *e, jclass c, jstring jk, jstring jv)
+{
+  char k[64], v[64];
+  cstr(e, jk, k, sizeof(k));
+  cstr(e, jv, v, sizeof(v));
+  return running && pth_host_set_core_option(H, k, v) == 0;
 }

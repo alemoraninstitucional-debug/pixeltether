@@ -5,6 +5,9 @@
  * each console's R2 press frame.
  *
  *   room_core <core.so> <rom.gba> <players> <frames> <cache dir> [--trust FILE] [--delay D] [--corrupt F]
+ *             [--core2 FILE]
+ * --core2 FILE: mixed room, the odd consoles (2nd, 4th) run FILE (another official build) and the server bundles
+ *               both cores. With --trust, FILE's build must be listed or those consoles are REFUSED.
  *
  * Prints RESULT room_core=PASS/FAIL/REFUSED. */
 #define _GNU_SOURCE
@@ -43,10 +46,16 @@ static void hev(void *ctx, int e, int slot, int v, const char *text)
     fprintf(stderr, "[server] ev %d slot %d v %d %s\n", e, slot, v, text ? text : "");
 }
 
+/* bundled cores by build id (a mixed room has two: --core2) */
+static struct { char build[64]; const char *path; } bundles[2];
+static unsigned nbundles;
+
 static const char *bundled_core_cb(void *ctx, const char *build_id)
 {
-  (void)build_id;
-  return (const char *)ctx;
+  (void)ctx;
+  for (unsigned i = 0; i < nbundles; i++)
+    if (!strcmp(bundles[i].build, build_id)) return bundles[i].path;
+  return NULL;
 }
 
 static void *server_main(void *h) { pth_host_run(h); return NULL; }
@@ -313,13 +322,14 @@ static unsigned parse_u(const char *s, const char *key)
 
 int main(int argc, char **argv)
 {
-  const char *trust_file = NULL;
+  const char *trust_file = NULL, *core2 = NULL;
   int D = 2, corrupt_at = -1;
   char *pos[8];
   int np = 0;
   for (int i = 1; i < argc; i++) {
     if (!strcmp(argv[i], "--trust") && i + 1 < argc) trust_file = argv[++i];
     else if (!strcmp(argv[i], "--delay") && i + 1 < argc) D = atoi(argv[++i]);
+    else if (!strcmp(argv[i], "--core2") && i + 1 < argc) core2 = argv[++i];
     else if (!strcmp(argv[i], "--corrupt") && i + 1 < argc) corrupt_at = atoi(argv[++i]);
     else if (np < 8) pos[np++] = argv[i];
   }
@@ -336,7 +346,7 @@ int main(int argc, char **argv)
 
   struct core_console C[MAX_CON];
   for (unsigned s = 0; s < n; s++) {
-    if (open_console(&C[s], s, core, rom, rom_b, rom_n, cache)) return 2;
+    if (open_console(&C[s], s, (core2 && (s & 1)) ? core2 : core, rom, rom_b, rom_n, cache)) return 2;
     /* each console runs some normal frames before pressing R2 */
     for (unsigned k = 0; k < 30 + 7 * s; k++) C[s].run();
   }
@@ -359,7 +369,25 @@ int main(int argc, char **argv)
     snprintf(trusted[0].abi, sizeof(trusted[0].abi), "x86_64");
     snprintf(trusted[0].build_id, sizeof(trusted[0].build_id), "%s", build);
     nt = 1;
+    if (core2) {
+      memset(&trusted[1], 0, sizeof(trusted[1]));
+      pth_file_sha256(core2, trusted[1].sha256, &sz);
+      trusted[1].size = (uint32_t)sz;
+      trusted[1].link_abi = C[1].link_abi();
+      snprintf(trusted[1].abi, sizeof(trusted[1].abi), "x86_64");
+      snprintf(trusted[1].build_id, sizeof(trusted[1].build_id), "%s", C[1].build_id());
+      nt = 2;
+    }
   }
+  snprintf(bundles[0].build, sizeof(bundles[0].build), "%s", build);
+  bundles[0].path = core;
+  nbundles = 1;
+  if (core2) {
+    snprintf(bundles[1].build, sizeof(bundles[1].build), "%s", C[1].build_id());
+    bundles[1].path = core2;
+    nbundles = 2;
+  }
+  fprintf(stderr, "[test] builds: %s%s%s\n", build, core2 ? " + " : "", core2 ? C[1].build_id() : "");
 
   const int pair_port = 47881;
   const int pth_port = 47885;
@@ -372,7 +400,7 @@ int main(int argc, char **argv)
   hc.be = be; hc.name = "TestPhone"; hc.cache_dir = cache; hc.abi = "x86_64"; hc.bind_ip = "127.0.0.1";
   hc.pair_port = pair_port; hc.pth_port = pth_port; hc.auto_accept = 1; hc.max_players = (int)n; hc.hash_every = 60;
   hc.trusted = trusted; hc.ntrusted = nt;
-  hc.bundled_core = bundled_core_cb; hc.ctx = (void *)core;
+  hc.bundled_core = bundled_core_cb; hc.ctx = NULL;
   hc.event = hev;
   struct pth_host *H = pth_host_new(&hc);
   pth_host_set_delay(H, D);
@@ -414,8 +442,12 @@ int main(int argc, char **argv)
   unsigned done = 0;
   for (unsigned s = 0; s < n; s++) if (C[s].done) done++;
 
+  double t_ref = 0;
   while (done < n && now_s() - t0 < 300) {
     int progress = 0;
+    /* a refused console never starts the game: the others wait for it, so end the test shortly after */
+    if (refused_seen && !t_ref) t_ref = now_s();
+    if (t_ref && now_s() - t_ref > 2) break;
     for (unsigned s = 0; s < n; s++) {
       struct core_console *c = &C[s];
       if (c->done) continue;
