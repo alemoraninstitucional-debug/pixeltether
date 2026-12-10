@@ -643,6 +643,13 @@ def iface_ipv4s(iface):
     return re.findall(r"inet\s+(\d+\.\d+\.\d+\.\d+)", out)
 
 
+def ping_answers(ip):
+    """Unprivileged reachability check (not a broker op): True when 1-packet ping (1 s timeout) answers."""
+    v_ipv4(ip)
+    rc, _out = _exec(["ping", "-c", "1", "-W", "1", ip], timeout=3, root=False)
+    return rc == 0
+
+
 def set_ip(iface, cidr):
     """Add cidr (inside the contract subnets) to iface. (rc, out); 'File exists' is success."""
     v_iface(iface)
@@ -1176,10 +1183,17 @@ KNOWN_SSID_RE = re.compile(r"^[A-Za-z0-9_.][A-Za-z0-9_. -]{0,31}$")   # a previo
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 
+ROOM_PREFIXES = (contract.P2P_NAME_PREFIX, contract.PHONE_PREFIX)
+
+
+def _is_room_ssid(x):
+    return isinstance(x, str) and bool(SSID_RE.fullmatch(x)) and any(
+        x.startswith(p) and len(x) > len(p) for p in ROOM_PREFIXES)
+
+
 def v_ssid(x):
-    """A PixelTether access-point name: prefix + [A-Za-z0-9_.-], at most 32 bytes."""
-    if not isinstance(x, str) or not SSID_RE.fullmatch(x) or not x.startswith(contract.P2P_NAME_PREFIX) \
-            or len(x) <= len(contract.P2P_NAME_PREFIX):
+    """A PixelTether room SSID: console (PixelTether-) or phone server (DIRECT-PT-) + [A-Za-z0-9_.-], <= 32 B."""
+    if not _is_room_ssid(x):
         raise BrokerError("msg.bad_args", "ssid")
     return x
 
@@ -1268,7 +1282,7 @@ def v_room_channel(ch):
     return ch
 
 
-def _nm_add_once(iface, ssid, psk, cidr, ap, fixed, channel5=None):
+def _nm_add_once(iface, ssid, psk, cidr, ap, fixed, channel5=None, phone=False):
     _exec(["nmcli", "connection", "delete", ssid], timeout=15)            # stale leftover, may not exist
     argv = ["nmcli", "connection", "add", "type", "wifi", "ifname", iface, "con-name", ssid, "ssid", ssid]
     if ap:
@@ -1278,27 +1292,30 @@ def _nm_add_once(iface, ssid, psk, cidr, ap, fixed, channel5=None):
             fixed_args = AP_FIXED_CHANNEL if fixed else []
         argv += ["802-11-wireless.mode", "ap"] + fixed_args
     argv += ["802-11-wireless-security.key-mgmt", "wpa-psk", "802-11-wireless-security.psk", psk,
-             "ipv4.method", "manual", "ipv4.addresses", cidr, "ipv6.method", "ignore",
-             "connection.autoconnect", "no"]
+             "ipv4.method", "manual", "ipv4.addresses", cidr]
+    if phone:
+        argv += ["ipv4.never-default", "yes", "ipv4.ignore-auto-dns", "yes"]
+    argv += ["ipv6.method", "ignore", "connection.autoconnect", "no"]
     rc, out = _checked(argv, timeout=20)
     if rc:
         return rc, out
     return _checked(["nmcli", "-w", "60", "connection", "up", ssid, "ifname", iface], timeout=75)
 
 
-def _nm_add(iface, ssid, psk, cidr, ap, channel5=None):
+def _nm_add(iface, ssid, psk, cidr, ap, channel5=None, phone=False):
     v_iface(iface)
     v_ssid(ssid)
     v_psk(psk)
+    cidr = v_cidr(cidr)
     if channel5:                         # 5 GHz: exactly that channel or nothing (the caller falls back to 2.4)
         info = band5_room()
         if channel5 not in info["channels"]:
             return 1, "5 GHz channel %d not usable here (%s)" % (channel5, info["reason"] or "not allowed")
         return _nm_add_once(iface, ssid, psk, cidr, True, True, channel5)
-    rc, out = _nm_add_once(iface, ssid, psk, cidr, ap, ap)
+    rc, out = _nm_add_once(iface, ssid, psk, cidr, ap, ap, phone=phone)
     if rc and ap:
         _exec(["nmcli", "connection", "delete", ssid], timeout=15)
-        rc, out = _nm_add_once(iface, ssid, psk, cidr, ap, False)
+        rc, out = _nm_add_once(iface, ssid, psk, cidr, ap, False, phone=phone)
     return rc, out
 
 
@@ -1308,8 +1325,13 @@ def nm_ap_up(iface, ssid, psk, channel5=None):
     return _nm_add(iface, ssid, psk, _host_cidr(), True, v_room_channel(channel5))
 
 
-def nm_wifi_join(iface, ssid, psk):
-    """Create and activate a station connection with the fixed guest address (no DHCP wait)."""
+def nm_wifi_join(iface, ssid, psk, cidr=None):
+    """Create and activate a station connection with a static address (fixed guest address for console
+    rooms, or a validated CIDR in the contract subnets for phone rooms; no DHCP, no gateway)."""
+    if cidr is not None:
+        cidr = v_cidr(cidr)
+        phone = ipaddress.IPv4Address(cidr.split("/", 1)[0]) in contract.PHONE_NETWORK
+        return _nm_add(iface, ssid, psk, cidr, False, phone=phone)
     return _nm_add(iface, ssid, psk, _guest_cidr(), False)
 
 
@@ -1362,7 +1384,7 @@ def nm_list_rooms(iface):
         ssid, _sep, freq = line.strip().rpartition(":")
         if not _sep:
             ssid, freq = line.strip(), ""
-        if not (SSID_RE.fullmatch(ssid) and ssid.startswith(contract.P2P_NAME_PREFIX)):
+        if not _is_room_ssid(ssid):
             continue
         m = re.match(r"^(\d{4})", freq.strip())
         found.setdefault(ssid, int(m[1]) if m else None)
@@ -1448,7 +1470,7 @@ def nm_active_ap(iface):
         p = line.split(":", 3)
         if len(p) < 4 or p[1] != "802-11-wireless" or p[2] != iface or not UUID_RE.fullmatch(p[0]):
             continue
-        if p[3].startswith(contract.P2P_NAME_PREFIX):
+        if p[3].startswith(ROOM_PREFIXES):
             continue
         rc2, mode = _exec(["nmcli", "-g", "802-11-wireless.mode", "connection", "show", "uuid", p[0]], root=False)
         if rc2 == 0 and _clean(mode).strip() == "ap":
@@ -1814,19 +1836,21 @@ def _cm_file(ssid):
     return os.path.join(connman_dir(), "pixeltether-%s.config" % v_ssid(ssid))
 
 
-def cm_provision(ssid, psk):
+def cm_provision(ssid, psk, cidr=None):
     """Write a ConnMan provisioning file (connman-service.config(5)) so a service for our SSID exists
-    with the passphrase and the fixed guest address: no agent / no DHCP. Refuses read-only or missing
-    directories. Mode 0600 (it holds the passphrase)."""
+    with the passphrase and a static IPv4 address (fixed guest address for console rooms, or a
+    validated CIDR in the contract subnets for phone rooms; no gateway, no DHCP). Refuses read-only
+    or missing directories. Mode 0600 (it holds the passphrase)."""
     v_ssid(ssid)
     v_psk(psk)
+    ip = v_cidr(cidr).split("/", 1)[0] if cidr is not None else contract.GUEST
     d = connman_dir()
     if not os.path.isdir(d) or not os.access(d, os.W_OK):
         raise BrokerError("msg.softap_unsupported", "connman provisioning directory not writable")
     path = _cm_file(ssid)
     tmp = path + ".tmp"
     text = ("[service_pixeltether]\nType = wifi\nName = %s\nSecurity = psk\nPassphrase = %s\n"
-            "IPv4 = %s/255.255.255.0\n" % (ssid, psk, contract.GUEST))
+            "IPv4 = %s/255.255.255.0\n" % (ssid, psk, ip))
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
         f.write(text)
@@ -1913,7 +1937,7 @@ def iwd_scan(iface):
         return []
     found = set()
     for tok in re.findall(r"[A-Za-z0-9_.-]{1,32}", _clean(out)):
-        if tok.startswith(contract.P2P_NAME_PREFIX) and len(tok) > len(contract.P2P_NAME_PREFIX):
+        if _is_room_ssid(tok):
             found.add(tok)
     return sorted(found)
 
@@ -1942,7 +1966,7 @@ def iw_scan_rooms(iface, text=None):
         if m:
             freq = int(m[1])
         m = re.match(r"^\s*SSID:\s*(\S+)\s*$", line)
-        if m and SSID_RE.fullmatch(m[1]) and m[1].startswith(contract.P2P_NAME_PREFIX):
+        if m and _is_room_ssid(m[1]):
             found.setdefault(m[1], freq)
     return sorted([s, f] for s, f in found.items())
 

@@ -1,7 +1,7 @@
 From cbcd07a323bf936d81d752f447ffef7a583eaf8a Mon Sep 17 00:00:00 2001
 From: pixeltether <dev@pixeltether.local>
 Date: Thu, 3 Dec 2026 14:40:52 -0600
-Subject: [PATCH 4/9] Cable Link Session Protection while Direct Link is
+Subject: [PATCH 04/11] Cable Link Session Protection while Direct Link is
  connected
 
 FF override inhibit, serialize/unserialize/cheats/reset refused, throttle

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- launcher icon: Pixelthe (purple handheld, mint screen, happy face) on the dark app background -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp" android:height="48dp" android:viewportWidth="32" android:viewportHeight="32">
+    <path android:fillColor="#1E1A3F" android:pathData="M4,0h24a4,4 0 0 1 4,4v24a4,4 0 0 1 -4,4h-24a4,4 0 0 1 -4,-4v-24a4,4 0 0 1 4,-4z" />
+    <path android:fillColor="#9D8CF0" android:pathData="M9,4h14v1h1v22h-1v1h-14v-1h-1v-22h1z" />
+    <path android:fillColor="#15132A" android:pathData="M10,6h12v10h-12z" />
+    <path android:fillColor="#9EE2D8" android:pathData="M11,7h10v8h-10z" />
+    <path android:fillColor="#1C1A33" android:pathData="M13,9h1v1h-1z M18,9h1v1h-1z M14,13h4v1h-4z M13,12h1v1h-1z M18,12h1v1h-1z M11,19h1v1h1v1h-1v1h-1v-1h-1v-1h1z M20,20h1v1h-1z M22,19h1v1h-1z" />
+</vector>

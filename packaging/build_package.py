@@ -19,7 +19,7 @@ import zlib
 FIXED_TIME = (2026, 1, 1, 0, 0, 0)
 HERE = os.path.dirname(os.path.abspath(__file__))
 MARKS = re.compile(rb"nintendo|game[ _-]?boy", re.I)
-VERSION = "0.8.5"
+VERSION = "0.9.0"
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "app", "pixeltether", "backend"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import components  # noqa: E402

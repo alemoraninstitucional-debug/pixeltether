@@ -1,0 +1,25 @@
+From 2df339f1c4b9ad813ecdaaa566c3cb3015ec6d0c Mon Sep 17 00:00:00 2001
+From: root <root@DESKTOP-AM1HM4M.localdomain>
+Date: Thu, 10 Dec 2026 10:42:03 -0600
+Subject: [PATCH 10/11] PT_GB_APP_VERSION 0.8.5 (bundled in PixelTether v0.8.5)
+
+---
+ libgambatte/libretro/pt_directlink.h | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/libgambatte/libretro/pt_directlink.h b/libgambatte/libretro/pt_directlink.h
+index 1431777..aee2212 100644
+--- a/libgambatte/libretro/pt_directlink.h
++++ b/libgambatte/libretro/pt_directlink.h
+@@ -67,7 +67,7 @@
+ #define PT_SQ_CAP 16              /* cable frames read while waiting for infrared data */
+ #define PT_ID_MAX_TEXT 768
+ #define PT_STATS_MS 30000
+-#define PT_GB_APP_VERSION "0.8.4"       /* PixelTether release of this core (checked by build_package.py) */
++#define PT_GB_APP_VERSION "0.8.5"       /* PixelTether release of this core (checked by build_package.py) */
+ /* This core's own version (v0.8.2+), independent of the app version; embedded as "PixelTether-core gambatte X.Y.Z"
+  * (read by backend/coreversion.py, checked by build_package.py). Bump it whenever the core changes. */
+ #define PT_GB_CORE_VERSION "1.2.0"
+-- 
+2.43.0
+

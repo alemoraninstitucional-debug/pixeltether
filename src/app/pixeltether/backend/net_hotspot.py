@@ -267,8 +267,8 @@ def scan_ssids(wait=4.0):
     return [s for s, _f in scan_rooms(wait)]
 
 
-def scan_rooms(wait=4.0):
-    """[(ssid, MHz or None)] of PixelTether- SSIDs seen by the station supplicant (SCAN_RESULTS column 2)."""
+def scan_rooms(wait=4.0, include_phone=False):
+    """[(ssid, MHz or None)] of room SSIDs seen by the station supplicant (SCAN_RESULTS column 2)."""
     ctrl = nc.find_sta_ctrl()
     if not ctrl:
         raise PTError("msg.softap_unsupported", "no station supplicant")
@@ -276,10 +276,11 @@ def scan_rooms(wait=4.0):
         c.cmd("SCAN")
         time.sleep(wait)
         out = c.cmd("SCAN_RESULTS")
+    prefixes = (contract.P2P_NAME_PREFIX, contract.PHONE_PREFIX) if include_phone else (contract.P2P_NAME_PREFIX,)
     found, seen = [], set()
     for line in out.splitlines()[1:]:
         cols = line.split("\t")
-        if len(cols) >= 5 and cols[4].startswith(contract.P2P_NAME_PREFIX) and cols[4] not in seen:
+        if len(cols) >= 5 and cols[4].startswith(prefixes) and cols[4] not in seen:
             seen.add(cols[4])
             found.append((cols[4], int(cols[1]) if cols[1].isdigit() else None))
     return found
@@ -320,7 +321,7 @@ def _own_station(ctx):
     return path
 
 
-def setup_guest(ctx, ssid, pw):
+def setup_guest(ctx, ssid, pw, assign=True):
     _check(ssid, pw)
     ctrl = nc.find_sta_ctrl() or _own_station(ctx)
     iface = nc.ctrl_iface(ctrl)
@@ -347,6 +348,9 @@ def setup_guest(ctx, ssid, pw):
             if time.monotonic() > end:
                 raise PTError("msg.peer_not_found", "could not join " + ssid)
             ctx.sleep(0.5)
+    if not assign:
+        return {"transport": "hotspot", "role": "guest", "iface": iface, "local_ip": None,
+                "peer_ip": None, "peer_name": ssid, "extra": {"ssid": ssid}}
     nc.assign_ip(ctx.journal, iface, contract.GUEST, bring_up=False)
     nc.validate_route(iface, contract.GUEST, contract.HOST)
     return {"transport": "hotspot", "role": "guest", "iface": iface, "local_ip": contract.GUEST,

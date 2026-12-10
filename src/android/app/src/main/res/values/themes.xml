@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.PixelTether" parent="Theme.Material3.DynamicColors.DayNight.NoActionBar">
+        <item name="colorPrimary">#9D8CF0</item>
+        <item name="colorSecondary">#43D1C0</item>
+    </style>
+</resources>

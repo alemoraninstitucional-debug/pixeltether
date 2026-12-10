@@ -18,6 +18,7 @@
 #define _GNU_SOURCE
 #include "common.h"
 #include "twin_link.h"
+#include "pt_link_port.h"
 
 #if defined(__linux__)
 #include <linux/futex.h>
@@ -70,6 +71,9 @@ static struct {
   uint64_t cpl_at;
   uint16_t v[4];
   bool rfu;                 /* Wireless Adapter method */
+  struct pt_link_port *host;  /* linked instances in one host process (2-4 sides), else NULL */
+  bool replay;              /* console of a phone room: outcomes come from the host's transcript */
+  unsigned nsides;          /* GBAs on the cable (host / replay modes) */
   uint32_t oblen;           /* outgoing RFU packets not handed over yet */
   uint8_t ob[TWIN_MBOX * 4];
 } tw;
@@ -333,7 +337,7 @@ bool twin_start_transfer(uint16_t siocnt)
   if (tw_trace)
     fprintf(tw_trace, "START now=%llu pc=%08x\n", (unsigned long long)tw.now, reg[REG_PC]);
   tw.pend_send = read_ioreg(REG_SIOMLT_SEND);
-  tw.pend_dur = twin_rate_cycles[siocnt & 3] * 2;
+  tw.pend_dur = twin_rate_cycles[siocnt & 3] * (tw.nsides ? tw.nsides : 2);
   return true;
 }
 
@@ -350,9 +354,20 @@ uint32_t twin_next_event(void)
   return t > 0x7FFFFFFF ? 0x7FFFFFFF : (uint32_t)t;
 }
 
+static void host_boundary(void);
+static void replay_boundary(void);
+
 static void boundary(void)
 {
   struct twin_slot mine, theirs;
+  if (tw.host) {
+    host_boundary();
+    return;
+  }
+  if (tw.replay) {
+    replay_boundary();
+    return;
+  }
   memset(&mine, 0, sizeof(mine));
   mine.k = tw.k;
   mine.multi = tw.rfu ? 0 : in_multi_mode();
@@ -410,6 +425,331 @@ static void boundary(void)
 
   tw.k++;
   tw.next_b += (P->multi || C->multi) ? TWIN_SLICE_ACTIVE : TWIN_SLICE_IDLE;
+}
+
+
+/* ---- link transcripts ------------------------------------------------------------------------------
+ * A phone room runs every player's GBA on the phone (linked instances, host_boundary) and each console
+ * runs its own GBA again, locally. The console's cable outcomes come from its slot's transcript: one
+ * record per boundary, captured on the phone, replayed on the console at the same boundary (same twin
+ * cycle), so both copies of that GBA see the same SIOCNT / SIOMULTI values at the same instants.
+ *
+ * Record (little endian):
+ *   0x80 | (n-1) << 2 | f   n (1..32) plain boundaries with flags f (bits 0-1 below)
+ *   f (bit 7 clear)          one boundary, bits:
+ *     0  next slice is short (some GBA in Multi-Play)
+ *     1  this GBA was in Multi-Play at the boundary (verified by the replay)
+ *     2  transfer completion scheduled: u32 delta (completion - boundary), u16 v[4] (SIOMULTI0-3)
+ *     3  this GBA's started transfer was consumed (parent only; verified)
+ *     4  unplugged: this GBA left the room or the session ended
+ */
+enum { TX_ACTIVE = 1, TX_MULTI = 2, TX_CPL = 4, TX_START = 8, TX_GONE = 16 };
+#define TX_RING (1u << 16)
+
+static struct {
+  uint8_t *cap;               /* capture buffer set by the host (NULL: not capturing) */
+  size_t cap_len, cap_size;
+  int cap_ovf;
+  long run_at;                /* offset of the last run byte, -1: none */
+  uint8_t ring[TX_RING];      /* replay feed */
+  uint32_t head, tail;        /* head - tail = bytes pending */
+  unsigned run_left, run_f;
+  int err;                    /* 1 starved, 2 mismatch, 3 bad record, 4 feed overflow */
+  uint64_t records;
+} tx;
+
+static void tx_put(unsigned f, uint32_t delta, const uint16_t *v)
+{
+  if (!tx.cap)
+    return;
+  if (!(f & ~3u)) {
+    if (tx.run_at >= 0 && (size_t)tx.run_at == tx.cap_len - 1) {
+      uint8_t *b = &tx.cap[tx.run_at];
+      if ((*b & 3u) == f && ((*b >> 2) & 31u) < 31u) {
+        *b += 4;
+        return;
+      }
+    }
+    if (tx.cap_len + 1 > tx.cap_size) { tx.cap_ovf = 1; return; }
+    tx.run_at = (long)tx.cap_len;
+    tx.cap[tx.cap_len++] = (uint8_t)(0x80u | f);
+    return;
+  }
+  const size_t need = 1 + ((f & TX_CPL) ? 12 : 0);
+  if (tx.cap_len + need > tx.cap_size) { tx.cap_ovf = 1; return; }
+  uint8_t *o = &tx.cap[tx.cap_len];
+  *o++ = (uint8_t)f;
+  if (f & TX_CPL) {
+    for (unsigned i = 0; i < 4; i++) *o++ = (uint8_t)(delta >> (8 * i));
+    for (unsigned c = 0; c < 4; c++) { *o++ = (uint8_t)v[c]; *o++ = (uint8_t)(v[c] >> 8); }
+  }
+  tx.cap_len += need;
+  tx.run_at = -1;
+}
+
+void twin_tx_capture(void *buf, size_t size)
+{
+  tx.cap = (uint8_t *)buf;
+  tx.cap_size = buf ? size : 0;
+  tx.cap_len = 0;
+  tx.cap_ovf = 0;
+  tx.run_at = -1;
+}
+
+size_t twin_tx_captured(int *overflow)
+{
+  if (overflow) *overflow = tx.cap_ovf;
+  return tx.cap_len;
+}
+
+static inline uint8_t rx_byte(void) { return tx.ring[tx.tail++ & (TX_RING - 1)]; }
+
+int twin_tx_feed(const void *data, size_t len)
+{
+  const uint8_t *d = (const uint8_t *)data;
+  if (len > TX_RING - (tx.head - tx.tail)) { tx.err = 4; return -1; }
+  for (size_t i = 0; i < len; i++)
+    tx.ring[tx.head++ & (TX_RING - 1)] = d[i];
+  return 0;
+}
+
+/* pending bytes (+ boundaries of a started run); err: see tx.err */
+size_t twin_tx_pending(int *err, uint64_t *records)
+{
+  if (err) *err = tx.err;
+  if (records) *records = tx.records;
+  return (size_t)(tx.head - tx.tail) + tx.run_left;
+}
+
+/* next record; false when the feed has none */
+static bool rx_next(unsigned *f, uint32_t *delta, uint16_t *v)
+{
+  if (tx.run_left) {
+    tx.run_left--;
+    *f = tx.run_f;
+    return true;
+  }
+  if (tx.head == tx.tail)
+    return false;
+  const uint8_t b = tx.ring[tx.tail & (TX_RING - 1)];
+  if (b & 0x80) {
+    tx.tail++;
+    tx.run_f = b & 3u;
+    tx.run_left = (b >> 2) & 31u;
+    *f = tx.run_f;
+    return true;
+  }
+  const uint32_t need = 1 + ((b & TX_CPL) ? 12 : 0);
+  if (tx.head - tx.tail < need)
+    return false;
+  if (b & ~31u) { tx.err = 3; return false; }
+  tx.tail++;
+  *f = b;
+  if (b & TX_CPL) {
+    uint32_t d = 0;
+    for (unsigned i = 0; i < 4; i++) d |= (uint32_t)rx_byte() << (8 * i);
+    *delta = d;
+    for (unsigned c = 0; c < 4; c++) { uint16_t lo = rx_byte(); v[c] = lo | (uint16_t)(rx_byte() << 8); }
+  }
+  return true;
+}
+
+static void replay_boundary(void)
+{
+  unsigned f = 0;
+  uint32_t delta = 0;
+  uint16_t v[4] = { 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF };
+  const bool own_multi = in_multi_mode();
+  if (!rx_next(&f, &delta, v)) {
+    if (!tx.err) tx.err = 1;          /* starved: transcript out of step (the host gates whole frames) */
+    twin_detach();
+    return;
+  }
+  tx.records++;
+  if (f & TX_GONE) {
+    twin_detach();
+    return;
+  }
+  if (!!(f & TX_MULTI) != own_multi || (tw.side == 0 && !!(f & TX_START) != tw.pend))
+    tx.err = 2;                       /* diverged: the host resynchronizes this GBA */
+  const uint64_t bt = tw.next_b;
+  if (f & TX_CPL) {
+    tw.cpl = true;
+    tw.cpl_at = bt + delta;
+    memcpy(tw.v, v, sizeof(tw.v));
+    if (tw.side != 0)
+      write_ioreg(REG_SIOCNT, read_ioreg(REG_SIOCNT) | 0x80);
+  }
+  if (f & TX_START)
+    tw.pend = false;
+  tw.k++;
+  tw.next_b += (f & TX_ACTIVE) ? TWIN_SLICE_ACTIVE : TWIN_SLICE_IDLE;
+}
+
+/* Console side of a phone room: this GBA is player `side` of `nsides`; call at the frame where the host
+ * attached its instance (same machine state, same frame). Clears the feed. */
+void twin_replay_attach(unsigned side, unsigned nsides)
+{
+  if (nsides < 2 || nsides > PT_LINK_MAX_SIDES || side >= nsides)
+    return;
+  memset(&tw, 0, sizeof(tw));
+  tx.head = tx.tail = 0;
+  tx.run_left = 0;
+  tx.err = 0;
+  tx.records = 0;
+  tw.replay = true;
+  tw.nsides = nsides;
+  tw.side = side;
+  tw.on = true;
+  tw.next_b = TWIN_SLICE_IDLE;
+  netplay_client_id = side;
+  netplay_num_clients = nsides - 1;
+  serial_mode = SERIAL_MODE_SERIAL_TWIN;
+  serial_set_irq_cycles(0);
+  write_ioreg(REG_SIOCNT, read_ioreg(REG_SIOCNT) & ~0x80);
+  refresh_id_bits();
+}
+
+/* Link position, carried with a resync (a gpSP savestate does not hold it). */
+#define TWIN_LS_MAGIC 0x50544c53u   /* "PTLS" */
+struct twin_link_state {
+  uint32_t magic, k, side, nsides;
+  uint64_t now, next_b, pend_at, cpl_at;
+  uint32_t pend_dur, flags;
+  uint16_t pend_send, v[4], pad;
+};
+
+size_t twin_link_state(void *buf, size_t size)
+{
+  struct twin_link_state ls;
+  if (!buf)
+    return sizeof(ls);
+  if (size < sizeof(ls))
+    return 0;
+  memset(&ls, 0, sizeof(ls));
+  ls.magic = TWIN_LS_MAGIC;
+  ls.k = tw.k; ls.side = tw.side; ls.nsides = tw.nsides;
+  ls.now = tw.now; ls.next_b = tw.next_b; ls.pend_at = tw.pend_at; ls.cpl_at = tw.cpl_at;
+  ls.pend_dur = tw.pend_dur;
+  ls.flags = (tw.on ? 1u : 0) | (tw.pend ? 2u : 0) | (tw.cpl ? 4u : 0);
+  ls.pend_send = tw.pend_send;
+  memcpy(ls.v, tw.v, sizeof(ls.v));
+  memcpy(buf, &ls, sizeof(ls));
+  return sizeof(ls);
+}
+
+/* Console: continue in replay mode from a host instance's link position. */
+bool twin_link_state_set(const void *buf, size_t size)
+{
+  struct twin_link_state ls;
+  if (!buf || size != sizeof(ls))
+    return false;
+  memcpy(&ls, buf, sizeof(ls));
+  if (ls.magic != TWIN_LS_MAGIC || !(ls.flags & 1) || ls.nsides < 2 || ls.nsides > PT_LINK_MAX_SIDES ||
+      ls.side >= ls.nsides)
+    return false;
+  twin_replay_attach(ls.side, ls.nsides);
+  tw.k = ls.k; tw.now = ls.now; tw.next_b = ls.next_b;
+  tw.pend = (ls.flags & 2) != 0; tw.pend_at = ls.pend_at; tw.pend_send = ls.pend_send; tw.pend_dur = ls.pend_dur;
+  tw.cpl = (ls.flags & 4) != 0; tw.cpl_at = ls.cpl_at;
+  memcpy(tw.v, ls.v, sizeof(tw.v));
+  return true;
+}
+
+/* ---- linked instances in one process (pt_link_port.h) ----------------------------------------------- */
+static inline bool host_side_on(const struct pt_link_port *p, unsigned s)
+{
+  return s < p->nsides && (__atomic_load_n(&p->active, __ATOMIC_ACQUIRE) & (1u << s));
+}
+
+static void host_boundary(void)
+{
+  struct pt_link_port *p = tw.host;
+  struct pt_link_slot mine;
+  const uint32_t k = tw.k, want = k + 1;
+  memset(&mine, 0, sizeof(mine));
+  mine.k = k;
+  mine.multi = in_multi_mode();
+  if (tw.side == 0 && tw.pend) {
+    mine.start = 1;
+    mine.send = tw.pend_send;
+    mine.start_at = tw.pend_at;
+    mine.duration = tw.pend_dur;
+  } else {
+    mine.send = read_ioreg(REG_SIOMLT_SEND);
+  }
+  p->slot[tw.side][k & 1] = mine;
+  __atomic_store_n(&p->seq[tw.side], want, __ATOMIC_RELEASE);
+  for (;;) {
+    bool all = true;
+    for (unsigned s = 0; s < p->nsides; s++)
+      if (s != tw.side && host_side_on(p, s) && !reached(__atomic_load_n(&p->seq[s], __ATOMIC_ACQUIRE), want))
+        all = false;
+    if (all)
+      break;
+    if (__atomic_load_n(&p->abort, __ATOMIC_ACQUIRE) || !host_side_on(p, tw.side)) {
+      tx_put(TX_GONE, 0, NULL);
+      twin_detach();                 /* session over, or this player left: unplugged cable */
+      return;
+    }
+    if (p->wait)
+      p->wait(p->wait_ctx, tw.side);
+    else
+      cpu_relax();
+  }
+  if (tw.side == 0)
+    p->boundaries++;
+
+  const uint64_t bt = tw.next_b;
+  bool any_multi = mine.multi;
+  for (unsigned s = 0; s < p->nsides; s++)
+    if (s != tw.side && host_side_on(p, s) && p->slot[s][k & 1].multi)
+      any_multi = true;
+  const struct pt_link_slot *P = host_side_on(p, 0) ? &p->slot[0][k & 1] : NULL;
+  unsigned f = (any_multi ? TX_ACTIVE : 0) | (mine.multi ? TX_MULTI : 0);
+  if (P && P->start) {
+    uint64_t done = P->start_at + P->duration;
+    if (done < bt)
+      done = bt;
+    if (tw.side == 0 || mine.multi) {
+      tw.cpl = true;
+      tw.cpl_at = done;
+      tw.v[0] = P->send;
+      for (unsigned c = 1; c < 4; c++) {
+        const struct pt_link_slot *C = &p->slot[c][k & 1];
+        tw.v[c] = (host_side_on(p, c) && C->multi) ? C->send : 0xFFFF;
+      }
+      f |= TX_CPL;
+    }
+    if (tw.side == 0) {
+      tw.pend = false;
+      p->transfers++;
+      f |= TX_START;
+    } else if (mine.multi)
+      write_ioreg(REG_SIOCNT, read_ioreg(REG_SIOCNT) | 0x80);
+  }
+  tx_put(f, (f & TX_CPL) ? (uint32_t)(tw.cpl_at - bt) : 0, tw.v);
+  tw.k++;
+  tw.next_b += any_multi ? TWIN_SLICE_ACTIVE : TWIN_SLICE_IDLE;
+}
+
+void pt_link_attach(struct pt_link_port *port, unsigned side)
+{
+  if (!port || port->magic != PT_LINK_PORT_MAGIC || port->version != PT_LINK_PORT_VERSION ||
+      port->nsides < 2 || port->nsides > PT_LINK_MAX_SIDES || side >= port->nsides)
+    return;
+  memset(&tw, 0, sizeof(tw));
+  tw.host = port;
+  tw.nsides = port->nsides;
+  tw.side = side;
+  tw.on = true;
+  tw.next_b = TWIN_SLICE_IDLE;
+  netplay_client_id = side;
+  netplay_num_clients = port->nsides - 1;
+  serial_mode = SERIAL_MODE_SERIAL_TWIN;
+  serial_set_irq_cycles(0);
+  write_ioreg(REG_SIOCNT, read_ioreg(REG_SIOCNT) & ~0x80);
+  refresh_id_bits();
 }
 
 static bool complete(void)

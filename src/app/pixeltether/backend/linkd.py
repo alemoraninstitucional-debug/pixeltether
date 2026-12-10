@@ -267,6 +267,10 @@ class Daemon:
         for k in ("role", "transport", "usb_via", "usb_stack", "local_ip", "peer_ip", "peer_name", "qos",
                   "rom_share", "profile"):
             out[k] = d.get(k)
+        is_android = d.get("peer_kind") == "android_host"
+        out["peer_kind"] = "android_host" if is_android else "console"
+        if is_android:
+            out["server_port"] = contract.SERVER_PORT
         sid, key = self.session_id, self.key_hex
         if linked and self.session_written and sid and key:
             out["session_id"], out["session_key"] = sid, key
@@ -812,7 +816,7 @@ class Daemon:
         prof0 = "normal"
         st.set(state="connecting", transport=link["transport"], role=link["role"], iface=link.get("iface"),
                local_ip=local, peer_ip=peer, peer_name=link.get("peer_name"), message="msg.connecting",
-               usb_via=link.get("usb_via"),
+               usb_via=link.get("usb_via"), peer_kind=link.get("peer_kind"),
                profile=prof0, qos=False)
         st.flush(force=True)
         bind, target = local, peer
@@ -842,7 +846,7 @@ class Daemon:
         giveup_after = _f("PT_PEER_GIVEUP", 600.0)
         muos = link.get("muos_peer")
         stock_wait = _f("PT_MUOS_STOCK_WAIT", 8.0)
-        self.peer_kind = None
+        self.peer_kind = link.get("peer_kind")
         pt_heard = False                         # any PixelTether datagram (echo reply / pairing) from the peer
         if muos:
             self.log("muos peer: Device Link (mulink) link; waiting up to %.0fs for PixelTether on the other "
@@ -957,7 +961,10 @@ class Daemon:
                 st.set(pair=self.pair_view(now, pending_since if not self.paired else None))
                 st.set(pair_code=pr.code if not self.paired else None)
             # ---- connection state
-            reach = last_reply is not None and now - last_reply <= peer_timeout
+            if self.peer_kind == "android_host" and self.paired and not confirmed:
+                confirmed, first_reach = True, now
+            reach = (last_reply is not None and now - last_reply <= peer_timeout) or (
+                self.peer_kind == "android_host" and self.paired and last_reply is None)
             if reach and self.paired and st.d["state"] != "connected" and (not iface or nc.iface_exists(iface)):
                 self.ever_linked = True
                 if not self.connected_once:
@@ -979,8 +986,8 @@ class Daemon:
                 if confirmed:
                     stats.add(None)
             rtt, jit, loss = stats.values()
-            if self.peer_kind == "muos":
-                rtt = jit = loss = None          # no echo service on a stock muOS console
+            if self.peer_kind == "muos" or (self.peer_kind == "android_host" and last_reply is None):
+                rtt = jit = loss = None          # no echo service on stock muOS or phone link server
             if iface and not nc.iface_exists(iface) and st.d["state"] != "error":
                 st.set(state="error", message="msg.link_down", rtt_ms=None)
                 err_since = now

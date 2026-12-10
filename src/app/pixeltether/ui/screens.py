@@ -763,7 +763,9 @@ class TransportScreen(Screen):
 
     def hold_pair_screen(self, app):
         """Rooms pair without a code screen: the host answers Accept / Decline here, the guest consented
-        by picking the room."""
+        by picking the room. Phone rooms still show the 4-digit pairing code screen."""
+        if self.mode == "search" and self.joining and (self.found.get(self.joining) or {}).get("kind") == "server":
+            return False
         return self.rooms_on()
 
     def _name(self, pid):
@@ -921,11 +923,13 @@ class TransportScreen(Screen):
             for p in data.get("peers") or []:
                 if not (isinstance(p, dict) and p.get("addr")):
                     continue
-                pid = str(p.get("id") or p.get("mac_tail") or p.get("name") or p["addr"])
+                kind = p.get("kind") or "console"
+                pid = str(p.get("id") or p.get("mac_tail") or (("server:" + str(p.get("name") or p["addr"]))
+                          if kind == "server" else (p.get("name") or p["addr"])))
                 if pid not in self.found:
                     ptlog_info("wifi room: found %s" % (p.get("name") or pid))
                 self.found[pid] = {"name": str(p.get("name") or pid), "addr": p["addr"], "seen": now,
-                                   "mac_tail": p.get("mac_tail"),
+                                   "mac_tail": p.get("mac_tail"), "kind": kind,
                                    "band": p.get("band") if p.get("band") in ("2.4", "5") else None}
             if "radio_5ghz" in data:
                 self.radio5 = data.get("radio_5ghz")
@@ -938,7 +942,8 @@ class TransportScreen(Screen):
         self._wsubmit(app, ["wifi-direct", "scan"], cb, 45.0)
 
     def rooms(self):
-        return sorted(self.found.items(), key=lambda kv: (kv[1]["name"], kv[0]))
+        return sorted(self.found.items(),
+                      key=lambda kv: (0 if kv[1].get("kind") == "server" else 1, kv[1]["name"], kv[0]))
 
     def room_names(self):
         """[(id, display name)]: short names; the same name twice is told apart by the MAC tail, else a number."""
@@ -1023,8 +1028,11 @@ class TransportScreen(Screen):
         if found:
             rows.append(head(t("wifi.rooms")))
             for pid, n in found:
-                band = (self.found.get(pid) or {}).get("band")
+                info = self.found.get(pid) or {}
+                band = info.get("band")
                 label = t("wifi.room", name=n)
+                if info.get("kind") == "server":
+                    label += " (" + t("wifi.server") + ")"
                 if band:
                     label += "  " + t(BAND_BADGE[band])
                 rows.append(item("room:" + pid, label))

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- notification icon: a small handheld (white silhouette) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="16" android:viewportHeight="24">
+    <path android:fillColor="#FFFFFFFF"
+        android:pathData="M1,0h14v1h1v22h-1v1h-14v-1h-1v-22h1z M3,3v8h10v-8z M3,14v1h-1v1h1v1h1v-1h1v-1h-1v-1z M11,16v1h1v-1z" />
+</vector>

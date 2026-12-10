@@ -19,6 +19,12 @@
 
 
 #include "common.h"
+#ifdef PT_BENCH
+extern int pt_bench_audio_off;
+#define PT_SOUND_ON (sound_on == 1 && !pt_bench_audio_off)
+#else
+#define PT_SOUND_ON (sound_on == 1)
+#endif
 
 direct_sound_struct direct_sound_channel[2];
 gbc_sound_struct gbc_sound_channel[4];
@@ -75,7 +81,7 @@ unsigned sound_timer(fixed8_24 frequency_step, u32 channel)
   ds->fifo_base = (ds->fifo_base + 1) % 32;
   next_sample = ds->fifo[ds->fifo_base] * 256;
 
-  if(sound_on == 1)
+  if(PT_SOUND_ON)
   {
     current_sample >>= ds->volume_halve;
     next_sample >>= ds->volume_halve;
@@ -447,7 +453,7 @@ void render_gbc_sound()
     gbc_sound_partial_ticks &= 0xFFFF;
   }
 
-  if(sound_on == 1)
+  if(PT_SOUND_ON)
   {
     s8 *wave_bank;
     gs = gbc_sound_channel + 0;

@@ -16,6 +16,7 @@
 #include "memmap.h"
 #endif
 #include "replica_net.h"
+#include "phone_room.h"
 #include <time.h>
 bool pt_protected(void);
 void pt_notice(int kind);
@@ -73,9 +74,27 @@ static float audio_samples_accumulator = 0.0f;
  * mid-session changes (retro_run variable check), where issuing
  * RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO is legal; at load time the new rate
  * is picked up by the normal av_info and buffer init paths. */
+#ifdef PT_BENCH
+/* Private host benchmark (tools/hostbench): per-instance switches. video: 1 = render every frame,
+ * 0 = never render, 2 = render every other frame. audio_off: skip the PSG / Direct Sound mixing and the
+ * output resampling (the bench approximation of "guest sound off": SOUNDCNT_X channel flags then read 0). */
+int pt_bench_video = 1;
+int pt_bench_audio_off = 0;
+static unsigned pt_bench_fc;
+RETRO_API void retro_pt_bench_set(int video, int audio_off)
+{
+   pt_bench_video = video;
+   pt_bench_audio_off = audio_off;
+}
+#endif
+
 static void gpsp_apply_sound_rate(const char *value, retro_environment_t reinit_env)
 {
    u32 new_bits = (value && !strcmp(value, "32768")) ? 15 : 16;
+#ifdef PT_BENCH
+   if (value && !strcmp(value, "16384"))
+      new_bits = 14;
+#endif
 
    if (new_bits == sound_freq_bits)
       return;
@@ -424,6 +443,14 @@ void set_fastforward_override(bool fastforward)
       ff_override.inhibit_toggle = false;
    }
 
+#ifdef GPSP_TWIN
+   if (!twin_is_shadow && phone_room_active())
+   {                               /* phone room: fast forward inhibited for the whole session */
+      ff_override.fastforward    = false;
+      ff_override.inhibit_toggle = true;
+   }
+   else
+#endif
    if (pt_protected() && ff_override.fastforward && !pt_unlink_for("fast forward"))
    {                               /* conventional cable: no fast forward at all */
       ff_override.fastforward    = false;
@@ -442,6 +469,10 @@ static void audio_run(void)
     * skip the work in that case rather than write through NULL. */
    if (!audio_sample_buffer)
       return;
+#ifdef PT_BENCH
+   if (pt_bench_audio_off)
+      return;
+#endif
 
    /* audio_samples_per_frame is decimal;
     * get integer component */
@@ -769,6 +800,7 @@ void retro_deinit(void)
 {
 #ifdef GPSP_TWIN
    if (!twin_is_shadow) {
+      phone_room_stop("frontend closed", false);
       replica_stop("frontend closed");
       twin_host_close(NULL);
    }
@@ -961,6 +993,13 @@ static bool pt_replica_linked(void)
 bool pt_unlink_for(const char *what)
 {
 #ifdef GPSP_TWIN
+   if (phone_room_active())
+   {
+      char why[64];
+      snprintf(why, sizeof(why), "frontend: %s", what);
+      phone_room_stop(why, true);
+      return true;
+   }
    if (replica_waiting() && !pt_replica_linked())
    {                               /* waiting for the other console: cancel the wait */
       char why[64];
@@ -987,8 +1026,8 @@ bool pt_protected(void)
 #ifdef GPSP_TWIN
    if (twin_is_shadow)
       return false;
-#endif
-#ifdef GPSP_TWIN
+   if (phone_room_active())
+      return true;
    /* waiting for the other console after "Start Link Connection": frozen, no
     * fast-forward, savestates refused */
    if (replica_waiting())
@@ -1017,14 +1056,21 @@ static void pt_protect_tick(void)
    struct retro_throttle_state ts;
    if (on != pt_prot_on)
    {
+      const bool phone =
+#ifdef GPSP_TWIN
+         !twin_is_shadow && phone_room_active();
+#else
+         false;
+#endif
       pt_prot_on = on;
       pt_ff_inhibit(on && !pt_replica_linked());
       if (on)
       {
-         pt_prot_replica = pt_replica_linked();
-         pt_notice(PTN_ON);
+         pt_prot_replica = pt_replica_linked() || phone;
+         if (!phone)
+            pt_notice(PTN_ON);
       }
-      else if (!pt_prot_replica)                /* the replica posts its own */
+      else if (!pt_prot_replica)                /* the replica / phone room posts its own */
          pt_notice(PTN_RESTORED);
    }
    if (!on || !environ_cb)
@@ -1032,7 +1078,7 @@ static void pt_protect_tick(void)
    ts.mode = RETRO_THROTTLE_NONE;
    ts.rate = 0.0f;
 #ifdef GPSP_TWIN
-   if (replica_waiting() && !pt_replica_linked())
+   if ((replica_waiting() || phone_room_waiting()) && !pt_replica_linked())
       return;                       /* frozen while waiting: fast forward changes nothing */
 #endif
    if (!environ_cb(RETRO_ENVIRONMENT_GET_THROTTLE_STATE, &ts))
@@ -1068,7 +1114,7 @@ bool retro_serialize(void* data, size_t size)
    /* Frontend save state / rewind / run-ahead while linked: refused.
     * PixelTether's own snapshots use retro_gpsp_twin_save, not this. */
 #ifdef GPSP_TWIN
-   if (replica_waiting() && !twin_is_shadow)
+   if ((replica_waiting() || phone_room_waiting()) && !twin_is_shadow)
       return false;                 /* waiting: nothing to save, and rewind must not cancel it */
 #endif
    if (pt_protected() && !pt_unlink_for("state"))
@@ -1103,6 +1149,41 @@ void retro_gpsp_twin_detach(void)
 {
    twin_detach();
 }
+
+/* PixelTether linked-instances extension (pt_link_port.h): pt_host runs 2-4 GBAs in one process. */
+RETRO_API void retro_pt_link_attach(void *port, unsigned side)
+{
+   pt_link_attach((struct pt_link_port *)port, side);
+}
+
+RETRO_API void retro_pt_link_detach(void)
+{
+   twin_detach();
+}
+
+/* Phone rooms (pt_host): transcripts, headless instances, link-aware state. */
+RETRO_API void retro_pt_link_capture(void *buf, size_t size) { twin_tx_capture(buf, size); }
+RETRO_API size_t retro_pt_link_captured(int *overflow) { return twin_tx_captured(overflow); }
+RETRO_API void retro_pt_link_replay_attach(unsigned side, unsigned nsides) { twin_replay_attach(side, nsides); }
+RETRO_API int retro_pt_link_feed(const void *data, size_t len) { return twin_tx_feed(data, len); }
+RETRO_API size_t retro_pt_link_feed_status(int *err, uint64_t *records) { return twin_tx_pending(err, records); }
+RETRO_API size_t retro_pt_link_state(void *buf, size_t size) { return twin_link_state(buf, size); }
+RETRO_API bool retro_pt_link_state_set(const void *buf, size_t size) { return twin_link_state_set(buf, size); }
+static int pt_headless;   /* phone instances: no pixels (OAM / affine state still advance) */
+RETRO_API void retro_pt_headless(int on) { pt_headless = on != 0; }
+RETRO_API unsigned retro_pt_link_abi(void) { return 2; }   /* bumped when the transcript / link rules change */
+/* Build id: the same for every ABI built from one source tree (the phone runs the Android build of the
+ * console's own source). tools/build_gpsp.sh writes pt_srcid.h (sha256 of the source tree, 12 hex). */
+#if defined(__has_include)
+#if __has_include("pt_srcid.h")
+#include "pt_srcid.h"
+#endif
+#endif
+#include "pt_version.h"
+#ifndef PT_SRC_ID
+#define PT_SRC_ID "dev"
+#endif
+RETRO_API const char *retro_pt_build_id(void) { return "gpsp " PT_CORE_VERSION " src:" PT_SRC_ID; }
 
 void retro_gpsp_twin_set_pad_hook(uint32_t (*hook)(uint32_t))
 {
@@ -1338,7 +1419,10 @@ const char *retro_gpsp_twin_option(const char *key)
    return val;
 }
 
-/* Session-only changes for the visible GBA; (-1, -1) restores them.
+#endif /* GPSP_TWIN */
+
+/* Built on every platform: the phone link server (Android, no twin) needs it too.
+ * Session-only changes for the visible GBA; (-1, -1) restores them.
  * Returns false when the change cannot be made safely right now (the CPU
  * is executing BIOS code), so the caller retries on the next frame. */
 static u8 *saved_bios = NULL;
@@ -1389,8 +1473,13 @@ bool retro_gpsp_twin_session_overrides(int builtin_bios, int interpreter)
    return true;
 }
 
+#ifdef GPSP_TWIN
 void retro_pixeltether_status(char *buf, size_t len)
 {
+   if (phone_room_active()) {
+      phone_room_stats(buf, len);
+      return;
+   }
    twin_host_stats(buf, len);
 }
 
@@ -1937,6 +2026,7 @@ bool retro_load_game(const struct retro_game_info* info)
 #ifdef GPSP_TWIN
    if (!twin_is_shadow) {
       replica_attach_content(info->path, environ_cb);
+      phone_room_attach(info->path, environ_cb);
       if (twin_requested)
          replica_request_start();
    }
@@ -1955,9 +2045,13 @@ void retro_unload_game(void)
 {
 #ifdef GPSP_TWIN
    if (!twin_is_shadow) {
+      phone_room_stop("content unloaded", false);
       replica_stop("content unloaded");
       twin_host_close(NULL);
       replica_detach_content();
+      phone_room_detach();
+      if (pt_prot_on)
+         pt_protect_tick();
    }
 #endif
    if (libretro_ff_enabled)
@@ -2036,6 +2130,10 @@ static void pt_r2_mode(bool on)
 
 void pt_r2_press(void)
 {
+   if (phone_room_active() || (!replica_waiting() && !pt_replica_linked())) {
+      if (phone_room_toggle())
+         return;
+   }
    if (replica_waiting() && !pt_replica_linked()) {
       replica_user_connect(true);     /* second press: cancel ("Link cancelled") */
       pt_r2_mode(false);
@@ -2069,26 +2167,40 @@ void retro_run(void)
    bool updated = false;
    int av_enable = 3;
 #ifdef GPSP_TWIN
+   int phone_step = PHONE_STEP_NORMAL;
    if (!twin_is_shadow) {
       extern bool replica_core_frozen_frame(void);
       pt_r2_tick();
       pt_protect_tick();
-      replica_frame_tick();      /* lets the session start/stop between frames */
-      twin_host_frame_begin();
-      if (replica_core_frozen_frame()) {
-         /* waiting for the other console: the user must still be able to cancel */
-         bool upd = false;
-         if (replica_waiting() && environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &upd) && upd)
-            check_variables(false);
-         twin_host_frame_end();
+      phone_step = phone_room_run_frame_begin();
+      if (phone_step == PHONE_STEP_NORMAL && pt_prot_on)
+         pt_protect_tick();
+      if (phone_step == PHONE_STEP_PAUSED || phone_step == PHONE_STEP_STALL) {
+         video_cb(NULL, GBA_SCREEN_WIDTH, GBA_SCREEN_HEIGHT, GBA_SCREEN_PITCH * 2);
+         if (phone_step == PHONE_STEP_PAUSED && audio_batch_cb) {
+            static int16_t silence[735 * 2];
+            audio_batch_cb(silence, 735);
+         }
          return;
+      }
+      if (phone_step == PHONE_STEP_NORMAL) {
+         replica_frame_tick();      /* lets the session start/stop between frames */
+         twin_host_frame_begin();
+         if (replica_core_frozen_frame()) {
+            /* waiting for the other console: the user must still be able to cancel */
+            bool upd = false;
+            if (replica_waiting() && environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &upd) && upd)
+               check_variables(false);
+            twin_host_frame_end();
+            return;
+         }
       }
    }
 #endif
    struct timespec diag_t0;
    clock_gettime(CLOCK_MONOTONIC, &diag_t0);
-   suppress_video_output =
-      environ_cb(RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE, &av_enable) && !(av_enable & 1);
+   suppress_video_output = pt_headless ||
+      (environ_cb(RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE, &av_enable) && !(av_enable & 1));
 
    input_poll_cb();
    update_input();
@@ -2159,6 +2271,18 @@ void retro_run(void)
       }
    }
 
+#ifdef GPSP_TWIN
+   if (phone_step == PHONE_STEP_PLAY)
+      skip_next_frame = 0;
+#endif
+
+#ifdef PT_BENCH
+   if (pt_bench_video == 0)
+      skip_next_frame = 1;
+   else if (pt_bench_video == 2)
+      skip_next_frame = (pt_bench_fc++ & 1);
+#endif
+
    /* If frameskip settings have changed, update
     * frontend audio latency */
    if (update_audio_latency)
@@ -2201,8 +2325,15 @@ void retro_run(void)
    };
 
 #ifdef GPSP_TWIN
-   if (!twin_is_shadow)
-      twin_host_frame_end();
+   if (!twin_is_shadow) {
+      if (phone_step == PHONE_STEP_PLAY) {
+         phone_room_run_frame_end();
+         if (!phone_room_active() && pt_prot_on)
+            pt_protect_tick();
+      } else {
+         twin_host_frame_end();
+      }
+   }
    if (!twin_is_shadow) {
       /* Multi-Play diagnostics: transfers per frame and frame time (serial.c), one line per 600 frames */
       struct timespec diag_t1;

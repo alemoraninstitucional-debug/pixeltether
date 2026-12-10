@@ -13,7 +13,9 @@
 #include <link.h>
 #include <unistd.h>
 #include <elf.h>
-#include <gnu/libc-version.h>
+#ifdef __GLIBC__
+#include <gnu/libc-version.h>   /* glibc only: the twin is off on bionic (Android) */
+#endif
 #include "twin_host.h"
 #include "replica_net.h"
 

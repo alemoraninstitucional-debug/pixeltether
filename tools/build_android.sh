@@ -26,10 +26,17 @@ SHA=$(sha256sum $CORE | cut -c1-64); SZ=$(stat -c %s $CORE)
 echo "$BUILD" > $A/assets/bundled_core.txt
 cp $V/licenses/* $A/assets/licenses/
 cd $W/android
-gradle -q --no-daemon assembleDebug 2>&1 | grep -vE '^$|warning: \[options\]' | tail -30
-APK=$W/android/app/build/outputs/apk/debug/app-debug.apk
+# release build signed with the private key (outside the tree) when present; else debug
+PROPS=${PT_SIGNING_PROPS:-/root/gbl/private/android-signing/signing.properties}
+if [ -f "$PROPS" ]; then
+  PT_SIGNING_PROPS=$PROPS gradle -q --no-daemon assembleRelease 2>&1 | grep -vE '^$|warning: \[options\]' | tail -30
+  APK=$W/android/app/build/outputs/apk/release/app-release.apk
+else
+  gradle -q --no-daemon assembleDebug 2>&1 | grep -vE '^$|warning: \[options\]' | tail -30
+  APK=$W/android/app/build/outputs/apk/debug/app-debug.apk
+fi
 [ -f $APK ] || { echo "APK BUILD FAILED"; exit 1; }
-VER=$(grep -m1 'versionName' $W/android/app/build.gradle.kts | grep -oE '[0-9]+\.[0-9]+\.[0-9]+')
+VER=$(grep -m1 'versionName' $W/android/app/build.gradle.kts | grep -oE '[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?')
 mkdir -p $V/dist/android
 OUT=$V/dist/android/PixelTether-Room-android-v$VER.apk
 cp $APK $OUT
@@ -37,3 +44,4 @@ cp $APK $OUT
 $ANDROID_HOME/build-tools/34.0.0/apksigner verify --print-certs $OUT | head -3
 unzip -l $OUT | grep -E '\.so$|assets/(trusted|bundled)'
 echo "APK OK $OUT $(stat -c %s $OUT) bytes; core $BUILD sha256=$SHA"
+echo "release body: sha256 $(cat $OUT.sha256)"

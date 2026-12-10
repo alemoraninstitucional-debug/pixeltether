@@ -30,6 +30,7 @@ import os
 import re
 import socket
 import time
+import zlib
 
 import broker
 import contract
@@ -39,6 +40,7 @@ import ptlog
 from net_common import PTError
 
 PREFIX = contract.P2P_NAME_PREFIX
+PHONE_PREFIX = contract.PHONE_PREFIX
 AP_PREFIX = "ap:"
 PSK_KEY = b"PixelTether/wifi-direct-ap/v1"
 SSID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,32}$")
@@ -86,8 +88,24 @@ def make_ssid(name, call=None):
     return PREFIX + name[:room]
 
 
+def is_phone_room(ssid):
+    return isinstance(ssid, str) and ssid.startswith(PHONE_PREFIX) and len(ssid) > len(PHONE_PREFIX) \
+        and bool(SSID_RE.fullmatch(ssid))
+
+
+def is_console_room(ssid):
+    return isinstance(ssid, str) and ssid.startswith(PREFIX) and len(ssid) > len(PREFIX) \
+        and bool(SSID_RE.fullmatch(ssid))
+
+
+def is_room_ssid(ssid):
+    return is_console_room(ssid) or is_phone_room(ssid)
+
+
 def split_call(ssid):
     """(ssid without the call part, called id or None)."""
+    if is_phone_room(ssid):
+        return ssid, None
     body = ssid[len(PREFIX):] if ssid.startswith(PREFIX) else ssid
     if CALL_SEP in body:
         base, call = body.rsplit(CALL_SEP, 1)
@@ -124,18 +142,23 @@ def ssid_of_addr(addr):
     if not isinstance(addr, str) or not addr.startswith(AP_PREFIX):
         return None
     ssid = addr[len(AP_PREFIX):]
-    if not SSID_RE.fullmatch(ssid) or not ssid.startswith(PREFIX) or len(ssid) <= len(PREFIX):
+    if not is_room_ssid(ssid):
         return None
     return ssid
 
 
 def display_name(ssid):
-    """Name shown in peer lists: the device name without the MAC tail the SSID carries."""
+    """Name shown in peer lists: for phone rooms the part after PHONE_PREFIX; for consoles the device
+    name without the MAC tail the SSID carries."""
+    if is_phone_room(ssid):
+        return ssid[len(PHONE_PREFIX):]
     import net_name
     return net_name.strip_mac_tail(split_call(ssid)[0][len(PREFIX):])[0]
 
 
 def mac_tail_of(ssid):
+    if is_phone_room(ssid):
+        return None
     import net_name
     return net_name.strip_mac_tail(split_call(ssid)[0][len(PREFIX):])[1]
 
@@ -242,10 +265,10 @@ def _set_op_field(journal, **kw):
     journal._save()
 
 
-def _ensure_ip(ctx, iface, local, peer, bring_up):
+def _ensure_ip(ctx, iface, local, peer, bring_up, network=None):
     """The backend normally configured the fixed address itself; add it only when it is missing."""
     if local not in broker.iface_ipv4s(iface):
-        nc.assign_ip(ctx.journal, iface, local, bring_up=bring_up)
+        nc.assign_ip(ctx.journal, iface, local, bring_up=bring_up, network=network)
     nc.validate_route(iface, local, peer)
 
 
@@ -302,7 +325,7 @@ def _host_nmcli(ctx, iface, ssid, psk):
 
 def _cm_current(skip_prefix=True):
     for s in broker.cm_services():
-        if ("O" in s["flags"] or "R" in s["flags"]) and not (skip_prefix and s["name"].startswith(PREFIX)):
+        if ("O" in s["flags"] or "R" in s["flags"]) and not (skip_prefix and is_room_ssid(s["name"])):
             return s["id"]
     return None
 
@@ -526,9 +549,52 @@ def setup_listen(ctx, call=None):
 
 
 # ================================================================== guest side
-def _join_nmcli(ctx, iface, ssid, psk):
+PHONE_IP_MIN = 100
+PHONE_IP_SPAN = 150              # 192.168.49.100 .. 192.168.49.249
+PHONE_IP_TRIES = 10
+
+
+def phone_static_ip(iface):
+    """Deterministic static IPv4 in 192.168.49.100..249 from the station interface MAC bytes."""
+    raw = contract.mac_bytes(nc.mac_of(iface))
+    seed = raw if raw is not None else (iface or "console").encode("ascii", "replace")
+    host = PHONE_IP_MIN + (zlib.crc32(seed) & 0xFFFFFFFF) % PHONE_IP_SPAN
+    return "192.168.49.%d" % host
+
+
+def choose_phone_ip(ctx, iface):
+    """Pick a static 192.168.49.100..249 address from `iface`'s MAC bytes, skipping any address
+    that answers a 1-packet ping (wrapping inside .100-.249, at most 10 tries), then log it."""
+    base_ip = phone_static_ip(iface)
+    start = int(base_ip.rsplit(".", 1)[1]) - PHONE_IP_MIN
+    chosen = base_ip
+    for step in range(PHONE_IP_TRIES):
+        if ctx is not None:
+            ctx.check()
+        cand = "192.168.49.%d" % (PHONE_IP_MIN + (start + step) % PHONE_IP_SPAN)
+        if not broker.ping_answers(cand):
+            chosen = cand
+            break
+        ptlog.log("wifi-direct: phone room address %s answered ping; trying next" % cand)
+        chosen = cand
+    msg = "wifi-direct: phone room static address %s/%d on %s" % (chosen, contract.PREFIX_LEN, iface)
+    ptlog.log(msg)
+    if ctx is not None:
+        ctx.log(msg)
+    return chosen
+
+
+def _join_nmcli(ctx, iface, ssid, psk, phone=False):
     prev = broker.nm_active_wifi(iface)
     ctx.journal.add("nm_ap", iface=iface, ssid=ssid, prev=prev)
+    if phone:
+        local_ip = choose_phone_ip(ctx, iface)
+        cidr = "%s/%d" % (local_ip, contract.PREFIX_LEN)
+        rc, out = broker.nm_wifi_join(iface, ssid, psk, cidr=cidr)
+        if rc:
+            raise PTError("msg.peer_not_found", "nmcli: " + out[:100])
+        _ensure_ip(ctx, iface, local_ip, contract.PHONE_HOST, False, network=contract.PHONE_NETWORK)
+        return iface, local_ip, contract.PHONE_HOST
     rc, out = broker.nm_wifi_join(iface, ssid, psk)
     if rc:
         raise PTError("msg.peer_not_found", "nmcli: " + out[:100])
@@ -536,10 +602,14 @@ def _join_nmcli(ctx, iface, ssid, psk):
     return iface
 
 
-def _join_connman(ctx, iface, ssid, psk):
+def _join_connman(ctx, iface, ssid, psk, phone=False):
     broker.cm_enable_wifi()
     ctx.journal.add("cm_join", ssid=ssid, service=None, prev=_cm_current())
-    broker.cm_provision(ssid, psk)
+    local_ip = choose_phone_ip(ctx, iface) if phone else contract.GUEST
+    peer_ip = contract.PHONE_HOST if phone else contract.HOST
+    network = contract.PHONE_NETWORK if phone else contract.NETWORK
+    cidr = "%s/%d" % (local_ip, contract.PREFIX_LEN) if phone else None
+    broker.cm_provision(ssid, psk, cidr=cidr)
     end = time.monotonic() + _f("PT_JOIN_TIMEOUT", 30)
     service = None
     while service is None:
@@ -557,22 +627,32 @@ def _join_connman(ctx, iface, ssid, psk):
     rc, out = broker.cm_connect(service)
     if rc and "already" not in out.lower() and "in progress" not in out.lower():   # autoconnect started it
         raise PTError("msg.peer_not_found", "connmanctl: " + out[:100])
-    _wait_ip(ctx, iface, contract.GUEST, _f("PT_JOIN_TIMEOUT", 30))
-    _ensure_ip(ctx, iface, contract.GUEST, contract.HOST, False)
-    return iface
+    _wait_ip(ctx, iface, local_ip, _f("PT_JOIN_TIMEOUT", 30))
+    _ensure_ip(ctx, iface, local_ip, peer_ip, False, network=network)
+    return (iface, local_ip, peer_ip) if phone else iface
 
 
-def _join_iwd(ctx, iface, ssid, psk):
+def _join_iwd(ctx, iface, ssid, psk, phone=False):
     ctx.journal.add("iwd_join", iface=iface, ssid=ssid, prev=broker.iwd_connected(iface))
     rc, out = broker.iwd_join(iface, ssid, psk)
     if rc:
         raise PTError("msg.peer_not_found", "iwctl: " + out[:100])
+    if phone:
+        local_ip = choose_phone_ip(ctx, iface)
+        _ensure_ip(ctx, iface, local_ip, contract.PHONE_HOST, False, network=contract.PHONE_NETWORK)
+        return iface, local_ip, contract.PHONE_HOST
     _ensure_ip(ctx, iface, contract.GUEST, contract.HOST, False)
     return iface
 
 
-def _join_wpa(ctx, iface, ssid, psk):
+def _join_wpa(ctx, iface, ssid, psk, phone=False):
     """Temporary network in the station supplicant (net_hotspot.setup_guest)."""
+    if phone:
+        link_if = net_hotspot.setup_guest(ctx, ssid, psk, assign=False)["iface"]
+        local_ip = choose_phone_ip(ctx, link_if)
+        nc.assign_ip(ctx.journal, link_if, local_ip, bring_up=False, network=contract.PHONE_NETWORK)
+        nc.validate_route(link_if, local_ip, contract.PHONE_HOST)
+        return link_if, local_ip, contract.PHONE_HOST
     return net_hotspot.setup_guest(ctx, ssid, psk)["iface"]
 
 
@@ -583,6 +663,7 @@ def setup_connect(ctx, addr):
     ssid = ssid_of_addr(addr)
     if not ssid:
         raise PTError("msg.bad_args", "peer address")
+    phone = is_phone_room(ssid)
     psk = psk_for(ssid)
     ctx.status(state="searching", message="msg.searching")
     backends = list(detect_backends())
@@ -600,7 +681,10 @@ def setup_connect(ctx, addr):
         mark = len(ctx.journal.ops)
         try:
             ctx.status(state="connecting", message="msg.connecting")
-            link_if = JOINERS[mode](ctx, iface, ssid, psk)
+            if phone:
+                link_if, local_ip, peer_ip = JOINERS[mode](ctx, iface, ssid, psk, phone=True)
+            else:
+                link_if = JOINERS[mode](ctx, iface, ssid, psk)
         except (PTError, broker.BrokerError) as e:
             if isinstance(e, nc.Cancelled):
                 raise
@@ -608,6 +692,10 @@ def setup_connect(ctx, addr):
             errors.append("%s: %s" % (mode, e))
             ctx.journal.undo_since(mark)
             continue
+        if phone:
+            return {"transport": "wifi-direct", "role": "guest", "iface": link_if, "local_ip": local_ip,
+                    "peer_ip": peer_ip, "peer_name": display_name(ssid), "peer_kind": "android_host",
+                    "extra": {"ssid": ssid, "mode": mode, "kind": "server"}}
         return {"transport": "wifi-direct", "role": "guest", "iface": link_if, "local_ip": contract.GUEST,
                 "peer_ip": contract.HOST, "peer_name": display_name(ssid),
                 "extra": {"ssid": ssid, "mode": mode}}
@@ -647,13 +735,12 @@ def _scan_ssids():
             elif mode == "connman-ap":
                 broker.cm_enable_wifi()
                 broker.cm_scan()
-                found = [s["name"] for s in broker.cm_services()
-                         if s["name"].startswith(PREFIX) and SSID_RE.fullmatch(s["name"])]
+                found = [s["name"] for s in broker.cm_services() if is_room_ssid(s["name"])]
             elif mode == "iwd-ap":
                 found = broker.iwd_scan(iface)
             elif mode == "hostapd":
                 tried_wpa = True
-                found = _keep(net_hotspot.scan_rooms(wait=wait)) if nc.find_sta_ctrl() else []
+                found = _keep(net_hotspot.scan_rooms(wait=wait, include_phone=True)) if nc.find_sta_ctrl() else []
                 if not found:
                     found = _keep(broker.iw_scan_rooms(iface))
         except (PTError, broker.BrokerError, OSError):
@@ -664,19 +751,19 @@ def _scan_ssids():
             time.sleep(wait)
     if not tried_wpa and nc.find_sta_ctrl():
         try:
-            return _keep(net_hotspot.scan_rooms(wait=wait))
+            return _keep(net_hotspot.scan_rooms(wait=wait, include_phone=True))
         except (PTError, OSError):
             pass
     return []
 
 
 def scan(duration=None, ctx=None):
-    """Peers for the UI: real P2P peers (when available) merged with PixelTether access points."""
+    """Peers for the UI: real P2P peers (when available) merged with PixelTether access points and phone rooms."""
     import net_p2p
     peers = []
     if p2p_available():
         try:
-            peers = list(net_p2p.scan(duration))
+            peers = [dict(p, kind="console") for p in net_p2p.scan(duration)]
         except PTError:
             peers = []
     seen = {p["addr"] for p in peers}
@@ -684,12 +771,14 @@ def scan(duration=None, ctx=None):
         a = peer_addr(ssid)
         if a not in seen and ssid_of_addr(a):
             seen.add(a)
-            peer = {"addr": a, "name": display_name(ssid)}
+            phone = is_phone_room(ssid)
+            peer = {"addr": a, "name": display_name(ssid), "kind": "server" if phone else "console"}
             if band_of(SCAN_FREQ.get(ssid)):
                 peer["band"] = band_of(SCAN_FREQ.get(ssid))     # "5" | "2.4": the badge in the room list
-            if split_call(ssid)[1]:          # "<name> asks <id> to link" (automatic Wi-Fi search)
-                peer.update(id=peer_id(ssid), calling=split_call(ssid)[1])
-            if mac_tail_of(ssid):
-                peer["mac_tail"] = mac_tail_of(ssid)      # lets the UI tell two equal names apart
+            if not phone:
+                if split_call(ssid)[1]:          # "<name> asks <id> to link" (automatic Wi-Fi search)
+                    peer.update(id=peer_id(ssid), calling=split_call(ssid)[1])
+                if mac_tail_of(ssid):
+                    peer["mac_tail"] = mac_tail_of(ssid)      # lets the UI tell two equal names apart
             peers.append(peer)
-    return sorted(peers, key=lambda p: (p["name"], p["addr"]))
+    return sorted(peers, key=lambda p: (0 if p.get("kind") == "server" else 1, p["name"], p["addr"]))

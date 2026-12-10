@@ -541,6 +541,7 @@
   "wifi.searching_short": "Buscando salas...",
   "wifi.rooms": "Salas encontradas",
   "wifi.room": "Unirse a {name}",
+  "wifi.server": "Servidor Android",
   "wifi.someone": "Otra consola",
   "usbdiag.cores": "Cores instalados: {n}",
   "usbdiag.cores_dupes": "Duplicados encontrados ({n}, copias antiguas de PixelTether):",

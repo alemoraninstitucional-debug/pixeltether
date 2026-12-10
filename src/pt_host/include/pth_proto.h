@@ -1,0 +1,101 @@
+/* PTH1: PixelTether phone-room protocol (console <-> link server), version 2. Documented in
+ * docs/ARCHITECTURE.md "Phone rooms (PTH1 v2)".
+ *
+ * Transport: one TCP connection per console to the server, port 47775 (TCP_NODELAY), after PTC7 pairing on
+ * UDP 47771 gave both sides a 32-byte session key. The console first sends a 12-byte cleartext preamble
+ * "PTH1" + the 8-byte session id; everything after that is sealed messages:
+ *   u32 len (big endian, bytes that follow) | u8 type | u8 flags | u16 0 | u64 seq | body | tag[16]
+ *   tag = HMAC-SHA256(key, dir || len..body)[:16], dir = 'C' (console -> server) or 'H' (server -> console);
+ *   seq starts at 0 and grows by 1 per direction (replay / reorder / drop = connection closed).
+ * Direction rule: games, states and core libraries go console -> server only. The server can only send
+ * types >= 0x80 and none of them carries a game (pth_seal refuses anything else; checked by the tests).
+ * A RESYNC carries the console's OWN game state back (its slot only). */
+#ifndef PTH_PROTO_H
+#define PTH_PROTO_H
+#include <stddef.h>
+#include <stdint.h>
+
+#define PTH_PORT 47775
+#define PTH_PAIR_PORT 47771
+#define PTH_VERSION 2
+#define PTH_MAX_BODY (1u << 20)
+#define PTH_OVERHEAD (4 + 12 + 16)
+#define PTH_MAX_ROM (32u << 20)
+#define PTH_MAX_CORE (16u << 20)
+#define PTH_MAX_STATE (2u << 20)
+#define PTH_CHUNK 65536
+
+enum pth_type {
+  /* console -> server */
+  PTH_HELLO = 0x01,      /* u16 ver | str name | str build_id | u32 link_abi | sha[32] core (Android twin, 0 = none) | u32 core_size */
+  PTH_ROM_OFFER = 0x02,  /* sha[32] | u32 size | str title */
+  PTH_ROM_CHUNK = 0x03,  /* u32 offset | data */
+  PTH_STATE = 0x04,      /* u32 total | u32 offset | data   (twin state: machine + save memory, RTC pinned) */
+  PTH_READY = 0x05,      /* (empty): uploads done, waiting for START */
+  PTH_INPUT = 0x06,      /* u32 first_frame | u8 n | n x u16 buttons (bit = RETRO_DEVICE_ID_JOYPAD_*) */
+  PTH_HASH = 0x07,       /* u32 frame | u64 twin hash at the end of that frame */
+  PTH_CORE_CHUNK = 0x08, /* u32 offset | data (only after CORE_NEED) */
+  PTH_BYE = 0x09,
+  PTH_PONG = 0x0A,       /* u64 t (echo of PING) */
+  /* server -> console */
+  PTH_WELCOME = 0x81,    /* u16 ver | u8 slot | u8 max_players | str server name */
+  PTH_ROM_NEED = 0x82,   /* u32 offset (resume point) */
+  PTH_ROM_HAVE = 0x83,
+  PTH_NOTICE = 0x84,     /* u16 code | str text_en */
+  PTH_START = 0x85,      /* u8 players | u8 slot | u8 delay | u16 hash_every | u8 active mask */
+  PTH_TRANSCRIPT = 0x86, /* u32 frame | records (twin_link.c "link transcripts") */
+  PTH_CORE_NEED = 0x87,  /* (empty): upload the Android twin core */
+  PTH_RESYNC = 0x88,     /* u32 frame | u32 total | u32 offset | data: this console's own state + link position */
+  PTH_END = 0x89,        /* u16 reason */
+  PTH_ROSTER = 0x8A,     /* u8 n | n x (u8 slot | u8 state | str name) */
+  PTH_REFUSE = 0x8B,     /* u16 code | str text_en */
+  PTH_PING = 0x8C,       /* u64 t */
+  PTH_CORE_HAVE = 0x8D,
+  PTH_STATE_HAVE = 0x8E, /* state received and usable */
+};
+
+enum pth_notice {
+  PTH_N_ROM_DIFFERS = 1,       /* players run different games (version / region) */
+  PTH_N_STATE_FALLBACK = 2,    /* (reserved) */
+  PTH_N_RESYNC = 3,            /* your game was resynchronized */
+  PTH_N_PLAYER_LEFT = 4,       /* text = name */
+};
+enum pth_refuse { PTH_R_FULL = 1, PTH_R_VERSION = 2, PTH_R_BAD_ROM = 3, PTH_R_TOO_BIG = 4, PTH_R_STARTED = 5,
+                  PTH_R_CORE = 6, PTH_R_LINK_ABI = 7, PTH_R_BAD_STATE = 8, PTH_R_DECLINED = 9 };
+enum pth_end { PTH_E_HOST = 1, PTH_E_ERROR = 2, PTH_E_DESYNC = 3 };
+
+struct pth_chan {
+  uint8_t key[32];
+  uint64_t tx_seq, rx_seq;
+  char tx_dir, rx_dir;          /* 'C' / 'H' */
+  int host_side;                /* 1: may only send server -> console types */
+};
+
+void pth_chan_init(struct pth_chan *c, const uint8_t key[32], int host_side);
+/* Seal one message into out. Returns its size, 0 on error (too big, or a type this side may not send). */
+size_t pth_seal(struct pth_chan *c, uint8_t type, const void *body, size_t blen, uint8_t *out, size_t cap);
+/* Open one message at the start of buf. 1 = got one (*used bytes consumed), 0 = need more, -1 = bad. */
+int pth_open(struct pth_chan *c, const uint8_t *buf, size_t avail, size_t *used, uint8_t *type,
+             const uint8_t **body, size_t *blen);
+
+/* body helpers (big endian) */
+struct pth_w { uint8_t *p; size_t n, cap; int err; };
+struct pth_r { const uint8_t *p; size_t n, i; int err; };
+void pth_w_u8(struct pth_w *w, unsigned v);
+void pth_w_u16(struct pth_w *w, unsigned v);
+void pth_w_u32(struct pth_w *w, uint32_t v);
+void pth_w_u64(struct pth_w *w, uint64_t v);
+void pth_w_bytes(struct pth_w *w, const void *d, size_t n);
+void pth_w_str(struct pth_w *w, const char *s);          /* u8 length + bytes (max 255) */
+unsigned pth_r_u8(struct pth_r *r);
+unsigned pth_r_u16(struct pth_r *r);
+uint32_t pth_r_u32(struct pth_r *r);
+uint64_t pth_r_u64(struct pth_r *r);
+const uint8_t *pth_r_bytes(struct pth_r *r, size_t n);
+int pth_r_str(struct pth_r *r, char *out, size_t cap);   /* printable ASCII / UTF-8 without controls */
+
+/* GBA cartridge header check: size, fixed byte 0x96 at 0xB2, header complement checksum at 0xBD (no logo bytes are
+ * embedded). 0 = looks like a GBA game. */
+int pth_gba_header_ok(const uint8_t *rom, size_t size);
+
+#endif

@@ -1,0 +1,473 @@
+package io.pixeltether.room
+
+import android.Manifest
+import android.content.DialogInterface
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.view.View
+import android.view.ViewGroup
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.materialswitch.MaterialSwitch
+import com.google.android.material.progressindicator.LinearProgressIndicator
+import com.google.android.material.textfield.TextInputEditText
+import java.util.concurrent.atomic.AtomicBoolean
+
+class MainActivity : AppCompatActivity() {
+    private lateinit var buddy: PixeltheView
+    private lateinit var status: TextView
+    private lateinit var hint: TextView
+    private lateinit var name: TextInputEditText
+    private lateinit var keep: MaterialSwitch
+    private lateinit var openClose: MaterialButton
+    private lateinit var start: MaterialButton
+    private lateinit var end: MaterialButton
+    private lateinit var stats: TextView
+    private lateinit var updateBanner: TextView
+    private lateinit var checkUpdateBtn: MaterialButton
+    private val rows = ArrayList<Pair<TextView, LinearProgressIndicator>>()
+    private var askDialog: AlertDialog? = null
+    private var lostDialog: AlertDialog? = null
+    private var updateDialog: AlertDialog? = null
+    private var downloadDialog: AlertDialog? = null
+    private var downloadCancel: AtomicBoolean? = null
+    private var pendingInstallRelease: Updater.ReleaseInfo? = null
+    private val listener = { render() }
+    private val installListener = object : Updater.InstallListener {
+        override fun onInstallUserActionStarted() {
+            downloadCancel = null
+            downloadDialog?.dismiss()
+            downloadDialog = null
+        }
+
+        override fun onInstallFinished(result: Updater.InstallResult) {
+            downloadCancel = null
+            downloadDialog?.dismiss()
+            downloadDialog = null
+            if (!isFinishing && !isDestroyed) showInstallResult(result)
+        }
+    }
+    private val unknownSourcesLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            val rel = pendingInstallRelease
+            pendingInstallRelease = null
+            if (rel == null || isFinishing || isDestroyed) return@registerForActivityResult
+            if (Updater.isRoomActive()) {
+                showMessage(R.string.update_available_title, getString(R.string.update_room_open_notice, rel.version.raw))
+            } else if (packageManager.canRequestPackageInstalls()) {
+                downloadAndInstall(rel)
+            } else {
+                showMessage(R.string.update_unknown_sources_title, getString(R.string.update_unknown_sources_msg))
+            }
+        }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
+        buddy = findViewById(R.id.buddy); status = findViewById(R.id.status); hint = findViewById(R.id.hint)
+        name = findViewById(R.id.name); keep = findViewById(R.id.keep); openClose = findViewById(R.id.openClose)
+        start = findViewById(R.id.start); end = findViewById(R.id.end); stats = findViewById(R.id.stats)
+        updateBanner = findViewById(R.id.updateBanner); checkUpdateBtn = findViewById(R.id.checkUpdate)
+        val prefs = getSharedPreferences("room", MODE_PRIVATE)
+        name.setText(prefs.getString("name", Build.MODEL.take(22)))
+        keep.isChecked = RoomService.keep(this)
+        keep.setOnCheckedChangeListener { _, v -> RoomService.setKeep(this, v) }
+        val box = findViewById<LinearLayout>(R.id.players)
+        for (i in 0 until 4) {
+            val t = TextView(this).apply { textSize = 16f; setPadding(0, 8, 0, 4) }
+            val p = LinearProgressIndicator(this).apply { max = 100; visibility = View.GONE }
+            box.addView(t); box.addView(p); rows += t to p
+        }
+        openClose.setOnClickListener {
+            if (RoomState.phase == RoomState.Phase.OPEN || RoomState.phase == RoomState.Phase.PLAYING ||
+                RoomState.phase == RoomState.Phase.OPENING) RoomService.send(this, RoomService.ACTION_CLOSE)
+            else if (permissionsOk()) openRoom()
+        }
+        start.setOnClickListener { RoomService.send(this, RoomService.ACTION_START) }
+        end.setOnClickListener { RoomService.send(this, RoomService.ACTION_END) }
+        findViewById<MaterialButton>(R.id.cores).setOnClickListener { refreshCores() }
+        findViewById<MaterialButton>(R.id.licenses).setOnClickListener { showLicenses() }
+        checkUpdateBtn.setOnClickListener { checkForUpdates(manual = true) }
+        updateBanner.setOnClickListener {
+            val rel = Updater.availableRelease ?: return@setOnClickListener
+            if (Updater.isRoomActive()) {
+                showMessage(R.string.update_available_title, getString(R.string.update_room_open_notice, rel.version.raw))
+            } else {
+                showUpdatePrompt(rel)
+            }
+        }
+        if (savedInstanceState == null && Updater.shouldAutoCheck(this)) {
+            checkForUpdates(manual = false)
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        RoomState.listen(listener)
+        Updater.installListener = installListener
+        render()
+        Updater.consumePendingInstallResult()?.let { showInstallResult(it) }
+    }
+
+    override fun onStop() {
+        if (Updater.installListener === installListener) Updater.installListener = null
+        RoomState.unlisten(listener)
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        downloadCancel?.set(true)
+        updateDialog?.dismiss(); updateDialog = null
+        downloadDialog?.dismiss(); downloadDialog = null
+        askDialog?.dismiss(); askDialog = null
+        lostDialog?.dismiss(); lostDialog = null
+        super.onDestroy()
+    }
+
+    private fun openRoom() {
+        val n = name.text?.toString()?.trim().orEmpty().ifEmpty { Build.MODEL.take(22) }
+        getSharedPreferences("room", MODE_PRIVATE).edit().putString("name", n).apply()
+        RoomService.send(this, RoomService.ACTION_OPEN) { it.putExtra(RoomService.EXTRA_NAME, n) }
+    }
+
+    private fun permissionsOk(): Boolean {
+        val need = mutableListOf<String>()
+        if (Build.VERSION.SDK_INT >= 33) {
+            need += Manifest.permission.NEARBY_WIFI_DEVICES
+            need += Manifest.permission.POST_NOTIFICATIONS
+        } else need += Manifest.permission.ACCESS_FINE_LOCATION
+        val missing = need.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isEmpty()) return true
+        requestPermissions(missing.toTypedArray(), 1)
+        return false
+    }
+
+    override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, res: IntArray) {
+        super.onRequestPermissionsResult(code, perms, res)
+        val essential = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.NEARBY_WIFI_DEVICES
+                        else Manifest.permission.ACCESS_FINE_LOCATION
+        if (checkSelfPermission(essential) == PackageManager.PERMISSION_GRANTED) openRoom()
+        else { RoomState.message = getString(R.string.err_permission); render() }
+    }
+
+    private fun render() {
+        val s = RoomState
+        val open = s.phase == RoomState.Phase.OPEN || s.phase == RoomState.Phase.PLAYING
+        status.text = s.message.ifEmpty { getString(R.string.status_closed) }
+        hint.text = if (open) getString(R.string.hint_console, s.ssid.removePrefix("DIRECT-PT-")) else s.trustStatus
+        openClose.text = getString(if (open || s.phase == RoomState.Phase.OPENING) R.string.close_room else R.string.open_room)
+        name.isEnabled = !open && s.phase != RoomState.Phase.OPENING
+        start.isEnabled = s.phase == RoomState.Phase.OPEN && s.slots.count { it.state == 3 } >= 2
+        end.isEnabled = s.phase == RoomState.Phase.PLAYING
+        var uploading = false
+        for (i in 0 until 4) {
+            val sl = s.slots[i]; val (t, p) = rows[i]
+            val who = if (sl.name.isEmpty()) getString(R.string.empty_slot) else sl.name
+            val st = when (sl.state) {
+                1 -> getString(R.string.st_joined); 2 -> getString(R.string.st_uploading); 3 -> getString(R.string.st_ready)
+                4 -> getString(R.string.st_playing); 5 -> getString(R.string.st_gone); else -> ""
+            }
+            t.text = getString(R.string.player_row, i + 1, who, st)
+            if (sl.state == 2 && sl.progress in 0..99) {
+                uploading = true
+                val what = when (sl.what) { "core" -> getString(R.string.what_core); "state" -> getString(R.string.what_state)
+                                            else -> getString(R.string.what_game) }
+                t.text = getString(R.string.receiving, what, sl.name, sl.progress)
+                p.visibility = View.VISIBLE; p.progress = sl.progress
+            } else p.visibility = View.GONE
+        }
+        buddy.mode = when {
+            s.stationLost || s.phase == RoomState.Phase.FAILED -> PixeltheView.Mode.SCARED
+            uploading -> PixeltheView.Mode.WORKING
+            s.phase == RoomState.Phase.PLAYING -> PixeltheView.Mode.HAPPY
+            open -> PixeltheView.Mode.LOOK
+            else -> PixeltheView.Mode.FLOAT
+        }
+        stats.text = if (!open) "" else buildString {
+            append(getString(if (s.jit) R.string.jit_yes else R.string.jit_no)).append('\n')
+            s.slots.forEachIndexed { i, sl ->
+                if (sl.state >= 3) append(getString(R.string.stats_row, i + 1, sl.frame, sl.rttMs, sl.resyncs)).append('\n')
+            }
+        }
+        if (s.asks.isNotEmpty() && askDialog == null) {
+            val (peer, who) = s.asks.first()
+            askDialog = MaterialAlertDialogBuilder(this).setTitle(R.string.ask_title)
+                .setMessage(getString(R.string.ask_text, who)).setCancelable(false)
+                .setPositiveButton(R.string.accept) { _, _ -> answer(peer, true) }
+                .setNegativeButton(R.string.reject) { _, _ -> answer(peer, false) }.show()
+        }
+        if (s.stationLost && lostDialog == null) {
+            lostDialog = MaterialAlertDialogBuilder(this).setTitle(R.string.lost_title)
+                .setMessage(R.string.err_concurrency).setCancelable(false)
+                .setPositiveButton(R.string.close_room) { _, _ -> RoomService.send(this, RoomService.ACTION_CLOSE) }
+                .setNegativeButton(R.string.keep_room) { _, _ -> RoomState.stationLost = false; RoomState.changed() }
+                .setOnDismissListener { lostDialog = null }.show()
+        }
+        val avail = Updater.availableRelease
+        if (avail != null) {
+            updateBanner.visibility = View.VISIBLE
+            updateBanner.text = getString(
+                if (Updater.isRoomActive()) R.string.update_room_open_notice else R.string.update_available_banner,
+                avail.version.raw
+            )
+        } else {
+            updateBanner.visibility = View.GONE
+        }
+    }
+
+    private fun answer(peer: Int, ok: Boolean) {
+        askDialog = null
+        RoomService.send(this, RoomService.ACTION_ANSWER) {
+            it.putExtra(RoomService.EXTRA_PEER, peer); it.putExtra(RoomService.EXTRA_OK, ok)
+        }
+    }
+
+    private fun refreshCores() {
+        RoomState.trustStatus = getString(R.string.cores_checking); render()
+        Thread {
+            val r = try { TrustList.refresh(this, RoomService.roomDir(this).apply { mkdirs() }) }
+                    catch (e: Exception) { getString(R.string.cores_failed, e.javaClass.simpleName) }
+            runOnUiThread { RoomState.trustStatus = getString(R.string.cores_result, r); render() }
+        }.start()
+    }
+
+    private fun showLicenses() {
+        val text = assets.list("licenses")!!.sorted().joinToString("\n\n") { f ->
+            "== $f ==\n" + assets.open("licenses/$f").bufferedReader().readText()
+        }
+        MaterialAlertDialogBuilder(this).setTitle(R.string.licenses).setMessage(text)
+            .setPositiveButton(android.R.string.ok, null).show()
+    }
+
+    private fun checkForUpdates(manual: Boolean) {
+        if (manual) {
+            val known = Updater.availableRelease
+            if (Updater.isRoomActive() && known != null) {
+                render()
+                showMessage(
+                    R.string.update_available_title,
+                    getString(R.string.update_room_open_notice, known.version.raw)
+                )
+                return
+            }
+            checkUpdateBtn.isEnabled = false
+            checkUpdateBtn.text = getString(R.string.update_checking)
+        }
+        Updater.check(this) { result ->
+            if (isFinishing || isDestroyed) return@check
+            if (manual) {
+                checkUpdateBtn.isEnabled = true
+                checkUpdateBtn.text = getString(R.string.check_update)
+            }
+            render()
+            when (result) {
+                is Updater.CheckResult.Available -> {
+                    if (Updater.isRoomActive()) {
+                        if (manual) {
+                            showMessage(
+                                R.string.update_available_title,
+                                getString(R.string.update_room_open_notice, result.release.version.raw)
+                            )
+                        }
+                    } else if (manual || Updater.autoPromptedKey != result.release.tag) {
+                        Updater.autoPromptedKey = result.release.tag
+                        showUpdatePrompt(result.release)
+                    }
+                }
+                is Updater.CheckResult.UpToDate -> {
+                    if (manual) {
+                        showMessage(
+                            R.string.check_update,
+                            getString(R.string.update_up_to_date, BuildConfig.VERSION_NAME)
+                        )
+                    }
+                }
+                is Updater.CheckResult.Unverified -> {
+                    val key = "unverified:${result.version}"
+                    if (manual || (!Updater.isRoomActive() && Updater.autoPromptedKey != key)) {
+                        Updater.autoPromptedKey = key
+                        showMessage(R.string.update_available_title, getString(R.string.update_not_verified))
+                    }
+                }
+                is Updater.CheckResult.Error -> {
+                    if (manual) {
+                        showMessage(R.string.check_update, getString(R.string.update_check_failed, result.detail))
+                    }
+                }
+            }
+        }
+    }
+
+    private fun showUpdatePrompt(release: Updater.ReleaseInfo) {
+        if (Updater.isRoomActive()) {
+            showMessage(
+                R.string.update_available_title,
+                getString(R.string.update_room_open_notice, release.version.raw)
+            )
+            return
+        }
+        updateDialog?.dismiss()
+        updateDialog = MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.update_available_title)
+            .setMessage(getString(R.string.update_prompt_named, release.version.raw, release.name))
+            .setPositiveButton(R.string.update_now) { _, _ -> beginUpdate(release) }
+            .setNegativeButton(R.string.update_later, null)
+            .setOnDismissListener { updateDialog = null }
+            .show()
+    }
+
+    private fun beginUpdate(release: Updater.ReleaseInfo) {
+        if (Updater.isRoomActive()) {
+            showMessage(
+                R.string.update_available_title,
+                getString(R.string.update_room_open_notice, release.version.raw)
+            )
+            return
+        }
+        if (!packageManager.canRequestPackageInstalls()) {
+            MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.update_unknown_sources_title)
+                .setMessage(R.string.update_unknown_sources_msg)
+                .setPositiveButton(R.string.update_open_settings) { _, _ ->
+                    pendingInstallRelease = release
+                    try {
+                        val intent = Intent(
+                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:$packageName")
+                        )
+                        unknownSourcesLauncher.launch(intent)
+                    } catch (e: Exception) {
+                        pendingInstallRelease = null
+                        val detail = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+                        showMessage(
+                            R.string.update_unknown_sources_title,
+                            getString(R.string.update_install_failed, detail)
+                        )
+                    }
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
+            return
+        }
+        downloadAndInstall(release)
+    }
+
+    private fun downloadAndInstall(release: Updater.ReleaseInfo) {
+        val dp = resources.displayMetrics.density
+        val padH = (24 * dp).toInt()
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(padH, (16 * dp).toInt(), padH, (8 * dp).toInt())
+        }
+        val label = TextView(this).apply {
+            text = getString(R.string.update_downloading, release.version.raw)
+        }
+        val bar = LinearProgressIndicator(this).apply {
+            max = 100
+            isIndeterminate = release.expectedSize <= 0L
+            progress = 0
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = (16 * dp).toInt() }
+        }
+        box.addView(label)
+        box.addView(bar)
+
+        val cancel = AtomicBoolean(false)
+        downloadCancel = cancel
+        downloadDialog?.dismiss()
+        downloadDialog = MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.update_available_title)
+            .setView(box)
+            .setCancelable(false)
+            .setNegativeButton(android.R.string.cancel) { _, _ -> cancel.set(true) }
+            .show()
+
+        Updater.startDownloadAndInstall(this, release, cancel, object : Updater.DownloadCallback {
+            override fun onProgress(stage: Updater.Stage, percent: Int) {
+                if (isFinishing || isDestroyed) return
+                when (stage) {
+                    Updater.Stage.DOWNLOADING -> {
+                        if (!bar.isIndeterminate) {
+                            bar.progress = percent
+                            label.text = getString(R.string.update_downloading_pct, release.version.raw, percent)
+                        } else {
+                            label.text = getString(R.string.update_downloading, release.version.raw)
+                        }
+                    }
+                    Updater.Stage.VERIFYING -> {
+                        label.text = getString(R.string.update_verifying)
+                        if (!bar.isIndeterminate) bar.progress = 100
+                    }
+                    Updater.Stage.INSTALLING -> {
+                        label.text = getString(R.string.update_installing)
+                        downloadDialog?.getButton(DialogInterface.BUTTON_NEGATIVE)?.isEnabled = false
+                    }
+                }
+            }
+
+            override fun onCommitted() {
+                // Keep the dialog open until UpdateInstallReceiver opens the confirmation prompt.
+            }
+
+            override fun onError(error: Updater.DownloadError) {
+                downloadCancel = null
+                downloadDialog?.dismiss()
+                downloadDialog = null
+                if (isFinishing || isDestroyed) return
+                when (error) {
+                    Updater.DownloadError.Cancelled -> {}
+                    Updater.DownloadError.RoomActive -> showMessage(
+                        R.string.update_available_title,
+                        getString(R.string.update_room_open_notice, release.version.raw)
+                    )
+                    Updater.DownloadError.PermissionRequired -> beginUpdate(release)
+                    Updater.DownloadError.VerifyFailed -> showMessage(
+                        R.string.update_available_title,
+                        getString(R.string.update_verify_failed)
+                    )
+                    Updater.DownloadError.InvalidApk -> showMessage(
+                        R.string.update_available_title,
+                        getString(R.string.update_bad_apk)
+                    )
+                    Updater.DownloadError.DifferentSigner -> showMessage(
+                        R.string.update_available_title,
+                        getString(R.string.update_wrong_signer)
+                    )
+                    is Updater.DownloadError.Failed -> showMessage(
+                        R.string.update_available_title,
+                        getString(R.string.update_download_failed, error.detail)
+                    )
+                }
+            }
+        })
+    }
+
+    private fun showInstallResult(res: Updater.InstallResult) {
+        render()
+        val msg = when {
+            res.success -> getString(R.string.update_install_success)
+            res.cancelled -> getString(R.string.update_install_cancelled)
+            else -> getString(R.string.update_install_failed, res.detail ?: "unknown")
+        }
+        showMessage(R.string.update_available_title, msg)
+    }
+
+    private fun showMessage(titleRes: Int, message: String) {
+        MaterialAlertDialogBuilder(this)
+            .setTitle(titleRes)
+            .setMessage(message)
+            .setPositiveButton(android.R.string.ok, null)
+            .show()
+    }
+}

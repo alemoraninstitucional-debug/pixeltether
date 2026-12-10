@@ -22,10 +22,13 @@ case $arch in
     margs="platform=arm64 MMAP_JIT_CACHE=1 CC=$NDKB/aarch64-linux-android29-clang CXX=$NDKB/aarch64-linux-android29-clang++ LIBM=-Wl,-lm,-z,max-page-size=16384" ;;
   *) echo "unknown arch $arch"; exit 2 ;;
 esac
+margs="$margs PTH_DIR=pt_host"
 # private copy of the tree per build so parallel builds never share objects
 W=$V/tmp/gpsp-build-$arch$suffix
 rm -rf $W; mkdir -p $W
 (cd $V/src/gpsp && tar --exclude=.git --exclude='*.o' --exclude='*.so' --exclude='*.d' -cf - .) | (cd $W && tar -xf -)
+mkdir -p $W/pt_host
+(cd $V/src/pt_host && tar --exclude=.git --exclude='*.o' --exclude='*.so' --exclude='*.d' -cf - src include) | (cd $W/pt_host && tar -xf -)
 rm -f "$out/gpsp_libretro.so"
 # build id (retro_pt_build_id): the same source gives the same id on every ABI (console and Android twin)
 srcid=$(cd $W && find . -type f \( -name '*.c' -o -name '*.cc' -o -name '*.h' -o -name '*.S' -o -name '*.s' -o -name 'Makefile*' -o -name '*.T' \) ! -name pt_srcid.h -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-12)

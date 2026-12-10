@@ -6,7 +6,7 @@ environment (PT_PORT_DIAG ...) ONLY for tests; production never sets them.
 import ipaddress
 import os
 
-APP_VERSION = "0.8.5"      # semantic version; must match packaging/build_package.py VERSION
+APP_VERSION = "0.9.0"      # semantic version; must match packaging/build_package.py VERSION
 PROTO = "pt7"           # pairing handshake protocol id (contract section 3)
 APP_NAME = "PixelTether"
 
@@ -25,8 +25,12 @@ NETWORK = ipaddress.IPv4Network(HOST + "/" + str(PREFIX_LEN), strict=False)
 USB_HOST = "192.168.78.1"
 USB_GUEST = "192.168.78.2"
 USB_NETWORK = ipaddress.IPv4Network(USB_HOST + "/" + str(PREFIX_LEN), strict=False)
+# Android Wi-Fi Direct group owner ("PixelTether Room"): 192.168.49.1, static client addresses
+# 192.168.49.100..249/24 (no DHCP, no gateway, no DNS).
+PHONE_HOST = "192.168.49.1"
+PHONE_NETWORK = ipaddress.IPv4Network(PHONE_HOST + "/" + str(PREFIX_LEN), strict=False)
 # The only subnets the broker may ever configure (set_ip) or route to.
-ALLOWED_NETWORKS = (NETWORK, USB_NETWORK)
+ALLOWED_NETWORKS = (NETWORK, USB_NETWORK, PHONE_NETWORK)
 # muOS Device Link (USB cable): firmware-owned interface with auto link-local addresses. These are
 # accepted ONLY on that interface (see link_networks), never added to ALLOWED_NETWORKS.
 MUOS_LINK_IFACE = "usblink0"
@@ -47,8 +51,10 @@ GAMBATTE_ID_PORT = 56401   # TCP, v0.8.1 identity side connection of the Gambatt
 BEACON_PORT = 47772     # UDP gpSP discovery + LAN beacons
 SESSION_PORT = 47773    # TCP gpSP session
 INPUT_PORT = 47774      # UDP gpSP inputs
+SERVER_PORT = 47775     # TCP Android link server (PTH1 v2)
 
 P2P_NAME_PREFIX = "PixelTether-"
+PHONE_PREFIX = "DIRECT-PT-"
 ECHO_PREFIX = b"PT1"
 ECHO_LEN = 15           # 'PT1' + 4 byte seq + 8 random bytes
 
@@ -152,6 +158,7 @@ PORT_TABLE = (
     ("BEACON", "UDP", BEACON_PORT, "gpSP discovery / LAN beacons"),
     ("SESSION", "TCP", SESSION_PORT, "gpSP core session"),
     ("INPUT", "UDP", INPUT_PORT, "gpSP core inputs"),
+    ("SERVER", "TCP", SERVER_PORT, "Android link server (PTH1 v2)"),
 )
 
 

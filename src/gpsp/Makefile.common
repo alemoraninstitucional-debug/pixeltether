@@ -23,6 +23,7 @@ SOURCES_C := $(CORE_DIR)/main.c \
              $(CORE_DIR)/libretro/libretro.c \
              $(CORE_DIR)/libretro/twin_host.c \
              $(CORE_DIR)/libretro/replica_net.c \
+             $(CORE_DIR)/libretro/phone_room.c \
              $(CORE_DIR)/gba_cc_lut.c \
              $(LIBRETRO_COMM_DIR)/compat/compat_posix_string.c \
              $(LIBRETRO_COMM_DIR)/compat/compat_strl.c \
@@ -46,6 +47,16 @@ ifeq ($(HAVE_DYNAREC), 1)
   else ifeq ($(CPU_ARCH), mips)
     SOURCES_ASM += $(CORE_DIR)/mips/mips_stub.S
   endif
+endif
+
+ifneq (,$(findstring -DGPSP_ENABLE_TWIN,$(DEFINES)))
+  PTH_DIR ?= $(CORE_DIR)/../pt_host
+  INCFLAGS += -I$(PTH_DIR)/include
+  SOURCES_C += $(PTH_DIR)/src/client.c \
+               $(PTH_DIR)/src/proto.c \
+               $(PTH_DIR)/src/crypto.c \
+               $(PTH_DIR)/src/pair.c \
+               $(PTH_DIR)/src/trust.c
 endif
 
 

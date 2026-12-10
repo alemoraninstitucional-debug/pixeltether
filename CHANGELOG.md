@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.9.0 — 2026-12-10 (pre-release, AI-generated, first test of phone rooms)
+
+- Phone rooms: an Android phone with PixelTether Room (android-v0.1.0) is the link server for 2-4 consoles (GBA, gpSP
+  2.0.0). Consoles join "DIRECT-PT-*" rooms with a fixed 192.168.49.100-249 address (no gateway, no DNS), pair with
+  the phone (PTC7), and R2 in gpSP uploads game + state and plays.
+- Evidence: PC only (real core vs real server on 127.0.0.1, 2/4 consoles, resync, untrusted refusal; arm64 QEMU
+  bit-exact replay). Not on a phone or console.
+
+## gpsp-v2.0.0 — 2026-12-10 (core release for PixelTether 0.9.x, pre-release, AI-generated, not run on hardware)
+
+Phone rooms (see v0.9.0). Console-to-console links unchanged. Evidence: as v0.9.0.
+
+## android-v0.1.0 — 2026-12-10 (PixelTether Room for Android, pre-release, AI-generated, never run on a phone)
+
+Wi-Fi Direct room "DIRECT-PT-<name>", link server for 2-4 GBA consoles, trusted official cores only, self-update from
+android-v* releases (SHA-256 + same signing key, Android confirms). Release-signed.
+
 ## v0.8.5 — 2026-12-10 (pre-release, AI-generated, being tested on real consoles)
 
 - ArkOS / dArkOS: installing a PixelTether core adds it to EmulationStation's core list (last retroarch entry, default

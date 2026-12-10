@@ -18,6 +18,11 @@ unsigned replica_bad_frames(void);
 const char *replica_shadow_option(const char *key);
 void replica_log_line(const char *fmt, ...);
 bool replica_dump_dir(char *out, size_t len);
+bool replica_read_link_phone(char *peer_ip, size_t ip_len, int *server_port,
+                             char *sid_hex, size_t sid_len,
+                             char *key_hex, size_t key_len,
+                             char *peer_kind, size_t kind_len,
+                             char *name, size_t name_len);
 #endif
 
 #endif

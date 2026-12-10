@@ -84,7 +84,8 @@ class ValidatorTests(unittest.TestCase):
             "cm_wifi_present", "cm_enable_wifi", "cm_services", "cm_scan", "cm_tether", "cm_connect",
             "cm_disconnect", "cm_provision", "cm_unprovision", "iwd_devices", "iwd_ap_start", "iwd_ap_stop",
             "iwd_join", "iwd_connected", "iwd_disconnect", "iwd_forget", "iwd_reconnect", "iwd_scan",
-            "iface_set_managed", "iw_scan_ssids", "iw_scan_rooms", "cm_powered", "rfkill_wifi_blocked", "rfkill_wifi", "nm_radio_state",
+            "iface_set_managed", "iw_scan_ssids", "iw_scan_rooms",
+            "cm_powered", "rfkill_wifi_blocked", "rfkill_wifi", "nm_radio_state",
             "nm_radio", "nm_dev_disconnect", "cm_disable_wifi", "cm_tethering", "iw_aps", "iw_supports_ap",
             "iw_ap_concurrency", "reg_country", "band5_allowed", "band5_room", "iw_wiphys", "iw_dev_phys",   # read-only
             "reg_set", "nearby_countries", "scan_countries",

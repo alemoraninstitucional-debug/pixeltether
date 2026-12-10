@@ -85,11 +85,38 @@ case "$1" in
     echo "Error: not tethering"; exit 1;;
   connect)
     echo "$2" >> "$d/connected"
-    case "$2" in *_001122334455_*) echo "wlan0 192.168.77.2/24" >> "$FAKE_IP_STATE";; esac
+    cidr=""
+    for f in "$CONNMAN_DIR"/pixeltether-*.config; do
+      [ -f "$f" ] || continue
+      n=$(sed -n 's/^Name = //p' "$f")
+      if [ "wifi_001122334455_$(hex "$n")_managed_psk" = "$2" ]; then
+        ip=$(sed -n 's/^IPv4 = \([0-9.]*\)\/.*/\1/p' "$f")
+        [ -n "$ip" ] && cidr="$ip/24"
+        break
+      fi
+    done
+    if [ -z "$cidr" ]; then
+      case "$2" in *_001122334455_*) cidr="192.168.77.2/24";; esac
+    fi
+    if [ -n "$cidr" ]; then
+      echo "$2 $cidr" >> "$d/ips"
+      echo "wlan0 $cidr" >> "$FAKE_IP_STATE"
+    fi
     echo "Connected $2"; exit 0;;
   disconnect)
     echo "$2" >> "$d/disconnected"
-    grep -vx "wlan0 192.168.77.2/24" "$FAKE_IP_STATE" > "$FAKE_IP_STATE.new" 2>/dev/null; mv "$FAKE_IP_STATE.new" "$FAKE_IP_STATE"
+    cidr=""
+    if [ -f "$d/ips" ]; then
+      while read -r svc c; do
+        [ "$svc" = "$2" ] && cidr="$c"
+      done < "$d/ips"
+    fi
+    if [ -n "$cidr" ]; then
+      grep -vx "wlan0 $cidr" "$FAKE_IP_STATE" > "$FAKE_IP_STATE.new" 2>/dev/null; mv "$FAKE_IP_STATE.new" "$FAKE_IP_STATE"
+      grep -v "^$2 " "$d/ips" > "$d/ips.new" 2>/dev/null; mv "$d/ips.new" "$d/ips"
+    else
+      grep -vx "wlan0 192.168.77.2/24" "$FAKE_IP_STATE" > "$FAKE_IP_STATE.new" 2>/dev/null; mv "$FAKE_IP_STATE.new" "$FAKE_IP_STATE"
+    fi
     exit 0;;
 esac
 exit 0

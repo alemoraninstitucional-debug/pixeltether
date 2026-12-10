@@ -403,6 +403,32 @@ static bool session_value(const char *key, char *out, size_t len)
   return status_value(key, out, len);
 }
 
+/* Read link info for phone-room mode (uses the single pt_linkinfo.h instance). */
+bool replica_read_link_phone(char *peer_ip, size_t ip_len, int *server_port,
+                             char *sid_hex, size_t sid_len,
+                             char *key_hex, size_t key_len,
+                             char *peer_kind, size_t kind_len,
+                             char *name, size_t name_len)
+{
+  char doc[PT_LI_DOC];
+  struct pt_li_phone_info info;
+  pt_li_invalidate();
+  if (pt_li_get(doc, sizeof(doc)) != PT_LI_LINKED) {
+    memset(doc, 0, sizeof(doc));
+    return false;
+  }
+  pt_li_phone_extract(doc, &info);
+  memset(doc, 0, sizeof(doc));
+  if (peer_ip && ip_len) snprintf(peer_ip, ip_len, "%s", info.peer_ip);
+  if (server_port) *server_port = info.server_port;
+  if (sid_hex && sid_len) snprintf(sid_hex, sid_len, "%s", info.session_id);
+  if (key_hex && key_len) snprintf(key_hex, key_len, "%s", info.session_key);
+  if (peer_kind && kind_len) snprintf(peer_kind, kind_len, "%s", info.peer_kind);
+  if (name && name_len) snprintf(name, name_len, "%s", info.device_name);
+  memset(&info, 0, sizeof(info));
+  return true;
+}
+
 /* ROM sharing is ON by default (the receiver keeps the ROM in RAM only, a memfd).
  * Off if the core option says "disabled" or env/status explicitly say false/0/no. */
 static bool allow_rom_share(void)

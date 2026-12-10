@@ -1,0 +1,25 @@
+From aca115a75f3c84c447e5b5bd30ed9e780e1bb475 Mon Sep 17 00:00:00 2001
+From: PixelTether <noreply@pixeltether.invalid>
+Date: Thu, 10 Dec 2026 10:42:02 -0600
+Subject: [PATCH 10/13] PT_APP_VERSION 0.8.5 (bundled in PixelTether v0.8.5)
+
+---
+ libretro/pt_version.h | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/libretro/pt_version.h b/libretro/pt_version.h
+index 3eccea9..2b7179d 100644
+--- a/libretro/pt_version.h
++++ b/libretro/pt_version.h
+@@ -3,7 +3,7 @@
+  * uses the separate protocol label in replica_net.c (PT_LINK_COMPAT), not this. */
+ #ifndef PT_VERSION_H
+ #define PT_VERSION_H
+-#define PT_APP_VERSION "0.8.4"
++#define PT_APP_VERSION "0.8.5"
+ /* This core's own version (v0.8.2+), independent of the app version: the in-app core updater compares it with
+  * the release's component manifest. Embedded as "PixelTether-core gpsp X.Y.Z" (backend/coreversion.py reads it;
+  * packaging/build_package.py checks it against the built .so). Bump it whenever the core changes. */
+-- 
+2.43.0
+

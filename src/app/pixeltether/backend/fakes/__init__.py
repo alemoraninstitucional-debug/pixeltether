@@ -114,6 +114,16 @@ esac
 exit 0
 '''
 
+PING_SCRIPT = r'''#!/bin/bash
+# fake ping: exits 0 (answers) only for IPs listed one per line in $FAKE_PING_BUSY
+echo "ping $*" >> "$FAKE_LOG"
+ip="${@: -1}"
+if [ -n "$FAKE_PING_BUSY" ] && [ -f "$FAKE_PING_BUSY" ] && grep -qx "$ip" "$FAKE_PING_BUSY" 2>/dev/null; then
+  exit 0
+fi
+exit 1
+'''
+
 
 class FakeWpa:
     """Scriptable wpa_supplicant control interface."""
@@ -312,11 +322,11 @@ class FakeEnv:
         for d in (self.wpa, self.bin, self.sysfs, os.path.join(self.configfs, "usb_gadget"), self.udc):
             os.makedirs(d)
         self.log, self.ip_state = j("fake.log"), j("ip.state")
-        self.routes, self.survey = j("routes"), j("survey")
+        self.routes, self.survey, self.ping_busy = j("routes"), j("survey"), j("ping.busy")
         for p in (self.log, self.ip_state):
             open(p, "w").close()
         for name, text in (("ip", IP_SCRIPT), ("iw", IW_SCRIPT), ("hostapd", AP_SCRIPT), ("wpa_supplicant", AP_SCRIPT),
-                           ("rfkill", RFKILL_SCRIPT)):
+                           ("rfkill", RFKILL_SCRIPT), ("ping", PING_SCRIPT)):
             p = os.path.join(self.bin, name)
             with open(p, "w") as f:
                 f.write(text)
@@ -339,7 +349,7 @@ class FakeEnv:
             "PT_STATE_DIR": self.state, "PT_WPA_DIRS": self.wpa, "PT_SYSFS_NET": self.sysfs,
             "PT_CONFIGFS": self.configfs, "PT_UDC_DIR": self.udc, "PT_NO_SUDO": "1",
             "FAKE_LOG": self.log, "FAKE_CMDS": self.cmds, "FAKE_IP_STATE": self.ip_state, "FAKE_ROUTES": self.routes,
-            "FAKE_AP": j("ap.state"), "FAKE_RFKILL": j("rfkill.state"),
+            "FAKE_AP": j("ap.state"), "FAKE_RFKILL": j("rfkill.state"), "FAKE_PING_BUSY": self.ping_busy,
             "FAKE_SURVEY": self.survey, "FAKE_SYSFS": self.sysfs, "FAKE_PS": j("ps"), "FAKE_LINK": j("link"),
             "PATH": self.bin + os.pathsep + os.environ.get("PATH", ""),
             "PT_ALLOW_TEST": "1", "PT_NO_PAIR": "1", "PT_SCAN_SECONDS": "2", "PT_P2P_TIMEOUT": "5",
@@ -389,6 +399,10 @@ class FakeEnv:
     def set_link(self, text):
         with open(self.vars["FAKE_LINK"], "w") as fh:
             fh.write(text)
+
+    def set_ping_busy(self, ips):
+        with open(self.ping_busy, "w") as fh:
+            fh.write("\n".join(ips) + ("\n" if ips else ""))
 
     def log_text(self):
         with open(self.log) as f:

@@ -8,7 +8,8 @@
  *  1. linkd's Unix socket: <dir>/link.sock, then (default dir only) the
  *     abstract name "@pixeltether-link". linkd checks SO_PEERCRED (root, its
  *     own uid or the player) and replies with one JSON object: state, reason
- *     (linked / not_linked / link_lost), local/peer address, transport and,
+ *     (linked / not_linked / link_lost), local/peer address, transport,
+ *     optional phone-room host fields (peer_kind / server_port) and,
  *     while connected, session_id / session_key. Works whatever uid owns the
  *     files (dArkOS: app as root through sudo, RetroArch as the player).
  *  2. the files <dir>/status.json (0644) + <dir>/session.json (0600).
@@ -291,6 +292,47 @@ static inline int pt_li_value(const char *doc, const char *key, char *out, size_
   }
   out[k] = 0;
   return k > 0;
+}
+
+/* Phone-room host fields added by the app ("peer_kind", "server_port"). */
+struct pt_li_phone_info {
+  char peer_ip[64];
+  char peer_kind[32];
+  char session_id[32];
+  char session_key[80];
+  char device_name[32];
+  int server_port;
+};
+
+static inline int pt_li_peer_kind(const char *doc, char *out, size_t len)
+{
+  return pt_li_value(doc, "peer_kind", out, len);
+}
+
+static inline int pt_li_server_port(const char *doc)
+{
+  char buf[16];
+  int p;
+  if (!pt_li_value(doc, "server_port", buf, sizeof(buf)))
+    return 0;
+  p = atoi(buf);
+  return (p > 0 && p <= 65535) ? p : 0;
+}
+
+static inline int pt_li_phone_extract(const char *doc, struct pt_li_phone_info *out)
+{
+  memset(out, 0, sizeof(*out));
+  pt_li_value(doc, "peer_ip", out->peer_ip, sizeof(out->peer_ip));
+  pt_li_peer_kind(doc, out->peer_kind, sizeof(out->peer_kind));
+  pt_li_value(doc, "session_id", out->session_id, sizeof(out->session_id));
+  pt_li_value(doc, "session_key", out->session_key, sizeof(out->session_key));
+  if (!pt_li_value(doc, "local_name", out->device_name, sizeof(out->device_name)) &&
+      !pt_li_value(doc, "device_name", out->device_name, sizeof(out->device_name)))
+    pt_li_value(doc, "console_name", out->device_name, sizeof(out->device_name));
+  out->server_port = pt_li_server_port(doc);
+  if (!out->server_port)
+    out->server_port = 47775;
+  return out->peer_kind[0] != 0;
 }
 
 static inline void pt_li_cat(char *why, size_t wlen, const char *fmt, ...)

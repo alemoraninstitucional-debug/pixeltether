@@ -62,7 +62,18 @@ void twin_port_abort(struct twin_port *port);
 
 /* Per instance. */
 void twin_attach(struct twin_port *port, unsigned side);
+struct pt_link_port;
+void pt_link_attach(struct pt_link_port *port, unsigned side);   /* 2-4 linked instances (pt_link_port.h) */
 void twin_detach(void);          /* emulate an unplugged cable */
+
+/* Link transcripts (phone rooms): capture on the host's linked instances, replay on the console. */
+void twin_tx_capture(void *buf, size_t size);       /* NULL: stop; else records of following boundaries */
+size_t twin_tx_captured(int *overflow);
+void twin_replay_attach(unsigned side, unsigned nsides);
+int twin_tx_feed(const void *data, size_t len);
+size_t twin_tx_pending(int *err, uint64_t *records);
+size_t twin_link_state(void *buf, size_t size);     /* buf NULL: size needed */
+bool twin_link_state_set(const void *buf, size_t size);
 bool twin_active(void);
 unsigned twin_side(void);
 

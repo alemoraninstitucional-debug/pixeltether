@@ -183,8 +183,11 @@ class SessionTests(CliBase):
         d, code = call("wifi-direct", "scan")
         self.assertEqual(code, 0)
         # real P2P peers first-class, merged with the PixelTether access point the supplicant also sees
-        self.assertEqual(d["peers"], [{"addr": PEER, "name": "PixelTether-000002"},
-                                      {"addr": "ap:PixelTether-ab12", "name": "ab12", "band": "5"}])
+        # v0.9: every entry carries kind ("console" here: no phone room in this scan)
+        self.assertEqual([p.get("kind", "console") for p in d["peers"]], ["console", "console"])
+        self.assertEqual([{k: v for k, v in p.items() if k != "kind"} for p in d["peers"]],
+                         [{"addr": PEER, "name": "PixelTether-000002"},
+                          {"addr": "ap:PixelTether-ab12", "name": "ab12", "band": "5"}])
 
     def test_connect_diag_rom_share_disconnect_cycle(self):
         w = self.wpa()
