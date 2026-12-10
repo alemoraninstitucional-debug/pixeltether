@@ -1,5 +1,19 @@
 # Changelog
 
+## gpsp-v2.1.0 — 2026-12-10 (core release for PixelTether 0.9.x, pre-release, AI-generated, not run on hardware)
+
+Own library_name "gpSP PixelTether" when loaded from gpsp_pixeltether_libretro.so (stock name kept when it replaced
+gpsp_libretro.so); .srm copied (never moved) from the stock-named per-core save folder; Android twin + pt-trust in the
+release. Evidence: PC (t_corename, l2 x86_64 + arm64 QEMU, t_room).
+
+## gambatte-v1.3.0 — 2026-12-10 (core release for PixelTether 0.9.x, pre-release, AI-generated, not run on hardware)
+
+Own library_name "Gambatte PixelTether" (same rules as gpSP 2.1.0); .srm continuity. Evidence: PC.
+
+## android-v0.2.2 — 2026-12-10 (PixelTether Room for Android, pre-release, AI-generated, not run on a phone)
+
+Downloads official Android twins listed in core releases (pt-trust; verified), bundles gpSP 2.1.0 / 2.0.1 / 2.0.0.
+
 ## v0.9.1 — 2026-12-10 (pre-release, AI-generated, being tested on real consoles)
 
 Diagnostics -> "upload it?" -> QR to a pre-filled GitHub Discussion (category Diagnósticos, anonymized summary <= 2300

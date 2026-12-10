@@ -153,6 +153,7 @@
     <string name="cores_release">Reading the release %1$s…</string>
     <string name="cores_downloading">Downloading the cores of %1$s…</string>
     <string name="cores_none">%1$d official gpSP core releases found (%2$s), but none publishes a list of Android builds yet, so there is nothing to add. This app already plays with the gpSP builds: %3$s.</string>
+    <string name="cores_rejected">%1$d downloaded core(s) were rejected (size or hash mismatch) and not installed.</string>
     <string name="cores_found">%1$d trusted builds listed by the official releases; %2$d cores downloaded; %3$d of them are new to this phone. Bundled in this app: %4$s.</string>
     <string name="cores_room_open">The update takes effect the next time you open the room.</string>
     <string name="local_err_read">could not read the game file (%1$s)</string>

@@ -1,7 +1,7 @@
 From de4a94de4b676504b2b8bd1297647a65fcfdf139 Mon Sep 17 00:00:00 2001
 From: PixelTether <noreply@pixeltether.invalid>
 Date: Thu, 10 Dec 2026 09:38:04 -0600
-Subject: [PATCH 09/13] gpSP core 1.2.0: link button R2, fast forward L2
+Subject: [PATCH 09/14] gpSP core 1.2.0: link button R2, fast forward L2
 
 - src/gpsp: input.c (L2 fast forward held, R2+L2 never game input), libretro/libretro.c (R2 link toggle, input descriptors), libretro/replica_net.c (R2 in the waiting notices)
 - tests/pt_duo.c: scenario l2 presses R2 for the link and holds L2 for fast forward

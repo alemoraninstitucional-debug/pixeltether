@@ -25,7 +25,7 @@ static struct pth_host *H;
 static struct pth_lr *LR;
 static pthread_t T;
 static int running;
-#define MAXBUNDLED 8
+#define MAXBUNDLED 24
 static char cache_dir[512], name[64], sysdir[512];
 /* bundled twins, one per official build: parallel lists (first = the build of this app's own local player) */
 static char bundled_pbuf[MAXBUNDLED * 512], bundled_bbuf[MAXBUNDLED * 64];

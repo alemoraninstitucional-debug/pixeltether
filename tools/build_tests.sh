@@ -24,6 +24,7 @@ INC=$V/src/gpsp/libretro/libretro-common/include
 for p in pt_harness pt_duo pt_restore; do
   gcc -O2 -Wall -I$INC -o $B/${p}_x86_64 $T/$p.c -ldl -pthread
 done
+gcc -O2 -Wall -I$INC -o $B/core_name_x86_64 $T/core_name.c -ldl
 R=/opt/pt-buster
 mkdir -p $R/work
 mountpoint -q $R/work || mount --bind $V $R/work

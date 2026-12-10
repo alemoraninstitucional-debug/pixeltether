@@ -1,7 +1,7 @@
 From 393760846e355c1736a257236cca768901c9cf23 Mon Sep 17 00:00:00 2001
 From: pixeltether <dev@pixeltether.local>
 Date: Thu, 3 Dec 2026 10:42:29 -0600
-Subject: [PATCH 01/11] Add Direct Link Auto Game Link mode (status.json
+Subject: [PATCH 01/12] Add Direct Link Auto Game Link mode (status.json
  driven)
 
 Co-Authored-By: Claude Sonnet <noreply@anthropic.com>

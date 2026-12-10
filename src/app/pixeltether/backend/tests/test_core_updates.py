@@ -48,7 +48,7 @@ def fi(b):
     return {"sha256": hashlib.sha256(b).hexdigest(), "size": len(b)}
 
 
-def core_zip(cid, ver, meta=None, min_app=APP, capability=None, arches=ARCHES, so_override=None):
+def core_zip(cid, ver, meta=None, min_app=APP, capability=None, arches=ARCHES, so_override=None, extra=None):
     """(zip bytes, manifest) of a core release asset."""
     meta = copy.deepcopy(meta or corecatalog.BUILTIN_META.get(cid) or SNES_META)
     asset = "PixelTether-%s-v%s-core.zip" % (cid, ver)
@@ -60,6 +60,8 @@ def core_zip(cid, ver, meta=None, min_app=APP, capability=None, arches=ARCHES, s
             z.writestr("%s/%s/%s_pixeltether_libretro.so" % (top, a, cid), so)
         z.writestr("%s/%s_pixeltether_libretro.info" % (top, cid), info)
         z.writestr("%s/README.txt" % top, "core")
+        for name, data in (extra or {}).items():
+            z.writestr("%s/%s" % (top, name), data)
     man = dict(meta, schema=1, kind="core", core=cid, version=ver, min_app=min_app, asset=asset,
                so="%s_pixeltether_libretro.so" % cid, info="%s_pixeltether_libretro.info" % cid,
                files={a: {"so": fi(so_bytes(cid, ver)), "info": fi(info)} for a in arches})
@@ -317,6 +319,18 @@ class CheckAndApply(UpdBase):
         self.assertEqual(list(cat), ["snes"])
         self.assertEqual(cat["snes"]["systems"], ["snes", "sfc"], "unknown system 'superfami' ignored")
         self.assertEqual(coreversion.bundled_versions(self.app)["snes"], "1.0.0")
+
+
+class AndroidTwinInZip(UpdBase):
+    """gpsp core zips also carry android-arm64/gpsp_libretro.so (phone app twin): the console updater must ignore it."""
+    def test_verify_ignores_android_twin_folder(self):
+        blob, man = core_zip("gpsp", "2.0.1", extra={"android-arm64/gpsp_libretro.so": b"\x7fELFtwin" + b"x" * 64})
+        p = os.path.join(self.tmp, "g.zip")
+        with open(p, "wb") as f:
+            f.write(blob)
+        out = updater.verify_core_zip(p, man)
+        self.assertEqual(sorted(out), ["aarch64", "armhf"])
+        self.assertFalse([m for a in out.values() for m in a.values() if "android" in m])
 
 
 class Manifests(unittest.TestCase):

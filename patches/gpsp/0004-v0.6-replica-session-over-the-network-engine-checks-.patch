@@ -1,7 +1,7 @@
 From e348d973ccc5b7d2823b45314dcb5018ae594967 Mon Sep 17 00:00:00 2001
 From: pixeltether <dev@pixeltether.local>
 Date: Thu, 3 Dec 2026 10:30:55 -0600
-Subject: [PATCH 04/13] v0.6: replica session over the network, engine checks,
+Subject: [PATCH 04/14] v0.6: replica session over the network, engine checks,
  static ARM64 JIT
 
 ---

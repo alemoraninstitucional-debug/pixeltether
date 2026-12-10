@@ -1,5 +1,6 @@
 #!/bin/bash
-# Build the PixelTether Gambatte core.  Usage: [TOOLCHAIN=buster] build_gambatte.sh <x86_64|arm64|armhf>
+# Build the PixelTether Gambatte core.  Usage: [TOOLCHAIN=buster] build_gambatte.sh <x86_64|arm64|armhf|android-arm64>
+# android-arm64: Android NDK 26.3 clang/clang++, API 29, bionic, libc++ linked statically, 16 KiB pages (host toolchain only).
 # Output: build/gambatte-<arch>[-buster]/gambatte_pixeltether_libretro.so (+ .info)
 # Builds in a scratch copy of src/gambatte so the source tree stays clean.
 #   TOOLCHAIN unset  : host cross compilers (aarch64-linux-gnu-g++, arm-linux-gnueabihf-g++)
@@ -20,8 +21,10 @@ case "$ARCH" in
   x86_64) PFX="" ;;
   arm64)  PFX="aarch64-linux-gnu-" ;;
   armhf)  PFX="arm-linux-gnueabihf-" ;;
-  *) echo "usage: [TOOLCHAIN=buster] $0 <x86_64|arm64|armhf>"; echo "BUILD FAILED: bad arch"; exit 2 ;;
+  android-arm64) NDKB=/opt/android-sdk/ndk/26.3.11579264/toolchains/llvm/prebuilt/linux-x86_64/bin ;;
+  *) echo "usage: [TOOLCHAIN=buster] $0 <x86_64|arm64|armhf|android-arm64>"; echo "BUILD FAILED: bad arch"; exit 2 ;;
 esac
+[ "$ARCH" = android-arm64 ] && [ "$TC" = buster ] && fail "android-arm64 uses the NDK, not TOOLCHAIN=buster"
 case "$TC" in host|buster) ;; *) fail "unknown TOOLCHAIN=$TC (host|buster)" ;; esac
 if [ "$TC" = buster ]; then
   [ "$ARCH" = x86_64 ] && fail "TOOLCHAIN=buster has no x86_64 compiler (arm64/armhf only)"
@@ -39,6 +42,13 @@ if [ "$TC" = buster ]; then
     chroot "$CHROOT" /bin/bash -c "cd /work/tmp/gambatte-build-$ARCH$SUF && ${PFX}g++ --version | head -1 && \
       make -f Makefile.libretro platform=unix HAVE_NETWORK=1 CC=${PFX}gcc CXX=${PFX}g++ AR=${PFX}ar -j$(nproc)"
   } > "$LOG" 2>&1 || { tail -20 "$LOG"; fail "make in buster chroot (see $LOG)"; }
+elif [ "$ARCH" = android-arm64 ]; then
+  {
+    # static libc++ so the .so needs only bionic libs; HAVE_NETWORK=1 (the link socket code is plain BSD sockets)
+    make -f Makefile.libretro platform=unix HAVE_NETWORK=1 \
+         CC="$NDKB/aarch64-linux-android29-clang" CXX="$NDKB/aarch64-linux-android29-clang++ -static-libstdc++ -Wl,-z,max-page-size=16384" \
+         AR="$NDKB/llvm-ar" -j"$(nproc)"
+  } > "$LOG" 2>&1 || { tail -20 "$LOG"; fail "make (see $LOG)"; }
 else
   {
     make -f Makefile.libretro platform=unix HAVE_NETWORK=1 \
@@ -72,5 +82,8 @@ if [ "$TC" = buster ]; then
   mx() { objdump -T "$SO" | grep -o "$1_[0-9][0-9.]*" | sort -u | sort -V | tail -1; }
   echo "GCC: $(grep -m1 'g++ (' "$LOG")"
   echo "MAX GLIBC=$(mx GLIBC)  GLIBCXX=$(mx GLIBCXX)  CXXABI=$(mx CXXABI)" | tee -a "$LOG"
+fi
+if [ "$ARCH" = android-arm64 ]; then
+  echo "retro_* exported: $("$NDKB/llvm-nm" -D --defined-only "$OUT/gambatte_pixeltether_libretro.so" | grep -c ' T retro_')  needed: $("$NDKB/llvm-readelf" -d "$OUT/gambatte_pixeltether_libretro.so" | grep NEEDED | tr -d '\n')" | tee -a "$LOG"
 fi
 echo "BUILD OK: $OUT/gambatte_pixeltether_libretro.so"

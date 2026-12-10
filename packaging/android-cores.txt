@@ -5,3 +5,4 @@
 # A twin is reproduced by building the published source zip (gh release download gpsp-vX.Y.Z) with its own
 # tools/build_gpsp.sh android-arm64 (only V= and the output dir adapted), then stored under build/android-twins/.
 gpsp-2.0.0 build/android-twins/gpsp-2.0.0-d1405bc3116f-android-arm64.so
+gpsp-2.0.1 build/android-twins/gpsp-2.0.1-2557133a7704-android-arm64.so

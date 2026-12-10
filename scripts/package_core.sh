@@ -7,6 +7,7 @@
 # The core's version comes from its source (PT_CORE_VERSION / PT_GB_CORE_VERSION), MIN_APP (default: the
 # current app VERSION) is the oldest PixelTether that may install it. Builds nothing: run scripts/build_all.sh.
 # Usage: package_core.sh gpsp|gambatte|nes|snes|neogeo
+# Env: PT_DIST_DIR / PT_STAGE_DIR (output / scratch roots, tests), PT_ANDROID_TWIN (gpsp: twin .so path).
 set -eu
 V=$(cd "$(dirname "$0")/.." && pwd)
 ID=${1:?usage: package_core.sh <core id>}
@@ -22,7 +23,7 @@ CV=$(sed -n "s/^#define $DEF \"\\([0-9.]*\\)\".*/\\1/p" "$H")
 APPV=$(python3 -c "import re,sys;print(re.search(r'^VERSION = \"([^\"]+)\"', open(sys.argv[1]).read(), re.M).group(1))" "$V/packaging/build_package.py")
 MIN_APP=${MIN_APP:-$APPV}
 TAG=$ID-v$CV
-D=$V/dist/cores/$TAG; R=$D/release; S=$V/tmp/corestage-$ID
+D=${PT_DIST_DIR:-$V/dist/cores}/$TAG; R=$D/release; S=${PT_STAGE_DIR:-$V/tmp}/corestage-$ID
 rm -rf "$D" "$S"; mkdir -p "$R" "$S"
 c=$S/z/PixelTether-$TAG-core
 mkdir -p "$c/aarch64" "$c/armhf"
@@ -50,6 +51,21 @@ cp "$T/aarch64/$DV/${ID}_pixeltether_libretro.info" "$c/"
 python3 "$V/packaging/components.py" core "$ID" "$c" "$MIN_APP" "PixelTether-$TAG-core.zip" "$c/components.json"
 fi
 cp "$c/components.json" "$D/components.json"
+if [ "$ID" = gpsp ]; then
+  # Android twin of this exact build (phone app: Update official cores, TrustList.kt). Lives in android-arm64/, a folder the
+  # console updater never looks at (components.py / verify_core_zip only visit the arches listed in components.json).
+  # $D/pt-trust.txt = the line for the release notes (tools/publish_core.sh appends it as a ```pt-trust block):
+  #   sha256 size link_abi abi build-id        (same format as the APK's assets/trusted_cores.txt)
+  # TrustList.kt finds the file by convention: the release's *-core.zip, member <top>/android-arm64/gpsp_libretro.so.
+  # Needs build/gpsp-android-arm64 (tools/build_gpsp.sh android-arm64). PT_LINK_ABI must equal LABI in tools/build_android.sh.
+  TW=${PT_ANDROID_TWIN:-$V/build/gpsp-android-arm64/gpsp_libretro.so}
+  [ -f "$TW" ] || { echo "no Android twin $TW: run tools/build_gpsp.sh android-arm64"; exit 1; }
+  BID=$(strings -a "$TW" | grep -m1 -E '^gpsp [0-9]+\.[0-9]+\.[0-9]+ src:[0-9a-f]{12}$' || true)
+  [ -n "$BID" ] || { echo "no build id in $TW"; exit 1; }
+  case $BID in "gpsp $CV src:"*) ;; *) echo "Android twin is '$BID', core version is $CV: stale twin"; exit 1;; esac
+  mkdir -p "$c/android-arm64"; cp "$TW" "$c/android-arm64/gpsp_libretro.so"
+  printf '%s %s %s arm64-v8a %s\n' "$(sha256sum "$TW" | cut -c1-64)" "$(stat -c %s "$TW")" "${PT_LINK_ABI:-2}" "$BID" > "$D/pt-trust.txt"
+fi
 cp "$V/licenses/NOTICE.txt" "$V/licenses/GPL-2.0.txt" "$c/"
 printf 'PixelTether %s link core %s (glibc >= 2.28), for PixelTether %s or newer.\naarch64/ = 64-bit firmwares, armhf/ = 32-bit RetroArch.\nThe PixelTether app downloads and installs it by itself (Status & diagnostics > Check for update).\nManual install: copy the .so of your architecture and the .info into RetroArch cores/info folders.\nSource: PixelTether-%s-Source.zip.\n' \
   "$LABEL" "$CV" "$MIN_APP" "$TAG" > "$c/README.txt"

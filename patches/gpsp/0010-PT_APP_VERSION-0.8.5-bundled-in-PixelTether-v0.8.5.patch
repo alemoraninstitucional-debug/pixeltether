@@ -1,7 +1,7 @@
 From aca115a75f3c84c447e5b5bd30ed9e780e1bb475 Mon Sep 17 00:00:00 2001
 From: PixelTether <noreply@pixeltether.invalid>
 Date: Thu, 10 Dec 2026 10:42:02 -0600
-Subject: [PATCH 10/13] PT_APP_VERSION 0.8.5 (bundled in PixelTether v0.8.5)
+Subject: [PATCH 10/14] PT_APP_VERSION 0.8.5 (bundled in PixelTether v0.8.5)
 
 ---
  libretro/pt_version.h | 2 +-

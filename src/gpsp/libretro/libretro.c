@@ -1,5 +1,8 @@
 
 
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE /* dladdr (pt_corename.h) */
+#endif
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>
@@ -12,6 +15,7 @@
 #include "../memmap.h"
 #include "libretro_core_options.h"
 #include "twin_host.h"
+#include "pt_corename.h"
 #if defined(MMAP_JIT_CACHE)
 #include "memmap.h"
 #endif
@@ -643,9 +647,17 @@ extern struct retro_perf_callback perf_cb;
 
 #endif
 
+/* "gpSP PixelTether" from our own file (gpsp_pixeltether_libretro.so), stock "gpSP" when running as the
+ * replaced stock file (gpsp_libretro.so); see pt_corename.h */
+#define PT_OWN_NAME GPSP_NAME " PixelTether"
+static const char *pt_core_name(void)
+{
+   return pt_corename_resolve(GPSP_NAME, PT_OWN_NAME, (void*)&pt_core_name); /* static: not interposable */
+}
+
 void retro_get_system_info(struct retro_system_info* info)
 {
-   info->library_name = GPSP_NAME;
+   info->library_name = pt_core_name();
  #ifdef GIT_VERSION
    info->library_version = GPSP_VERSION "-" GIT_VERSION;
  #else
@@ -1943,6 +1955,13 @@ bool retro_load_game(const struct retro_game_info* info)
       info_msg("RGB565 is not supported.");
 
    extract_directory(main_path, info->path, sizeof(main_path));
+
+   {  /* sort-saves-by-core under the distinct name: copy the game's .srm once from the stock-named folder */
+      const char *sd = NULL;
+      if (!strcmp(pt_core_name(), PT_OWN_NAME) &&
+          environ_cb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &sd) && sd)
+         pt_corename_save_continuity(sd, PT_OWN_NAME, GPSP_NAME, info->path, info_msg);
+   }
 
    bool bios_loaded = false;
    if (selected_bios == auto_detect || selected_bios == official_bios)

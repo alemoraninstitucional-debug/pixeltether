@@ -109,10 +109,13 @@ class RoomService : Service(), WifiDirectRoom.Callback {
         RoomState.jit = NativeHost.jitProbe()
         // one twin per bundled official build: libgpsp_pt_<12 hex of the build id>.so
         val ids = TrustList.bundledBuildIds(this)
-        val corePaths = ids.joinToString("\n") {
-            File(applicationInfo.nativeLibraryDir, "libgpsp_pt_${it.substringAfterLast(':')}.so").absolutePath }
+        val paths = ids.map { File(applicationInfo.nativeLibraryDir, "libgpsp_pt_${it.substringAfterLast(':')}.so").absolutePath }
+        // + official twins downloaded by "Update official cores" (files/room/cores/<sha256>.so), found by build id; the native
+        // host loads one only if its SHA-256 is in the trusted list
+        val extra = TrustList.downloadedTwins(this, dir)
         val rc = NativeHost.start(dir.absolutePath, sys.absolutePath, name, TrustList.ABI, TrustList.current(this),
-            corePaths, ids.joinToString("\n"), ownerIp, 4, if (RoomState.jit) 0 else 1, 2)
+            (paths + extra.map { it.second }).joinToString("\n"), (ids + extra.map { it.first }).joinToString("\n"),
+            ownerIp, 4, if (RoomState.jit) 0 else 1, 2)
         if (rc != 0) { close(getString(R.string.err_server, rc)); return }
         serverUp = true
         addLocalPlayer()

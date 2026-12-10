@@ -11,6 +11,7 @@
 #include "bootloader.h"
 #ifdef HAVE_NETWORK
 #include "net_serial.h"
+#include "pt_corename.h"
 #include "pt_directlink.h"
 #include "pt_muos_link.h"
 #endif
@@ -2001,9 +2002,22 @@ static void pt_r2_tick(void)
 #define PT_END_LINK() ((void)0)
 #endif
 
+/* "Gambatte PixelTether" from our own file (gambatte_pixeltether_libretro.so), stock "Gambatte" when running
+ * as the replaced stock file (gambatte_libretro.so); see pt_corename.h */
+#define PT_OWN_NAME "Gambatte PixelTether"
+static const char *pt_core_name(void)
+{
+   return pt_corename_resolve("Gambatte", PT_OWN_NAME, (void*)&pt_core_name); /* static: not interposable */
+}
+
+static void pt_corename_log(const char *line)
+{
+   gambatte_log(RETRO_LOG_INFO, "%s\n", line);
+}
+
 void retro_get_system_info(struct retro_system_info *info)
 {
-   info->library_name = "Gambatte";
+   info->library_name = pt_core_name();
 #ifndef GIT_VERSION
 #define GIT_VERSION ""
 #endif
@@ -3056,6 +3070,13 @@ bool retro_load_game(const struct retro_game_info *info)
    {
       gambatte_log(RETRO_LOG_ERROR, "ROM is missing or too small.\n");
       return false;
+   }
+
+   {  /* sort-saves-by-core under the distinct name: copy the game's .srm once from the stock-named folder */
+      const char *sd = NULL;
+      if (info->path && !strcmp(pt_core_name(), PT_OWN_NAME) &&
+          environ_cb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &sd) && sd)
+         pt_corename_save_continuity(sd, PT_OWN_NAME, "Gambatte", info->path, pt_corename_log);
    }
 
    /* Reset per-session state that does not belong to the

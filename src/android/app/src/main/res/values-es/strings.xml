@@ -153,6 +153,7 @@
     <string name="cores_release">Leyendo la versión %1$s…</string>
     <string name="cores_downloading">Descargando los núcleos de %1$s…</string>
     <string name="cores_none">Se encontraron %1$d versiones oficiales del núcleo gpSP (%2$s), pero ninguna publica aún una lista de builds de Android, así que no hay nada que añadir. Esta app ya funciona con los builds de gpSP: %3$s.</string>
+    <string name="cores_rejected">%1$d núcleo(s) descargado(s) fueron rechazados (tamaño o hash no coinciden) y no se instalaron.</string>
     <string name="cores_found">%1$d builds de confianza listados por las versiones oficiales; %2$d núcleos descargados; %3$d son nuevos para este celular. Incluidos en esta app: %4$s.</string>
     <string name="cores_room_open">La actualización se aplica la próxima vez que abras la sala.</string>
     <string name="local_err_read">no se pudo leer el archivo del juego (%1$s)</string>

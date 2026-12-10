@@ -1,7 +1,7 @@
 From 36bfb5ab8c22a81a7c8b906f342f251f67d1b856 Mon Sep 17 00:00:00 2001
 From: root <root@DESKTOP-AM1HM4M.localdomain>
 Date: Thu, 10 Dec 2026 09:38:04 -0600
-Subject: [PATCH 09/11] Gambatte core 1.2.0: link button R2, fast forward L2
+Subject: [PATCH 09/12] Gambatte core 1.2.0: link button R2, fast forward L2
 
 - src/gambatte/libgambatte/libretro/libretro.cpp: R2 link toggle, L2 fast forward held, input descriptors, EN/ES notices
 - tests/gambatte/gb_duo.c: l2 scenario on R2/L2; link scenario no longer pins the app version in the identity line

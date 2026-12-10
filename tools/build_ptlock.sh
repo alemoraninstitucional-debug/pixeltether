@@ -1,6 +1,7 @@
 #!/bin/bash
-# build_ptlock.sh <x86_64|arm64|armhf>: the lockstep link cores (nes/snes/neogeo) -> build/ptlock-<arch>/
+# build_ptlock.sh <x86_64|arm64|armhf|android-arm64>: the lockstep link cores (nes/snes/neogeo) -> build/ptlock-<arch>/
 # arm64/armhf: Debian 10 chroot /opt/pt-buster (GCC 8.3, glibc 2.28), like the release gpSP/Gambatte builds.
+# android-arm64: Android NDK 26.3 clang, API 29, bionic (no chroot) -> build/ptlock-android-arm64/; no lock_duo bench.
 # Also builds the lock_duo bench for that arch. Prints BUILD OK / BUILD FAILED.
 arch=${1:-x86_64}
 V=/root/gbl/v07; out=$V/build/ptlock-$arch
@@ -17,10 +18,17 @@ case $arch in
     for m in proc sys dev; do mountpoint -q $R/$m || mount --bind /$m $R/$m; done
     chroot $R /bin/bash -c "cd /work/src/ptlock && make -s OUT=/work/build/ptlock-$arch CC=$cc && \
       $cc -O2 -Wall -I/work/src/ptlock -o /work/build/ptlock-$arch/lock_duo /work/tests/ptlock/lock_duo.c -ldl" > $out/build.log 2>&1 ;;
+  android-arm64)
+    NDKB=/opt/android-sdk/ndk/26.3.11579264/toolchains/llvm/prebuilt/linux-x86_64/bin
+    (cd $V/src/ptlock && LDFLAGS="-Wl,-z,max-page-size=16384" make -s OUT=$out LIBS="-ldl" CC=$NDKB/aarch64-linux-android29-clang) > $out/build.log 2>&1 ;;   # LIBS: bionic has pthread in libc
   *) echo "unknown arch"; exit 2 ;;
 esac
 for s in nes snes neogeo; do
   f=$out/${s}_pixeltether_libretro.so
   if [ ! -f $f ] || ! strings $f | grep -q "PixelTether-core $s "; then echo "BUILD FAILED ($arch $s)"; tail -5 $out/build.log; exit 1; fi
 done
+if [ $arch = android-arm64 ]; then
+  echo "BUILD OK ($arch) needed: $($NDKB/llvm-readelf -d $out/nes_pixeltether_libretro.so | grep -o 'Shared library: \[[^]]*\]' | tr '\n' ' ')"
+else
 echo "BUILD OK ($arch) glibc_max=$(objdump -T $out/nes_pixeltether_libretro.so | grep -o 'GLIBC_[0-9.]*' | sort -V | tail -1)"
+fi
