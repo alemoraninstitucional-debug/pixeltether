@@ -51,7 +51,7 @@ static void msleep(int ms) { struct timespec ts = { ms / 1000, (ms % 1000) * 100
 
 /* ---------------------------------------------------------------- server events */
 struct evrec { int ev, slot, v; char text[200]; };
-static struct evrec evs[512];
+static struct evrec evs[1024];
 static int nev;
 static pthread_mutex_t evmu = PTHREAD_MUTEX_INITIALIZER;
 
@@ -59,7 +59,11 @@ static void hev(void *ctx, int e, int slot, int v, const char *text)
 {
   (void)ctx;
   pthread_mutex_lock(&evmu);
-  if ((e == PTH_EV_REFUSED || e == PTH_EV_ERROR || e == PTH_EV_NOTICE) && nev < 512) { evs[nev].ev = e; evs[nev].slot = slot; evs[nev].v = v; snprintf(evs[nev].text, sizeof(evs[nev].text), "%s", text ? text : ""); nev++; }
+  if ((e == PTH_EV_LOG || e == PTH_EV_REFUSED || e == PTH_EV_ERROR || e == PTH_EV_NOTICE) && nev < 1024) {
+    evs[nev].ev = e; evs[nev].slot = slot; evs[nev].v = v;
+    snprintf(evs[nev].text, sizeof(evs[nev].text), "%s", text ? text : "");
+    nev++;
+  }
   pthread_mutex_unlock(&evmu);
   if (e == PTH_EV_REFUSED || e == PTH_EV_ERROR || e == PTH_EV_NOTICE) fprintf(stderr, "[server] ev %d slot %d v %d %s\n", e, slot, v, text ? text : "");
 }
@@ -74,6 +78,29 @@ static int ev_count(int from, int e, int code, const char *sub)
   return n;
 }
 static int ev_mark(void) { pthread_mutex_lock(&evmu); int n = nev; pthread_mutex_unlock(&evmu); return n; }
+static int ev_wait(int from, int e, int code, const char *sub, double secs)
+{
+  const double end = now_s() + secs;
+  int n;
+  while ((n = ev_count(from, e, code, sub)) == 0 && now_s() < end) msleep(10);
+  return n;
+}
+/* wait until the server reports `want` players (and when `ready_only`, all in state 3 = C_READY) */
+static int wait_players(struct pth_host *h, int want, int ready_only, double secs)
+{
+  const double end = now_s() + secs;
+  struct pth_player_stats ps[4];
+  for (;;) {
+    int n = pth_host_stats(h, ps, 4);
+    int ok = n == want;
+    if (ok && ready_only) {
+      for (int i = 0; i < n; i++) if (ps[i].state != 3) ok = 0;
+    }
+    if (ok) return 1;
+    if (now_s() >= end) return 0;
+    msleep(10);
+  }
+}
 
 static const char *exe = "/proc/self/exe";
 static const char *bundled_cb(void *ctx, const char *build_id) { (void)ctx; return strcmp(build_id, BUILD) ? NULL : exe; }
@@ -104,7 +131,11 @@ struct console {
 
 static int pair_console(struct console *k, const char *name)
 {
-  return pth_client_pair("127.0.0.1", PAIR_PORT, name, 5000, k->sid, k->key);
+  int mk = ev_mark();
+  if (pth_client_pair("127.0.0.1", PAIR_PORT, name, 5000, k->sid, k->key)) return -1;
+  char want[64];
+  snprintf(want, sizeof(want), "paired with %s", name);
+  return ev_wait(mk, PTH_EV_LOG, -1, want, 5.0) >= 1 ? 0 : -1;
 }
 
 static void open_client(struct console *k, const char *name, const char *build, unsigned abi, uint8_t *rom, size_t rom_n)
@@ -239,37 +270,39 @@ int main(int argc, char **argv)
   hc.pair_port = PAIR_PORT; hc.pth_port = TCP_PORT; hc.auto_accept = 1; hc.max_players = 4; hc.hash_every = 60;
   hc.trusted = &tc; hc.ntrusted = 1; hc.bundled_core = bundled_cb; hc.event = hev;
   struct pth_host *H = pth_host_new(&hc);
+  int mk = ev_mark(), ph;
   pthread_t th;
   pthread_create(&th, NULL, server_main, H);
-  msleep(200);
+  CHECK(ev_wait(mk, PTH_EV_LOG, -1, "room open:", 5.0) >= 1, "server opened room ports");
 
   uint8_t *romA = make_rom(1u << 20, 1, 1), *romB = make_rom(1u << 20, 2, 1);
   struct console A = { 0 }, B = { 0 }, C = { 0 }, D = { 0 };
-  int mk, ph;
 
   /* ---- 1. a pairing survives its connections (R2 again), a stale connection is replaced */
   CHECK(!pair_console(&A, "ConA"), "pair A");
   open_client(&A, "ConA", BUILD, 2, romA, 1u << 20);
   ph = drive(A.c, PTH_C_READY, 20);
   CHECK(ph == PTH_C_READY, "first connection reaches READY (phase %d: %s)", ph, pth_client_error(A.c));
+  CHECK(wait_players(H, 1, 1, 5.0), "server sees first connection READY");
   close_client(&A);
-  msleep(300);
+  CHECK(wait_players(H, 0, 0, 5.0), "server dropped first connection");
   open_client(&A, "ConA", BUILD, 2, romA, 1u << 20);
   ph = drive(A.c, PTH_C_READY, 20);
   CHECK(ph == PTH_C_READY, "second connection with the SAME pairing reaches READY (phase %d: %s)", ph, pth_client_error(A.c));
+  CHECK(wait_players(H, 1, 1, 5.0), "server sees second connection READY");
   struct console A2 = A;
   A2.c = NULL;
   open_client(&A2, "ConA", BUILD, 2, romA, 1u << 20);      /* the console pressed R2 again without the first one being closed */
   ph = drive(A2.c, PTH_C_READY, 20);
   CHECK(ph == PTH_C_READY, "third connection replaces the stale one (phase %d: %s)", ph, pth_client_error(A2.c));
   {
-    const double end = now_s() + 3;
+    const double end = now_s() + 5;
     ph = pth_client_phase(A.c);
     while (now_s() < end && ph != PTH_C_FAILED && ph != PTH_C_ENDED) ph = pth_client_poll(A.c, 20);
     CHECK(ph == PTH_C_FAILED || ph == PTH_C_ENDED, "the replaced connection was closed");
   }
   close_client(&A); close_client(&A2);
-  msleep(300);
+  CHECK(wait_players(H, 0, 0, 5.0), "server dropped replaced/replacement connections");
 
   /* ---- 2. many pairings do not fill the session table */
   static struct console many[12];
@@ -280,12 +313,12 @@ int main(int argc, char **argv)
   ph = drive(many[11].c, PTH_C_READY, 20);
   CHECK(ph == PTH_C_READY, "newest of 12 unused pairings works (%s)", pth_client_error(many[11].c));
   close_client(&many[11]);
-  msleep(200);
+  CHECK(wait_players(H, 0, 0, 5.0), "server dropped Many11");
   open_client(&many[0], "Many0", BUILD, 2, romA, 1u << 20);
   ph = drive(many[0].c, PTH_C_READY, 20);
   CHECK(ph == PTH_C_READY, "oldest of 12 unused pairings still works (%s)", pth_client_error(many[0].c));
   close_client(&many[0]);
-  msleep(200);
+  CHECK(wait_players(H, 0, 0, 5.0), "server dropped Many0");
 
   /* ---- 3. PT1 echo probes are not pairing peers and are never answered */
   {
@@ -313,7 +346,7 @@ int main(int argc, char **argv)
   ph = drive(B.c, PTH_C_READY, 10);
   CHECK(ph == PTH_C_FAILED && strstr(pth_client_error(B.c), "refused:") && strstr(pth_client_error(B.c), "trusted"),
         "unknown build: console error '%s'", pth_client_error(B.c));
-  CHECK(ev_count(mk, PTH_EV_REFUSED, PTH_R_CORE, "trusted") == 1, "phone told about the core refusal");
+  CHECK(ev_wait(mk, PTH_EV_REFUSED, PTH_R_CORE, "trusted", 5.0) == 1 && ev_count(mk, PTH_EV_REFUSED, PTH_R_CORE, "trusted") == 1, "phone told about the core refusal");
   close_client(&B);
 
   uint8_t *big = calloc(1, 33u << 20);
@@ -322,7 +355,7 @@ int main(int argc, char **argv)
   open_client(&B, "ConB", BUILD, 2, big, 33u << 20);
   ph = drive(B.c, PTH_C_READY, 20);
   CHECK(ph == PTH_C_FAILED && strstr(pth_client_error(B.c), "32 MiB"), "game over 32 MiB: console error '%s'", pth_client_error(B.c));
-  CHECK(ev_count(mk, PTH_EV_REFUSED, PTH_R_TOO_BIG, "32 MiB") == 1, "phone told about the size refusal");
+  CHECK(ev_wait(mk, PTH_EV_REFUSED, PTH_R_TOO_BIG, "32 MiB", 5.0) == 1 && ev_count(mk, PTH_EV_REFUSED, PTH_R_TOO_BIG, "32 MiB") == 1, "phone told about the size refusal");
   close_client(&B);
   free(big);
 
@@ -331,7 +364,7 @@ int main(int argc, char **argv)
   open_client(&B, "ConB", BUILD, 2, badrom, 300000);
   ph = drive(B.c, PTH_C_READY, 20);
   CHECK(ph == PTH_C_FAILED && strstr(pth_client_error(B.c), "not a GBA game"), "bad header: console error '%s'", pth_client_error(B.c));
-  CHECK(ev_count(mk, PTH_EV_REFUSED, PTH_R_BAD_ROM, "GBA") == 1, "phone told about the header refusal");
+  CHECK(ev_wait(mk, PTH_EV_REFUSED, PTH_R_BAD_ROM, "GBA", 5.0) == 1 && ev_count(mk, PTH_EV_REFUSED, PTH_R_BAD_ROM, "GBA") == 1, "phone told about the header refusal");
   close_client(&B);
   free(badrom);
 
@@ -343,7 +376,7 @@ int main(int argc, char **argv)
     int code = raw_midstream_refusal(R.sid, R.key, reason, sizeof(reason));
     CHECK(code == PTH_R_BAD_ROM && strstr(reason, "bad upload chunk"),
           "refusal in the middle of an 8 MiB upload still reaches the console (code %d '%s')", code, reason);
-    CHECK(ev_count(mk, PTH_EV_REFUSED, PTH_R_BAD_ROM, "bad upload chunk") == 1, "phone told about the mid-upload refusal");
+    CHECK(ev_wait(mk, PTH_EV_REFUSED, PTH_R_BAD_ROM, "bad upload chunk", 5.0) == 1 && ev_count(mk, PTH_EV_REFUSED, PTH_R_BAD_ROM, "bad upload chunk") == 1, "phone told about the mid-upload refusal");
   }
 
   /* an unknown pairing: nothing sealed can be said to the console, but the phone says it, and the console's
@@ -355,10 +388,10 @@ int main(int argc, char **argv)
     open_client(&U, "Stranger", BUILD, 2, romA, 1u << 20);
     ph = drive(U.c, PTH_C_READY, 10);
     CHECK(ph == PTH_C_FAILED && strstr(pth_client_error(U.c), "pairing"), "unknown pairing: console error '%s'", pth_client_error(U.c));
-    CHECK(ev_count(mk, PTH_EV_ERROR, -1, "valid pairing") == 1, "phone told about the unknown pairing");
+    CHECK(ev_wait(mk, PTH_EV_ERROR, -1, "valid pairing", 5.0) == 1 && ev_count(mk, PTH_EV_ERROR, -1, "valid pairing") == 1, "phone told about the unknown pairing");
     close_client(&U);
   }
-  msleep(300);
+  CHECK(wait_players(H, 0, 0, 5.0), "server idle after refusals");
 
   /* ---- 5. a real 32 MiB game and its state, within the limits */
   {
@@ -381,7 +414,7 @@ int main(int argc, char **argv)
     CHECK(!stat(path, &st) && (size_t)st.st_size == n32, "32 MiB game stored on the phone");
     close_client(&L);
     free(r32); free(L.state);
-    msleep(300);
+    CHECK(wait_players(H, 0, 0, 5.0), "server dropped Big32");
   }
 
   /* ---- 6. different games in one room: nothing refused, identical sha256 stored once */
@@ -397,12 +430,15 @@ int main(int argc, char **argv)
   open_client(&C, "GameC", BUILD, 2, romA, 1u << 20);
   ph = drive(C.c, PTH_C_READY, 20);
   CHECK(ph == PTH_C_READY, "console C with game A READY (%s)", pth_client_error(C.c));
+  CHECK(wait_players(H, 3, 1, 5.0), "server sees all three consoles READY");
   CHECK(ev_count(mk, PTH_EV_REFUSED, -1, NULL) == 0, "no refusal in a room of different games");
-  CHECK(ev_count(mk, PTH_EV_NOTICE, -1, "different games") >= 1, "a notice (not a refusal) tells that games differ");
+  CHECK(ev_wait(mk, PTH_EV_NOTICE, -1, "different games", 5.0) >= 1, "a notice (not a refusal) tells that games differ");
   {
     char t[128];
-    pth_client_poll(B.c, 50);
-    CHECK(pth_client_notice(B.c, t, sizeof(t)) == PTH_N_ROM_DIFFERS, "console B got the notice");
+    unsigned nc = pth_client_notice(B.c, t, sizeof(t));
+    const double end = now_s() + 3.0;
+    while (!nc && now_s() < end) { pth_client_poll(B.c, 20); nc = pth_client_notice(B.c, t, sizeof(t)); }
+    CHECK(nc == PTH_N_ROM_DIFFERS, "console B got the notice");
   }
   CHECK(count_games() - games0 <= 1, "games A and B stored once each (%d new files)", count_games() - games0);
 
@@ -422,13 +458,15 @@ int main(int argc, char **argv)
     free(junk);
     CHECK(pth_host_add_local(H, &lc) == 0, "add_local -> slot 0 with consoles already in the room");
     n = pth_host_stats(H, ps, 4);
-    int seen[4] = { 0 }, okl = 0;
+    int seen[4] = { 0 }, okl = 0, okb = 1;
     for (int i = 0; i < n; i++) {
       if (ps[i].slot >= 0 && ps[i].slot < 4) seen[ps[i].slot]++;
       if (ps[i].slot == 0 && !strcmp(ps[i].name, "ThisPhone")) okl = 1;
+      if (strcmp(ps[i].build, BUILD) != 0) okb = 0;
     }
     CHECK(n == 4 && okl && seen[0] == 1 && seen[1] == 1 && seen[2] == 1 && seen[3] == 1,
           "phone is Player 1 (n=%d), consoles moved to slots 2-4 without clashes", n);
+    CHECK(okb, "pth_host_stats reports each player's core build id");
     mk = ev_mark();
     CHECK(!pair_console(&D, "GameD"), "pair D");
     open_client(&D, "GameD", BUILD, 2, romB, 1u << 20);
@@ -441,11 +479,10 @@ int main(int argc, char **argv)
   /* ---- 8. nobody ready: the phone says why (no emulator needed: refused before anything opens). One console alone
    * is a valid game now (tools/t_room.sh single runs it with the real core) */
   close_client(&A); close_client(&B); close_client(&C);
-  msleep(300);
+  CHECK(wait_players(H, 0, 0, 5.0), "server dropped A, B, C before empty start");
   mk = ev_mark();
   pth_host_start_game(H);
-  msleep(300);
-  CHECK(ev_count(mk, PTH_EV_ERROR, -1, "start:") >= 1, "start with nobody ready: reason shown to the phone");
+  CHECK(ev_wait(mk, PTH_EV_ERROR, -1, "start:", 5.0) >= 1, "start with nobody ready: reason shown to the phone");
 
   pth_host_stop(H);
   pthread_join(th, NULL);

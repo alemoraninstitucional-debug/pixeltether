@@ -2,8 +2,12 @@
  * docs/ARCHITECTURE.md "Phone rooms (PTH1 v2)".
  *
  * Transport: one TCP connection per console to the server, port 47775 (TCP_NODELAY), after PTC7 pairing on
- * UDP 47771 gave both sides a 32-byte session key. The console first sends a 12-byte cleartext preamble
- * "PTH1" + the 8-byte session id; everything after that is sealed messages:
+ * UDP 47771 gave both sides a 32-byte session key.
+ * Handshake (PTH2, default): the console sends a 12-byte cleartext preamble "PTH2" + the 8-byte session id;
+ * the server replies with 20 bytes "PTH2" + a random 16-byte nonce and both sides derive a per-connection
+ * 32-byte subkey HKDF-SHA256(key, salt=nonce, info="PTH2 conn"). Legacy PTH1 consoles ("PTH1" + 8-byte sid
+ * with the static pairing key) remain accepted once per pairing for backwards compatibility (replays refused).
+ * Everything after the preamble is sealed messages:
  *   u32 len (big endian, bytes that follow) | u8 type | u8 flags | u16 0 | u64 seq | body | tag[16]
  *   tag = HMAC-SHA256(key, dir || len..body)[:16], dir = 'C' (console -> server) or 'H' (server -> console);
  *   seq starts at 0 and grows by 1 per direction (replay / reorder / drop = connection closed).
@@ -52,13 +56,17 @@ enum pth_type {
   PTH_PING = 0x8C,       /* u64 t */
   PTH_CORE_HAVE = 0x8D,
   PTH_STATE_HAVE = 0x8E, /* state received and usable */
+  PTH_DELAY = 0x8F,      /* u32 at_frame | u8 new_delay (shared adaptive input delay update) */
 };
+
+#define PTH_CAP_DYN_DELAY 0x01u
 
 enum pth_notice {
   PTH_N_ROM_DIFFERS = 1,       /* players run different games (version / region) */
   PTH_N_STATE_FALLBACK = 2,    /* (reserved) */
   PTH_N_RESYNC = 3,            /* your game was resynchronized */
   PTH_N_PLAYER_LEFT = 4,       /* text = name */
+  PTH_N_WAITING = 5,           /* text = name of slower player everyone is waiting for */
 };
 enum pth_refuse { PTH_R_FULL = 1, PTH_R_VERSION = 2, PTH_R_BAD_ROM = 3, PTH_R_TOO_BIG = 4, PTH_R_STARTED = 5,
                   PTH_R_CORE = 6, PTH_R_LINK_ABI = 7, PTH_R_BAD_STATE = 8, PTH_R_DECLINED = 9, PTH_R_TIMEOUT = 10 };
@@ -92,7 +100,7 @@ unsigned pth_r_u16(struct pth_r *r);
 uint32_t pth_r_u32(struct pth_r *r);
 uint64_t pth_r_u64(struct pth_r *r);
 const uint8_t *pth_r_bytes(struct pth_r *r, size_t n);
-int pth_r_str(struct pth_r *r, char *out, size_t cap);   /* printable ASCII / UTF-8 without controls */
+int pth_r_str(struct pth_r *r, char *out, size_t cap);   /* printable ASCII + 2/3-byte UTF-8, no controls/4-byte */
 
 /* GBA cartridge header check: size, fixed byte 0x96 at 0xB2, header complement checksum at 0xBD (no logo bytes are
  * embedded). 0 = looks like a GBA game. */

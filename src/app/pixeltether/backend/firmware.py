@@ -125,8 +125,10 @@ def _muos(root, osr):
         "core_info_dirs": ["/opt/muos/share/emulator/retroarch/info", "/opt/muos/share/info/core_info"],
         "core_install": {
             "strategy": "dir", "register": "muos_manifest", "frontend_restart": False,
-            "manifest_base": "/opt/muos/share/info/manifest/core",      # verified: manifest.sh CORE_MANIFEST_DIR
-            "manifest_user": "/run/muos/storage/info/manifest/core",    # verified: CORE_MANIFEST_USER
+            "manifest_base": "/opt/muos/share/info/manifest/core",      # legacy folder layout (< 2606.0)
+            "manifest_user": "/run/muos/storage/info/manifest/core",    # legacy user folder layout
+            "manifest_file_base": "/opt/muos/share/info/manifest/core.json",    # muOS 2606.0+ stock core.json
+            "manifest_file_user": "/run/muos/storage/info/manifest/core.json",  # muOS 2606.0+ user core.json
             "select_via": "muOS Core Assign (user manifest entry); per-folder default via override script",
         },
         "default_assign": {
@@ -135,6 +137,7 @@ def _muos(root, osr):
             "launcher": "/opt/muos/script/launch/lr-general.sh",  # verified
             "key": "ROM folder name (matches ${R_DIR##*/} in mux/launch.sh)",
             "core_manifest_dir": "/opt/muos/share/info/manifest/core",  # verified (manifest.sh)
+            "core_manifest_file": "/opt/muos/share/info/manifest/core.json",
             "verified": True,
         },
         "frontends": ["muxapp", "retroarch", "pickles"],

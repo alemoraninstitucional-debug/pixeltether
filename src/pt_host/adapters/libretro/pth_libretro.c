@@ -15,11 +15,11 @@
 #include "libretro.h"
 #include "pth_libretro.h"
 
-#define MAXI 8   /* slots 0-3; 4-7 for tests that run replay copies next to the host copies */
-#define MAXV 96  /* core options kept per instance */
-#define MAXOV 32 /* overrides set through pth_backend.set_option */
+#define MAXI 8    /* slots 0-3; 4-7 for tests that run replay copies next to the host copies */
+#define MAXV 160  /* core options kept per instance */
+#define MAXOV 64  /* overrides set through pth_backend.set_option */
 
-struct lr_var { char key[48]; char desc[96]; char values[256]; char def[48]; };
+struct lr_var { char key[48]; char desc[96]; char values[512]; char def[48]; };
 struct lr_ov { char key[48]; char val[48]; };
 
 struct lr_inst {
@@ -57,7 +57,9 @@ struct lr_inst {
   unsigned nov;
   int var_dirty;                   /* GET_VARIABLE_UPDATE answers true once after a set */
   void *content;
+  int loaded;
   int hw_refused;
+  int skip_video, skip_audio;
   char build[96];
 };
 
@@ -94,9 +96,9 @@ static void lr_logf(struct lr_inst *in, const char *fmt, ...)
     if (l >= RETRO_LOG_WARN) lr_logf(cur[i], "%s", b); }                                                  \
   static bool env##i(unsigned cmd, void *data) { return env_common(cur[i], cmd, data); }                   \
   static void video##i(const void *d, unsigned w, unsigned h, size_t p)                                    \
-  { struct lr_inst *in = cur[i]; if (d) { in->frame = d; in->fw = w; in->fh = h; in->fpitch = p; in->have_frame = 1; } } \
-  static void sample##i(int16_t l, int16_t r) { int16_t s[2] = { l, r }; audio_add(cur[i], s, 1); }      \
-  static size_t batch##i(const int16_t *d, size_t f) { audio_add(cur[i], d, f); return f; }              \
+  { struct lr_inst *in = cur[i]; if (d && !in->skip_video) { in->frame = d; in->fw = w; in->fh = h; in->fpitch = p; in->have_frame = 1; } } \
+  static void sample##i(int16_t l, int16_t r) { if (!cur[i]->skip_audio) { int16_t s[2] = { l, r }; audio_add(cur[i], s, 1); } } \
+  static size_t batch##i(const int16_t *d, size_t f) { if (!cur[i]->skip_audio) audio_add(cur[i], d, f); return f; }              \
   static int16_t input##i(unsigned port, unsigned dev, unsigned idx, unsigned id)                         \
   { return input_common(cur[i], port, dev, idx, id); }
 
@@ -160,49 +162,85 @@ static void var_def(struct lr_var *v, const char *def)
   if (bar) *bar = 0;
 }
 
+static void copy_utf8(char *dst, size_t cap, const char *src)
+{
+  if (!cap) return;
+  if (!src) { dst[0] = 0; return; }
+  size_t n = strlen(src);
+  if (n >= cap) {
+    n = cap - 1;
+    while (n > 0 && (((unsigned char)src[n]) & 0xC0) == 0x80) n--;
+  }
+  memcpy(dst, src, n);
+  dst[n] = 0;
+}
+
 static void vars_reset(struct lr_inst *in) { free(in->var); in->var = NULL; in->nvar = 0; }
 
 static void vars_from_variables(struct lr_inst *in, const struct retro_variable *vs)
 {
+  if (!vs || !vs->key) return;
   vars_reset(in);
-  for (; vs && vs->key; vs++) {
+  for (; vs->key; vs++) {
     struct lr_var *v = var_new(in, vs->key);
     if (!v) break;
     const char *val = vs->value ? vs->value : "";
     const char *semi = strstr(val, "; ");
     if (semi) {
       size_t n = (size_t)(semi - val);
-      if (n >= sizeof(v->desc)) n = sizeof(v->desc) - 1;
-      memcpy(v->desc, val, n);
-      v->desc[n] = 0;
+      char tmp[128];
+      if (n >= sizeof(tmp)) n = sizeof(tmp) - 1;
+      memcpy(tmp, val, n);
+      tmp[n] = 0;
+      copy_utf8(v->desc, sizeof(v->desc), tmp);
       val = semi + 2;
     } else {
-      snprintf(v->desc, sizeof(v->desc), "%s", vs->key);
+      copy_utf8(v->desc, sizeof(v->desc), vs->key);
     }
     snprintf(v->values, sizeof(v->values), "%s", val);     /* "a|b|c": the first one is the default */
     var_def(v, NULL);
   }
 }
 
-static void vars_from_defs(struct lr_inst *in, const struct retro_core_option_definition *d)
+static void vars_from_defs(struct lr_inst *in, const struct retro_core_option_definition *d,
+                           const struct retro_core_option_definition *local)
 {
+  if (!d) d = local;
+  if (!d || !d->key) return;
   vars_reset(in);
-  for (; d && d->key; d++) {
+  for (; d->key; d++) {
     struct lr_var *v = var_new(in, d->key);
     if (!v) break;
-    snprintf(v->desc, sizeof(v->desc), "%s", d->desc ? d->desc : d->key);
+    const char *desc = d->desc;
+    if (local && local != d) {
+      for (const struct retro_core_option_definition *ld = local; ld->key; ld++)
+        if (!strcmp(ld->key, d->key) && ld->desc && *ld->desc) { desc = ld->desc; break; }
+    }
+    copy_utf8(v->desc, sizeof(v->desc), (desc && *desc) ? desc : d->key);
     for (int i = 0; i < RETRO_NUM_CORE_OPTION_VALUES_MAX && d->values[i].value; i++) var_val(v, d->values[i].value);
     var_def(v, d->default_value);
   }
 }
 
-static void vars_from_defs_v2(struct lr_inst *in, const struct retro_core_option_v2_definition *d)
+static void vars_from_defs_v2(struct lr_inst *in, const struct retro_core_option_v2_definition *d,
+                              const struct retro_core_option_v2_definition *local)
 {
+  if (!d) d = local;
+  if (!d || !d->key) return;
   vars_reset(in);
-  for (; d && d->key; d++) {
+  for (; d->key; d++) {
     struct lr_var *v = var_new(in, d->key);
     if (!v) break;
-    snprintf(v->desc, sizeof(v->desc), "%s", d->desc ? d->desc : d->key);
+    const char *desc = (d->desc && *d->desc) ? d->desc : d->desc_categorized;
+    if (local && local != d) {
+      for (const struct retro_core_option_v2_definition *ld = local; ld->key; ld++)
+        if (!strcmp(ld->key, d->key)) {
+          if (ld->desc && *ld->desc) desc = ld->desc;
+          else if (ld->desc_categorized && *ld->desc_categorized) desc = ld->desc_categorized;
+          break;
+        }
+    }
+    copy_utf8(v->desc, sizeof(v->desc), (desc && *desc) ? desc : d->key);
     for (int i = 0; i < RETRO_NUM_CORE_OPTION_VALUES_MAX && d->values[i].value; i++) var_val(v, d->values[i].value);
     var_def(v, d->default_value);
   }
@@ -282,7 +320,7 @@ static int lr_options(void *p, struct pth_option *out, int max)
     snprintf(o->def, sizeof(o->def), "%s", v->def);
     const char *cur = ov_find(in, v->key);
     if (!cur && in->lr->opt) cur = in->lr->opt(in->lr->opt_ctx, v->key);
-    if (!cur && in->twin_opt) cur = in->twin_opt(v->key);
+    if (!cur && in->loaded && in->twin_opt) cur = in->twin_opt(v->key);
     snprintf(o->cur, sizeof(o->cur), "%s", cur ? cur : v->def);
     o->locked = pth_lr_option_locked(v->key);
   }
@@ -293,25 +331,33 @@ static bool env_common(struct lr_inst *in, unsigned cmd, void *data)
 {
   struct pth_lr *lr = in->lr;
   switch (cmd & 0xFFFF) {
+  case RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION:
+    if (data) *(unsigned *)data = 2;
+    return true;
   case RETRO_ENVIRONMENT_SET_VARIABLES:
-    vars_from_variables(in, data);
+    if (data) vars_from_variables(in, data);
     return true;
   case RETRO_ENVIRONMENT_SET_CORE_OPTIONS:
-    vars_from_defs(in, data);
+    if (data) vars_from_defs(in, data, NULL);
     return true;
-  case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_INTL:
-    vars_from_defs(in, ((const struct retro_core_options_intl *)data)->us);
+  case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_INTL: {
+    const struct retro_core_options_intl *o = data;
+    if (o) vars_from_defs(in, o->us, o->local);
     return true;
+  }
   case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2: {
     const struct retro_core_options_v2 *o = data;
-    vars_from_defs_v2(in, o ? o->definitions : NULL);
+    if (o && o->definitions) vars_from_defs_v2(in, o->definitions, NULL);
     return true;
   }
   case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL: {
     const struct retro_core_options_v2_intl *o = data;
-    vars_from_defs_v2(in, o && o->us ? o->us->definitions : NULL);
+    if (o) vars_from_defs_v2(in, o->us ? o->us->definitions : NULL, o->local ? o->local->definitions : NULL);
     return true;
   }
+  case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY:
+  case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_UPDATE_DISPLAY_CALLBACK:
+    return true;
   case RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO: {
     const struct retro_system_av_info *av = data;
     if (av && av->timing.sample_rate > 0) in->rate = (unsigned)(av->timing.sample_rate + 0.5);
@@ -340,6 +386,9 @@ static bool env_common(struct lr_inst *in, unsigned cmd, void *data)
   }
   case RETRO_ENVIRONMENT_GET_CAN_DUPE:
     *(bool *)data = true;
+    return true;
+  case RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE:
+    if (data) *(int *)data = (in->skip_video ? 0 : 1) | (in->skip_audio ? 0 : 2);
     return true;
   case RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
     ((struct retro_log_callback *)data)->log = logs[in->idx];
@@ -441,6 +490,7 @@ static int lr_load(void *p, const char *path)
   struct retro_game_info gi = { path, in->content, (size_t)n, NULL };
   cur[in->idx] = in;
   if (!in->load_game(&gi)) return -1;
+  in->loaded = 1;
   if (in->hw_refused) { lr_logf(in, "hardware-rendered cores are not supported yet"); return -1; }
   in->rate = 0;
   if (in->av_info) {
@@ -525,12 +575,20 @@ static void lr_close(void *p)
 {
   struct lr_inst *in = p;
   if (!in) return;
-  if (in->unload) in->unload();
+  if (in->loaded && in->unload) in->unload();
   if (in->deinit) in->deinit();
   /* the library copy stays mapped: some cores do not survive dlclose + reload in one process */
   in->lr->inst[in->idx] = NULL;
   free(in->conv); free(in->audio); free(in->content); free(in->var);
   free(in);
+}
+
+static void lr_set_headless(void *p, int video_off, int audio_off)
+{
+  struct lr_inst *in = p;
+  if (!in) return;
+  in->skip_video = video_off ? 1 : 0;
+  in->skip_audio = audio_off ? 1 : 0;
 }
 
 static const char *lr_build(void *p) { return ((struct lr_inst *)p)->build; }
@@ -554,6 +612,7 @@ struct pth_lr *pth_lr_new(const struct pth_lr_cfg *c)
   b->link_detach = lr_detach; b->close = lr_close; b->core_build = lr_build; b->core_name = lr_name;
   b->ext = lr_ext;
   b->options = lr_options; b->set_option = lr_set_option;
+  b->set_headless = lr_set_headless;
   return lr;
 }
 

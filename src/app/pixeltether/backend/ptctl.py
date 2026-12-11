@@ -115,7 +115,7 @@ def stop_stale_session(keep_wifi_prep=False):
     st = nc.read_status()
     if alive and st["state"] == "connected":
         return err("msg.already_active")
-    if alive or st["state"] in ACTIVE_STATES:
+    if alive or st["state"] in ACTIVE_STATES or nc.Journal().ops:
         ptlog.log("stopping the previous session (state=%s, daemon %s) before a new start"
                   % (st["state"], "alive" if alive else "gone"))
         undone, errors, hard = stop_daemon_and_restore(keep_wifi_prep)
@@ -193,11 +193,28 @@ def cmd_wifi(args):
     sub = args[0] if args else ""
     if sub == "baseline" and len(args) == 1:
         import wifi_country
+        if not linkd.daemon_alive()[0] and nc.Journal().ops:
+            try:
+                broker.restore(nc.Journal(), ptlog.log)
+            except (broker.BrokerError, PTError, OSError):
+                pass
         wifi_country.learn(ptlog.log)          # app start: remember the country of the user's network
         return {"baseline": wifi_state.snapshot()}, 0
     if sub == "state" and len(args) == 1:
         b = wifi_state.load() or {}
-        return {"state": wifi_state.read_state(), "baseline": b.get("state"), "overrides": b.get("overrides") or {}}, 0
+        st = wifi_state.read_state()
+        return {"state": st, "baseline": b.get("state"), "overrides": b.get("overrides") or {},
+                "needs_repair": wifi_state.needs_repair(st),
+                "user_radio_off": wifi_state.user_radio_off()}, 0
+    if sub == "repair":
+        rest = list(args[1:])
+        iface = take(rest, "--iface", None)
+        if rest:
+            raise Usage("wifi repair [--iface IFACE]")
+        try:
+            return wifi_state.repair(iface=iface, log=ptlog.log), 0
+        except (PTError, broker.BrokerError) as e:
+            return err(e.key, e.detail)
     if sub == "restore" and len(args) == 1:
         return {"restored": wifi_state.restore(ptlog.log)}, 0
     if sub == "band" and len(args) == 1:      # read-only: can this console create a 5 GHz room?
@@ -236,7 +253,7 @@ def cmd_wifi(args):
             return (wifi_manager.connect(req) if sub == "connect" else wifi_manager.forget(req)), 0
         except (PTError, broker.BrokerError) as e:
             return err(e.key, e.detail)
-    raise Usage("wifi baseline|state|restore|band|country [set CC|auto]|scan|current|connect|forget|"
+    raise Usage("wifi baseline|state|restore|repair [--iface IFACE]|band|country [set CC|auto]|scan|current|connect|forget|"
                 "set radio|tether on|off")
 
 
@@ -279,6 +296,7 @@ def _clean_dead_session():
     try:
         if nc.is_root():
             stop_daemon_and_restore()
+            _wifi_restore()
             return True
         if nc.sudo_ok():
             cmd = broker.elevate_argv(os.path.abspath(__file__), ["disconnect"])

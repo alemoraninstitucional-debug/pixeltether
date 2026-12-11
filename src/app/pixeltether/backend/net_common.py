@@ -551,6 +551,76 @@ def _brief(op):
     return {k: v for k, v in op.items() if k not in ("op", "tries")}
 
 
+def capture_wifi_orig(iface=None):
+    """Snapshot the original rfkill + NetworkManager radio + device-managed state BEFORE any change."""
+    rf = None
+    try:
+        rf = broker.rfkill_wifi_state().get("soft_blocked")
+    except (broker.BrokerError, OSError):
+        pass
+    nm_rad = None
+    nm_managed = None
+    dev = iface
+    try:
+        devs = broker.nm_wifi_devices()
+        if devs is not None:
+            nm_rad = broker.nm_radio_state()
+            match = (next((d for d in devs if d["device"] == dev), None) if dev
+                     else (devs[0] if devs else None))
+            if match is not None:
+                dev = match["device"]
+                nm_managed = match["state"] != "unmanaged"
+    except (broker.BrokerError, OSError):
+        pass
+    return {"rfkill_blocked": rf, "nm_radio": nm_rad, "iface": dev, "nm_managed": nm_managed}
+
+
+def _iface_is_down(iface):
+    try:
+        with open(os.path.join(sysfs_net(), iface, "operstate")) as f:
+            return f.read().strip().lower() == "down"
+    except OSError:
+        return False
+
+
+def _restore_wifi_orig(orig, force_up=False):
+    """Restore original unblocked rfkill, enabled NM radio, managed device and link-up state."""
+    if not isinstance(orig, dict):
+        return
+    needed_up = bool(force_up)
+    if orig.get("rfkill_blocked") is False:
+        try:
+            if broker.rfkill_wifi_blocked() is True:
+                broker.rfkill_wifi(False)
+                needed_up = True
+        except (broker.BrokerError, OSError):
+            pass
+    iface = orig.get("iface")
+    if orig.get("nm_radio") is True:
+        try:
+            if broker.nm_radio_state() is False:
+                broker.nm_radio(True)
+                needed_up = True
+        except (broker.BrokerError, OSError):
+            pass
+    if iface and orig.get("nm_managed") is True:
+        try:
+            devs = broker.nm_wifi_devices()
+            if devs is not None:
+                cur = next((d for d in devs if d["device"] == iface), None)
+                if cur is None or cur["state"] in ("unmanaged", "unavailable"):
+                    broker.nm_device_set_managed(iface, True)
+                    needed_up = True
+        except (broker.BrokerError, OSError):
+            pass
+    if iface and (needed_up or (orig.get("nm_radio") is True and _iface_is_down(iface))):
+        try:
+            if iface_exists(iface):
+                broker.link_set(iface, True)
+        except (broker.BrokerError, OSError):
+            pass
+
+
 def _undo_one_raw(op):
     k = op["op"]
     if k == "ip_addr":
@@ -609,7 +679,13 @@ def _undo_one_raw(op):
             if rc:
                 raise PTError("msg.internal", "iw del: " + out[:100])
     elif k == "netmgr":
-        broker.netmgr_set_managed(op["iface"], True)
+        _restore_wifi_orig(op.get("orig"), force_up=True)
+        if broker.which("nmcli"):
+            rc, out = broker.nm_device_set_managed(op["iface"], True)
+            if rc and not broker.NM_NOT_RUNNING_RE.search(out or ""):
+                ptlog.log("netmgr restore %s: %s" % (op["iface"], (out or "")[:80]))
+        if iface_exists(op["iface"]):
+            broker.link_set(op["iface"], True)
     elif k == "wifi_opt":
         failed = broker.restore_optimizations(op["iface"], op["prev"]) if iface_exists(op["iface"]) else []
         if failed:
@@ -625,6 +701,7 @@ def _undo_one_raw(op):
                     c.cmd("ENABLE_NETWORK %s" % i)
                 c.cmd("RECONNECT")
     elif k == "iface_managed":           # hostapd used the station interface itself
+        _restore_wifi_orig(op.get("orig"), force_up=False)
         if iface_exists(op["iface"]):
             broker.iface_set_managed(op["iface"])
             broker.link_set(op["iface"], True)
@@ -639,6 +716,7 @@ def _undo_one_raw(op):
             return
         if rc and not re.search(r"not found|unknown|no such|does not exist", out, re.I):
             raise PTError("msg.restore_failed", "nmcli delete: " + out[:80])
+        _restore_wifi_orig(op.get("orig"))
         if op.get("prev"):
             broker.nm_conn("up", op["prev"])             # best effort: the user's own Wi-Fi comes back
     elif k == "cm_tether":
@@ -657,6 +735,13 @@ def _undo_one_raw(op):
             if rc:
                 raise PTError("msg.restore_failed", "usb role: " + out[:80])
     elif k == "wifi_radio":              # the radio was off when Wi-Fi was selected: off again
+        # Never leave Wi-Fi off unless the user turned it off in the Wi-Fi section on purpose
+        # (standalone prepare_wifi + undo_all without a launch baseline still restores as journaled).
+        import wifi_state
+        b = wifi_state.load()
+        if b is not None and not wifi_state.user_radio_off() and (b.get("overrides") or {}).get("radio") is not False:
+            ptlog.log("wifi_radio undo: keeping Wi-Fi on (not turned off by the user)")
+            return
         t = op.get("tool")
         if t == "connman":
             broker.cm_disable_wifi()
@@ -664,7 +749,10 @@ def _undo_one_raw(op):
             broker.nm_radio(False)
         elif t == "rfkill":
             broker.rfkill_wifi(True)
+    elif k == "wifi_orig":               # original rfkill + NM radio + device-managed state captured before Wi-Fi use
+        _restore_wifi_orig(op)
     elif k == "wifi_assoc":              # the network the console was on when Wi-Fi was selected: back on it
+        _restore_wifi_orig(op.get("orig"))
         t = op.get("tool")
         if t == "connman":
             broker.cm_connect(op["ref"])
@@ -723,9 +811,15 @@ def netmgr_pause(journal, iface):
     for line in out.splitlines():
         parts = line.split(":")
         if parts[0] == iface and len(parts) > 1 and parts[1] != "unmanaged":
+            orig = capture_wifi_orig(iface)
+            orig["iface"] = iface
+            orig["nm_managed"] = True
+            journal.add("netmgr", manager="networkmanager", iface=iface, orig=orig)
             if broker.netmgr_set_managed(iface, False):
-                journal.add("netmgr", manager="networkmanager", iface=iface)
                 return True
+            journal.ops.pop()
+            journal._save()
+            return False
     return False
 
 

@@ -357,10 +357,12 @@ class PhoneRoomOwnSupplicantJoinTests(WfdBase):
 
 
 class FakePhonePair:
-    """Minimal UDP PTC7 peer mimicking src/pt_host/src/server.c: auto-confirms PTC7, ignores PT1 echo probes."""
+    """Minimal UDP PTC7 peer mimicking src/pt_host/src/server.c: auto-confirms PTC7, ignores PT1 echo probes
+    unless echo_pt1=True (console-style phone room, pt_netlink.c)."""
 
-    def __init__(self, ip, port, name="Pixel8"):
-        self.pr = net_pair.Pairing(auto=True, name=name)
+    def __init__(self, ip, port, name="Pixel8", kind=None, echo_pt1=False):
+        self.pr = net_pair.Pairing(auto=True, name=name, kind=kind)
+        self.echo_pt1 = echo_pt1
         self.s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.s.bind((ip, port))
@@ -381,6 +383,9 @@ class FakePhonePair:
                 continue
             except OSError:
                 return
+            if self.echo_pt1 and contract.is_probe(data):
+                self.s.sendto(data, addr)
+                continue
             if not data.startswith(net_pair.MAGIC):
                 continue                          # server.c does not echo PT1 probes
             peer_addr = addr
@@ -494,6 +499,50 @@ class PhoneRoomLinkInfoAndPairingTests(WfdBase):
                 t2.join(2)
                 d2.shutdown_session()
                 nc.remove_session()
+
+    def test_console_style_phone_room_flips_peer_kind_to_console_and_tracks_echo(self):
+        port = free_port()
+        phone = FakePhonePair("127.0.0.2", port, name=PHONE_NAME, kind="console", echo_pt1=True)
+        self.addCleanup(phone.stop)
+        d = linkd.Daemon({"transport": "wifi-direct", "action": "connect", "peer": "ap:" + PHONE_SSID})
+        link = {"transport": "wifi-direct", "role": "guest", "iface": None, "local_ip": "127.0.0.1",
+                "peer_ip": "127.0.0.2", "peer_name": PHONE_NAME, "peer_kind": "android_host",
+                "extra": {"ssid": PHONE_SSID}}
+        env_patch = mock.patch.dict(os.environ, {"PT_PORT_DIAG": str(port), "PT_NO_PAIR": "0",
+                                                 "PT_PROBE_INTERVAL": "0.15", "PT_PEER_TIMEOUT": "1.0",
+                                                 "PT_PROTECTION_FAKE": "/nonexistent"})
+        with env_patch:
+            t = threading.Thread(target=d.serve, args=(link,), daemon=True)
+            t.start()
+            try:
+                self.assertTrue(wait_for(lambda: d.status.d.get("state") == "connected" and d.session_written, 10),
+                                d.status.d)
+                info = d.link_info()
+                self.assertEqual(info["reason"], "linked")
+                self.assertEqual(info["peer_kind"], "console")
+                self.assertNotIn("server_port", info)
+                self.assertEqual(info["role"], "guest")
+                self.assertEqual(info["session_id"], phone.pr.session_id)
+                self.assertEqual(info["session_key"], phone.pr.key_hex())
+                self.assertEqual(d.status.d["peer_kind"], "console")
+                self.assertIsNotNone(d.status.d["rtt_ms"])
+                phone.stop()
+                self.assertTrue(wait_for(lambda: d.status.d.get("state") == "error"
+                                         and d.status.d.get("message") == "msg.peer_lost", 8), d.status.d)
+            finally:
+                d.stop = True
+                t.join(5)
+                d.shutdown_session()
+                nc.remove_session()
+
+    def test_unknown_pk_in_hello_is_ignored(self):
+        a, b = net_pair.Pairing(), net_pair.Pairing()
+        # inject an unknown "pk" value into b's hello
+        h = b.hello().decode()
+        bad_hello = (h[:-1] + ',"pk":"muos"}').encode()
+        a.on_message(bad_hello)
+        self.assertEqual(a.state, "pending")
+        self.assertIsNone(a.peer_kind)
 
 
 if __name__ == "__main__":

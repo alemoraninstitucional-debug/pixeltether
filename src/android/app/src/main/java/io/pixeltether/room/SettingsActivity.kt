@@ -22,6 +22,11 @@ class SettingsActivity : PadActivity() {
         findViewById<MaterialButton>(R.id.configure).setOnClickListener {
             startActivity(Intent(this, ControlsActivity::class.java))
         }
+        findViewById<MaterialButton>(R.id.editOnscreen).setOnClickListener {
+            val i = Intent(this, PadEditorActivity::class.java)
+            intent.getStringExtra(PadEditorActivity.EXTRA_SYS)?.let { s -> i.putExtra(PadEditorActivity.EXTRA_SYS, s) }
+            startActivity(i)
+        }
         findViewById<MaterialButton>(R.id.battery).setOnClickListener { Preflight.batteryStep(this, true) {} }
         findViewById<android.view.View>(R.id.inAuto).requestFocus()
     }

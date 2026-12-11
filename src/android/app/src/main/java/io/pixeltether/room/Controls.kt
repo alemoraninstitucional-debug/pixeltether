@@ -4,6 +4,8 @@ import android.content.Context
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
+import org.json.JSONObject
+import kotlin.math.round
 
 /** GBA pad bits (libretro joypad ids) and the per-gamepad key assignment. */
 object GamepadMap {
@@ -69,7 +71,7 @@ class PadInput(private val ctx: Context) {
     private val held = HashMap<Long, Int>()
     private val axis = HashMap<Int, Int>()
     private val maps = HashMap<Int, Map<Int, Int>>()
-    var mask = 0
+    @Volatile var mask = 0
         private set
 
     fun reload() { maps.clear() }
@@ -110,5 +112,311 @@ class PadInput(private val ctx: Context) {
     fun comboMenu(): Boolean {
         val c = (1 shl GamepadMap.SELECT) or (1 shl GamepadMap.START)
         return (mask and c) == c
+    }
+}
+
+/** Shape / hit-test role of an on-screen control. */
+enum class PadControlKind { DPAD, FACE, SHOULDER, META }
+
+/** Static descriptor of one on-screen control for a given [Sys]. */
+data class PadControlSpec(
+    val id: String,
+    val kind: PadControlKind,
+    val bit: Int,
+    val label: String,
+)
+
+/** Named on-screen layout presets plus CUSTOM once the user moves or resizes a control. */
+enum class PadPreset(val id: String) {
+    DEFAULT("default"),
+    COMPACT("compact"),
+    LEFT_HANDED("left_handed"),
+    CUSTOM("custom");
+
+    companion object {
+        val CHOICES = arrayOf(DEFAULT, COMPACT, LEFT_HANDED)
+        fun of(id: String?) = values().firstOrNull { it.id == id } ?: DEFAULT
+    }
+}
+
+/** Normalized center ([x], [y] in 0..1) and per-button [scale] multiplier for one control. */
+data class PadItem(
+    val id: String,
+    var x: Float,
+    var y: Float,
+    var scale: Float = 1f,
+)
+
+/** Editable layout for a specific ([sys], [landscape]) pair. */
+data class PadLayout(
+    val sys: Sys,
+    val landscape: Boolean,
+    var preset: PadPreset,
+    val items: MutableList<PadItem>,
+) {
+    fun item(id: String): PadItem? = items.firstOrNull { it.id == id }
+    fun deepCopy(): PadLayout = PadLayout(sys, landscape, preset, items.mapTo(ArrayList(items.size)) { it.copy() })
+}
+
+/**
+ * Per-system, per-orientation on-screen control layouts and global opacity.
+ * Layouts are persisted as JSON in SharedPreferences ("controls") using normalized coordinates (0..1)
+ * and per-control scale multipliers so they adapt cleanly across screen sizes and aspect ratios.
+ */
+object PadLayouts {
+    const val MIN_SCALE = 0.5f
+    const val MAX_SCALE = 2.0f
+    const val MIN_OPACITY = 0.15f
+    const val MAX_OPACITY = 1.0f
+    const val DEFAULT_OPACITY = 0.75f
+    private const val PREF_OPACITY = "pad_opacity"
+
+    private fun prefs(c: Context) = c.getSharedPreferences("controls", Context.MODE_PRIVATE)
+    private fun key(sys: Sys, landscape: Boolean) = "pad_layout:${sys.id}:${if (landscape) "land" else "port"}"
+
+    /** All on-screen controls belonging to [sys] in display order. */
+    fun specs(sys: Sys): List<PadControlSpec> {
+        val out = ArrayList<PadControlSpec>(sys.buttons.size + 3)
+        out += PadControlSpec("dpad", PadControlKind.DPAD, -1, "")
+        for (b in sys.buttons) {
+            val kind = if (b.slot >= 10) PadControlKind.SHOULDER else PadControlKind.FACE
+            out += PadControlSpec(b.label.lowercase(), kind, b.bit, b.label)
+        }
+        out += PadControlSpec("select", PadControlKind.META, GamepadMap.SELECT, sys.selectLabel)
+        out += PadControlSpec("start", PadControlKind.META, GamepadMap.START, "START")
+        return out
+    }
+
+    fun opacity(c: Context): Float =
+        prefs(c).getFloat(PREF_OPACITY, DEFAULT_OPACITY).let {
+            if (it.isFinite()) it.coerceIn(MIN_OPACITY, MAX_OPACITY) else DEFAULT_OPACITY
+        }
+
+    fun setOpacity(c: Context, value: Float) {
+        val clamped = if (value.isFinite()) value.coerceIn(MIN_OPACITY, MAX_OPACITY) else DEFAULT_OPACITY
+        prefs(c).edit().putFloat(PREF_OPACITY, clamped).apply()
+    }
+
+    fun load(c: Context, sys: Sys, landscape: Boolean): PadLayout {
+        val raw = prefs(c).getString(key(sys, landscape), null)
+        return if (raw.isNullOrBlank()) preset(sys, landscape, PadPreset.DEFAULT) else fromJson(sys, landscape, raw)
+    }
+
+    fun save(c: Context, layout: PadLayout) {
+        prefs(c).edit().putString(key(layout.sys, layout.landscape), toJson(layout)).apply()
+    }
+
+    /** Resets the layout for ([sys], [landscape]) and global opacity back to defaults. */
+    fun reset(c: Context, sys: Sys, landscape: Boolean): PadLayout {
+        prefs(c).edit().remove(key(sys, landscape)).putFloat(PREF_OPACITY, DEFAULT_OPACITY).apply()
+        return preset(sys, landscape, PadPreset.DEFAULT)
+    }
+
+    private fun round4(v: Float): Double = round(v.toDouble() * 10000.0) / 10000.0
+
+    fun toJson(layout: PadLayout): String {
+        val root = JSONObject()
+        root.put("version", 1)
+        root.put("preset", layout.preset.id)
+        val btns = JSONObject()
+        for (it in layout.items) {
+            val o = JSONObject()
+            o.put("x", round4(it.x.coerceIn(0.02f, 0.98f)))
+            o.put("y", round4(it.y.coerceIn(0.02f, 0.98f)))
+            o.put("s", round4(it.scale.coerceIn(MIN_SCALE, MAX_SCALE)))
+            btns.put(it.id, o)
+        }
+        root.put("buttons", btns)
+        return root.toString()
+    }
+
+    fun fromJson(sys: Sys, landscape: Boolean, raw: String): PadLayout {
+        val fallback = preset(sys, landscape, PadPreset.DEFAULT)
+        return try {
+            val root = JSONObject(raw)
+            val p = PadPreset.of(root.optString("preset", PadPreset.DEFAULT.id))
+            val btns = root.optJSONObject("buttons") ?: return fallback
+            val base = if (p != PadPreset.CUSTOM) preset(sys, landscape, p) else fallback
+            val out = ArrayList<PadItem>(base.items.size)
+            for (def in base.items) {
+                val o = btns.optJSONObject(def.id)
+                if (o != null) {
+                    val x = o.optDouble("x", def.x.toDouble()).toFloat()
+                    val y = o.optDouble("y", def.y.toDouble()).toFloat()
+                    val s = o.optDouble("s", def.scale.toDouble()).toFloat()
+                    out += PadItem(
+                        def.id,
+                        if (x.isFinite()) x.coerceIn(0.02f, 0.98f) else def.x,
+                        if (y.isFinite()) y.coerceIn(0.02f, 0.98f) else def.y,
+                        if (s.isFinite()) s.coerceIn(MIN_SCALE, MAX_SCALE) else def.scale,
+                    )
+                } else {
+                    out += def.copy()
+                }
+            }
+            PadLayout(sys, landscape, p, out)
+        } catch (_: Exception) {
+            fallback
+        }
+    }
+
+    fun preset(sys: Sys, landscape: Boolean, preset: PadPreset): PadLayout {
+        val actual = if (preset == PadPreset.CUSTOM) PadPreset.DEFAULT else preset
+        val pos = HashMap<String, PadItem>()
+        fun put(id: String, x: Float, y: Float, s: Float) { pos[id] = PadItem(id, x, y, s) }
+        if (landscape) {
+            when (actual) {
+                PadPreset.COMPACT -> {
+                    put("dpad", 0.13f, 0.75f, 0.78f)
+                    put("l", 0.13f, 0.42f, 0.78f)
+                    put("r", 0.87f, 0.42f, 0.78f)
+                    put("select", 0.42f, 0.93f, 0.68f)
+                    put("start", 0.58f, 0.93f, 0.68f)
+                    when (sys) {
+                        Sys.SNES -> {
+                            put("a", 0.93f, 0.74f, 0.68f); put("y", 0.77f, 0.74f, 0.68f)
+                            put("x", 0.85f, 0.60f, 0.68f); put("b", 0.85f, 0.88f, 0.68f)
+                        }
+                        Sys.NEOGEO -> {
+                            put("c", 0.78f, 0.60f, 0.75f); put("d", 0.91f, 0.60f, 0.75f)
+                            put("a", 0.78f, 0.83f, 0.75f); put("b", 0.91f, 0.83f, 0.75f)
+                        }
+                        else -> {
+                            put("a", 0.91f, 0.66f, 0.78f); put("b", 0.80f, 0.80f, 0.78f)
+                        }
+                    }
+                }
+                PadPreset.LEFT_HANDED -> {
+                    put("dpad", 0.84f, 0.67f, 1.00f)
+                    put("l", 0.16f, 0.25f, 1.00f)
+                    put("r", 0.84f, 0.25f, 1.00f)
+                    put("select", 0.39f, 0.90f, 0.80f)
+                    put("start", 0.61f, 0.90f, 0.80f)
+                    when (sys) {
+                        Sys.SNES -> {
+                            put("a", 0.275f, 0.66f, 0.82f); put("y", 0.085f, 0.66f, 0.82f)
+                            put("x", 0.18f, 0.495f, 0.82f); put("b", 0.18f, 0.825f, 0.82f)
+                        }
+                        Sys.NEOGEO -> {
+                            put("c", 0.10f, 0.50f, 0.90f); put("d", 0.26f, 0.50f, 0.90f)
+                            put("a", 0.10f, 0.78f, 0.90f); put("b", 0.26f, 0.78f, 0.90f)
+                        }
+                        else -> {
+                            put("a", 0.11f, 0.56f, 1.00f); put("b", 0.24f, 0.74f, 1.00f)
+                        }
+                    }
+                }
+                else -> {
+                    put("dpad", 0.16f, 0.67f, 1.00f)
+                    put("l", 0.16f, 0.25f, 1.00f)
+                    put("r", 0.84f, 0.25f, 1.00f)
+                    put("select", 0.39f, 0.90f, 0.80f)
+                    put("start", 0.61f, 0.90f, 0.80f)
+                    when (sys) {
+                        Sys.SNES -> {
+                            put("a", 0.915f, 0.66f, 0.82f); put("y", 0.725f, 0.66f, 0.82f)
+                            put("x", 0.82f, 0.495f, 0.82f); put("b", 0.82f, 0.825f, 0.82f)
+                        }
+                        Sys.NEOGEO -> {
+                            put("c", 0.74f, 0.50f, 0.90f); put("d", 0.90f, 0.50f, 0.90f)
+                            put("a", 0.74f, 0.78f, 0.90f); put("b", 0.90f, 0.78f, 0.90f)
+                        }
+                        else -> {
+                            put("a", 0.89f, 0.56f, 1.00f); put("b", 0.76f, 0.74f, 1.00f)
+                        }
+                    }
+                }
+            }
+        } else {
+            when (actual) {
+                PadPreset.COMPACT -> {
+                    put("dpad", 0.17f, 0.83f, 0.78f)
+                    put("l", 0.16f, 0.70f, 0.78f)
+                    put("r", 0.84f, 0.70f, 0.78f)
+                    put("select", 0.38f, 0.955f, 0.72f)
+                    put("start", 0.62f, 0.955f, 0.72f)
+                    when (sys) {
+                        Sys.SNES -> {
+                            put("a", 0.92f, 0.83f, 0.70f); put("y", 0.68f, 0.83f, 0.70f)
+                            put("x", 0.80f, 0.775f, 0.70f); put("b", 0.80f, 0.885f, 0.70f)
+                        }
+                        Sys.NEOGEO -> {
+                            put("c", 0.71f, 0.77f, 0.75f); put("d", 0.89f, 0.77f, 0.75f)
+                            put("a", 0.71f, 0.87f, 0.75f); put("b", 0.89f, 0.87f, 0.75f)
+                        }
+                        else -> {
+                            put("a", 0.89f, 0.79f, 0.78f); put("b", 0.72f, 0.86f, 0.78f)
+                        }
+                    }
+                }
+                PadPreset.LEFT_HANDED -> {
+                    put("dpad", 0.80f, 0.79f, 1.00f)
+                    put("l", 0.18f, 0.64f, 0.95f)
+                    put("r", 0.82f, 0.64f, 0.95f)
+                    put("select", 0.35f, 0.94f, 0.85f)
+                    put("start", 0.65f, 0.94f, 0.85f)
+                    when (sys) {
+                        Sys.SNES -> {
+                            put("a", 0.355f, 0.79f, 0.85f); put("y", 0.085f, 0.79f, 0.85f)
+                            put("x", 0.22f, 0.728f, 0.85f); put("b", 0.22f, 0.852f, 0.85f)
+                        }
+                        Sys.NEOGEO -> {
+                            put("c", 0.12f, 0.72f, 0.90f); put("d", 0.32f, 0.72f, 0.90f)
+                            put("a", 0.12f, 0.84f, 0.90f); put("b", 0.32f, 0.84f, 0.90f)
+                        }
+                        else -> {
+                            put("a", 0.12f, 0.75f, 1.00f); put("b", 0.32f, 0.83f, 1.00f)
+                        }
+                    }
+                }
+                else -> {
+                    put("dpad", 0.20f, 0.79f, 1.00f)
+                    put("l", 0.18f, 0.64f, 0.95f)
+                    put("r", 0.82f, 0.64f, 0.95f)
+                    put("select", 0.35f, 0.94f, 0.85f)
+                    put("start", 0.65f, 0.94f, 0.85f)
+                    when (sys) {
+                        Sys.SNES -> {
+                            put("a", 0.915f, 0.79f, 0.85f); put("y", 0.645f, 0.79f, 0.85f)
+                            put("x", 0.78f, 0.728f, 0.85f); put("b", 0.78f, 0.852f, 0.85f)
+                        }
+                        Sys.NEOGEO -> {
+                            put("c", 0.68f, 0.72f, 0.90f); put("d", 0.88f, 0.72f, 0.90f)
+                            put("a", 0.68f, 0.84f, 0.90f); put("b", 0.88f, 0.84f, 0.90f)
+                        }
+                        else -> {
+                            put("a", 0.88f, 0.75f, 1.00f); put("b", 0.68f, 0.83f, 1.00f)
+                        }
+                    }
+                }
+            }
+        }
+        val items = ArrayList<PadItem>()
+        for (spec in specs(sys)) {
+            items += pos[spec.id] ?: PadItem(spec.id, 0.5f, 0.5f, 1.0f)
+        }
+        return PadLayout(sys, landscape, actual, items)
+    }
+
+    fun shortSysName(sys: Sys): String = when (sys) {
+        Sys.GBA -> "GBA"
+        Sys.GB -> "GB/GBC"
+        Sys.NES -> "NES"
+        Sys.SNES -> "SNES"
+        Sys.NEOGEO -> "Neo Geo"
+    }
+
+    fun controlName(c: Context, sys: Sys, id: String): String = when (id) {
+        "dpad" -> c.getString(R.string.pad_ctrl_dpad)
+        "start" -> c.getString(R.string.gba_start)
+        "select" -> if (sys == Sys.NEOGEO) c.getString(R.string.pad_ctrl_coin) else c.getString(R.string.gba_select)
+        else -> specs(sys).firstOrNull { it.id == id }?.label ?: id.uppercase()
+    }
+
+    fun presetName(c: Context, p: PadPreset): String = when (p) {
+        PadPreset.DEFAULT -> c.getString(R.string.pad_preset_default)
+        PadPreset.COMPACT -> c.getString(R.string.pad_preset_compact)
+        PadPreset.LEFT_HANDED -> c.getString(R.string.pad_preset_left)
+        PadPreset.CUSTOM -> c.getString(R.string.pad_preset_custom)
     }
 }

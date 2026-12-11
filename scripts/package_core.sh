@@ -66,6 +66,23 @@ if [ "$ID" = gpsp ]; then
   mkdir -p "$c/android-arm64"; cp "$TW" "$c/android-arm64/gpsp_libretro.so"
   printf '%s %s %s arm64-v8a %s\n' "$(sha256sum "$TW" | cut -c1-64)" "$(stat -c %s "$TW")" "${PT_LINK_ABI:-2}" "$BID" > "$D/pt-trust.txt"
 fi
+if [ "$ID" = neogeo ] && [ "${PT_NEO_ANDROID:-0}" = 1 ]; then
+  # Opt-in (PT_NEO_ANDROID=1) until FBNeo's own licence text and source offer ship with it.
+  # Phone app (TrustList.downloadNeoGeo): the APK cannot ship FBNeo (~80 MB), so the official neogeo core zip carries
+  # android-arm64/neogeo_pixeltether_libretro.so + android-arm64/fbneo_libretro.so (ignored by the console updater,
+  # which only visits the arches in components.json) and $D/pt-trust.txt holds one line per file, same format as gpSP.
+  AD=${PT_ANDROID_NEO_DIR:-$V/build/ptlock-android-arm64}
+  for f in neogeo_pixeltether_libretro.so fbneo_libretro.so; do
+    [ -f "$AD/$f" ] || { echo "no Android $AD/$f: run tools/build_ptlock.sh android-arm64 (and tools/build_ptlock_stock_android.sh fbneo)"; exit 1; }
+  done
+  python3 "$V/packaging/components.py" check-so "$AD/neogeo_pixeltether_libretro.so" neogeo "$CV" || { echo "stale Android neogeo core"; exit 1; }
+  mkdir -p "$c/android-arm64"; : > "$D/pt-trust.txt"
+  for f in neogeo_pixeltether_libretro.so fbneo_libretro.so; do
+    cp "$AD/$f" "$c/android-arm64/$f"
+    case $f in neogeo_*) BID="neogeo $CV" ;; *) BID="fbneo stock for neogeo $CV" ;; esac
+    printf '%s %s %s arm64-v8a %s\n' "$(sha256sum "$AD/$f" | cut -c1-64)" "$(stat -c %s "$AD/$f")" "${PT_LINK_ABI:-2}" "$BID" >> "$D/pt-trust.txt"
+  done
+fi
 cp "$V/licenses/NOTICE.txt" "$V/licenses/GPL-2.0.txt" "$c/"
 printf 'PixelTether %s link core %s (glibc >= 2.28), for PixelTether %s or newer.\naarch64/ = 64-bit firmwares, armhf/ = 32-bit RetroArch.\nThe PixelTether app downloads and installs it by itself (Status & diagnostics > Check for update).\nManual install: copy the .so of your architecture and the .info into RetroArch cores/info folders.\nSource: PixelTether-%s-Source.zip.\n' \
   "$LABEL" "$CV" "$MIN_APP" "$TAG" > "$c/README.txt"

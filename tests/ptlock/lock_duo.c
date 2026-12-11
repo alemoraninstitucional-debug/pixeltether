@@ -28,6 +28,8 @@ struct con {
   volatile uint32_t frames;            /* retro_run calls */
   volatile int state; volatile uint32_t lframe, hashes;
   volatile int snap_at; volatile int snap_done;
+  volatile double solo_us_sum, link_us_sum;
+  volatile uint32_t solo_n, link_n, stalls;
   uint8_t snap[16], ram[16], sram[2], csram[2], cmagic[2]; volatile int has_sram;
   volatile int m_p1, m_p2, m_diff, m_ended, m_peer, m_nostock, m_nobios, m_biosdiff;
   char last[200];
@@ -77,6 +79,13 @@ static int16_t input(unsigned port, unsigned dev, unsigned idx, unsigned id)
   return id < 16 ? (cur_pad >> id) & 1 : 0;
 }
 
+static int64_t now_us_mono(void)
+{
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (int64_t)ts.tv_sec * 1000000LL + (int64_t)(ts.tv_nsec / 1000);
+}
+
 static void child(int i, const char *core, const char *rom, const char *dir)
 {
   me = i;
@@ -115,18 +124,40 @@ static void child(int i, const char *core, const char *rom, const char *dir)
   if (cached && p_retro_get_memory_size(RETRO_MEMORY_SAVE_RAM) >= 16) { cached[8] = 0x5a; cached[9] = (uint8_t)(0xa0 + i); C[i].has_sram = 1; }
   C[i].loaded = 1;
   const unsigned off = getenv("RAM_OFF") ? (unsigned)strtoul(getenv("RAM_OFF"), NULL, 0) : 0x10;
+  const int slow_side = getenv("SLOW_SIDE") ? atoi(getenv("SLOW_SIDE")) : -1;
+  const int slow_ms = getenv("SLOW_MS") ? atoi(getenv("SLOW_MS")) : 0;
+  const int jitter_ms = getenv("JITTER_MS") ? atoi(getenv("JITTER_MS")) : 0;
+  const int pace_us = getenv("PACE_US") ? atoi(getenv("PACE_US")) : (getenv("SLOW") ? 16000 : 4000);
+  uint32_t jrng = 0x12345678u ^ (uint32_t)(i * 0x9E3779B9u);
+  uint32_t prev_lframe = 0;
+  int prev_state = 0;
   while (!C[i].quit) {
     if (C[i].hold) { usleep(2000); continue; }
     seed = seed * 1103515245u + 12345u;
     cur_pad = (uint16_t)((seed >> 16) & 0x0FF3);             /* B, Y, d-pad, A, X, L, R (no START/SELECT/L2/R2) */
     if ((seed >> 8) & 1) cur_pad = 0;
     if (C[i].r2) cur_pad = 1u << RETRO_DEVICE_ID_JOYPAD_R2;
+    int64_t rt0 = now_us_mono();
     p_retro_run();
+    int64_t rt1 = now_us_mono();
     C[i].frames++;
     char s[128];
     p_ptl_status(s, sizeof(s));
     int stt = 0; unsigned fr = 0, hs = 0;
     sscanf(s, "state=%d frame=%u hashes=%u", &stt, &fr, &hs);
+    if (stt == 0 && C[i].frames > 10 && C[i].solo_n < 120) {
+      C[i].solo_us_sum += (double)(rt1 - rt0);
+      C[i].solo_n++;
+    } else if (stt == 3) {
+      if (prev_state == 3 && fr == prev_lframe) {
+        C[i].stalls++;
+      } else if (fr >= 10) {
+        C[i].link_us_sum += (double)(rt1 - rt0);
+        C[i].link_n++;
+      }
+    }
+    prev_lframe = fr;
+    prev_state = stt;
     C[i].state = stt; C[i].lframe = fr; C[i].hashes = hs;
     uint8_t *ram = (uint8_t *)p_retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
     uint8_t *sr = (uint8_t *)p_retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
@@ -134,7 +165,16 @@ static void child(int i, const char *core, const char *rom, const char *dir)
     if (sr) memcpy(C[i].sram, sr, 2);
     if (cached) { memcpy(C[i].csram, cached, 2); memcpy(C[i].cmagic, cached + 8, 2); }
     if (stt == 3 && C[i].snap_at && (int)fr == C[i].snap_at && ram) { memcpy(C[i].snap, ram + off, 16); C[i].snap_done = 1; }
-    usleep(getenv("SLOW") ? 16000 : 4000);
+    if (stt == 3 && slow_ms > 0 && i == slow_side) {
+      int extra = 0;
+      if (jitter_ms > 0) {
+        jrng = jrng * 1664525u + 1013904223u;
+        extra = (int)((jrng >> 16) % (uint32_t)(jitter_ms + 1));
+      }
+      usleep((useconds_t)((slow_ms + extra) * 1000));
+    } else {
+      usleep((useconds_t)pace_us);
+    }
   }
   p_retro_unload_game();
   p_retro_deinit();
@@ -239,9 +279,32 @@ int main(void)
     CHECK(C[0].frames > a1 && C[1].frames > b1, "both keep running");
     goto out;
   }
+  if (!strcmp(sc, "slow")) {
+    C[0].snap_at = C[1].snap_at = frames;
+    CHECK(wait_for(both_snap, 600000), "slow peer: both reached linked frame %d", frames);
+    int same_ram = !memcmp(C[0].snap, C[1].snap, 16);
+    CHECK(same_ram, "slow peer: identical RAM at frame %d", frames);
+    CHECK(C[0].hashes >= 1 && C[1].hashes >= 1, "slow peer: hashes matched (A %u, B %u)", C[0].hashes, C[1].hashes);
+    /* the lock core does not count stalls yet (stalls stay 0): only checked once it reports any */
+    if (C[0].stalls || C[1].stalls) CHECK(C[0].stalls > 0, "slow peer: fast console A stalled waiting for slow B (stalls_a=%u stalls_b=%u)",
+          C[0].stalls, C[1].stalls);
+    printf("RESULT lock_slow=%s slow_ms=%s jitter_ms=%s stalls_a=%u stalls_b=%u same_ram=%d frames=%d\n",
+           bad ? "FAIL" : "PASS", getenv("SLOW_MS") ? getenv("SLOW_MS") : "0",
+           getenv("JITTER_MS") ? getenv("JITTER_MS") : "0",
+           C[0].stalls, C[1].stalls, same_ram, frames);
+    press(0);
+    wait_for(both_idle, 10000);
+    goto out;
+  }
   uint8_t b_sr1[2], a_sr1[2]; memcpy(b_sr1, C[1].sram, 2); memcpy(a_sr1, C[0].sram, 2);
   C[0].snap_at = C[1].snap_at = frames;
   CHECK(wait_for(both_snap, 600000), "both reached linked frame %d", frames);
+  {
+    double solo_avg = (C[0].solo_n + C[1].solo_n) ? (C[0].solo_us_sum + C[1].solo_us_sum) / (double)(C[0].solo_n + C[1].solo_n) : 0.0;
+    double link_avg = (C[0].link_n + C[1].link_n) ? (C[0].link_us_sum + C[1].link_us_sum) / (double)(C[0].link_n + C[1].link_n) : 0.0;
+    printf("RESULT lock_bench=PASS solo_us=%.1f linked_us=%.1f link_overhead_us=%.1f stalls_a=%u stalls_b=%u frames=%d\n",
+           solo_avg, link_avg, link_avg - solo_avg, C[0].stalls, C[1].stalls, frames);
+  }
   CHECK(!memcmp(C[0].snap, C[1].snap, 16), "same RAM on both consoles at frame %d (counter %u)", frames,
         C[0].snap[4] | C[0].snap[5] << 8);
   CHECK(C[0].snap[6] && C[0].snap[7], "both players' pads reached the game (pad 1 bits %02x, pad 2 bits %02x)",

@@ -59,16 +59,26 @@ int pth_pair_init(struct pth_pair *p, const char *name, int auto_confirm)
   return 0;
 }
 
+void pth_pair_set_kind(struct pth_pair *p, const char *kind)
+{
+  if (!p) return;
+  if (kind && !strcmp(kind, "console")) snprintf(p->local_kind, sizeof(p->local_kind), "%s", kind);
+  else p->local_kind[0] = 0;
+}
+
 static size_t frame_hello(const struct pth_pair *p, uint8_t *out, size_t len)
 {
   char k[PTH_DH_LEN * 2 + 1];
   pth_hex_encode(p->pub, PTH_DH_LEN, k);
-  int n;
-  if (p->name[0])
-    n = snprintf((char *)out, len, MAGIC "{\"t\":\"h\",\"p\":\"pt7\",\"n\":\"%s\",\"k\":\"%s\",\"nm\":\"%s\"}", p->nonce, k, p->name);
-  else
-    n = snprintf((char *)out, len, MAGIC "{\"t\":\"h\",\"p\":\"pt7\",\"n\":\"%s\",\"k\":\"%s\"}", p->nonce, k);
-  return n > 0 && (size_t)n < len ? (size_t)n : 0;
+  int n = snprintf((char *)out, len, MAGIC "{\"t\":\"h\",\"p\":\"pt7\",\"n\":\"%s\",\"k\":\"%s\"", p->nonce, k);
+  if (n <= 0 || (size_t)n >= len) return 0;
+  if (p->name[0]) n += snprintf((char *)out + n, len - (size_t)n, ",\"nm\":\"%s\"", p->name);
+  if (n <= 0 || (size_t)n >= len) return 0;
+  if (p->local_kind[0]) n += snprintf((char *)out + n, len - (size_t)n, ",\"pk\":\"%s\"", p->local_kind);
+  if (n <= 0 || (size_t)n + 2 > len) return 0;
+  out[n++] = '}';
+  out[n] = 0;
+  return (size_t)n;
 }
 
 static void mac_hex(const struct pth_pair *p, const char *label, char out[33])
@@ -119,29 +129,37 @@ size_t pth_pair_reject(struct pth_pair *p, uint8_t out[PTH_PAIR_DGRAM])
 size_t pth_pair_on_message(struct pth_pair *p, const uint8_t *d, size_t n, uint8_t out[PTH_PAIR_DGRAM])
 {
   if (n < 4 || n > PTH_PAIR_DGRAM || memcmp(d, MAGIC, 4)) return 0;
+  if (p->state == PTH_PAIR_REJECTED || p->state == PTH_PAIR_FAILED) return 0;
   const char *js = (const char *)d + 4;
   size_t jn = n - 4;
   char t[4], buf[PTH_DH_LEN * 2 + 2];
   if (pth_json_str(js, jn, "t", t, sizeof(t))) return 0;
   if (!strcmp(t, "h")) {
     char proto[16], nonce[20], name[32] = "";
-    if (pth_json_str(js, jn, "p", proto, sizeof(proto))) return 0;
-    if (strcmp(proto, "pt7")) { p->state = PTH_PAIR_FAILED; p->error = PTH_ERR_VERSION; return 0; }
+    if (pth_json_str(js, jn, "p", proto, sizeof(proto)) || strcmp(proto, "pt7")) return 0;
     if (pth_json_str(js, jn, "n", nonce, sizeof(nonce)) || strlen(nonce) != 16) return 0;
     if (pth_json_str(js, jn, "k", buf, sizeof(buf)) || strlen(buf) != PTH_DH_LEN * 2) return 0;
     if (!strcmp(nonce, p->nonce)) return 0;                       /* our own hello reflected */
     uint8_t nb[8], y[PTH_DH_LEN];
     if (pth_hex_decode(nonce, 16, nb, 8) || pth_hex_decode(buf, PTH_DH_LEN * 2, y, PTH_DH_LEN)) return 0;
-    if (p->state == PTH_PAIR_REJECTED || p->state == PTH_PAIR_FAILED) return 0;
-    if (p->have_key && !memcmp(p->peer_pub, y, PTH_DH_LEN) && !strcmp(p->peer_nonce, nonce))
-      return p->local_ok ? frame_mac(p, "c", "confirm", out, PTH_PAIR_DGRAM) : 0;
-    if (p->local_ok) return 0;
-    if (!pth_dh_valid_public(y)) { p->state = PTH_PAIR_FAILED; p->error = PTH_ERR_REJECTED; return 0; }
+    if (p->have_key) {
+      if (!memcmp(p->peer_pub, y, PTH_DH_LEN) && !strcmp(p->peer_nonce, nonce))
+        return p->local_ok ? frame_mac(p, "c", "confirm", out, PTH_PAIR_DGRAM) : 0;
+      return 0;                                                   /* peer key/nonce frozen once bound */
+    }
+    if (p->local_ok || p->state == PTH_PAIR_CONFIRMED) return 0;
+    if (!pth_dh_valid_public(y)) return 0;
     memcpy(p->peer_pub, y, PTH_DH_LEN);
     snprintf(p->peer_nonce, sizeof(p->peer_nonce), "%s", nonce);
     p->peer_name[0] = 0;
     if (!pth_json_str(js, jn, "nm", name, sizeof(name)) && valid_name(name))
       snprintf(p->peer_name, sizeof(p->peer_name), "%s", name);
+    {
+      char pk[16] = "";
+      p->peer_kind[0] = 0;
+      if (!pth_json_str(js, jn, "pk", pk, sizeof(pk)) && !strcmp(pk, "console"))
+        snprintf(p->peer_kind, sizeof(p->peer_kind), "%s", pk);
+    }
     /* session id = sha256("pt7 sid" + lo + hi)[:8] (hex strings, lexicographic) */
     const char *lo = strcmp(p->nonce, nonce) <= 0 ? p->nonce : nonce;
     const char *hi = lo == p->nonce ? nonce : p->nonce;
@@ -169,11 +187,10 @@ size_t pth_pair_on_message(struct pth_pair *p, const uint8_t *d, size_t n, uint8
     char m[40], want[33];
     if (pth_json_str(js, jn, "m", m, sizeof(m))) return 0;
     mac_hex(p, t[0] == 'c' ? "confirm" : "reject", want);
-    if (strlen(m) != 32 || !pth_ct_equal(m, want, 32)) {
-      if (t[0] == 'c') { p->state = PTH_PAIR_FAILED; p->error = PTH_ERR_REJECTED; }
-      return 0;
-    }
-    if (t[0] == 'r' && p->state != PTH_PAIR_CONFIRMED) {
+    if (strlen(m) != 32 || !pth_ct_equal(m, want, 32)) return 0;
+    if (p->state == PTH_PAIR_CONFIRMED)
+      return t[0] == 'c' && p->local_ok ? frame_mac(p, "c", "confirm", out, PTH_PAIR_DGRAM) : 0;
+    if (t[0] == 'r') {
       p->state = PTH_PAIR_REJECTED; p->error = PTH_ERR_REJECTED;
       return 0;
     }

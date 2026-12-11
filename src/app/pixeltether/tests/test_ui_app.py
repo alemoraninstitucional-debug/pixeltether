@@ -21,7 +21,7 @@ class MenuNavigation(UITestCase):
                          ["Wi-Fi", "Cable", "AP & LAN", "Settings & status", "Cores", "Exit"])
         es = self.make_app(lang="es")
         self.assertEqual([r.text for r in es.screen.rows(es)],
-                         ["Wi-Fi", "Cable", "AP y LAN", "Configuración y estado", "Instalar cores", "Salir"])
+                         ["Wi-Fi", "Cable", "AP y LAN", "Configuración y estado", "Instalar y actualizar", "Salir"])
 
     def test_grid_moves_in_2d_and_wraps(self):
         app = self.make_app()

@@ -5,7 +5,10 @@
  * each console's R2 press frame.
  *
  *   room_core <core.so> <rom.gba> <players> <frames> <cache dir> [--trust FILE] [--delay D] [--corrupt F]
- *             [--core2 FILE] [--rom2 FILE]
+ *             [--core2 FILE] [--rom2 FILE] [--boot] [--slow SLOT:MS] [--jitter MS]
+ * --boot      : start from frame 0 (0 pre-run frames before R2) and verify siomulti EWRAM IDs/connected bits.
+ * --slow S:MS : console S sleeps MS ms before each retro_run (per-console threads so others run at full speed).
+ * --jitter MS : add deterministic 0..MS ms jitter to the slow console's sleep.
  * --core2 FILE: mixed room, the odd consoles (2nd, 4th) run FILE (another official build) and the server bundles
  *               both cores. With --trust, FILE's build must be listed or those consoles are REFUSED.
  *
@@ -134,7 +137,81 @@ struct core_console {
   unsigned hashes;
   unsigned feed_err;
   int done, bad, exited_early;
+  /* benchmark timing (us) */
+  double solo_us_sum, link_us_sum;
+  uint32_t solo_n, link_n;
+  /* threaded slow/jitter simulation */
+  uint32_t target_frames;
+  int delay_D;
+  int corrupt_at;
+  int slow_ms;
+  int jitter_ms;
+  double t0;
+  double tplay;
 };
+
+static uint32_t rd32_le(const uint8_t *p, size_t off)
+{
+  return (uint32_t)p[off] | ((uint32_t)p[off + 1] << 8) |
+         ((uint32_t)p[off + 2] << 16) | ((uint32_t)p[off + 3] << 24);
+}
+
+static void sleep_ms(int ms)
+{
+  if (ms <= 0) return;
+  struct timespec ts = { ms / 1000, (long)(ms % 1000) * 1000000L };
+  nanosleep(&ts, NULL);
+}
+
+static void *console_thread_main(void *arg)
+{
+  struct core_console *c = (struct core_console *)arg;
+  uint32_t rng = 0x12345678u ^ (c->idx * 0x9E3779B9u);
+  while (!c->done && now_s() - c->t0 < 300) {
+    if (c->slow_ms > 0) {
+      int extra = 0;
+      if (c->jitter_ms > 0) {
+        rng = rng * 1664525u + 1013904223u;
+        extra = (int)((rng >> 16) % (uint32_t)(c->jitter_ms + 1));
+      }
+      sleep_ms(c->slow_ms + extra);
+    }
+    c->buttons = pad(c->idx, c->played + (uint32_t)c->delay_D, (uint32_t)c->delay_D);
+    c->video_real = 0;
+    retro_time_t rt0 = perf_time_usec();
+    c->run();
+    retro_time_t rt1 = perf_time_usec();
+    if (!c->ff_inhibited) {
+      c->exited_early = 1;
+      if (strstr(c->last_msg, "refused:")) {
+        snprintf(last_refusal, sizeof(last_refusal), "%s", c->last_msg);
+        __atomic_add_fetch(&refused_seen, 1, __ATOMIC_RELAXED);
+      } else {
+        fprintf(stderr, "console %u: phone mode ended early at frame %u (%s)\n", c->idx, c->played, c->last_msg);
+        c->bad = 1;
+      }
+      c->done = 1;
+      break;
+    }
+    if (c->video_real) {
+      if (c->tplay == 0.0) c->tplay = now_s();
+      if (c->played >= 10) { c->link_us_sum += (double)(rt1 - rt0); c->link_n++; }
+      if (c->corrupt_at >= 0 && c->idx == 0 && c->played == (uint32_t)c->corrupt_at) {
+        uint8_t *ram = c->mem_data(RETRO_MEMORY_SYSTEM_RAM);
+        if (ram) ram[0x3F000] ^= 0x5A;
+      }
+      c->played++;
+      if (c->played >= c->target_frames) { c->done = 1; break; }
+      if (c->slow_ms <= 0) sleep_ms(16);
+    } else if (c->tplay != 0.0) {
+      c->stalls++;
+      if (c->slow_ms <= 0) sleep_ms(1);
+    } else {
+      sleep_ms(1);
+    }
+  }
+  return NULL;
+}
 
 static struct core_console *cur_con[MAX_CON];
 
@@ -327,7 +404,7 @@ static unsigned parse_u(const char *s, const char *key)
 int main(int argc, char **argv)
 {
   const char *trust_file = NULL, *core2 = NULL, *rom2 = NULL;
-  int D = 2, corrupt_at = -1;
+  int D = 2, corrupt_at = -1, boot_mode = 0, slow_slot = -1, slow_ms = 0, jitter_ms = 0, bench_mode = 0;
   char *pos[8];
   int np = 0;
   for (int i = 1; i < argc; i++) {
@@ -336,6 +413,15 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[i], "--core2") && i + 1 < argc) core2 = argv[++i];
     else if (!strcmp(argv[i], "--rom2") && i + 1 < argc) rom2 = argv[++i];
     else if (!strcmp(argv[i], "--corrupt") && i + 1 < argc) corrupt_at = atoi(argv[++i]);
+    else if (!strcmp(argv[i], "--boot")) boot_mode = 1;
+    else if (!strcmp(argv[i], "--bench")) bench_mode = 1;
+    else if (!strcmp(argv[i], "--slow") && i + 1 < argc) {
+      const char *a = argv[++i];
+      const char *col = strchr(a, ':');
+      if (col) { slow_slot = atoi(a); slow_ms = atoi(col + 1); }
+      else { slow_slot = 0; slow_ms = atoi(a); }
+    }
+    else if (!strcmp(argv[i], "--jitter") && i + 1 < argc) jitter_ms = atoi(argv[++i]);
     else if (np < 8) pos[np++] = argv[i];
   }
   if (np < 5) { fprintf(stderr, "usage: room_core <core.so> <rom.gba> <players> <frames> <cache dir> [--delay D] [--corrupt F] [--trust FILE]\n"); return 2; }
@@ -356,8 +442,16 @@ int main(int argc, char **argv)
   for (unsigned s = 0; s < n; s++) {
     if (open_console(&C[s], s, (core2 && (s & 1)) ? core2 : core, (rom2 && (s & 1)) ? rom2 : rom,
                      (rom2 && (s & 1)) ? rom2_b : rom_b, (rom2 && (s & 1)) ? rom2_n : rom_n, cache)) return 2;
-    /* each console runs some normal frames before pressing R2 */
-    for (unsigned k = 0; k < 30 + 7 * s; k++) C[s].run();
+    /* each console runs some normal frames before pressing R2 (unless --boot starts all from frame 0) */
+    if (!boot_mode) {
+      unsigned pre = bench_mode ? 90u : (30u + 7u * s);
+      for (unsigned k = 0; k < pre; k++) {
+        retro_time_t st0 = perf_time_usec();
+        C[s].run();
+        retro_time_t st1 = perf_time_usec();
+        if (k >= 10) { C[s].solo_us_sum += (double)(st1 - st0); C[s].solo_n++; }
+      }
+    }
   }
   const char *build = C[0].build_id();
   const unsigned link_abi = C[0].link_abi();
@@ -451,47 +545,71 @@ int main(int argc, char **argv)
   unsigned done = 0;
   for (unsigned s = 0; s < n; s++) if (C[s].done) done++;
 
-  double t_ref = 0;
-  while (done < n && now_s() - t0 < 300) {
-    int progress = 0;
-    /* a refused console never starts the game: the others wait for it, so end the test shortly after */
-    if (refused_seen && !t_ref) t_ref = now_s();
-    if (t_ref && now_s() - t_ref > 2) break;
+  if (slow_ms > 0) {
+    pthread_t cth[MAX_CON];
+    int spawned[MAX_CON] = { 0 };
     for (unsigned s = 0; s < n; s++) {
-      struct core_console *c = &C[s];
-      if (c->done) continue;
-      c->buttons = pad(s, c->played + (uint32_t)D, (uint32_t)D);
-      c->video_real = 0;
-      c->run();
-      if (!c->ff_inhibited) {
-        c->exited_early = 1;
-        if (strstr(c->last_msg, "refused:")) {
-          snprintf(last_refusal, sizeof(last_refusal), "%s", c->last_msg);
-          refused_seen++;
-        } else {
-          fprintf(stderr, "console %u: phone mode ended early at frame %u (%s)\n", s, c->played, c->last_msg);
-          c->bad = 1;
-        }
-        c->done = 1;
-        done++;
-        continue;
-      }
-      if (c->video_real) {
-        if (!tplay) tplay = now_s();
-        if (corrupt_at >= 0 && s == 0 && c->played == (uint32_t)corrupt_at) {
-          uint8_t *ram = c->mem_data(RETRO_MEMORY_SYSTEM_RAM);
-          if (ram) ram[0x3F000] ^= 0x5A;
-        }
-        c->played++;
-        progress = 1;
-        if (c->played >= frames) { c->done = 1; done++; }
-      } else if (tplay) {
-        c->stalls++;
-      }
+      C[s].target_frames = frames;
+      C[s].delay_D = D;
+      C[s].corrupt_at = corrupt_at;
+      C[s].slow_ms = ((int)s == slow_slot) ? slow_ms : 0;
+      C[s].jitter_ms = ((int)s == slow_slot) ? jitter_ms : 0;
+      C[s].t0 = t0;
+      C[s].tplay = 0.0;
+      if (!C[s].done && pthread_create(&cth[s], NULL, console_thread_main, &C[s]) == 0) spawned[s] = 1;
     }
-    if (!progress) {
-      struct timespec ts = { 0, 1000000 };
-      nanosleep(&ts, NULL);
+    for (unsigned s = 0; s < n; s++) {
+      if (spawned[s]) pthread_join(cth[s], NULL);
+      if (C[s].tplay > 0.0 && (!tplay || C[s].tplay < tplay)) tplay = C[s].tplay;
+    }
+    done = 0;
+    for (unsigned s = 0; s < n; s++) if (C[s].done) done++;
+  } else {
+    double t_ref = 0;
+    while (done < n && now_s() - t0 < 300) {
+      int progress = 0;
+      /* a refused console never starts the game: the others wait for it, so end the test shortly after */
+      if (refused_seen && !t_ref) t_ref = now_s();
+      if (t_ref && now_s() - t_ref > 2) break;
+      for (unsigned s = 0; s < n; s++) {
+        struct core_console *c = &C[s];
+        if (c->done) continue;
+        c->buttons = pad(s, c->played + (uint32_t)D, (uint32_t)D);
+        c->video_real = 0;
+        retro_time_t rt0 = perf_time_usec();
+        c->run();
+        retro_time_t rt1 = perf_time_usec();
+        if (!c->ff_inhibited) {
+          c->exited_early = 1;
+          if (strstr(c->last_msg, "refused:")) {
+            snprintf(last_refusal, sizeof(last_refusal), "%s", c->last_msg);
+            refused_seen++;
+          } else {
+            fprintf(stderr, "console %u: phone mode ended early at frame %u (%s)\n", s, c->played, c->last_msg);
+            c->bad = 1;
+          }
+          c->done = 1;
+          done++;
+          continue;
+        }
+        if (c->video_real) {
+          if (!tplay) tplay = now_s();
+          if (c->played >= 10) { c->link_us_sum += (double)(rt1 - rt0); c->link_n++; }
+          if (corrupt_at >= 0 && s == 0 && c->played == (uint32_t)corrupt_at) {
+            uint8_t *ram = c->mem_data(RETRO_MEMORY_SYSTEM_RAM);
+            if (ram) ram[0x3F000] ^= 0x5A;
+          }
+          c->played++;
+          progress = 1;
+          if (c->played >= frames) { c->done = 1; done++; }
+        } else if (tplay) {
+          c->stalls++;
+        }
+      }
+      if (!progress) {
+        struct timespec ts = { 0, 1000000 };
+        nanosleep(&ts, NULL);
+      }
     }
   }
   const double dt = now_s() - (tplay ? tplay : t0);
@@ -517,14 +635,14 @@ int main(int argc, char **argv)
   for (int i = 0; i < k; i++) srv_resyncs += ps[i].resyncs;
 
   int bad = 0;
+  char fail_why[256] = "";
+#define FAIL_WHY(...) do { bad = 1; if (!fail_why[0]) snprintf(fail_why, sizeof(fail_why), __VA_ARGS__); fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); } while (0)
   if (!refused_seen && (unsigned)k < n) {
-    fprintf(stderr, "server reported %d players, expected %u\n", k, n);
-    bad = 1;
+    FAIL_WHY("server reported %d players, expected %u", k, n);
   }
   for (int i = 0; i < k && !refused_seen && corrupt_at < 0; i++) {
     if (ps[i].frame < frames) {
-      fprintf(stderr, "server slot %d ran only %u frames (expected >= %u)\n", ps[i].slot, ps[i].frame, frames);
-      bad = 1;
+      FAIL_WHY("server slot %d ran only %u frames (expected >= %u)", ps[i].slot, ps[i].frame, frames);
     }
   }
   for (unsigned s = 0; s < n; s++) {
@@ -539,26 +657,82 @@ int main(int argc, char **argv)
     c->feed_err = parse_u(st, "feed_err=");
     if (!refused_seen) {
       if (ferr || left || c->feed_err) {
-        fprintf(stderr, "console %u: feed err=%d left=%zu phone_feed_err=%u\n", s, ferr, left, c->feed_err);
+        FAIL_WHY("console %u: feed err=%d left=%zu phone_feed_err=%u", s, ferr, left, c->feed_err);
         c->bad = 1;
       }
       if (recs == 0 && n >= 2) {      /* one console alone: unconnected cable, nothing to replay */
-        fprintf(stderr, "console %u: no link transcript records replayed\n", s);
+        FAIL_WHY("console %u: no link transcript records replayed", s);
         c->bad = 1;
       }
       if (c->hashes < reported_frame / 60 || (corrupt_at < 0 && reported_frame < frames)) {
-        fprintf(stderr, "console %u: frame=%u expected >= %u hashes, got %u (%s)\n",
-                s, reported_frame, reported_frame / 60, c->hashes, st);
+        FAIL_WHY("console %u: frame=%u expected >= %u hashes, got %u (%s)",
+                 s, reported_frame, reported_frame / 60, c->hashes, st);
         c->bad = 1;
       }
       if (!c->saw_ff_inhibit) {
-        fprintf(stderr, "console %u: fast-forward was never inhibited\n", s);
+        FAIL_WHY("console %u: fast-forward was never inhibited", s);
         c->bad = 1;
       }
     }
     if (c->bad) bad = 1;
     printf("console %u: frames %u stalls %u hashes %u recs %llu%s\n",
            s, c->played, c->stalls, c->hashes, (unsigned long long)recs, c->bad ? " BAD" : "");
+  }
+
+  /* --boot: check siomulti EWRAM results (IDs, connected slots, transfers, 0 errors) from frame 0 */
+  if (boot_mode && !refused_seen && n >= 2) {
+    uint32_t xfers0 = 0, efr0 = 0;
+    for (unsigned s = 0; s < n; s++) {
+      const uint8_t *ram = (const uint8_t *)C[s].mem_data(RETRO_MEMORY_SYSTEM_RAM);
+      if (!ram) { FAIL_WHY("console %u: no EWRAM", s); continue; }
+      const uint32_t child = rd32_le(ram, 0x00);
+      const uint32_t xfers = rd32_le(ram, 0x04);
+      const uint32_t errs  = rd32_le(ram, 0x08);
+      const uint32_t efr   = rd32_le(ram, 0x0C);
+      const uint32_t ownid = rd32_le(ram, 0x10);
+      uint32_t sw[4];
+      for (unsigned j = 0; j < 4; j++) sw[j] = rd32_le(ram, 0x20 + 4 * j);
+      fprintf(stderr, "[siomulti] slot=%u child=%u id=%u xfers=%u errs=%u efr=%u words=%05x,%05x,%05x,%05x\n",
+              s, child, ownid, xfers, errs, efr, sw[0], sw[1], sw[2], sw[3]);
+      if (child != (s == 0 ? 0u : 1u)) {
+        FAIL_WHY("console %u: siomulti child=%u expected %u", s, child, s == 0 ? 0u : 1u);
+      }
+      if (ownid != s) {
+        FAIL_WHY("console %u: siomulti own_id=%u expected %u", s, ownid, s);
+      }
+      if (errs != 0) {
+        FAIL_WHY("console %u: siomulti errors=%u (expected 0)", s, errs);
+      }
+      if (xfers < frames) {
+        FAIL_WHY("console %u: siomulti xfers=%u too low", s, xfers);
+      }
+      if (efr < frames - 2 || (corrupt_at < 0 && efr > frames)) {
+        FAIL_WHY("console %u: siomulti frames=%u expected ~%u", s, efr, frames);
+      }
+      if (s == 0) { xfers0 = xfers; efr0 = efr; }
+      else if (corrupt_at < 0) {
+        if (xfers != xfers0) FAIL_WHY("console %u: xfers=%u != slot0 %u", s, xfers, xfers0);
+        if (efr != efr0) FAIL_WHY("console %u: efr=%u != slot0 %u", s, efr, efr0);
+      }
+      for (unsigned j = 0; j < 4; j++) {
+        if (j < n) {
+          if (!(sw[j] & 0x10000u) || ((sw[j] >> 12) & 0xFu) != j) {
+            FAIL_WHY("console %u: slot %u word=%05x missing/wrong ID", s, j, sw[j]);
+          }
+        } else if (sw[j] != 0) {
+          FAIL_WHY("console %u: unconnected slot %u saw word=%05x", s, j, sw[j]);
+        }
+      }
+    }
+  }
+  if (slow_ms >= 20 && !refused_seen && n >= 2) {
+    int fast_stalled = 0;
+    for (unsigned s = 0; s < n; s++)
+      if ((int)s != slow_slot && C[s].stalls > 0) fast_stalled = 1;
+    if (!fast_stalled) {
+      fprintf(stderr, "slow test: fast console never stalled while waiting on slow console %d\n", slow_slot);
+      bad = 1;
+    }
   }
 
   /* Verify clean R2 toggle exit + normal play restoration on every active console. */
@@ -593,6 +767,23 @@ int main(int argc, char **argv)
   } else if (!refused_seen) {
     if (games_on_phone != 1) { fprintf(stderr, "the phone holds %d games, expected 1 (identical games are stored once)\n", games_on_phone); bad = 1; }
   }
+  if (bench_mode && !refused_seen) {
+    double s_us = 0, l_us = 0; unsigned sn = 0, ln = 0, st_fast = 0, st_slow = 0;
+    for (unsigned s = 0; s < n; s++) {
+      s_us += C[s].solo_us_sum; sn += C[s].solo_n;
+      l_us += C[s].link_us_sum; ln += C[s].link_n;
+      if (slow_ms > 0 && (int)s == slow_slot) st_slow += C[s].stalls;
+      else st_fast += C[s].stalls;
+    }
+    double solo_avg = sn ? s_us / sn : 0.0, link_avg = ln ? l_us / ln : 0.0;
+    if (slow_ms > 0) {
+      printf("RESULT room_slow=%s slow_ms=%d jitter_ms=%d fast_stalls=%u slow_stalls=%u frames=%u\n",
+             bad ? "FAIL" : "PASS", slow_ms, jitter_ms, st_fast, st_slow, frames);
+    } else {
+      printf("RESULT room_bench=%s solo_us=%.1f linked_us=%.1f link_overhead_us=%.1f stalls=%u frames=%u\n",
+             bad ? "FAIL" : "PASS", solo_avg, link_avg, link_avg - solo_avg, st_fast, frames);
+    }
+  }
   printf("room_core: players=%u frames=%u delay=%d %.0f fps per console, server resyncs %u, refused %d%s%s\n",
          n, frames, D, dt > 0 ? frames / dt : 0.0, srv_resyncs, refused_seen,
          refused_seen ? ": " : "", last_refusal);
@@ -612,7 +803,7 @@ int main(int argc, char **argv)
     return 0;
   }
   if (bad || done < n) {
-    printf("RESULT room_core=FAIL\n");
+    printf("RESULT room_core=FAIL %s\n", fail_why);
     return 1;
   }
   if (corrupt_at >= 0 && !srv_resyncs) {

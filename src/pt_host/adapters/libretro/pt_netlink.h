@@ -1,13 +1,14 @@
-/* Console-side link agent for the phone ("Join a room"): what linkd does for a console that joined a Wi-Fi room,
+/* Console-side link agent for the phone ("Host a console room"): what linkd does for a console on a Wi-Fi room,
  * portable C (Android and PC tests).
- *   - PTC7 pairing over UDP 47771 with the console on the other side (pth_pair: same wire as net_pair.py),
+ *   - PTC7 pairing over UDP 47771 with the console on the other side (pth_pair: same wire as net_pair.py, advertising
+ *     "pk":"console" so a console joining the phone's DIRECT-PT-* Wi-Fi Direct group treats it as a console link),
  *   - the PT1 echo / probe heartbeat and the PTD1 diagnostic echo that linkd's net_echo.py does (without them the
  *     console reports "peer lost" after 10 s),
  *   - link.sock: the same one-JSON-object-per-connection service as backend/linksock.py + linkd.link_info(), on
  *     <dir>/link.sock and on the abstract name "@pixeltether-link". The cores in the frontend read it with
  *     pt_linkinfo.h (pt_li_get) exactly as on a console.
- * Address plan, contract.py: host 192.168.77.1, guest 192.168.77.2. The agent does not configure addresses: the
- * caller (Kotlin: the network the phone joined) passes the ones in use. */
+ * Address plan, contract.py: phone Wi-Fi Direct group owner 192.168.49.1, console guest 192.168.49.100..249/24
+ * (peer_ip NULL or "" on role="host" waits for and latches the joining console's address on the same /24). */
 #ifndef PT_NETLINK_H
 #define PT_NETLINK_H
 #include <stddef.h>
@@ -15,9 +16,9 @@
 struct pt_nl;
 
 struct pt_nl_cfg {
-  const char *local_ip;       /* this phone on the room network */
-  const char *peer_ip;        /* the console */
-  const char *role;           /* "guest" (joined a console room) or "host" */
+  const char *local_ip;       /* this phone on the room network (e.g. 192.168.49.1) */
+  const char *peer_ip;        /* the console, or NULL/"" on role="host" to latch the first console on the same /24 */
+  const char *role;           /* "host" (phone console room) or "guest" */
   const char *name;           /* name shown to the other side while pairing (1..24 chars) or NULL */
   const char *transport;      /* link.sock "transport" (consoles say "wifi-direct" for rooms); NULL = that */
   int port;                   /* UDP echo / pairing port, 0 = 47771 (tests move it) */
@@ -42,6 +43,11 @@ size_t pt_nl_status(struct pt_nl *n, char *out, size_t cap);
 
 /* the link.sock reply (what linkd.link_info() builds; session_id / session_key only while connected) */
 size_t pt_nl_link_info(struct pt_nl *n, char *out, size_t cap);
+
+/* 1 when the abstract unix socket @pixeltether-link is listening */
+int pt_nl_has_abstract(struct pt_nl *n);
+/* number of link.sock / @pixeltether-link queries answered */
+unsigned pt_nl_served(struct pt_nl *n);
 
 /* WPA2 passphrase of a console room (backend/net_wfd.py psk_for): 16 lowercase hex chars into out[17]. 0 = ok */
 int pt_nl_psk(const char *ssid, char out[17]);

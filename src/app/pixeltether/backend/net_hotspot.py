@@ -182,8 +182,9 @@ def _take_station_iface(ctx, base, engine="hostapd"):
             for i in enabled:
                 c.cmd("DISABLE_NETWORK %d" % i)
             c.cmd("DISCONNECT")
+    orig = nc.capture_wifi_orig(base)
     nc.netmgr_pause(ctx.journal, base)
-    ctx.journal.add("iface_managed", iface=base)
+    ctx.journal.add("iface_managed", iface=base, orig=orig)
     broker.link_set(base, False)
     return base
 
@@ -200,6 +201,9 @@ def setup_host(ctx, ssid, pw, allow_main=False, engine=None, virtual=True):
     if not base:
         raise PTError("msg.softap_unsupported", "no wireless interface")
     ctx.status(state="connecting", message="msg.connecting")
+    orig = nc.capture_wifi_orig(base)
+    if orig.get("rfkill_blocked") is False or orig.get("nm_radio") is True or orig.get("nm_managed") is True:
+        ctx.journal.add("wifi_orig", **orig)
     creds = nc.spath("hotspot.json")
     ctx.journal.add("rm", path=creds)
     _write_private(creds, '{"ssid": "%s", "passphrase": "%s"}' % (ssid, pw))
@@ -326,6 +330,9 @@ def setup_guest(ctx, ssid, pw, assign=True):
     ctrl = nc.find_sta_ctrl() or _own_station(ctx)
     iface = nc.ctrl_iface(ctrl)
     ctx.status(state="connecting", message="msg.connecting")
+    orig = nc.capture_wifi_orig(iface)
+    if orig.get("rfkill_blocked") is False or orig.get("nm_radio") is True or orig.get("nm_managed") is True:
+        ctx.journal.add("wifi_orig", **orig)
     with Ctrl(ctrl) as c:
         before = []
         for line in c.cmd("LIST_NETWORKS").splitlines()[1:]:

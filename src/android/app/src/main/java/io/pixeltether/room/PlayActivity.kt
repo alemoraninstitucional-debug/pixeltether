@@ -13,7 +13,9 @@ import android.widget.TextView
 import android.widget.Toast
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.progressindicator.LinearProgressIndicator
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * "Play": the system list of offline play on the phone (GBA, GB/GBC, NES, SNES, Neo Geo). Pick a game with the system
@@ -24,6 +26,10 @@ class PlayActivity : PadActivity() {
     private lateinit var box: LinearLayout
     private var pendingSys: Sys? = null
     private var busy: androidx.appcompat.app.AlertDialog? = null
+    private var neoDlg: androidx.appcompat.app.AlertDialog? = null
+    private var neoCancel: AtomicBoolean? = null
+    private var neoBusy = false
+    private var focusNeo = false
 
     private val romPicker = registerForActivityResult(MainActivity.OpenDoc()) { u ->
         val s = pendingSys
@@ -54,7 +60,7 @@ class PlayActivity : PadActivity() {
         build()
     }
 
-    override fun onResume() { super.onResume(); build() }
+    override fun onResume() { super.onResume(); if (!neoBusy) build() }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
@@ -72,15 +78,21 @@ class PlayActivity : PadActivity() {
     }
 
     private fun build() {
-        val hadFocus = box.focusedChild != null
         box.removeAllViews()
         box.addView(TextView(this).apply { setText(R.string.play_title); textSize = 22f })
+        if (RoomState.isConsoleLinked) {
+            val peer = RoomState.peerName.ifEmpty { RoomState.peerIp.ifEmpty { getString(R.string.console_peer_fallback) } }
+            box.addView(note(getString(R.string.play_linked_banner, peer)))
+        }
         box.addView(note(getString(R.string.play_hint)))
         var first: View? = null
+        var neoView: View? = null
         for (s in Sys.values()) {
             if (s == Sys.NEOGEO && !Cores.neoGeoAvailable(this)) {
-                // the FBNeo core (81 MB) is not in the APK; it will be offered from the official releases (see Cores)
-                box.addView(btn(getString(R.string.play_neo_download), tonal = false, enabled = false) {})
+                val dl = btn(getString(R.string.play_neo_download), tonal = false, enabled = !neoBusy) { downloadNeoGeo() }
+                if (first == null) first = dl
+                neoView = dl
+                box.addView(dl)
                 box.addView(note(getString(R.string.play_neo_note)))
                 val has = File(EmuActivity.systemDir(this), "neogeo.zip").isFile
                 box.addView(btn(getString(R.string.play_bios, getString(if (has) R.string.play_bios_ok else R.string.play_bios_missing)),
@@ -90,20 +102,85 @@ class PlayActivity : PadActivity() {
             val last = lastName(s).ifEmpty { getString(R.string.rom_none) }
             val b = btn(getString(s.nameRes) + "\n" + last) { systemMenu(s) }
             if (first == null) first = b
+            if (s == Sys.NEOGEO) neoView = b
             box.addView(b)
+            if (s == Sys.GBA) box.addView(note(getString(R.string.play_gba_link_note)))
         }
-        if (!hadFocus) first?.requestFocus()
+        if (focusNeo) {
+            focusNeo = false
+            (neoView ?: first)?.requestFocus()
+        } else {
+            first?.requestFocus()
+        }
+    }
+
+    private fun downloadNeoGeo() {
+        if (neoBusy) return
+        neoBusy = true
+        val view = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(16), dp(24), dp(8))
+        }
+        val label = TextView(this).apply { text = getString(R.string.play_neo_checking) }
+        val bar = LinearProgressIndicator(this).apply {
+            isIndeterminate = true; max = 100
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                .apply { topMargin = dp(16) }
+        }
+        view.addView(label); view.addView(bar)
+        val cancel = AtomicBoolean(false)
+        neoCancel = cancel
+        neoDlg?.dismiss()
+        val dlg = MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.name_neo)
+            .setView(view)
+            .setCancelable(false)
+            .setNegativeButton(android.R.string.cancel) { _, _ -> cancel.set(true) }
+            .showPad()
+        neoDlg = dlg
+        Thread {
+            val res = TrustList.downloadNeoGeo(applicationContext, cancel) { msg, pct ->
+                runOnUiThread {
+                    if (isFinishing || isDestroyed || neoDlg !== dlg) return@runOnUiThread
+                    label.text = msg
+                    if (pct in 0..100) { bar.isIndeterminate = false; bar.setProgressCompat(pct, true) }
+                    else bar.isIndeterminate = true
+                }
+            }
+            runOnUiThread {
+                neoBusy = false
+                if (neoCancel === cancel) neoCancel = null
+                try { dlg.dismiss() } catch (_: Exception) {}
+                if (neoDlg === dlg) neoDlg = null
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (res.ok) focusNeo = true
+                build()
+                if (res.cancelled) {
+                    Toast.makeText(this, res.text, Toast.LENGTH_SHORT).show()
+                } else {
+                    MaterialAlertDialogBuilder(this)
+                        .setTitle(R.string.name_neo)
+                        .setMessage(res.text)
+                        .setPositiveButton(android.R.string.ok, null)
+                        .showPad()
+                }
+            }
+        }.start()
     }
 
     private fun systemMenu(s: Sys) {
-        val roomOpen = RoomState.phase == RoomState.Phase.OPEN || RoomState.phase == RoomState.Phase.PLAYING ||
-            RoomState.phase == RoomState.Phase.OPENING
-        if (roomOpen) { Toast.makeText(this, R.string.play_room_open, Toast.LENGTH_LONG).show(); return }
+        if (RoomState.isServerActive) { Toast.makeText(this, R.string.play_room_open, Toast.LENGTH_LONG).show(); return }
         val items = ArrayList<Pair<String, () -> Unit>>()
         val u = lastUri(s)
         if (u != null) items += getString(R.string.play_continue, lastName(s)) to { startGame(s, u) }
         items += getString(R.string.play_choose) to { pendingSys = s; romPicker.launch(arrayOf("*/*")) }
-        if (s == Sys.NEOGEO) items += getString(R.string.play_bios_only) to { biosPicker.launch(arrayOf("*/*")) }
+        if (s == Sys.NEOGEO) {
+            val has = File(EmuActivity.systemDir(this), "neogeo.zip").isFile
+            items += getString(R.string.play_bios, getString(if (has) R.string.play_bios_ok else R.string.play_bios_missing)) to {
+                biosPicker.launch(arrayOf("*/*"))
+            }
+            items += getString(R.string.play_neo_update) to { downloadNeoGeo() }
+        }
         items += getString(android.R.string.cancel) to {}
         MaterialAlertDialogBuilder(this).setTitle(s.nameRes)
             .setItems(items.map { it.first }.toTypedArray()) { _, i -> items[i].second() }.showPad()
@@ -135,17 +212,17 @@ class PlayActivity : PadActivity() {
         if (ext !in s.exts) {
             Toast.makeText(this, getString(R.string.play_bad_ext, s.exts.joinToString(", ") { ".$it" }), Toast.LENGTH_LONG).show(); return
         }
-        val core = Cores.resolve(this, s)
-        if (core == null) { Toast.makeText(this, R.string.play_core_missing, Toast.LENGTH_LONG).show(); return }
         if (s == Sys.NEOGEO && !File(EmuActivity.systemDir(this), "neogeo.zip").isFile)
             Toast.makeText(this, R.string.play_bios_needed, Toast.LENGTH_LONG).show()
         waiting(R.string.play_loading)
         val dst = File(filesDir, "play/${s.id}/roms/${safe(name)}")
         Thread {
-            val ok = copyTo(u, dst) || dst.isFile       // lost permission: the copy made earlier still plays
+            val core = Cores.resolve(this, s)
+            val ok = if (core != null) (copyTo(u, dst) || dst.isFile) else false       // lost permission: the copy made earlier still plays
             runOnUiThread {
                 busy?.dismiss(); busy = null
-                if (isFinishing) return@runOnUiThread
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (core == null) { build(); Toast.makeText(this, R.string.play_core_missing, Toast.LENGTH_LONG).show(); return@runOnUiThread }
                 if (!ok) { Toast.makeText(this, R.string.err_local_rom, Toast.LENGTH_LONG).show(); return@runOnUiThread }
                 startActivity(Intent(this, EmuActivity::class.java).putExtra(EmuActivity.EXTRA_SYS, s.id)
                     .putExtra(EmuActivity.EXTRA_ROM, dst.absolutePath).putExtra(EmuActivity.EXTRA_KEY, safe(name.substringBeforeLast('.'))))
@@ -162,5 +239,10 @@ class PlayActivity : PadActivity() {
         build()
     }
 
-    override fun onDestroy() { busy?.dismiss(); super.onDestroy() }
+    override fun onDestroy() {
+        neoCancel?.set(true); neoCancel = null
+        try { neoDlg?.dismiss() } catch (_: Exception) {}; neoDlg = null
+        busy?.dismiss(); busy = null
+        super.onDestroy()
+    }
 }

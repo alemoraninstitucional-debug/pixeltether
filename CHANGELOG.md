@@ -1,5 +1,38 @@
 # Changelog
 
+## android-v0.4.0 — 2026-12-11 (PixelTether Room for Android, pre-release, AI-generated, not run on a phone)
+
+Low-latency video/audio/input, adaptive shared delay (start + mid-game, PTH_DELAY), headless non-local instances,
+Four Swords / Multi-Play timing fixes, core options fixed (lobby too), on-screen controls editor, security fixes
+(PTH2), bundles gpSP 2.3.0 + twins 2.2.0/2.1.0/2.0.1/2.0.0. Evidence: PC suites; APK built and verified.
+
+## gpsp-v2.3.0 — 2026-12-11 (core release for PixelTether 0.10.x, pre-release, AI-generated, not run on hardware)
+
+Adaptive shared delay followed mid-game (pth_client_delay_at), Four Swords fixes (serial mode, busy bit on resync,
+sound rate), PTH2 per-connection keys, UTF-8 names. Evidence: PC (l2 x86_64, room + room_sec).
+
+## gambatte-v1.3.1 — 2026-12-11 (core release for PixelTether 0.10.x, pre-release, AI-generated)
+
+Rebuilt for app 0.10.0 (PT_GB_APP_VERSION only).
+
+## nes-v1.2.0 — 2026-12-11 (core release for PixelTether 0.10.x, pre-release, AI-generated, not run on hardware)
+
+Shared ptlock update (stock core lookup on Android). Evidence: PC (t_lock incl. slow peer).
+
+## snes-v1.2.0 — 2026-12-11 (core release for PixelTether 0.10.x, pre-release, AI-generated, not run on hardware)
+
+Shared ptlock update (stock core lookup on Android). Evidence: PC (t_lock incl. slow peer).
+
+## neogeo-v1.2.0 — 2026-12-11 (core release for PixelTether 0.10.x, pre-release, AI-generated, not run on hardware)
+
+Shared ptlock update (stock core lookup on Android). Evidence: PC (t_lock incl. slow peer). Android files are opt-in (PT_NEO_ANDROID=1) until FBNeo's licence text and source offer ship with them.
+
+## v0.10.0 — 2026-12-11 (pre-release, AI-generated, being tested on real consoles)
+
+Install and update cores (old PixelTether builds detected and reported as updated); muOS 2606 core.json; muOS
+Pickles: no RetroArch override scripts, old ones retired; Wi-Fi original-state journal + Repair Wi-Fi; security
+fixes (pairing, PTH2, UDP echo). Bundles gpSP 2.3.0, Gambatte 1.3.1. Evidence: PC suites.
+
 ## android-v0.3.0 — 2026-12-10 (PixelTether Room for Android, pre-release, AI-generated, not run on a phone)
 
 In-app libretro frontend (pt_frontend.c): offline play of gpSP, Gambatte, NES/SNES lock cores (+ FCEUmm/Snes9x as

@@ -317,7 +317,7 @@ class CoresActions(ScreenCase):
         self.press(app, A)
         self.assertEqual(self.calls(), ["cores install"])        # the backend assigns defaults itself
         self.assertIsNone(app.dialog)
-        self.assertIn("Cores installed.", self.texts(app))
+        self.assertIn("Cores installed and up to date.", self.texts(app))
 
     def test_default_assigned_lines_only_when_reported(self):
         cases = [
@@ -369,7 +369,7 @@ class CoresActions(ScreenCase):
         self.assertEqual(self.calls(), ["cores install"])
         self.press(app, A)
         self.assertEqual(self.calls(), ["cores install", "cores install --authorize /mnt/x/core"])
-        self.assertIn("Cores installed.", self.texts(app))
+        self.assertIn("Cores installed and up to date.", self.texts(app))
 
     def test_authorization_refused_calls_nothing_more(self):
         self.scenario({"cores install": {"exit": 1, "reply": {"needs_authorization": "/mnt/x/core"}}})

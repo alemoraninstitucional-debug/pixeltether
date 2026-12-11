@@ -26,7 +26,7 @@
 struct pth_option {
   char key[48];
   char desc[96];
-  char values[256];
+  char values[512];
   char cur[48];            /* value in use */
   char def[48];            /* the core's declared default */
   int locked;              /* 1: changes emulation timing / state / the link: refused while a game runs */
@@ -56,6 +56,8 @@ struct pth_backend {
   int (*options)(void *inst, struct pth_option *out, int max);
   /* optional: set one option; 0 = ok (the core sees it through GET_VARIABLE_UPDATE), -1 unknown key / bad value */
   int (*set_option)(void *inst, const char *key, const char *value);
+  /* optional: toggle video/audio capture on headless instances (saves copies/mixing on non-local slots) */
+  void (*set_headless)(void *inst, int video_off, int audio_off);
 };
 
 /* ---------------------------------------------------------------- linked instances scheduler */
@@ -84,7 +86,7 @@ struct pth_host;
 
 enum pth_event {
   PTH_EV_LOG = 1,          /* text */
-  PTH_EV_ASK = 2,          /* a console wants to join: answer pth_host_answer(peer, 1/0); text = its name */
+  PTH_EV_ASK = 2,          /* a console wants to join: answer pth_host_answer_sid(sid, 1/0); text = "<sid>|<name>" */
   PTH_EV_ROSTER = 3,       /* players changed */
   PTH_EV_PROGRESS = 4,     /* upload progress: slot, value = percent, text = "game" / "state" / "core" */
   PTH_EV_STARTED = 5,
@@ -164,12 +166,17 @@ struct pth_player_stats {
   uint32_t lead;               /* host frames ahead of the transcript the console consumed (queue) */
   double rtt_ms;
   unsigned resyncs, delay;
+  char build[64];              /* core build id (e.g. "gpsp 2.2.0 src:...") */
+  double jitter_ms;
+  unsigned stalls;
+  double stall_ms;
 };
 
 struct pth_host *pth_host_new(const struct pth_host_cfg *cfg);
 int pth_host_run(struct pth_host *h);        /* until pth_host_stop (blocking; its own thread) */
 void pth_host_stop(struct pth_host *h);
-int pth_host_answer(struct pth_host *h, int slot, int accept);   /* thread safe */
+int pth_host_answer(struct pth_host *h, int ask_id, int accept);           /* thread safe: monotonic ask id */
+int pth_host_answer_sid(struct pth_host *h, const char *sid, int accept);  /* thread safe: bound to 16-hex pairing sid */
 int pth_host_start_game(struct pth_host *h);                     /* thread safe: request Start */
 int pth_host_end_game(struct pth_host *h);                       /* thread safe: request End */
 int pth_host_stats(struct pth_host *h, struct pth_player_stats *out, int max);   /* thread safe */
@@ -202,18 +209,26 @@ size_t pth_host_local_save(struct pth_host *h, void *buf, size_t cap);
 int pth_host_room_game(struct pth_host *h, uint8_t sha[32]);
 /* --- video / audio taps */
 int pth_host_set_tap(struct pth_host *h, int slot, int mode);   /* the local slot is always tapped; resets at game end */
+/* optional callback invoked on the server thread when a new tapped video frame is published to the triple buffer */
+void pth_host_set_frame_cb(struct pth_host *h, void (*cb)(void *ctx, int slot), void *ctx);
 /* copy the newest frame of a tapped slot into buf (cap bytes). 1 = new frame copied, 0 = nothing newer than
  * fi->seq, -1 = not tapped / no frame / buffer too small */
 int pth_host_frame(struct pth_host *h, int slot, void *buf, size_t cap, struct pth_frame_info *fi);
 size_t pth_host_audio_read(struct pth_host *h, int16_t *dst, size_t max_frames);   /* stereo frames; lock-free */
+/* wait up to timeout_ms (CLOCK_MONOTONIC) for local audio frames; returns stereo frames copied */
+size_t pth_host_audio_read_wait(struct pth_host *h, int16_t *dst, size_t max_frames, int timeout_ms);
+size_t pth_host_audio_queued(const struct pth_host *h);         /* currently queued stereo frames */
+size_t pth_host_audio_discard(struct pth_host *h, size_t frames); /* discard oldest stereo frames */
+void pth_host_audio_wake(struct pth_host *h);
 unsigned pth_host_audio_rate(const struct pth_host *h);         /* Hz, 0 before the first frame */
-/* --- core options of the local instance (exists while a game runs) */
-int pth_host_core_options(struct pth_host *h, struct pth_option *out, int max);   /* count, -1 no local instance */
+/* --- core options of the local instance (in lobby once local player added, and while a game runs) */
+int pth_host_core_options(struct pth_host *h, struct pth_option *out, int max);   /* count, -1 no local player */
 /* 0 ok; -1 unknown key / value not allowed; -2 locked while a game runs; -3 no local player.
  * Before the game starts the setting is kept and applied when the core opens (locked ones included). */
 int pth_host_set_core_option(struct pth_host *h, const char *key, const char *value);
 
-void pth_host_set_delay(struct pth_host *h, int delay);   /* input delay D (1-4) for the next game; default 2 */
+void pth_host_set_delay(struct pth_host *h, int delay);   /* input delay D: 0 = adaptive shared (default), 1-4 = fixed */
+int pth_host_thread_id(const struct pth_host *h);         /* Linux tid of pth_host_run thread, 0 if not running */
 /* parse "sha256hex size link_abi abi build id..." lines (# comments); returns entries read */
 unsigned pth_trust_parse(const char *text, struct pth_trusted_core *out, unsigned max);
 

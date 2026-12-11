@@ -78,14 +78,14 @@ class ValidatorTests(unittest.TestCase):
             "p2p_group_remove", "p2p_pair", "set_ip", "del_ip", "link_set", "routes", "route_get",
             "apply_optimizations", "restore_optimizations", "stats", "restore", "disconnect",
             "usb_prepare_configfs", "iface_add_ap", "iface_del", "start_hostapd", "start_ap_supplicant",
-            "netmgr_set_managed", "get_power_save",
+            "netmgr_set_managed", "nm_device_set_managed", "nm_restart", "wifi_repair", "get_power_save",
             # Wi-Fi Direct access-point fallback
-            "nm_wifi_device", "nm_active_wifi", "nm_ap_up", "nm_wifi_join", "nm_conn", "nm_list_ssids", "nm_list_rooms", "nm_our_profiles",
+            "nm_wifi_devices", "nm_wifi_device", "nm_active_wifi", "nm_ap_up", "nm_wifi_join", "nm_conn", "nm_list_ssids", "nm_list_rooms", "nm_our_profiles",
             "cm_wifi_present", "cm_enable_wifi", "cm_services", "cm_scan", "cm_tether", "cm_connect",
             "cm_disconnect", "cm_provision", "cm_unprovision", "iwd_devices", "iwd_ap_start", "iwd_ap_stop",
             "iwd_join", "iwd_connected", "iwd_disconnect", "iwd_forget", "iwd_reconnect", "iwd_scan",
             "iface_set_managed", "iw_scan_ssids", "iw_scan_rooms",
-            "cm_powered", "rfkill_wifi_blocked", "rfkill_wifi", "nm_radio_state",
+            "cm_powered", "rfkill_wifi_state", "rfkill_wifi_blocked", "rfkill_wifi", "nm_radio_state",
             "nm_radio", "nm_dev_disconnect", "cm_disable_wifi", "cm_tethering", "iw_aps", "iw_supports_ap",
             "iw_ap_concurrency", "reg_country", "band5_allowed", "band5_room", "iw_wiphys", "iw_dev_phys",   # read-only
             "reg_set", "nearby_countries", "scan_countries",
@@ -132,6 +132,14 @@ class OpTests(unittest.TestCase):
             broker.iface_del("wlan0")
         broker.iface_del("ptap0")
         self.assertIn("iw dev ptap0 del", self.fe.log_text())
+
+    def test_wifi_repair_and_nm_managed_validate_iface_without_running(self):
+        for bad in ("", "wlan0;reboot", "../x", "a b", "x" * 16, "wlan0\n"):
+            with self.assertRaises(broker.BrokerError, msg=bad):
+                broker.nm_device_set_managed(bad, True)
+            with self.assertRaises(broker.BrokerError, msg=bad):
+                broker.wifi_repair(bad)
+        self.assertEqual(self.fe.log_text(), "")
 
     def test_ap_paths_must_be_in_state_dir(self):
         with self.assertRaises(broker.BrokerError):

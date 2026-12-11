@@ -7,3 +7,4 @@
 gpsp-2.0.0 build/android-twins/gpsp-2.0.0-d1405bc3116f-android-arm64.so
 gpsp-2.0.1 build/android-twins/gpsp-2.0.1-2557133a7704-android-arm64.so
 gpsp-2.1.0 build/android-twins/gpsp-2.1.0-29ec88b10b9a-android-arm64.so
+gpsp-2.2.0 build/android-twins/gpsp-2.2.0-3a9dd3655704-android-arm64.so

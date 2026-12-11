@@ -349,9 +349,9 @@ class Daemon:
         if t == "test-loopback" and allow_test():
             ctx.echo.open(r["local"])
             if r.get("marker"):
+                self.journal.add("rm", path=r["marker"])
                 with open(r["marker"], "w") as f:
                     f.write("x")
-                self.journal.add("rm", path=r["marker"])
             link = {"transport": "lan", "role": r.get("role", "host"), "iface": r.get("iface"),
                     "local_ip": r["local"], "peer_ip": r["peer"], "peer_name": "test"}
             if r.get("muos_beacons"):        # simulated Device Link: the peer "beacons" while this file exists
@@ -429,6 +429,12 @@ class Daemon:
                 self.log("restore error: " + e)
             if errors:
                 final = ("error", "msg.restore_failed")
+            if self.req.get("transport") == "wifi-direct" and not self.req.get("keep_prep"):
+                try:
+                    import wifi_state
+                    wifi_state.restore(self.log)
+                except Exception:
+                    ptlog.log_exc("linkd wifi restore")
             protection_restore(self.log)
             nc.remove_session()
             nc.set_rom_share(True)
@@ -948,6 +954,10 @@ class Daemon:
                 if pr.finished_bad:
                     self.fail_key = pr.error
                     break
+                if pr.peer_kind == "console" and self.peer_kind == "android_host":
+                    self.peer_kind = "console"
+                    st.set(peer_kind="console")
+                    self.log("pairing: phone room advertises console-style link (peer_kind=console)")
                 if pr.state == "pending" and self.req.get("decline"):
                     # "<name> wants to link" answered No: tell the caller (authenticated reject), then stop
                     for dgram in pr.reject() * 3:

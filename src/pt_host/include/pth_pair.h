@@ -15,6 +15,7 @@ struct pth_pair {
   uint8_t x[32], pub[PTH_DH_LEN];
   char nonce[17], name[25];
   char peer_nonce[17], peer_name[25];
+  char local_kind[16], peer_kind[16];
   uint8_t peer_pub[PTH_DH_LEN];
   char sid[17];                 /* session id, 16 hex */
   uint8_t key[32];              /* session key */
@@ -23,6 +24,7 @@ struct pth_pair {
 };
 
 int pth_pair_init(struct pth_pair *p, const char *name, int auto_confirm);
+void pth_pair_set_kind(struct pth_pair *p, const char *kind);
 /* Datagrams to (re)send about every 0.5 s: returns how many, lengths in p->lens[]. */
 size_t pth_pair_tick(struct pth_pair *p, uint8_t out[2][PTH_PAIR_DGRAM]);
 /* One datagram from the peer; returns the length of a reply written to out (0 = none). */

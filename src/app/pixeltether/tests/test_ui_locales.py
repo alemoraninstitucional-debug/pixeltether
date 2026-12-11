@@ -94,10 +94,10 @@ class LocaleTests(unittest.TestCase):
         self.assertEqual([en[k] for k in self.ORDER],
                          ["Wi-Fi", "Cable", "AP & LAN", "Settings & status", "Cores", "Exit"])
         self.assertEqual([es[k] for k in self.ORDER],
-                         ["Wi-Fi", "Cable", "AP y LAN", "Configuración y estado", "Instalar cores", "Salir"])
+                         ["Wi-Fi", "Cable", "AP y LAN", "Configuración y estado", "Instalar y actualizar", "Salir"])
         self.assertEqual(en["menu.perms"], "Permissions and Compatibility")
         self.assertEqual(es["menu.perms"], "Permisos y compatibilidad")
-        self.assertEqual(en["cores.menu_install_update"], "Install / update cores")
+        self.assertEqual(en["cores.menu_install_update"], "Install and update cores")
         self.assertEqual(es["menu.controls"], "Controles")
         self.assertEqual(en["dev.name"].format(name="blue123"), "Your console is called blue123")
         self.assertEqual(es["dev.name"].format(name="blue123"), "Tu consola se llama blue123")

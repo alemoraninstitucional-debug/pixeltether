@@ -290,6 +290,26 @@ class MuosDefaultFlow(FwBase):
         self.run_cmd("set-default")
         self.assertEqual(self.run_cmd("set-default")[1]["error"], "msg.default_already_set")
 
+    def test_pickles_no_override_and_old_ones_retired(self):
+        # field (muOS 2606): our override scripts copy lr-general.sh, so GBA ran RetroArch even with Pickles chosen
+        self.run_cmd("install")
+        self.assertEqual(self.run_cmd("set-default")[0], 0)
+        self.write("/opt/muos/share/info/override/%s.sh" % "Mine", "#!/bin/sh\necho mine\n")
+        open(self.ov(GB), "a").write("# user edit\n")                 # edited by the user: kept
+        self.write("/opt/muos/script/launch/mu-general.sh", "#!/bin/sh\n/opt/muos/frontend/muxretro\n")
+        rc, r = self.run_cmd("install")
+        self.assertEqual(rc, 0, r)
+        self.assertEqual(sorted(r["muos_overrides_retired"]), ["Nintendo Game Boy Advance", "Nintendo Game Boy Color"])
+        self.assertIn("msg.muos_overrides_retired", r["warnings"])
+        self.assertFalse(os.path.exists(self.ov("Nintendo Game Boy Advance")))
+        self.assertTrue(os.path.exists(self.ov(GB)), "user-edited override kept")
+        self.assertTrue(os.path.exists(self.ov("Mine")), "foreign override untouched")
+        rc, r = self.run_cmd("set-default")
+        self.assertEqual(r["error"], "msg.auto_default_unsupported")
+        self.assertFalse(os.path.exists(self.ov("Nintendo Game Boy Advance")), "no new override with Pickles")
+        rc, r = self.run_cmd("install")                                # nothing left to retire: no warning
+        self.assertNotIn("msg.muos_overrides_retired", r.get("warnings", []))
+
     def test_per_game_cfg_shadows_but_is_not_touched(self):
         self.run_cmd("install")
         g = "/opt/muos/share/info/content/Nintendo Game Boy Advance/Game.cfg"

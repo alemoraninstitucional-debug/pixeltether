@@ -7,6 +7,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 OS_RELEASE = {
     "muos": None,
+    "muos_2606": None,
     "arkos": 'NAME="Ubuntu"\nID=ubuntu\nVERSION_ID="19.10"\n',
     "darkos": 'NAME="Debian GNU/Linux"\nID=debian\nVERSION_ID="12"\n',
     "rocknix": 'NAME="ROCKNIX"\nOS_NAME="ROCKNIX"\nVERSION_ID="20250101"\n',
@@ -90,6 +91,21 @@ ES_CORES = {"gba": ("mgba", "gpsp", "vbam"), "gb": ("gambatte", "mgba"), "gbc": 
 MUOS_SYSTEMS = (("Nintendo", "Nintendo Game Boy Advance", "mGBA", ("mgba", "gpsp")),
                 ("Nintendo", "Nintendo Game Boy", "Gambatte", ("gambatte",)),
                 ("Nintendo", "Nintendo Game Boy Color", "Gambatte", ("gambatte",)))
+# muOS 2606.0 "Andromeda" single-file core.json layout (one file with all systems + folder names)
+MUOS_2606_SYSTEMS = (
+    ("Nintendo Game Boy Advance", "mGBA", ("mgba", "gpsp"),
+     ["gba", "game boy advance", "nintendo game boy advance"]),
+    ("Nintendo Game Boy", "Gambatte", ("gambatte",),
+     ["gb", "game boy", "nintendo game boy"]),
+    ("Nintendo Game Boy Color", "Gambatte", ("gambatte",),
+     ["gbc", "game boy color", "nintendo game boy color"]),
+    ("Nintendo NES-Famicom", "FCEUmm", ("fceumm", "nestopia"),
+     ["nes", "fc", "famicom", "nintendo nes-famicom"]),
+    ("Nintendo SNES-SFC", "Snes9x", ("snes9x",),
+     ["snes", "sfc", "super famicom", "nintendo snes-sfc"]),
+    ("SNK Neo Geo", "FBNeo", ("fbneo",),
+     ["neogeo", "neo geo", "snk neo geo"]),
+)
 
 
 def es_systems_ra(extra="", emulator="retroarch"):
@@ -108,6 +124,19 @@ def muos_manifest(root):
         _w(root, "/opt/muos/share/info/manifest/core/%s/%s.json" % (ns, key),
            json.dumps({"catalogue": key, "runtime": "retroarch", "default": dflt, "libretro": ents}, indent=4) + "\n")
     os.makedirs(os.path.join(root, "run/muos/storage/info/manifest/core"), exist_ok=True)
+
+
+def muos_manifest_single(root):
+    names = {"mgba": "mGBA", "gpsp": "gpSP", "gambatte": "Gambatte",
+             "fceumm": "FCEUmm", "nestopia": "Nestopia", "snes9x": "Snes9x", "fbneo": "FBNeo"}
+    doc = {}
+    for key, dflt, stock, folders in MUOS_2606_SYSTEMS:
+        ents = {names[c]: {"name": names[c], "core": "%s_libretro.so" % c, "launcher": "general.sh",
+                           "config": names[c]} for c in stock}
+        doc[key] = {"catalogue": key, "runtime": "retroarch", "default": dflt,
+                    "folders": list(folders), "libretro": ents}
+    _w(root, "/opt/muos/share/info/manifest/core.json", json.dumps(doc, indent=4) + "\n")
+    os.makedirs(os.path.join(root, "run/muos/storage/info/manifest"), exist_ok=True)
 
 
 def _w(root, path, text="", mode=None):
@@ -162,16 +191,23 @@ def make(kind, root, retroarch_cfg=None, ra_arch="aarch64", libc="2.28"):
     osr = OS_RELEASE[kind]
     if osr:
         _w(root, "/etc/os-release", osr)
-    if kind == "muos":
+    if kind in ("muos", "muos_2606"):
         os.makedirs(os.path.join(root, "opt/muos/share/core"))
         os.makedirs(os.path.join(root, "opt/muos/share/info/core_info"))
         os.makedirs(os.path.join(root, "opt/muos/share/info/override"))
-        for d in ("Nintendo Game Boy Advance", "Nintendo Game Boy", "Nintendo Game Boy Color"):
+        rom_dirs = ("Nintendo Game Boy Advance", "Nintendo Game Boy", "Nintendo Game Boy Color")
+        if kind == "muos_2606":
+            rom_dirs += ("Nintendo NES-Famicom", "Nintendo SNES-SFC", "SNK Neo Geo")
+        for d in rom_dirs:
             os.makedirs(os.path.join(root, "mnt/mmc/ROMS", d))
         with open(os.path.join(HERE, "muos_lr-general.sh")) as f:
             _w(root, "/opt/muos/script/launch/lr-general.sh", f.read(), 0o755)
-        _w(root, "/opt/muos/config/system/version", "2508.0_TEST\n")
-        muos_manifest(root)
+        if kind == "muos_2606":
+            _w(root, "/opt/muos/config/system/version", "2606.0_ANDROMEDA\n")
+            muos_manifest_single(root)
+        else:
+            _w(root, "/opt/muos/config/system/version", "2508.0_TEST\n")
+            muos_manifest(root)
         cfg = "/opt/muos/share/info/config/retroarch.cfg"
     elif kind in ("arkos", "darkos"):
         os.makedirs(os.path.join(root, "home/ark/.config/retroarch/cores"))

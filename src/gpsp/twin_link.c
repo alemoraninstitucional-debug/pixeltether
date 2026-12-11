@@ -654,7 +654,12 @@ bool twin_link_state_set(const void *buf, size_t size)
   if (ls.magic != TWIN_LS_MAGIC || !(ls.flags & 1) || ls.nsides < 2 || ls.nsides > PT_LINK_MAX_SIDES ||
       ls.side >= ls.nsides)
     return false;
+  /* Preserve REG_SIOCNT across attach (a resync can land while a transfer is in flight with bit 0x80 set;
+   * clearing 0x80 here while the host keeps it set would diverge on the very next frame). */
+  const u16 saved_siocnt = read_ioreg(REG_SIOCNT);
   twin_replay_attach(ls.side, ls.nsides);
+  write_ioreg(REG_SIOCNT, saved_siocnt);
+  refresh_id_bits();
   tw.k = ls.k; tw.now = ls.now; tw.next_b = ls.next_b;
   tw.pend = (ls.flags & 2) != 0; tw.pend_at = ls.pend_at; tw.pend_send = ls.pend_send; tw.pend_dur = ls.pend_dur;
   tw.cpl = (ls.flags & 4) != 0; tw.cpl_at = ls.cpl_at;

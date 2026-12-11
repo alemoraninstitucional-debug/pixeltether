@@ -38,7 +38,7 @@ if [ "$TC" = buster ]; then
 else
   ${PFX}gcc -std=gnu99 -O1 -Wall $INC -o "$W/gb_duo" "$T/gb_duo.c" -ldl 2> "$HLOG" || { cat "$HLOG"; echo "HARNESS BUILD FAILED"; exit 2; }
 fi
-rc=0; tp=0; tf=0
+rc=0; tp=0; tf=0; BM=""
 SUMLOG=$LOGS/gambatte-v07-tests-$ARCH$SUF$LT.log
 : > "$SUMLOG"
 for s in $SCEN; do
@@ -50,8 +50,10 @@ for s in $SCEN; do
   [ -z "$p" ] && { p=0; f=1; }
   tp=$((tp+p)); tf=$((tf+f))
   echo "[$ARCH$SUF] $s: exit=$r $line" | tee -a "$SUMLOG"
+  bm=$(grep '^RESULT ' "$out" | tr '\n' ' ')
+  [ -n "$bm" ] && { echo "$bm" | tee -a "$SUMLOG"; BM="$BM | $bm"; }
   [ $r -ne 0 ] && rc=1
 done
-echo "[$ARCH$SUF] TOTAL: $tp passed, $tf failed" | tee -a "$SUMLOG"
+echo "[$ARCH$SUF] TOTAL: $tp passed, $tf failed$BM" | tee -a "$SUMLOG"
 [ $rc -eq 0 ] && echo "TESTS OK ($ARCH$SUF)" || echo "TESTS FAILED ($ARCH$SUF)"
 exit $rc

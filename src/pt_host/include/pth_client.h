@@ -28,6 +28,8 @@ int pth_client_upload_percent(const struct pth_client *c);
 /* after START */
 int pth_client_start_info(const struct pth_client *c, unsigned *players, unsigned *slot, unsigned *delay,
                           unsigned *hash_every);
+/* effective shared input delay at emulated frame `frame` (applies any pending PTH_DELAY update at its boundary) */
+unsigned pth_client_delay_at(struct pth_client *c, uint32_t frame);
 /* the transcript of frame f: 1 = available (pointer valid until the next poll), 0 = not yet */
 int pth_client_transcript(struct pth_client *c, uint32_t f, const uint8_t **data, size_t *len);
 /* a resync is complete: this console's state at the end of *frame (+ link position); consume once */

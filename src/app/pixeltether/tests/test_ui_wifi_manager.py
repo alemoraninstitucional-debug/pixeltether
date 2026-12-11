@@ -248,6 +248,51 @@ class WifiSection(UITestCase):
         self.assertEqual(app.dialog.text, "Casa forgotten.")
         self.assertEqual(json.loads(open(self.log + ".stdin").read().splitlines()[-1]), {"ssid": "Casa"})
 
+    def test_repair_wifi_item_en_and_es(self):
+        app = self.wifi("en")
+        self.assertIn("Repair Wi-Fi", self.texts(app))
+        app.screen.sel_id = "wifi-repair"
+        self.press(app, A)
+        self.assertIn("wifi repair", self.calls())
+        self.assertEqual(app.dialog.text, "Wi-Fi repaired.")
+
+        self.scenario({"wifi repair": {"reply": {"repaired": True, "hard_blocked": False, "nm_restarted": True}}})
+        app_es = self.wifi("es")
+        self.assertIn("Reparar Wi-Fi", self.texts(app_es))
+        app_es.screen.sel_id = "wifi-repair"
+        self.press(app_es, A)
+        self.assertEqual(app_es.dialog.text, "Wi-Fi reparado (servicio de red reiniciado).")
+
+        self.scenario({"wifi repair": {"reply": {"repaired": False, "hard_blocked": True, "nm_restarted": False}}})
+        app_hb = self.wifi("en")
+        app_hb.screen.sel_id = "wifi-repair"
+        self.press(app_hb, A)
+        self.assertIn("hardware switch", app_hb.dialog.text)
+
+    def test_startup_auto_check_offers_repair_when_blocked_not_user_off(self):
+        self.scenario({"wifi state": {"reply": {
+            "state": {"stack": "nmcli", "radio": False, "rfkill_soft": True, "nm_radio": False},
+            "baseline": None, "overrides": {}, "needs_repair": True, "user_radio_off": False}}})
+        app = self.make_app(lang="en")
+        app.tick()
+        self.pump(app)
+        self.assertIsNotNone(app.dialog)
+        self.assertEqual(app.dialog.kind, "confirm")
+        self.assertIn("Repair Wi-Fi", app.dialog.text)
+        self.press(app, A)
+        self.assertIn("wifi repair", self.calls())
+        self.assertEqual(app.dialog.text, "Wi-Fi repaired.")
+
+    def test_startup_auto_check_silent_when_user_turned_wifi_off(self):
+        self.scenario({"wifi state": {"reply": {
+            "state": {"stack": "nmcli", "radio": False, "rfkill_soft": True, "nm_radio": False},
+            "baseline": None, "overrides": {"radio": False}, "needs_repair": False, "user_radio_off": True}}})
+        app = self.make_app(lang="en")
+        app.tick()
+        self.pump(app)
+        self.assertIsNone(app.dialog)
+        self.assertNotIn("wifi repair", self.calls())
+
     def test_unsupported_firmware(self):
         self.scenario({"wifi current": {"reply": {"stack": "none", "supported": False, "iface": None, "ssid": None}}})
         app = self.wifi("es")

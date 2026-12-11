@@ -8,9 +8,9 @@ import java.security.MessageDigest
 data class PadBtn(val bit: Int, val label: String, val slot: Int)
 
 /**
- * The systems of the Play screen. Cores are only the ones shipped inside the APK (jniLibs, extracted to
- * nativeLibraryDir) and each is checked against the SHA-256 written at build time (assets/play_cores.txt) before it is
- * loaded; the user never supplies a core. FBNeo (Neo Geo) is not in the APK.
+ * The systems of the Play screen. Bundled cores live in jniLibs (nativeLibraryDir) and each is checked against the
+ * SHA-256 written at build time (assets/play_cores.txt) before it is loaded. Neo Geo (FBNeo + lock core) is downloaded
+ * on demand from the official neogeo core release, verified against its pt-trust block, and stored in filesDir/cores/neogeo.
  */
 enum class Sys(val id: String, val nameRes: Int, val exts: List<String>, val extra: List<String>) {
     GBA("gba", R.string.sys_gba, listOf("gba"), emptyList()),
@@ -46,11 +46,20 @@ enum class Sys(val id: String, val nameRes: Int, val exts: List<String>, val ext
     }
 }
 
-/** Where the cores live and whether they are the ones this build shipped (SHA-256 list written by tools/build_android.sh). */
+/** Where the cores live and whether they match their verified SHA-256 list (assets/play_cores.txt or Neo Geo manifest). */
 object Cores {
+    const val NEO_MANIFEST = "installed.txt"
+    private val SHA_RE = Regex("[0-9a-f]{64}")
     private val verified = HashSet<String>()
 
+    private data class InstalledFile(val sha256: String, val size: Long)
+
     fun dir(ctx: Context) = File(ctx.applicationInfo.nativeLibraryDir)
+    fun neoGeoDir(ctx: Context) = File(ctx.filesDir, "cores/neogeo")
+
+    fun invalidateNeoGeoCache() {
+        synchronized(verified) { verified.clear() }
+    }
 
     private fun sha(f: File): String {
         val md = MessageDigest.getInstance("SHA-256")
@@ -64,11 +73,33 @@ object Cores {
             .associate { l -> val p = l.split(Regex("\\s+")); p[1] to p[0] }
     } catch (_: Exception) { emptyMap() }
 
+    private fun neoGeoExpected(ctx: Context): Map<String, InstalledFile> {
+        val f = File(neoGeoDir(ctx), NEO_MANIFEST)
+        if (!f.isFile) return emptyMap()
+        val out = HashMap<String, InstalledFile>()
+        try {
+            for (raw in f.readLines()) {
+                val l = raw.trim()
+                if (l.isEmpty() || l.startsWith("#")) continue
+                val p = l.split(Regex("\\s+"))
+                if (p.size != 3) continue
+                val hash = p[0]; val size = p[1].toLongOrNull() ?: continue; val name = p[2]
+                if (!hash.matches(SHA_RE) || size <= 0L) continue
+                if (name != TrustList.NEO_LINK_FILE && name != TrustList.NEO_STOCK_FILE) continue
+                out[name] = InstalledFile(hash, size)
+            }
+        } catch (_: Exception) { return emptyMap() }
+        val link = out[TrustList.NEO_LINK_FILE] ?: return emptyMap()
+        val stock = out[TrustList.NEO_STOCK_FILE] ?: return emptyMap()
+        return if (link.sha256 != stock.sha256) out else emptyMap()
+    }
+
     /**
-     * absolute path of the core when it is shipped in the APK and byte-identical to the build's list, with its stock
-     * core (lock cores). null otherwise: [reason] tells why.
+     * absolute path of the core when it is present and byte-identical to its verified SHA-256 list, along with its
+     * sibling stock core (lock cores). null otherwise: [reason] tells why.
      */
     fun resolve(ctx: Context, s: Sys, reason: (String) -> Unit = {}): String? {
+        if (s == Sys.NEOGEO) return resolveNeoGeo(ctx, reason)
         val core = File(dir(ctx), s.coreLib(ctx))
         val need = listOf(core) + s.extra.map { File(dir(ctx), it) }
         val exp = expected(ctx)
@@ -76,16 +107,42 @@ object Cores {
             if (!f.isFile) { reason(f.name); return null }
             val want = exp[f.name]
             if (want == null) { reason(f.name); return null }
-            if (f.absolutePath in verified) continue
+            val key = "${f.absolutePath}:$want"
+            if (synchronized(verified) { key in verified }) continue
             if (sha(f) != want) { reason(f.name); return null }
-            verified += f.absolutePath
+            synchronized(verified) { verified += key }
         }
         return core.absolutePath
     }
 
-    /** Neo Geo core: not in the APK. TODO(v0.3.x): download it from the official PixelTether releases (about 30 MB
-     *  compressed, 81 MB installed), verify it against the release list, keep it in filesDir/cores next to a copy of the
-     *  Neo Geo link core (the link core looks for its stock core in its own directory); no download code yet. */
-    @Suppress("UNUSED_PARAMETER")
-    fun neoGeoAvailable(ctx: Context): Boolean = false
+    private fun resolveNeoGeo(ctx: Context, reason: (String) -> Unit): String? {
+        val dir = neoGeoDir(ctx)
+        val exp = neoGeoExpected(ctx)
+        if (exp.size != 2) { reason(TrustList.NEO_STOCK_FILE); return null }
+        for (name in listOf(TrustList.NEO_LINK_FILE, TrustList.NEO_STOCK_FILE)) {
+            val info = exp[name] ?: run { reason(name); return null }
+            val f = File(dir, name)
+            if (!f.isFile || f.length() != info.size) { reason(name); return null }
+            val key = "${f.absolutePath}:${info.sha256}"
+            if (synchronized(verified) { key in verified }) continue
+            if (sha(f) != info.sha256) {
+                File(dir, NEO_MANIFEST).delete()
+                reason(name)
+                return null
+            }
+            synchronized(verified) { verified += key }
+        }
+        return File(dir, TrustList.NEO_LINK_FILE).absolutePath
+    }
+
+    /** True when both verified Neo Geo libraries (lock core + FBNeo) are installed together in [neoGeoDir]. */
+    fun neoGeoAvailable(ctx: Context): Boolean {
+        val dir = neoGeoDir(ctx)
+        val exp = neoGeoExpected(ctx)
+        if (exp.size != 2) return false
+        return exp.all { (name, info) ->
+            val f = File(dir, name)
+            f.isFile && f.length() == info.size
+        }
+    }
 }

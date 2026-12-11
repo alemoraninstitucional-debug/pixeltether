@@ -698,7 +698,31 @@ def netmgr_set_managed(iface, managed):
     v_iface(iface)
     if not which("nmcli"):
         return False
-    return _exec(["nmcli", "dev", "set", iface, "managed", "yes" if managed else "no"])[0] == 0
+    return nm_device_set_managed(iface, managed)[0] == 0
+
+
+def nm_device_set_managed(iface, managed):
+    """`nmcli device set <iface> managed yes|no` (validated iface). Returns (rc, out)."""
+    v_iface(iface)
+    if not which("nmcli"):
+        return 127, "nmcli: not found"
+    return _checked(["nmcli", "device", "set", iface, "managed", "yes" if managed else "no"], timeout=15)
+
+
+def nm_restart():
+    """Restart NetworkManager through the system service manager (never edits NetworkManager.state)."""
+    if which("systemctl"):
+        res = _exec(["systemctl", "restart", "NetworkManager"], timeout=30)
+    elif which("service"):
+        res = _exec(["service", "NetworkManager", "restart"], timeout=30)
+    elif which("rc-service"):
+        res = _exec(["rc-service", "NetworkManager", "restart"], timeout=30)
+    elif not _test_mode() and os.path.isfile("/etc/init.d/NetworkManager"):
+        res = _exec(["/etc/init.d/NetworkManager", "restart"], timeout=30)
+    else:
+        res = (127, "no service manager to restart NetworkManager")
+    ptlog.log("nm_restart rc=%d %s" % (res[0], (res[1] or "")[:80]))
+    return res
 
 
 def iface_add_ap(base, name):
@@ -1235,20 +1259,33 @@ def _guest_cidr():
 
 
 # NetworkManager
-def nm_wifi_device():
-    """Name of a usable Wi-Fi device of a RUNNING NetworkManager, else None. Read-only."""
+def nm_wifi_devices():
+    """[{"device", "state"}] of ALL Wi-Fi devices of a RUNNING NetworkManager (including unavailable /
+    unmanaged), or None when NetworkManager is missing / not running. Read-only."""
     if not which("nmcli"):
         return None
     rc, out = _exec(["nmcli", "-t", "-f", "RUNNING", "general"], root=False)
-    if rc or out.strip() != "running":
+    if rc or _clean(out).strip() != "running":
         return None
     rc, out = _exec(["nmcli", "-t", "-f", "DEVICE,TYPE,STATE", "device"], root=False)
     if rc:
         return None
+    devs = []
     for line in out.splitlines():
-        p = line.split(":")
-        if len(p) >= 3 and p[1] == "wifi" and p[2] not in ("unavailable", "unmanaged") and IFACE_RE.fullmatch(p[0]):
-            return p[0]
+        p = _clean(line).split(":")
+        if len(p) >= 3 and p[1] == "wifi" and IFACE_RE.fullmatch(p[0]):
+            devs.append({"device": p[0], "state": p[2].strip()})
+    return devs
+
+
+def nm_wifi_device():
+    """Name of a usable Wi-Fi device of a RUNNING NetworkManager, else None. Read-only."""
+    devs = nm_wifi_devices()
+    if not devs:
+        return None
+    for d in devs:
+        if d["state"] not in ("unavailable", "unmanaged"):
+            return d["device"]
     return None
 
 
@@ -1422,6 +1459,69 @@ def cm_powered():
     return False
 
 
+def _rfkill_parse_text(out):
+    """Parse `rfkill list` output into [{"id", "name", "type", "soft", "hard"}]."""
+    entries, cur = [], None
+    for line in (out or "").splitlines():
+        m = re.match(r"^(\d+):\s*([^:]+):\s*(.+?)\s*$", line)
+        if m:
+            cur = {"id": m.group(1), "name": m.group(2).strip(), "type": m.group(3).strip(),
+                   "soft": None, "hard": None}
+            entries.append(cur)
+        elif cur is not None:
+            ms = re.search(r"soft blocked:\s*(yes|no)", line, re.I)
+            if ms:
+                cur["soft"] = ms.group(1).lower() == "yes"
+            mh = re.search(r"hard blocked:\s*(yes|no)", line, re.I)
+            if mh:
+                cur["hard"] = mh.group(1).lower() == "yes"
+    return entries
+
+
+def rfkill_wifi_state():
+    """{"present", "soft_blocked", "hard_blocked", "entries"} for Wi-Fi rfkill switches. Read-only."""
+    entries = []
+    if which("rfkill"):
+        rc, out = _exec(["rfkill", "list", "wifi"], root=False)
+        if rc == 0 and out.strip():
+            entries = _rfkill_parse_text(out)
+    if not entries:
+        base = os.path.join(sys_root(), "class", "rfkill")
+        try:
+            names = sorted(os.listdir(base))
+        except OSError:
+            names = []
+        for n in names:
+            d = os.path.join(base, n)
+            try:
+                rtype = open(os.path.join(d, "type")).read().strip().lower()
+            except OSError:
+                continue
+            if rtype != "wlan":
+                continue
+            try:
+                name = open(os.path.join(d, "name")).read().strip()
+            except OSError:
+                name = n
+            try:
+                soft = open(os.path.join(d, "soft")).read().strip() == "1"
+            except OSError:
+                soft = None
+            try:
+                hard = open(os.path.join(d, "hard")).read().strip() == "1"
+            except OSError:
+                hard = None
+            entries.append({"id": n, "name": name, "type": "Wireless LAN", "soft": soft, "hard": hard})
+    if not entries:
+        return {"present": False, "soft_blocked": None, "hard_blocked": None, "entries": []}
+    softs = [e["soft"] for e in entries if e["soft"] is not None]
+    hards = [e["hard"] for e in entries if e["hard"] is not None]
+    return {"present": True,
+            "soft_blocked": any(softs) if softs else None,
+            "hard_blocked": any(hards) if hards else None,
+            "entries": entries}
+
+
 def rfkill_wifi_blocked():
     """True/False: soft block state of the wifi radio (`rfkill list wifi`); None without rfkill. Read-only."""
     if not which("rfkill"):
@@ -1435,6 +1535,90 @@ def rfkill_wifi_blocked():
 def rfkill_wifi(block):
     """`rfkill block|unblock wifi`. (rc, out)."""
     return _exec(["rfkill", "block" if block else "unblock", "wifi"])
+
+
+def wifi_repair(iface=None):
+    """Unblock Wi-Fi rfkill, turn NetworkManager radio on, mark Wi-Fi device managed, and bring the
+    link up. Only if NetworkManager still refuses (and no hard block exists): restart NetworkManager
+    via the service manager and re-apply. Never edits NetworkManager.state directly."""
+    if iface is not None:
+        v_iface(iface)
+    steps = []
+    nm_restarted = False
+
+    def discover_ifaces():
+        if iface is not None:
+            return [iface]
+        found = []
+        devs = nm_wifi_devices()
+        if devs:
+            for d in devs:
+                if d["device"] not in found:
+                    found.append(d["device"])
+        try:
+            for w in list_interfaces().get("wifi") or []:
+                n = w.get("name")
+                if n and IFACE_RE.fullmatch(n) and n != "ptap0" and not n.startswith("p2p-") and n not in found:
+                    found.append(n)
+        except BrokerError:
+            pass
+        return found
+
+    ifaces = discover_ifaces()
+
+    def apply_once():
+        nonlocal ifaces
+        if which("rfkill"):
+            rc, _ = rfkill_wifi(False)
+            steps.append("rfkill unblock wifi" + ("" if rc == 0 else " (rc=%d)" % rc))
+        nm_up = nm_wifi_devices() is not None or nm_radio_state() is not None
+        if nm_up:
+            rc, _ = nm_radio(True)
+            steps.append("nmcli radio wifi on" + ("" if rc == 0 else " (rc=%d)" % rc))
+        elif cm_wifi_present():
+            ok = cm_enable_wifi()
+            steps.append("connmanctl enable wifi" + ("" if ok else " (failed)"))
+        if not ifaces:
+            ifaces = discover_ifaces()
+        for dev in ifaces:
+            if nm_up:
+                rc, _ = nm_device_set_managed(dev, True)
+                steps.append("nmcli device set %s managed yes" % dev + ("" if rc == 0 else " (rc=%d)" % rc))
+            rc, _ = link_set(dev, True)
+            steps.append("ip link set dev %s up" % dev + ("" if rc == 0 else " (rc=%d)" % rc))
+
+    apply_once()
+    rf = rfkill_wifi_state()
+    nm_rad = nm_radio_state()
+    nm_devs = nm_wifi_devices()
+    nm_present = nm_devs is not None or nm_rad is not None
+    nm_still_bad = (nm_present and not rf.get("hard_blocked")
+                    and (nm_rad is False or (nm_devs and all(d["state"] in ("unavailable", "unmanaged") for d in nm_devs))))
+    if nm_still_bad:
+        rc, _ = nm_restart()
+        nm_restarted = rc == 0
+        steps.append("restart NetworkManager" + ("" if rc == 0 else " (rc=%d)" % rc))
+        if nm_restarted:
+            wait = 0.05 if _test_mode() else 0.5
+            for _ in range(6):
+                time.sleep(wait)
+                if nm_wifi_devices() is not None:
+                    break
+            apply_once()
+            rf = rfkill_wifi_state()
+            nm_rad = nm_radio_state()
+            nm_devs = nm_wifi_devices()
+    hard = bool(rf.get("hard_blocked"))
+    if hard:
+        repaired = False
+    elif nm_present:
+        repaired = (rf.get("soft_blocked") is not True and nm_rad is not False
+                    and not (nm_devs and all(d["state"] in ("unavailable", "unmanaged") for d in nm_devs)))
+    else:
+        repaired = rf.get("soft_blocked") is not True
+    return {"repaired": repaired, "hard_blocked": hard, "nm_restarted": nm_restarted,
+            "iface": ifaces[0] if ifaces else None, "ifaces": ifaces, "steps": steps,
+            "rfkill": rf, "nm_radio": nm_rad, "nm_devices": nm_devs}
 
 
 def nm_radio_state():
@@ -2375,9 +2559,10 @@ OPS = {
     "usb_prepare_configfs": usb_prepare_configfs, "usb_modprobe": usb_modprobe, "configfs_mount": configfs_mount,
     "configfs_umount": configfs_umount, "configfs_mounted": configfs_mounted, "iface_add_ap": iface_add_ap, "iface_del": iface_del,
     "start_hostapd": start_hostapd, "start_ap_supplicant": start_ap_supplicant,
-    "netmgr_set_managed": netmgr_set_managed, "get_power_save": get_power_save,
+    "netmgr_set_managed": netmgr_set_managed, "nm_device_set_managed": nm_device_set_managed,
+    "nm_restart": nm_restart, "wifi_repair": wifi_repair, "get_power_save": get_power_save,
     # Wi-Fi Direct without P2P (access-point link)
-    "nm_wifi_device": nm_wifi_device, "nm_active_wifi": nm_active_wifi, "nm_ap_up": nm_ap_up,
+    "nm_wifi_devices": nm_wifi_devices, "nm_wifi_device": nm_wifi_device, "nm_active_wifi": nm_active_wifi, "nm_ap_up": nm_ap_up,
     "nm_wifi_join": nm_wifi_join, "nm_conn": nm_conn, "nm_list_ssids": nm_list_ssids, "nm_list_rooms": nm_list_rooms, "nm_our_profiles": nm_our_profiles,
     "cm_wifi_present": cm_wifi_present, "cm_enable_wifi": cm_enable_wifi, "cm_services": cm_services,
     "cm_scan": cm_scan, "cm_tether": cm_tether, "cm_connect": cm_connect, "cm_disconnect": cm_disconnect,
@@ -2386,7 +2571,8 @@ OPS = {
     "iwd_join": iwd_join, "iwd_connected": iwd_connected, "iwd_disconnect": iwd_disconnect,
     "iwd_forget": iwd_forget, "iwd_reconnect": iwd_reconnect, "iwd_scan": iwd_scan,
     "iface_set_managed": iface_set_managed, "iw_scan_ssids": iw_scan_ssids, "iw_scan_rooms": iw_scan_rooms,
-    "cm_powered": cm_powered, "rfkill_wifi_blocked": rfkill_wifi_blocked, "rfkill_wifi": rfkill_wifi,
+    "cm_powered": cm_powered, "rfkill_wifi_state": rfkill_wifi_state,
+    "rfkill_wifi_blocked": rfkill_wifi_blocked, "rfkill_wifi": rfkill_wifi,
     "nm_radio_state": nm_radio_state, "nm_radio": nm_radio, "nm_dev_disconnect": nm_dev_disconnect,
     "cm_disable_wifi": cm_disable_wifi, "cm_tethering": cm_tethering, "iw_aps": iw_aps, "iw_supports_ap": iw_supports_ap,
     "iw_ap_concurrency": iw_ap_concurrency, "iw_wiphys": iw_wiphys, "iw_dev_phys": iw_dev_phys, "reg_country": reg_country, "band5_allowed": band5_allowed, "band5_room": band5_room, "reg_set": reg_set, "uw_nm_scan": uw_nm_scan, "uw_nm_saved": uw_nm_saved, "uw_nm_connect": uw_nm_connect,

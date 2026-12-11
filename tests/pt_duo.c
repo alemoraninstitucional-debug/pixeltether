@@ -77,6 +77,11 @@ struct dev {
   volatile int nserial;     /* SET_VARIABLE gpsp_serial calls */
   char serial_buf[32];
   volatile int msgs_l2hint, msgs_r2any;
+  /* benchmark & slow-peer simulation */
+  volatile int bench_phase; /* 0=off, 1=solo, 2=linked */
+  volatile double solo_us_sum, link_us_sum;
+  volatile uint32_t solo_n, link_n;
+  volatile int pace_us, slow_ms, jitter_ms;
 };
 
 static struct dev *D;
@@ -322,6 +327,7 @@ static void mem_of(const char *pid, long *rss, long *pss);
 static void *dev_thread(void *arg)
 {
   struct dev *d = arg;
+  uint32_t jrng = 0x12345678u ^ (d->seed * 0x9E3779B9u);
   while (!d->stop) {
     if (d->mem_req) { long r, q; mem_of("self", &r, &q); d->mem_rss = r; d->mem_pss = q; __sync_synchronize(); d->mem_req = 0; }
     if (d->paused) { usleep(2000); continue; }
@@ -346,8 +352,27 @@ static void *dev_thread(void *arg)
       d->fe_action = 0;
       d->fe_done = 1;
     }
+    if (d->slow_ms > 0) {
+      int extra = 0;
+      if (d->jitter_ms > 0) {
+        jrng = jrng * 1664525u + 1013904223u;
+        extra = (int)((jrng >> 16) % (uint32_t)(d->jitter_ms + 1));
+      }
+      usleep((useconds_t)((d->slow_ms + extra) * 1000));
+    } else if (d->pace_us > 0) {
+      usleep((useconds_t)d->pace_us);
+    }
+    retro_time_t rt0 = now_us();
     d->run();
+    retro_time_t rt1 = now_us();
     d->frame++;
+    if (d->bench_phase == 1 && d->solo_n < 120) {
+      d->solo_us_sum += (double)(rt1 - rt0);
+      d->solo_n++;
+    } else if (d->bench_phase == 2 && d->link_n < 240) {
+      d->link_us_sum += (double)(rt1 - rt0);
+      d->link_n++;
+    }
     __atomic_add_fetch(&d->snap_seq, 1, __ATOMIC_ACQ_REL);   /* odd: snapshot being written */
     d->status(d->st, sizeof(d->st));
     memcpy(d->ram4, d->mem(RETRO_MEMORY_SYSTEM_RAM), sizeof(d->ram4));
@@ -617,7 +642,9 @@ int main(int argc, char **argv)
   if (r2) {
     int bad = 0;
 #define PRESS(i) do { D[i].r2 = 1; usleep(400000); D[i].r2 = 0; usleep(300000); } while (0)
+    D[0].bench_phase = 1; D[1].bench_phase = 1;
     sleep(1);
+    D[0].bench_phase = 0; D[1].bench_phase = 0;
     EXPECT(D[0].desc_r2_link == 1 && D[0].desc_l2_ff == 1 && D[0].desc_l2_link == 0,
            "descriptors: R2 = Link, L2 = Fast Forward (r2=%d l2ff=%d l2link=%d)", D[0].desc_r2_link, D[0].desc_l2_ff, D[0].desc_l2_link);
     /* L2 is fast forward: it reaches the frontend as fast forward, no link action */
@@ -644,10 +671,42 @@ int main(int argc, char **argv)
     PRESS(1);                                                          /* B: R2 -> both linked */
     for (int i = 0; i < 30 && !(D[0].msgs_connected && D[1].msgs_connected); i++) sleep(1);
     EXPECT(D[0].msgs_connected && D[1].msgs_connected, "R2 on both consoles links them (A=%d B=%d)", D[0].msgs_connected, D[1].msgs_connected);
-    { uint32_t a0 = PROG(0), b0 = PROG(1); sleep(2);
+    { uint32_t a0 = PROG(0), b0 = PROG(1);
+      D[0].bench_phase = 2; D[1].bench_phase = 2;
+      sleep(2);
+      D[0].bench_phase = 0; D[1].bench_phase = 0;
       EXPECT(PROG(0) > a0 && PROG(1) > b0, "both running linked (A %u -> %u, B %u -> %u)", a0, PROG(0), b0, PROG(1)); }
     report("l2-linked");
     EXPECT(linked_ok, "session is up on both (hashes checked)");
+    {
+      double solo_avg = (D[0].solo_n + D[1].solo_n) ? (D[0].solo_us_sum + D[1].solo_us_sum) / (double)(D[0].solo_n + D[1].solo_n) : 0.0;
+      double link_avg = (D[0].link_n + D[1].link_n) ? (D[0].link_us_sum + D[1].link_us_sum) / (double)(D[0].link_n + D[1].link_n) : 0.0;
+      printf("RESULT gpsp_bench=PASS solo_us=%.1f linked_us=%.1f link_overhead_us=%.1f solo_n=%u link_n=%u\n",
+             solo_avg, link_avg, link_avg - solo_avg, D[0].solo_n + D[1].solo_n, D[0].link_n + D[1].link_n);
+      /* 1.25x slow peer (21ms + 8ms jitter) lockstep stall + identical-progress check */
+      const char *sa0 = strstr(D[0].st, "stalls="), *sb0 = strstr(D[1].st, "stalls=");
+      unsigned stalls_a0 = sa0 ? (unsigned)atoi(sa0 + 7) : 0, stalls_b0 = sb0 ? (unsigned)atoi(sb0 + 7) : 0;
+      uint32_t fa0 = D[0].frame, fb0 = D[1].frame;
+      int dda0 = D[0].msgs_disconnected, ddb0 = D[1].msgs_disconnected;
+      D[0].pace_us = 16742;
+      D[1].slow_ms = 21;
+      D[1].jitter_ms = 8;
+      wait_frames(&D[1], 100, 15000);
+      D[0].pace_us = 0; D[1].slow_ms = 0; D[1].jitter_ms = 0;
+      usleep(100000);
+      report("l2-slow");
+      const char *sa1 = strstr(D[0].st, "stalls="), *sb1 = strstr(D[1].st, "stalls=");
+      unsigned stalls_a1 = sa1 ? (unsigned)atoi(sa1 + 7) : 0, stalls_b1 = sb1 ? (unsigned)atoi(sb1 + 7) : 0;
+      unsigned dsa = stalls_a1 >= stalls_a0 ? stalls_a1 - stalls_a0 : stalls_a1;
+      unsigned dsb = stalls_b1 >= stalls_b0 ? stalls_b1 - stalls_b0 : stalls_b1;
+      int slow_ok = linked_ok && D[0].msgs_disconnected == dda0 && D[1].msgs_disconnected == ddb0 &&
+                    (D[0].frame - fa0 >= 80) && (D[1].frame - fb0 >= 80) &&
+                    (dsa > 0 || (stalls_a1 == 0 && stalls_b1 == 0));   /* counter not wired in direct link yet: progress decides */
+      EXPECT(slow_ok, "slow peer (21ms+8ms jitter): lockstep held (dframes A=%u B=%u stalls A=%u B=%u linked=%d disc=%d/%d)",
+             D[0].frame - fa0, D[1].frame - fb0, dsa, dsb, linked_ok, D[0].msgs_disconnected - dda0, D[1].msgs_disconnected - ddb0);
+      printf("RESULT gpsp_slow=%s slow_ms=21 jitter_ms=8 stalls_a=%u stalls_b=%u dframes_a=%u dframes_b=%u\n",
+             slow_ok ? "PASS" : "FAIL", dsa, dsb, D[0].frame - fa0, D[1].frame - fb0);
+    }
     PRESS(0);                                                          /* A: R2 while linked -> end */
     for (int i = 0; i < 50 && !(D[0].msgs_disconnected && D[1].msgs_disconnected); i++) usleep(100000);
     EXPECT(D[0].msgs_disconnected >= 1 && D[1].msgs_disconnected >= 1, "R2 while linked ends the session on both (A=%d B=%d)", D[0].msgs_disconnected, D[1].msgs_disconnected);

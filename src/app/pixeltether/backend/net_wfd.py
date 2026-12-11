@@ -287,8 +287,9 @@ def _fail(what, out):
 
 # ================================================================== host side
 def _host_nmcli(ctx, iface, ssid, psk):
+    orig = nc.capture_wifi_orig(iface)
     prev = broker.nm_active_wifi(iface)
-    ctx.journal.add("nm_ap", iface=iface, ssid=ssid, prev=prev)
+    ctx.journal.add("nm_ap", iface=iface, ssid=ssid, prev=prev, orig=orig)
     rc, out = 1, ""
     if getattr(ctx, "band_wish", None) == "5":          # Settings & status > Wi-Fi band = 5 GHz
         import wifi_country
@@ -430,26 +431,44 @@ def prepare_wifi(journal, log=None):
     network it is on (firmware tools only: connmanctl / nmcli / iwctl / the supplicant socket, rfkill;
     no password is written, no saved network is touched). Everything is journaled so leaving Wi-Fi
     restores it: the previous network reconnected, the radio off again when it was off. Idempotent."""
-    if any(o["op"] in ("wifi_radio", "wifi_assoc") for o in journal.ops):
+    if any(o["op"] in ("wifi_radio", "wifi_assoc", "wifi_orig") for o in journal.ops):
         return
     log = log or (lambda m: None)
     import wifi_country
+    import wifi_state
     wifi_country.learn(log)                # still on the user's network: its country, before the disconnect
+    orig = nc.capture_wifi_orig()
+    base = wifi_state.load()
+    base_on = bool(base and (base.get("state") or {}).get("radio") is True
+                   and (base.get("overrides") or {}).get("radio") is not False)
+    if base_on:
+        orig["rfkill_blocked"] = False
+        if orig.get("nm_radio") is not None:
+            orig["nm_radio"] = True
+        if orig.get("nm_managed") is not None:
+            orig["nm_managed"] = True
     connman = broker.cm_wifi_present()
     nm = None if connman else broker.nm_wifi_device()
     if broker.rfkill_wifi_blocked():
-        journal.add("wifi_radio", tool="rfkill")
+        if not base_on:
+            journal.add("wifi_radio", tool="rfkill")
         broker.rfkill_wifi(False)
     try:
         if connman:
             if not broker.cm_powered():
-                journal.add("wifi_radio", tool="connman")
+                if not base_on:
+                    journal.add("wifi_radio", tool="connman")
                 broker.cm_enable_wifi()
         elif broker.nm_radio_state() is False:
-            journal.add("wifi_radio", tool="nmcli")
+            if not base_on:
+                journal.add("wifi_radio", tool="nmcli")
             rc, out = broker.nm_radio(True)
             if rc:
                 log("nmcli radio wifi on: %s" % out[:80])
+        if not connman and not nm:
+            if orig.get("iface") and orig.get("nm_managed") is False and base_on:
+                broker.nm_device_set_managed(orig["iface"], True)
+            nm = broker.nm_wifi_device()
         # leave the current network
         iface = _wifi_iface() or "wlan0"
         if connman:
@@ -460,8 +479,11 @@ def prepare_wifi(journal, log=None):
         elif nm:
             prev = broker.nm_active_wifi(nm)
             if prev:
-                journal.add("wifi_assoc", tool="nmcli", ref=prev)
+                journal.add("wifi_assoc", tool="nmcli", iface=nm, ref=prev, orig=orig)
                 broker.nm_dev_disconnect(nm)
+            elif orig.get("nm_radio") is True:
+                journal.add("wifi_orig", rfkill_blocked=orig.get("rfkill_blocked"),
+                            nm_radio=orig.get("nm_radio"), iface=nm, nm_managed=orig.get("nm_managed"))
         elif broker.iwd_devices():
             dev = broker.iwd_devices()[0]
             prev = broker.iwd_connected(dev)
@@ -585,8 +607,9 @@ def choose_phone_ip(ctx, iface):
 
 
 def _join_nmcli(ctx, iface, ssid, psk, phone=False):
+    orig = nc.capture_wifi_orig(iface)
     prev = broker.nm_active_wifi(iface)
-    ctx.journal.add("nm_ap", iface=iface, ssid=ssid, prev=prev)
+    ctx.journal.add("nm_ap", iface=iface, ssid=ssid, prev=prev, orig=orig)
     if phone:
         local_ip = choose_phone_ip(ctx, iface)
         cidr = "%s/%d" % (local_ip, contract.PREFIX_LEN)

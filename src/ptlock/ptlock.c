@@ -62,7 +62,7 @@
 #include "pt_muos_link.h"
 #include "ptlock_cfg.h"
 
-#define PTL_VERSION "1.1.0"
+#define PTL_VERSION "1.2.0"
 #define PTL_PORT 56400
 #define PTL_DELAY 2
 #define PTL_HASH_EVERY 120
@@ -252,13 +252,16 @@ static bool load_stock(void)
   stock_tried = true;
   snprintf(pt_li_name, sizeof(pt_li_name), "%s", PTL_ID);
   pt_li_hook = log_hook;
-  if (!dladdr((void *)load_stock, &self) || !self.dli_fname)
-    return false;
-  snprintf(dir, sizeof(dir), "%s", self.dli_fname);
-  char *sl = strrchr(dir, '/');
-  if (sl) *sl = 0; else snprintf(dir, sizeof(dir), ".");
-  const char *over = getenv("PTL_STOCK_DIR");     /* tests */
-  if (over && *over) snprintf(dir, sizeof(dir), "%s", over);
+  const char *over = getenv("PTL_STOCK_DIR");     /* tests / Android filesDir */
+  if (over && *over) {
+    snprintf(dir, sizeof(dir), "%s", over);
+  } else {
+    if (!dladdr((void *)load_stock, &self) || !self.dli_fname)
+      return false;
+    snprintf(dir, sizeof(dir), "%s", self.dli_fname);
+    char *sl = strrchr(dir, '/');
+    if (sl) *sl = 0; else snprintf(dir, sizeof(dir), ".");
+  }
   for (unsigned i = 0; cands[i] && !S.lib; i++) {
 #ifdef __ANDROID__
     /* an APK only extracts lib*.so files into nativeLibraryDir: the stock core ships as lib<name>.so */

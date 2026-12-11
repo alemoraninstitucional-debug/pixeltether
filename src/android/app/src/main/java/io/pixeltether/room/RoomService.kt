@@ -24,9 +24,11 @@ import java.io.File
  */
 class RoomService : Service(), WifiDirectRoom.Callback {
     companion object {
-        const val ACTION_OPEN = "open"; const val ACTION_CLOSE = "close"
+        const val ACTION_OPEN = "open"; const val ACTION_OPEN_CONSOLE = "open_console"
+        const val ACTION_CLOSE = "close"
         const val ACTION_START = "start"; const val ACTION_END = "end"; const val ACTION_ANSWER = "answer"
-        const val EXTRA_NAME = "name"; const val EXTRA_PEER = "peer"; const val EXTRA_OK = "ok"
+        const val ACTION_CONFIRM_PAIR = "confirm_pair"; const val ACTION_REJECT_PAIR = "reject_pair"
+        const val EXTRA_NAME = "name"; const val EXTRA_SID = "sid"; const val EXTRA_OK = "ok"
         const val KEEP_MAX = 32L * 1024 * 1024
         private const val CH = "room"; private const val NOTE_ID = 1
         @Volatile var running = false
@@ -34,7 +36,7 @@ class RoomService : Service(), WifiDirectRoom.Callback {
 
         fun send(ctx: Context, action: String, fill: (Intent) -> Unit = {}) {
             val i = Intent(ctx, RoomService::class.java).setAction(action).also(fill)
-            if (action == ACTION_OPEN) ctx.startForegroundService(i) else ctx.startService(i)
+            if (action == ACTION_OPEN || action == ACTION_OPEN_CONSOLE) ctx.startForegroundService(i) else ctx.startService(i)
         }
 
         fun roomDir(ctx: Context) = File(ctx.filesDir, "room")
@@ -46,6 +48,9 @@ class RoomService : Service(), WifiDirectRoom.Callback {
     private val main = Handler(Looper.getMainLooper())
     private var room: WifiDirectRoom? = null
     private var serverUp = false
+    private var consoleMode = false
+    private var netLinkUp = false
+    private var lastNote = ""
     private var wake: PowerManager.WakeLock? = null
     private var wlock: WifiManager.WifiLock? = null
     private var name = ""
@@ -59,15 +64,22 @@ class RoomService : Service(), WifiDirectRoom.Callback {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_OPEN -> open(intent.getStringExtra(EXTRA_NAME) ?: Build.MODEL)
+            ACTION_OPEN -> open(intent.getStringExtra(EXTRA_NAME) ?: Build.MODEL, asConsole = false)
+            ACTION_OPEN_CONSOLE -> open(intent.getStringExtra(EXTRA_NAME) ?: Build.MODEL, asConsole = true)
             ACTION_CLOSE -> close(null)
-            ACTION_START -> if (serverUp) NativeHost.startGame()
+            ACTION_START -> if (serverUp) {
+                syncPlayers()
+                if (!CoreBuild.blocksSoloStart(RoomState.slots, RoomState.localSlot)) NativeHost.startGame()
+                else RoomState.changed()
+            }
             ACTION_END -> if (serverUp) NativeHost.endGame()
             ACTION_ANSWER -> if (serverUp) {
-                val peer = intent.getIntExtra(EXTRA_PEER, -1)
-                NativeHost.answer(peer, intent.getBooleanExtra(EXTRA_OK, false))
-                RoomState.asks.removeAll { it.first == peer }; RoomState.changed()
+                val sid = intent.getStringExtra(EXTRA_SID).orEmpty()
+                if (sid.isNotEmpty()) NativeHost.answer(sid, intent.getBooleanExtra(EXTRA_OK, false))
+                RoomState.asks.removeAll { it.first == sid }; RoomState.changed()
             }
+            ACTION_CONFIRM_PAIR -> if (netLinkUp) { NetLink.confirm(); pollConsoleOnce() }
+            ACTION_REJECT_PAIR -> if (netLinkUp) { NetLink.reject(); pollConsoleOnce() }
         }
         return START_NOT_STICKY
     }
@@ -81,11 +93,14 @@ class RoomService : Service(), WifiDirectRoom.Callback {
             .setContentText(text).setContentIntent(pi).setOngoing(true).build()
     }
 
-    private fun open(n: String) {
-        if (RoomState.phase == RoomState.Phase.OPENING || RoomState.phase == RoomState.Phase.OPEN) return
+    private fun open(n: String, asConsole: Boolean) {
+        if (RoomState.phase == RoomState.Phase.OPENING || RoomState.phase == RoomState.Phase.OPEN ||
+            RoomState.phase == RoomState.Phase.PLAYING) return
         running = true
+        consoleMode = asConsole
         name = n
-        val note = notification(getString(R.string.note_opening))
+        lastNote = getString(if (asConsole) R.string.console_opening else R.string.note_opening)
+        val note = notification(lastNote)
         if (Build.VERSION.SDK_INT >= 34) startForeground(NOTE_ID, note, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
         else startForeground(NOTE_ID, note)
         // locks for the room's whole life: the CPU stays awake (screen off) and, by quality, the Wi-Fi radio too
@@ -98,12 +113,30 @@ class RoomService : Service(), WifiDirectRoom.Callback {
         }
         wlock = if (mode == 0) null else (applicationContext.getSystemService(WIFI_SERVICE) as WifiManager)
             .createWifiLock(mode, "PixelTether:room").apply { setReferenceCounted(false); acquire() }
-        RoomState.reset(); RoomState.phase = RoomState.Phase.OPENING
-        RoomState.message = getString(R.string.status_opening); RoomState.changed()
+        RoomState.reset()
+        RoomState.mode = if (asConsole) RoomState.Mode.CONSOLE else RoomState.Mode.SERVER
+        RoomState.phase = RoomState.Phase.OPENING
+        RoomState.message = getString(if (asConsole) R.string.console_opening else R.string.status_opening)
+        RoomState.changed()
         room = WifiDirectRoom(this, this, RoomPrefs.band5(this)).also { it.open(n) }
     }
 
     override fun onRoomUp(ssid: String, ownerIp: String) {
+        if (consoleMode) {
+            val nlDir = File(filesDir, "netlink").apply { mkdirs() }
+            val err = NetLink.open(ownerIp, null, "host", name, nlDir.absolutePath, true)
+            if (err != null) { close(getString(R.string.err_netlink, err)); return }
+            netLinkUp = true
+            RoomState.mode = RoomState.Mode.CONSOLE
+            RoomState.phase = RoomState.Phase.OPEN
+            RoomState.ssid = ssid; RoomState.ownerIp = ownerIp
+            RoomState.linkState = "connecting"; RoomState.linkMessage = "msg.waiting_console"
+            RoomState.message = getString(R.string.console_status_waiting, name)
+            updateNote(RoomState.message)
+            RoomState.changed()
+            main.post(pollConsole)
+            return
+        }
         val dir = roomDir(this).apply { mkdirs() }
         val sys = File(filesDir, "system").apply { mkdirs() }
         RoomState.jit = NativeHost.jitProbe()
@@ -191,6 +224,7 @@ class RoomService : Service(), WifiDirectRoom.Callback {
         if (rc >= 0) {
             RoomState.localSlot = rc            // Player 1 from the room's opening, under the phone's name
             RoomState.slots[rc].apply { this.name = this@RoomService.name; state = 3; progress = -1 }
+            syncPlayers()
         } else RoomState.message = getString(R.string.err_local, localReason(rc))
     }
 
@@ -220,6 +254,22 @@ class RoomService : Service(), WifiDirectRoom.Callback {
         RoomState.changed()
     }
 
+    private fun syncPlayers() {
+        val ps = NativeHost.players()
+        val seen = BooleanArray(4)
+        for (p in ps) {
+            if (p.slot in 0..3) {
+                seen[p.slot] = true
+                RoomState.slots[p.slot].apply {
+                    name = p.name; state = p.state; build = p.build
+                    frame = p.frame; rttMs = p.rttMs; resyncs = p.resyncs
+                    if (state != 2) { progress = -1; what = "" }
+                }
+            }
+        }
+        for (i in 0..3) if (!seen[i]) RoomState.slots[i] = RoomState.Slot()
+    }
+
     private var tick = 0
     private val poll = object : Runnable {
         override fun run() {
@@ -229,11 +279,7 @@ class RoomService : Service(), WifiDirectRoom.Callback {
                 handle(NativeHost.parseEvent(s))
             }
             if (++tick % 5 == 0) {
-                NativeHost.players().forEach { p ->
-                    if (p.slot in 0..3) RoomState.slots[p.slot].apply {
-                        name = p.name; state = p.state; frame = p.frame; rttMs = p.rttMs; resyncs = p.resyncs
-                    }
-                }
+                syncPlayers()
                 RoomState.changed()
             }
             main.postDelayed(this, 100)
@@ -242,11 +288,25 @@ class RoomService : Service(), WifiDirectRoom.Callback {
 
     private fun handle(e: NativeHost.Event) {
         when (e.ev) {
-            NativeHost.EV_ASK -> RoomState.asks.addLast(e.slot to e.text)
+            NativeHost.EV_ASK -> {
+                val parts = e.text.split('|', limit = 2)
+                val sid = parts[0]
+                val who = parts.getOrElse(1) { "?" }.ifEmpty { "?" }
+                if (sid.length == 16 && RoomState.asks.none { it.first == sid }) {
+                    while (RoomState.asks.size >= 32) RoomState.asks.removeFirst()
+                    RoomState.asks.addLast(sid to who)
+                }
+            }
+            NativeHost.EV_ROSTER -> syncPlayers()
             NativeHost.EV_PROGRESS -> if (e.slot in 0..3) RoomState.slots[e.slot].apply { progress = e.value; what = e.text }
-            NativeHost.EV_STARTED -> { RoomState.phase = RoomState.Phase.PLAYING; RoomState.message = getString(R.string.status_playing, e.value) }
+            NativeHost.EV_STARTED -> {
+                syncPlayers()
+                RoomState.phase = RoomState.Phase.PLAYING
+                RoomState.message = getString(R.string.status_playing, e.value)
+            }
             NativeHost.EV_ENDED -> if (e.value == -1) { close(null); return } else {
                 saveLocal()
+                syncPlayers()
                 RoomState.phase = RoomState.Phase.OPEN; RoomState.message = getString(R.string.status_ended)
                 RoomState.slots.forEach { it.progress = -1 }
             }
@@ -259,8 +319,64 @@ class RoomService : Service(), WifiDirectRoom.Callback {
         RoomState.changed()
     }
 
+    private fun updateNote(text: String) {
+        if (text == lastNote) return
+        lastNote = text
+        getSystemService(NotificationManager::class.java).notify(NOTE_ID, notification(text))
+    }
+
+    private fun pollConsoleOnce() {
+        if (!netLinkUp) return
+        val st = NetLink.parseStatus(NetLink.status())
+        val peerLabel = st.peerName.ifEmpty { st.peerIp.ifEmpty { getString(R.string.console_peer_fallback) } }
+        val msg = when (st.state) {
+            "pairing" -> getString(R.string.console_status_pairing, peerLabel, st.code.ifEmpty { "----" })
+            "connected" -> {
+                val rtt = st.rttMs?.let { getString(R.string.console_rtt_ms, it) } ?: st.peerIp
+                getString(R.string.console_status_connected, peerLabel, rtt)
+            }
+            "error" -> when (st.message) {
+                "msg.pair_rejected" -> getString(R.string.console_status_rejected)
+                "msg.pair_timeout" -> getString(R.string.console_status_timeout)
+                "msg.peer_lost" -> getString(R.string.console_status_peer_lost, peerLabel)
+                "msg.version_mismatch" -> getString(R.string.console_status_version)
+                else -> getString(R.string.console_status_error, st.message)
+            }
+            else -> if (st.peerIp.isEmpty()) getString(R.string.console_status_waiting, name)
+                    else getString(R.string.console_status_connecting, st.peerIp)
+        }
+        val changed = RoomState.linkState != st.state || RoomState.linkMessage != st.message ||
+            RoomState.pairCode != st.code || RoomState.peerName != st.peerName ||
+            RoomState.peerIp != st.peerIp || RoomState.localConfirmed != st.localConfirmed ||
+            RoomState.peerConfirmed != st.peerConfirmed || RoomState.rttMs != st.rttMs ||
+            RoomState.message != msg
+        RoomState.linkState = st.state
+        RoomState.linkMessage = st.message
+        RoomState.pairCode = st.code
+        RoomState.peerName = st.peerName
+        RoomState.peerIp = st.peerIp
+        RoomState.localConfirmed = st.localConfirmed
+        RoomState.peerConfirmed = st.peerConfirmed
+        RoomState.rttMs = st.rttMs
+        RoomState.message = msg
+        updateNote(msg)
+        if (changed) RoomState.changed()
+    }
+
+    private val pollConsole = object : Runnable {
+        override fun run() {
+            if (!netLinkUp) return
+            pollConsoleOnce()
+            main.postDelayed(this, 200)
+        }
+    }
+
     private fun close(error: String?) {
+        main.removeCallbacks(poll)
+        main.removeCallbacks(pollConsole)
+        if (netLinkUp) { netLinkUp = false; NetLink.close() }
         if (serverUp) { saveLocal(); serverUp = false; NativeHost.stop() }
+        consoleMode = false
         room?.close(); room = null
         cleanup()
         try { wake?.release() } catch (_: Exception) {}
@@ -289,7 +405,7 @@ class RoomService : Service(), WifiDirectRoom.Callback {
     }
 
     override fun onDestroy() {
-        if (serverUp || room != null) close(null)
+        if (serverUp || netLinkUp || room != null) close(null)
         running = false
         super.onDestroy()
     }

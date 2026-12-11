@@ -417,6 +417,7 @@ static bool pr_apply_resync(void)
   }
   pr.frame = rf + 1;
   pr.resyncs++;
+  pr.last_run_ms = pr_now_ms();
   replica_log_line("phone room: resync to end of frame %u (next frame %u)", rf, pr.frame);
   return true;
 }
@@ -627,6 +628,9 @@ int phone_room_run_frame_begin(void)
   /* Sample frontend buttons and send inputs up to frame + delay before checking
    * the transcript (prevents deadlock when delay == 1 and the server needs frame+1). */
   live = (uint16_t)gpsp_frontend_pad(0);
+  /* the shared delay may change during the game (PTH_DELAY, adaptive to the slowest link): inputs are indexed by
+   * absolute frame, so only how far ahead the live pad is sent changes */
+  pr.delay = pth_client_delay_at(pr.cl, pr.frame);
   if (!pr_send_inputs_upto(pr.frame + pr.delay, live))
     return PHONE_STEP_NORMAL;
   if (!pr_apply_resync())

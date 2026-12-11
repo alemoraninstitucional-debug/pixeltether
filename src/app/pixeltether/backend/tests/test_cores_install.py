@@ -161,6 +161,11 @@ class InstallTests(Base):
         with open(os.path.join(self.app, "cores/aarch64/glibc2.28/gpsp_pixeltether_libretro.so"), "rb") as f:
             want = f.read()
         self.assertEqual(open(p, "rb").read(), want, "replaced by the packaged build")
+        self.assertEqual(r["updated"], ["gpsp"], "Install and update: an old build is reported as updated")
+        self.assertEqual(r["installed"], [])
+        rc, r = self.run_cmd("install", "gpsp")
+        self.assertEqual(rc, 0, r)
+        self.assertEqual((r["installed"], r["updated"], r["unchanged"]), ([], [], ["gpsp"]))
         rc, r = self.run_cmd("uninstall", "gpsp")
         self.assertEqual(rc, 0, r)
         self.assertFalse(os.path.exists(p), "recorded in the manifest: uninstall removes it")

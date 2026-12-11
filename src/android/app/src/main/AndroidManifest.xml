@@ -54,6 +54,11 @@
         <activity android:name=".PlayActivity" android:exported="false" />
         <activity android:name=".SettingsActivity" android:exported="false" />
         <activity android:name=".ControlsActivity" android:exported="false" />
+        <activity
+            android:name=".PadEditorActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|navigation"
+            android:launchMode="singleTop" />
         <service
             android:name=".RoomService"
             android:exported="false"

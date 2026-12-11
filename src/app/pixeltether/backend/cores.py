@@ -942,6 +942,7 @@ def cmd_tidy(ctx):
 
 def cmd_install(ctx, name=None, update=False):
     recover(ctx)
+    retired = _retire_muos_overrides(ctx)
     keys = [_spec(name)[0]] if name else sorted(CORES)
     man = ctx.manifest()
     known = {e["path"]: e for e in man["entries"]}
@@ -962,7 +963,7 @@ def cmd_install(ctx, name=None, update=False):
                 if e.key == "msg.auto_default_unsupported":
                     raise CoreError("msg.core_dir_readonly", e.detail)
                 raise
-    plan, unchanged = [], []
+    plan, unchanged, replaced = [], [], set()
     for key in keys:
         spec = CORES[key]
         src = ctx.src_dir(key)
@@ -974,13 +975,15 @@ def cmd_install(ctx, name=None, update=False):
         parts = [("core", spec["file"], t["cores_real"], t["cores_lex"])]
         if t["info_real"] and os.path.isfile(os.path.join(src, spec["info"])):
             parts.append(("info", spec["info"], t["info_real"], t["info_lex"]))
-        same, kplan = True, []
+        same, kplan, existed = True, [], False
         for kind, fn, rdir, ldir in parts:
             rel = ldir.rstrip("/") + "/" + fn
             dest = os.path.join(rdir, fn)
             if os.path.islink(dest):
                 raise CoreError("msg.core_dir_escape", rel)
             if os.path.exists(dest):
+                if kind == "core":
+                    existed = True
                 ent = known.get(rel)
                 if ent is None or _sha256(dest) != ent["sha256"]:
                     if _sha256(dest) == _sha256(os.path.join(src, fn)):
@@ -1003,6 +1006,8 @@ def cmd_install(ctx, name=None, update=False):
             unchanged.append(key)
         else:
             plan += kplan
+            if existed:
+                replaced.add(key)
     changed = sorted({p[0] for p in plan})
     total = sum(os.path.getsize(os.path.join(p[6], p[2])) for p in plan)
     if t["strategy"] == "boot_overlay":
@@ -1096,7 +1101,12 @@ def cmd_install(ctx, name=None, update=False):
         warnings.append("msg.cores_active_after_reboot")
     if registered and ci.get("frontend_restart"):
         warnings.append("msg.cores_restart_frontend")
-    res = {"installed" if not update else "updated": changed, "unchanged": unchanged, "cores": keys,
+    if update:
+        split = {"updated": changed}
+    else:                               # "Install and update": a core that was already there was replaced (updated)
+        split = {"installed": [k for k in changed if k not in replaced],
+                 "updated": [k for k in changed if k in replaced]}
+    res = {"unchanged": unchanged, "cores": keys,
            "files": [p[5] for p in plan], "rolled_back": False, "arch": ctx.arch, "variant": ctx.variant,
            "per_core": {k: {"arch": ctx.arch_for(k), "variant": ctx.variant_for(k)} for k in keys},
            "probe": probes, "warnings": warnings, "ask_default": True,
@@ -1107,6 +1117,10 @@ def cmd_install(ctx, name=None, update=False):
            "install_plan": install_plan(ctx, t),
            "default_supported": sup["supported"], "default_support": sup,
            "default_mapping": {s: SYSTEM_CORE[s] for s in sorted(SYSTEM_CORE) if SYSTEM_CORE[s] in keys}}
+    res.update(split)
+    if retired:
+        res["muos_overrides_retired"] = retired
+        res["warnings"].append("msg.muos_overrides_retired")
     res["leftovers_removed"] = td["removed"] + td["bak_removed"]
     res.update(_auto_default(ctx, keys))
     res["ask_default"] = False          # decided here: the UI no longer asks
@@ -1249,6 +1263,32 @@ class Adapter:
         raise NotImplementedError
 
 
+MUOS_PICKLES = ("/opt/muos/frontend/muxretro", "/opt/muos/script/launch/mu-general.sh")
+
+
+def muos_has_pickles(ctx):
+    """muOS 2606+ ships its own libretro frontend (Pickles, launch/mu-general.sh -> frontend/muxretro)."""
+    return ctx.fw.get("id") == "muos" and any(os.path.exists(ctx.full(p)) for p in MUOS_PICKLES)
+
+
+def _retire_muos_overrides(ctx):
+    """Remove the per-folder override scripts older versions wrote on muOS (they force RetroArch) once the firmware
+    has Pickles. Only our own unmodified records are undone; a script the user edited stays. Never fails install."""
+    if not muos_has_pickles(ctx):
+        return []
+    man = ctx.manifest()
+    names = [s for s, d in sorted(man["defaults"].items()) if d.get("adapter") == "muos"]
+    done = []
+    for s in names:
+        try:
+            done += cmd_restore(ctx, s)["restored"]
+        except CoreError as e:
+            ctx.log("muOS override %s kept: %s %s" % (s, e.key, e.detail or ""))
+    if done:
+        ctx.log("muOS Pickles: retired override scripts %s" % ", ".join(done))
+    return done
+
+
 class MuosAdapter(Adapter):
     name = "muos"
     verified_source = True
@@ -1258,6 +1298,10 @@ class MuosAdapter(Adapter):
         da = ctx.fw["default_assign"]
         if not os.path.isfile(ctx.full(da["launcher"])):
             raise _unsupported("launcher missing")
+        if muos_has_pickles(ctx):
+            # muOS 2606+: the override script is a copy of lr-general.sh, so it would force RetroArch even when the
+            # user picked Pickles. The user chooses the PixelTether core in muOS' own core assignment instead.
+            raise _unsupported("muOS Pickles: choose the PixelTether core in muOS core assignment")
 
     def systems_for(self, ctx, system):
         if system not in SYSTEM_CORE:
@@ -1720,6 +1764,8 @@ class EsOverlayRegistrar(Registrar):
 
 class MuosManifestRegistrar(Registrar):
     name = "muos_manifest"
+    reverify = True
+    SINGLE_NAME = "core.json"
 
     @staticmethod
     def _index(base, user):
@@ -1739,11 +1785,84 @@ class MuosManifestRegistrar(Registrar):
                             idx[key] = (os.path.join(d, fn), ns, is_user)
         return idx
 
+    @classmethod
+    def _iter_systems(cls, node, path=()):
+        """Yield (key_path_tuple, system_dict) for every system definition (dict with a 'libretro' dict)
+        inside a single-file core.json (supports flat {system: {...}}, namespaced {ns: {system: {...}}},
+        or wrapped {systems: {...}} layouts)."""
+        if not isinstance(node, dict):
+            return
+        if isinstance(node.get("libretro"), dict):
+            yield path, node
+            return
+        for k in sorted(node):
+            v = node[k]
+            if isinstance(v, dict):
+                for item in cls._iter_systems(v, path + (k,)):
+                    yield item
+
     def _dirs(self, ctx):
         ci = ctx.core_install()
         return ctx.full(ci["manifest_base"]), ctx.full(ci["manifest_user"])
 
+    def _file_paths(self, ctx):
+        ci = ctx.core_install()
+        base_f = ci.get("manifest_file_base") or (ci["manifest_base"].rstrip("/") + ".json")
+        user_f = ci.get("manifest_file_user") or (ci["manifest_user"].rstrip("/") + ".json")
+        return ctx.full(base_f), ctx.full(user_f)
+
+    def _single_source(self, ctx):
+        """muOS 2606.0+ single-file lookup order: 1. user core.json, 2. stock core.json."""
+        base_f, user_f = self._file_paths(ctx)
+        if os.path.isfile(user_f):
+            return user_f, True
+        if os.path.isfile(base_f):
+            return base_f, False
+        return None, False
+
+    def _plan_single(self, ctx, keys, src):
+        _base_f, user_f = self._file_paths(ctx)
+        try:
+            data = json.loads(_read_text(src))
+        except (OSError, ValueError):
+            raise _reg_unsupported("invalid core manifest: %s" % src)
+        if not isinstance(data, dict):
+            raise _reg_unsupported("invalid core manifest: %s" % src)
+        added, hit_cores, already = [], set(), False
+        for path, sysdef in self._iter_systems(data):
+            lr = sysdef.get("libretro")
+            if not isinstance(lr, dict):
+                continue
+            for k in keys:
+                spec = CORES[k]
+                stock = spec.get("stock")
+                if not stock:
+                    continue
+                src_ent = next((v for v in lr.values() if isinstance(v, dict) and v.get("core") == stock), None)
+                present = (spec["label"] in lr or any(isinstance(v, dict) and v.get("core") == spec["file"]
+                                                      for v in lr.values()))
+                if src_ent is not None and present:
+                    already = True
+                if src_ent is None or present:
+                    continue
+                ent = copy.deepcopy(src_ent)
+                ent["name"], ent["core"] = spec["label"], spec["file"]
+                ent.pop("extra", None)
+                lr[spec["label"]] = ent
+                added.append([k, list(path), spec["label"], spec["file"]])
+                hit_cores.add(k)
+        if not added and not already:
+            raise _reg_unsupported("no system definition lists a matching stock core in %s" % src)
+        if not added:
+            return []
+        return [{"name": self.SINGLE_NAME, "cores": sorted(hit_cores), "changes": [
+            {"type": "muos_core_json", "target": user_f, "mode": 0o644,
+             "new": _enc(json.dumps(data, indent=4, ensure_ascii=False) + "\n"), "added": added}]}]
+
     def plan(self, ctx, keys, man):
+        src, _is_user = self._single_source(ctx)
+        if src is not None:
+            return self._plan_single(ctx, keys, src)
         base, user = self._dirs(ctx)
         if not os.path.isdir(base):
             raise _reg_unsupported("core manifest dir missing: %s" % base)
@@ -1759,14 +1878,16 @@ class MuosManifestRegistrar(Registrar):
             hit = []
             for k in keys:
                 spec = CORES[k]
-                src = next((v for v in lr.values() if isinstance(v, dict) and v.get("core") == spec["stock"]), None)
-                if src is not None and (spec["label"] in lr or any(isinstance(v, dict) and v.get("core") == spec["file"]
-                                                                   for v in lr.values())):
-                    already = True
-                if src is None or spec["label"] in lr or any(isinstance(v, dict) and v.get("core") == spec["file"]
-                                                             for v in lr.values()):
+                if not spec.get("stock"):
                     continue
-                ent = copy.deepcopy(src)
+                src_ent = next((v for v in lr.values() if isinstance(v, dict) and v.get("core") == spec["stock"]), None)
+                if src_ent is not None and (spec["label"] in lr or any(isinstance(v, dict) and v.get("core") == spec["file"]
+                                                                       for v in lr.values())):
+                    already = True
+                if src_ent is None or spec["label"] in lr or any(isinstance(v, dict) and v.get("core") == spec["file"]
+                                                                 for v in lr.values()):
+                    continue
+                ent = copy.deepcopy(src_ent)
                 ent["name"], ent["core"] = spec["label"], spec["file"]
                 ent.pop("extra", None)
                 lr[spec["label"]] = ent
@@ -1780,7 +1901,33 @@ class MuosManifestRegistrar(Registrar):
             raise _reg_unsupported("no system definition lists the stock gpSP/Gambatte core in %s" % base)
         return out
 
+    def merged(self, prev, p, recs):
+        if p["name"] != self.SINGLE_NAME or not prev.get("changes") or not recs:
+            return p["cores"], recs
+        prev_rec = dict(prev["changes"][0])
+        new_rec = recs[0]
+        new_keys = {(a[0], tuple(a[1]), a[2]) for a in new_rec.get("added", [])}
+        old_added = [a for a in prev_rec.get("added", []) if (a[0], tuple(a[1]), a[2]) not in new_keys]
+        prev_rec["added"] = old_added + list(new_rec.get("added", []))
+        prev_rec["sha_after"] = new_rec["sha_after"]
+        return sorted(set(prev.get("cores", [])) | set(p["cores"])), [prev_rec]
+
     def verify(self, ctx, name, cores):
+        if name == self.SINGLE_NAME:
+            _base_f, user_f = self._file_paths(ctx)
+            if not os.path.isfile(user_f):
+                return False
+            try:
+                data = json.loads(_read_text(user_f))
+            except (OSError, ValueError):
+                return False
+            if not isinstance(data, dict):
+                return False
+            lrs = [sysdef["libretro"] for _p, sysdef in self._iter_systems(data)
+                   if isinstance(sysdef.get("libretro"), dict)]
+            return all(any(isinstance(lr.get(CORES[k]["label"]), dict)
+                           and lr[CORES[k]["label"]].get("core") == CORES[k]["file"]
+                           for lr in lrs) for k in cores)
         base, user = self._dirs(ctx)
         ent = self._index(base, user).get(name)
         if not ent or not ent[2]:
@@ -1791,6 +1938,70 @@ class MuosManifestRegistrar(Registrar):
             return False
         return all(isinstance(lr.get(CORES[k]["label"]), dict) and lr[CORES[k]["label"]].get("core") == CORES[k]["file"]
                    for k in cores)
+
+    def unregister(self, ctx, txn, reg, keys):
+        """Single-file core.json uninstall: remove ONLY our entries for ``keys``. When all of our
+        entries are gone, restore the pre-existing user file byte-identical (or unlink it if we created
+        it and no user edits remain)."""
+        base_f, _user_f = self._file_paths(ctx)
+        for rec in list(reg.get("changes", [])):
+            if rec.get("type") != "muos_core_json":
+                continue
+            target = os.path.join(ctx.root, rec["target"])
+            to_remove = [a for a in rec.get("added", []) if a[0] in keys]
+            remaining_added = [a for a in rec.get("added", []) if a[0] not in keys]
+            remaining_cores = [c for c in reg.get("cores", []) if c not in keys]
+            if os.path.isfile(target):
+                snap = _snap(ctx, target, "reg-" + self.name)
+                txn.cleanup(snap)
+                txn.undo({"op": "restore", "target": target, "backup": snap, "mode": rec.get("mode")})
+                unchanged = _sha256(target) == rec.get("sha_after")
+                if not remaining_added and not remaining_cores and unchanged:
+                    if rec.get("existed"):
+                        bak = os.path.join(ctx.backups, rec["backup"] or "")
+                        if not os.path.isfile(bak) or _sha256(bak) != rec.get("orig_sha256"):
+                            raise CoreError("msg.backup_missing")
+                        with open(bak, "rb") as f:
+                            _atomic_write(target, f.read(), rec.get("mode"))
+                    else:
+                        os.unlink(target)
+                else:
+                    try:
+                        data = json.loads(_read_text(target))
+                    except (OSError, ValueError):
+                        if not ctx.force:
+                            raise CoreError("msg.default_modified", rec["target"])
+                        data = None
+                    if isinstance(data, dict):
+                        for a in to_remove:
+                            node = data
+                            for seg in a[1]:
+                                node = node.get(seg) if isinstance(node, dict) else None
+                            lr = node.get("libretro") if isinstance(node, dict) else None
+                            if isinstance(lr, dict):
+                                lbl, core_file = a[2], a[3]
+                                if isinstance(lr.get(lbl), dict) and lr[lbl].get("core") == core_file:
+                                    del lr[lbl]
+                                else:
+                                    for k2 in [k2 for k2, v2 in lr.items()
+                                               if isinstance(v2, dict) and v2.get("core") == core_file]:
+                                        del lr[k2]
+                        drop_created = False
+                        if not remaining_added and not remaining_cores and not rec.get("existed"):
+                            try:
+                                stock = json.loads(_read_text(base_f)) if os.path.isfile(base_f) else None
+                                drop_created = stock is not None and data == stock
+                            except (OSError, ValueError):
+                                drop_created = False
+                        if drop_created:
+                            os.unlink(target)
+                        else:
+                            new_bytes = _enc(json.dumps(data, indent=4, ensure_ascii=False) + "\n")
+                            _atomic_write(target, new_bytes, rec.get("mode"))
+                            rec["sha_after"] = _sha_bytes(new_bytes)
+            rec["added"] = remaining_added
+        reg["changes"] = [r for r in reg.get("changes", []) if r.get("added")]
+        reg["cores"] = [c for c in reg.get("cores", []) if c not in keys]
 
 
 def _es_ra_cores(blk):
@@ -1982,7 +2193,9 @@ def _unregister(ctx, man, keys, drop_hook=True):
     try:
         for n in names:
             reg = man["registrations"][n]
-            if reg.get("adapter") == EsSystemsCfgRegistrar.name:      # only our <core> lines, from the file as it is now
+            if (reg.get("adapter") == EsSystemsCfgRegistrar.name or
+                    (reg.get("adapter") == MuosManifestRegistrar.name and
+                     any(r.get("type") == "muos_core_json" for r in reg.get("changes", [])))):
                 REGISTRARS[reg["adapter"]].unregister(ctx, txn, reg, set(keys))
                 if not reg["cores"]:
                     del man["registrations"][n]

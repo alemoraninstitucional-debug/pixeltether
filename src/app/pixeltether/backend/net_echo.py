@@ -22,6 +22,7 @@ class Echo:
         self.allowed = set(allowed) if allowed else None
         self.sock = None
         self.psock = None
+        self.port = None
         self.seen = set()
         self.pending = {}   # probe bytes -> monotonic send time
         self.seq = 0
@@ -39,6 +40,7 @@ class Echo:
         nc.bind_device(p, self.iface)
         p.setblocking(False)
         self.sock, self.psock = s, p
+        self.port = s.getsockname()[1]
 
     def allow(self, ip):
         if self.allowed is None:
@@ -50,6 +52,7 @@ class Echo:
             if s:
                 s.close()
         self.sock = self.psock = None
+        self.port = None
 
     def send_ctrl(self, data, peer_ip):
         """Send a pairing datagram from the listening socket (source port = DIAG port)."""
@@ -91,7 +94,7 @@ class Echo:
                         if data[:4] == b"PTC7":
                             if len(self.ctrl) < 16:
                                 self.ctrl.append((data, addr[0]))
-                        elif self.diag_ok and len(data) <= 1472:
+                        elif self.diag_ok and len(data) <= 1472 and addr[1] > 1024 and addr[1] != self.port and addr[1] != contract.peer_port("DIAG"):
                             try:
                                 self.sock.sendto(data, addr)
                             except OSError:
@@ -100,6 +103,8 @@ class Echo:
                 if not contract.is_probe(data):
                     continue
                 if s is self.sock:
+                    if addr[1] <= 1024 or addr[1] == self.port or addr[1] == contract.peer_port("DIAG"):
+                        continue
                     if self.allowed is None:
                         self.seen.add(addr[0])   # unknown prober while searching (LAN)
                     if self.allowed is None or addr[0] in self.allowed:

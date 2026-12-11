@@ -1,20 +1,26 @@
 package io.pixeltether.room
 
 import android.app.Dialog
+import android.content.Context
 import android.content.Intent
 import android.graphics.Typeface
 import android.hardware.input.InputManager
 import android.media.AudioAttributes
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioTrack
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
+import android.os.Process
+import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.widget.FrameLayout
 import android.widget.GridLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -29,21 +35,32 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import org.json.JSONArray
 
 /**
- * The game screen. Phone is a player: only its own game (video + audio + controls); the others are never shown
- * unless "background players off" is OFF and the user asks for them in the menu (video only, no audio).
+ * The room game screen. Phone is a player: only its own game (GLES 2 video + low-latency audio + controls);
+ * the others are never shown unless "background players off" is OFF and the user asks for them in the menu
+ * (video only, no audio). The room scheduler sets the pace for all players identically; audio resampling/trimming
+ * is strictly consumer-side so emulation speed and determinism are never altered.
  * Phone is not a player: a grid of the playing slots (only when "background players off" is OFF), or just the
  * stats view. The menu never pauses the emulation.
  */
 class GameActivity : AppCompatActivity(), InputManager.InputDeviceListener {
+    private lateinit var root: FrameLayout
     private lateinit var surface: GameSurfaceView
     private lateinit var pad: TouchPadView
     private lateinit var statsScroll: ScrollView
     private lateinit var statsGrid: GridLayout
     private lateinit var menuBtn: MaterialButton
     private lateinit var statusBtn: MaterialButton
+    private lateinit var perfOverlay: TextView
+    private lateinit var osdText: TextView
+    private var padEditor: PadEditorController? = null
     private val main = Handler(Looper.getMainLooper())
     private var local = -1
     private var bgOff = true
+    private var surfaceResumed = false
+    private var perfOverlayOn = false
+    private var lastFpsFrame = -1L
+    private var lastFpsMs = 0L
+    private var measuredFps = 0.0
     private var touchMask = 0
     private var sentMask = -1
     private lateinit var padInput: PadInput
@@ -55,6 +72,7 @@ class GameActivity : AppCompatActivity(), InputManager.InputDeviceListener {
     private var menuDialog: Dialog? = null
     private var statusDialog: Dialog? = null
     private var statusText: TextView? = null
+    private val hideOsd = Runnable { osdText.visibility = View.GONE }
     private val roomListener = { if (RoomState.phase != RoomState.Phase.PLAYING) finish() }
     private val poll = object : Runnable {
         override fun run() { tick(); main.postDelayed(this, 500) }
@@ -68,19 +86,39 @@ class GameActivity : AppCompatActivity(), InputManager.InputDeviceListener {
         bgOff = RoomPrefs.bgOff(this)
         if (RoomState.phase != RoomState.Phase.PLAYING) { finish(); return }
         padInput = PadInput(this)
+        root = findViewById(R.id.root)
         surface = findViewById(R.id.surface); pad = findViewById(R.id.pad)
         statsScroll = findViewById(R.id.statsScroll); statsGrid = findViewById(R.id.statsGrid)
         menuBtn = findViewById(R.id.menuBtn); statusBtn = findViewById(R.id.statusBtn)
+        perfOverlay = findViewById(R.id.perfOverlay); osdText = findViewById(R.id.osdText)
         menuBtn.setOnClickListener { openMenu() }
         pad.onMask = { m -> touchMask = m; sendInput() }
+        perfOverlayOn = RoomPrefs.perfOverlay(this)
+        perfOverlay.visibility = if (perfOverlayOn) View.VISIBLE else View.GONE
+        Focus.watch(window.decorView)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         WindowInsetsControllerCompat(window, window.decorView).apply {
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             hide(WindowInsetsCompat.Type.systemBars())
         }
         if (local >= 0) {
+            padEditor = PadEditorController(
+                activity = this,
+                root = root,
+                pad = pad,
+                allowSystemSwitch = false,
+                onClosed = {
+                    menuBtn.visibility = View.VISIBLE
+                    applyInputMode()
+                    menuBtn.requestFocus()
+                },
+            )
             surface.slots = listOf(local)
             statusBtn.visibility = View.GONE
+            if (!RoomState.jit && !RoomPrefs.drcWarned(this)) {
+                RoomPrefs.setDrcWarned(this)
+                showOsd(getString(R.string.drc_unavailable_notice), 5000)
+            }
         } else if (bgOff) {
             // nothing is rendered: the stats view only
             surface.visibility = View.GONE; pad.visibility = View.GONE
@@ -98,6 +136,26 @@ class GameActivity : AppCompatActivity(), InputManager.InputDeviceListener {
         menuBtn.requestFocus()
     }
 
+    private fun setSustainedPerformance(on: Boolean) {
+        val pm = getSystemService(PowerManager::class.java)
+        if (pm != null && pm.isSustainedPerformanceModeSupported) {
+            try { window.setSustainedPerformanceMode(on) } catch (_: Exception) {}
+        }
+    }
+
+    private fun showOsd(msg: String, durationMs: Long = 3500L) {
+        osdText.text = msg
+        osdText.visibility = View.VISIBLE
+        main.removeCallbacks(hideOsd)
+        main.postDelayed(hideOsd, durationMs)
+    }
+
+    private fun togglePerfOverlay() {
+        perfOverlayOn = !perfOverlayOn
+        RoomPrefs.setPerfOverlay(this, perfOverlayOn)
+        perfOverlay.visibility = if (perfOverlayOn) View.VISIBLE else View.GONE
+    }
+
     private fun usePad(): Boolean = when (RoomPrefs.input(this)) {
         RoomPrefs.IN_ONSCREEN -> false
         RoomPrefs.IN_PAD -> true
@@ -106,20 +164,44 @@ class GameActivity : AppCompatActivity(), InputManager.InputDeviceListener {
 
     private fun applyInputMode() {
         if (local < 0) return
-        pad.visibility = if (usePad()) View.GONE else View.VISIBLE
-        surface.bottomReserve = if (usePad()) 0f else 0.42f
+        val showOnscreen = padEditor?.isOpen == true || !usePad()
+        pad.visibility = if (showOnscreen) View.VISIBLE else View.GONE
+        surface.bottomReserve = if (showOnscreen) 0.42f else 0f
         surface.redraw()
+    }
+
+    private fun openPadEditor() {
+        if (local < 0 || padEditor?.isOpen == true || isFinishing) return
+        padInput.clear(); pad.release(); touchMask = 0; sendInput()
+        menuBtn.visibility = View.GONE
+        pad.visibility = View.VISIBLE
+        surface.bottomReserve = 0.42f
+        surface.redraw()
+        padEditor?.open()
     }
 
     override fun onResume() {
         super.onResume()
         if (RoomState.phase != RoomState.Phase.PLAYING) { finish(); return }
+        setSustainedPerformance(true)
+        if (surface.visibility == View.VISIBLE) {
+            if (!surfaceResumed) { surface.onResume(); surfaceResumed = true }
+            NativeHost.resetFrameSeq()
+            NativeHost.setFrameListener { slot -> surface.onNativeFrame(slot) }
+        }
         RoomState.listen(roomListener)
         getSystemService(InputManager::class.java).registerInputDeviceListener(this, main)
         padInput.reload(); padInput.clear()
+        if (local >= 0) pad.reloadLayout()
         applyInputMode()
+        lastFpsFrame = -1L; lastFpsMs = 0L; measuredFps = 0.0
         if (local >= 0) {
-            audio = AudioPump().also { it.start() }
+            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            val nativeRate = am?.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)?.toIntOrNull()
+                ?.takeIf { it in 8000..192000 } ?: 48000
+            val burstFrames = am?.getProperty(AudioManager.PROPERTY_OUTPUT_FRAMES_PER_BUFFER)?.toIntOrNull()
+                ?.takeIf { it in 32..2048 } ?: 256
+            audio = AudioPump(nativeRate, burstFrames).also { it.start() }
         }
         tick()
         main.postDelayed(poll, 500)
@@ -127,14 +209,19 @@ class GameActivity : AppCompatActivity(), InputManager.InputDeviceListener {
 
     override fun onPause() {
         main.removeCallbacks(poll)
+        main.removeCallbacks(hideOsd)
         RoomState.unlisten(roomListener)
         getSystemService(InputManager::class.java).unregisterInputDeviceListener(this)
+        NativeHost.setFrameListener(null)
         audio?.finish(); audio = null
         // release the taps and the pad: nothing renders or reads input while we are away
         tapped.forEach { if (it != local) NativeHost.setTapMode(it, 0) }
         tapped = emptySet()
         padInput.clear(); pad.release(); touchMask = 0; sendInput()
+        if (surfaceResumed) { surface.onPause(); surfaceResumed = false }
+        setSustainedPerformance(false)
         menuDialog?.dismiss(); statusDialog?.dismiss()
+        padEditor?.dismissDialogs()
         super.onPause()
     }
 
@@ -142,7 +229,7 @@ class GameActivity : AppCompatActivity(), InputManager.InputDeviceListener {
     override fun onInputDeviceRemoved(id: Int) { padInput.clear(); sendInput(); applyInputMode() }
     override fun onInputDeviceChanged(id: Int) = applyInputMode()
 
-    // ---- input
+    // ---- input (atomic pad sampled directly by the room scheduler)
 
     private fun sendInput() {
         if (local < 0) return
@@ -154,10 +241,15 @@ class GameActivity : AppCompatActivity(), InputManager.InputDeviceListener {
         android.view.InputDevice.SOURCE_DPAD && e.device?.isVirtual == false
 
     override fun dispatchKeyEvent(e: KeyEvent): Boolean {
+        if (padEditor?.isOpen == true) {
+            if (padEditor?.handleKeyEvent(e) == true) return true
+            return super.dispatchKeyEvent(e)
+        }
         if (e.keyCode == KeyEvent.KEYCODE_BACK) {
             if (e.action == KeyEvent.ACTION_UP) openMenu()
             return true
         }
+        if (menuDialog?.isShowing == true || statusDialog?.isShowing == true) return super.dispatchKeyEvent(e)
         if (isPad(e)) {
             if (e.keyCode == KeyEvent.KEYCODE_BUTTON_MODE) {
                 if (e.action == KeyEvent.ACTION_DOWN && e.repeatCount == 0) openMenu()
@@ -175,14 +267,16 @@ class GameActivity : AppCompatActivity(), InputManager.InputDeviceListener {
     }
 
     override fun dispatchGenericMotionEvent(e: MotionEvent): Boolean {
+        if (padEditor?.isOpen == true) return super.dispatchGenericMotionEvent(e)
         if (local >= 0 && usePad() && (e.source and android.view.InputDevice.SOURCE_JOYSTICK) ==
-            android.view.InputDevice.SOURCE_JOYSTICK && e.action == MotionEvent.ACTION_MOVE) {
+            android.view.InputDevice.SOURCE_JOYSTICK && e.action == MotionEvent.ACTION_MOVE &&
+            menuDialog?.isShowing != true && statusDialog?.isShowing != true) {
             padInput.onMotion(e); sendInput(); return true
         }
         return super.dispatchGenericMotionEvent(e)
     }
 
-    // ---- polling: slots, taps, stats
+    // ---- polling: slots, taps, stats, perf overlay
 
     private fun stateName(s: Int) = when (s) {
         1 -> getString(R.string.st_joined); 2 -> getString(R.string.st_uploading); 3 -> getString(R.string.st_ready)
@@ -206,6 +300,31 @@ class GameActivity : AppCompatActivity(), InputManager.InputDeviceListener {
         surface.slots = want
         if (showStats && local < 0) fillGrid(ps)
         statusText?.text = statusSummary(ps)
+
+        val ref = ps.firstOrNull { it.slot == local } ?: ps.firstOrNull { it.state == 4 }
+        if (ref != null) {
+            val nowMs = SystemClock.elapsedRealtime()
+            if (lastFpsFrame >= 0 && ref.frame >= lastFpsFrame && nowMs > lastFpsMs) {
+                val dt = (nowMs - lastFpsMs) / 1000.0
+                if (dt >= 0.25) {
+                    measuredFps = (ref.frame - lastFpsFrame) / dt
+                    lastFpsFrame = ref.frame
+                    lastFpsMs = nowMs
+                }
+            } else {
+                lastFpsFrame = ref.frame
+                lastFpsMs = nowMs
+            }
+        }
+        if (perfOverlayOn) {
+            val a = audio
+            perfOverlay.text = if (local >= 0) {
+                getString(R.string.perf_overlay, measuredFps, a?.totalLatencyMs ?: 0.0, a?.underrunCount ?: 0)
+            } else {
+                getString(R.string.perf_overlay_fps, measuredFps)
+            }
+            perfOverlay.visibility = View.VISIBLE
+        }
     }
 
     private fun card(p: NativeHost.Player) = getString(R.string.stat_card, p.slot + 1, p.name, stateName(p.state),
@@ -231,16 +350,20 @@ class GameActivity : AppCompatActivity(), InputManager.InputDeviceListener {
     // ---- menu (does not pause the emulation)
 
     private fun openMenu() {
-        if (menuDialog?.isShowing == true || isFinishing) return
+        if (menuDialog?.isShowing == true || padEditor?.isOpen == true || isFinishing) return
         padInput.clear(); pad.release(); touchMask = 0; sendInput()
         val items = ArrayList<Pair<String, () -> Unit>>()
         if (local >= 0) {
             items += getString(R.string.menu_core) to { coreOptions() }
-            items += getString(R.string.menu_controls) to { startActivity(Intent(this, SettingsActivity::class.java)) }
+            items += getString(R.string.menu_controls) to {
+                startActivity(Intent(this, SettingsActivity::class.java).putExtra(PadEditorActivity.EXTRA_SYS, Sys.GBA.id))
+            }
+            items += getString(R.string.edit_onscreen_controls) to { openPadEditor() }
             if (!bgOff) items += getString(if (showOthers) R.string.menu_hide_others else R.string.menu_show_others) to {
                 showOthers = !showOthers; tick()
             }
         }
+        items += getString(if (perfOverlayOn) R.string.menu_perf_hide else R.string.menu_perf_show) to { togglePerfOverlay() }
         items += getString(R.string.conn_status) to { connStatus() }
         items += getString(R.string.menu_end) to { confirmEnd() }
         items += getString(R.string.menu_resume) to {}
@@ -276,6 +399,7 @@ class GameActivity : AppCompatActivity(), InputManager.InputDeviceListener {
             val o = arr.getJSONObject(i)
             val vals = o.getJSONArray("values")
             val values = Array(vals.length()) { vals.getString(it) }
+            if (values.isEmpty()) continue
             val locked = o.getBoolean("locked")
             val key = o.getString("key"); val cur = o.getString("cur")
             val b = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
@@ -300,40 +424,147 @@ class GameActivity : AppCompatActivity(), InputManager.InputDeviceListener {
 
     override fun onDestroy() {
         menuDialog?.dismiss(); statusDialog?.dismiss()
+        padEditor?.close(silent = true)
         super.onDestroy()
     }
 
-    /** drains the local slot's audio (already local only) into an AudioTrack */
-    private class AudioPump : Thread("pt-audio") {
+    /**
+     * Low-latency local audio thread (URGENT_AUDIO) for phone-room play: resamples the local slot's tap to
+     * the device's native output rate into a PERFORMANCE_MODE_LOW_LATENCY AudioTrack (max(minBuf, 2 x burst)).
+     * Uses consumer-side +-0.5% DRC + overflow discard to keep audio latency <= 40 ms without ever altering
+     * the room scheduler's frame pacing or determinism.
+     */
+    private class AudioPump(
+        private val preferredRate: Int,
+        private val burstFrames: Int
+    ) : Thread("pt-audio") {
         @Volatile private var run = true
-        fun finish() { run = false; interrupt(); try { join(1000) } catch (_: InterruptedException) {} }
+        @Volatile var totalLatencyMs = 0.0
+        @Volatile var underrunCount = 0
 
-        override fun run() {
-            var rate = 0
-            while (run && NativeHost.audioRate().also { rate = it } <= 0) {
-                try { sleep(50) } catch (_: InterruptedException) { return }
-            }
-            if (!run) return
+        fun finish() {
+            run = false
+            NativeHost.audioWake()
+            interrupt()
+            try { join(1000) } catch (_: InterruptedException) {}
+        }
+
+        private fun buildTrack(rate: Int): AudioTrack? {
+            if (rate <= 0) return null
             val minBuf = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT)
-            val track = try {
+            if (minBuf <= 0) return null
+            val bufBytes = maxOf(minBuf, burstFrames * 4 * 2)
+            return try {
                 AudioTrack.Builder()
                     .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_GAME)
                         .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
                     .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                         .setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).build())
-                    .setBufferSizeInBytes(maxOf(minBuf, rate / 10 * 4))
+                    .setBufferSizeInBytes(bufBytes)
                     .setTransferMode(AudioTrack.MODE_STREAM)
                     .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY).build()
-            } catch (_: Exception) { return }
-            val buf = ShortArray(2048 * 2)
+            } catch (_: Exception) { null }
+        }
+
+        override fun run() {
+            Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+            var inRate = 0
+            while (run && NativeHost.audioRate().also { inRate = it } <= 0) {
+                try { sleep(15) } catch (_: InterruptedException) { return }
+            }
+            if (!run || inRate <= 0) return
+
+            var outRate = preferredRate
+            var track = buildTrack(outRate)
+            if (track == null) {
+                outRate = inRate
+                track = buildTrack(outRate) ?: return
+            }
+
+            val bufFrames = track.bufferSizeInFrames.coerceAtLeast(burstFrames)
+            val devMs = bufFrames * 1000.0 / outRate
+            val targetRingMs = (22.0 - devMs).coerceIn(8.0, 14.0)
+            val maxRingMs = (40.0 - devMs).coerceIn(24.0, 34.0)
+            val targetInFrames = targetRingMs * inRate / 1000.0
+            val maxInFrames = (maxRingMs * inRate / 1000.0).toInt().coerceAtLeast(256)
+            val wantIn = ((burstFrames.toDouble() * inRate / outRate).toInt()).coerceIn(64, 512)
+            val inBuf = ShortArray(512 * 2)
+            val outBuf = ShortArray(4096 * 2)
+            val maxOut = outBuf.size / 2
+
+            var resampInit = false
+            var prevL = 0
+            var prevR = 0
+            var rpos = 0.0
+            var avgQ = targetInFrames
+            var writtenFrames = 0L
+
             track.play()
             try {
                 while (run) {
-                    val n = NativeHost.audioRead(buf)
-                    if (n <= 0) { try { sleep(4) } catch (_: InterruptedException) { break }; continue }
-                    track.write(buf, 0, n * 2)
+                    val qNow = NativeHost.audioQueued()
+                    if (qNow > maxInFrames) {
+                        val drop = qNow - targetInFrames.toInt()
+                        if (drop > 0) {
+                            NativeHost.audioDiscard(drop)
+                            resampInit = false
+                            avgQ = targetInFrames
+                        }
+                    }
+                    val n = NativeHost.audioReadWait(inBuf, wantIn, 25)
+                    if (!run) break
+                    val qAfter = NativeHost.audioQueued()
+                    if (n > 0) {
+                        val curInRate = NativeHost.audioRate().let { if (it > 0) it else inRate }
+                        if (curInRate != inRate) {
+                            inRate = curInRate
+                            resampInit = false
+                        }
+                        val qMid = qAfter + n * 0.5
+                        avgQ = avgQ * 0.85 + qMid * 0.15
+                        val err = ((avgQ - targetInFrames) / targetInFrames.coerceAtLeast(1.0)).coerceIn(-1.0, 1.0)
+                        val drc = 1.0 + err * 0.005
+                        val step = (inRate.toDouble() / outRate.toDouble()) * drc
+
+                        if (!resampInit) {
+                            prevL = inBuf[0].toInt()
+                            prevR = inBuf[1].toInt()
+                            rpos = 1.0
+                            resampInit = true
+                        }
+                        var outN = 0
+                        while (rpos < n.toDouble() && outN < maxOut) {
+                            val k = rpos.toInt()
+                            val frac = rpos - k.toDouble()
+                            val l0 = if (k == 0) prevL else inBuf[(k - 1) * 2].toInt()
+                            val r0 = if (k == 0) prevR else inBuf[(k - 1) * 2 + 1].toInt()
+                            val l1 = inBuf[k * 2].toInt()
+                            val r1 = inBuf[k * 2 + 1].toInt()
+                            val ol = (l0 + ((l1 - l0) * frac).toInt()).coerceIn(-32768, 32767)
+                            val or_ = (r0 + ((r1 - r0) * frac).toInt()).coerceIn(-32768, 32767)
+                            outBuf[outN * 2] = ol.toShort()
+                            outBuf[outN * 2 + 1] = or_.toShort()
+                            outN++
+                            rpos += step
+                        }
+                        prevL = inBuf[(n - 1) * 2].toInt()
+                        prevR = inBuf[(n - 1) * 2 + 1].toInt()
+                        rpos -= n.toDouble()
+
+                        if (outN > 0) {
+                            val w = track.write(outBuf, 0, outN * 2, AudioTrack.WRITE_BLOCKING)
+                            if (w > 0) writtenFrames += (w / 2).toLong()
+                        }
+                    }
+                    val head = track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+                    val devQueued = if (head > 0L) (writtenFrames - head).coerceIn(0L, bufFrames.toLong()).toInt() else 0
+                    totalLatencyMs = (qAfter * 1000.0 / inRate) + (devQueued * 1000.0 / outRate)
+                    underrunCount = track.underrunCount
                 }
-            } finally { try { track.stop() } catch (_: Exception) {}; track.release() }
+            } finally {
+                try { track.stop() } catch (_: Exception) {}
+                track.release()
+            }
         }
     }
 }

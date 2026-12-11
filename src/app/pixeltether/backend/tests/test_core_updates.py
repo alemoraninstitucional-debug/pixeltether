@@ -322,7 +322,7 @@ class CheckAndApply(UpdBase):
 
 
 class AndroidTwinInZip(UpdBase):
-    """gpsp core zips also carry android-arm64/gpsp_libretro.so (phone app twin): the console updater must ignore it."""
+    """Core zips may carry android-arm64/ builds for the phone app: the console updater must ignore them."""
     def test_verify_ignores_android_twin_folder(self):
         blob, man = core_zip("gpsp", "2.0.1", extra={"android-arm64/gpsp_libretro.so": b"\x7fELFtwin" + b"x" * 64})
         p = os.path.join(self.tmp, "g.zip")
@@ -331,6 +331,32 @@ class AndroidTwinInZip(UpdBase):
         out = updater.verify_core_zip(p, man)
         self.assertEqual(sorted(out), ["aarch64", "armhf"])
         self.assertFalse([m for a in out.values() for m in a.values() if "android" in m])
+
+    def test_verify_and_apply_ignore_neogeo_android_folder(self):
+        meta = {"name": "Neo Geo", "label": "PixelTether Link (FBNeo)", "stock": "fbneo_libretro.so",
+                "capability": "link-serial", "systems": ["neogeo"],
+                "playlists": {"neogeo": "SNK - Neo Geo.lpl"}, "es_ext": {"neogeo": ".zip"},
+                "muos_folders": {"neogeo": ["SNK Neo Geo", "NEOGEO"]}}
+        extra = {
+            "android-arm64/neogeo_pixeltether_libretro.so": b"\x7fELFng" + b"x" * 64,
+            "android-arm64/fbneo_libretro.so": b"\x7fELFfbneo" + b"y" * 128,
+        }
+        blob, man = core_zip("neogeo", "1.1.0", meta=meta, extra=extra)
+        p = os.path.join(self.tmp, "ng.zip")
+        with open(p, "wb") as f:
+            f.write(blob)
+        out = updater.verify_core_zip(p, man)
+        self.assertEqual(sorted(out), ["aarch64", "armhf"])
+        self.assertFalse([m for a in out.values() for m in a.values() if "android" in m])
+        r = core_release("neogeo", "1.1.0", blob, man)
+        f = self.fake([app_release(APP), r], {r["assets"][0]["browser_download_url"]: blob})
+        info = updater.check(f)
+        self.assertEqual([u["core"] for u in info["core_updates"]], ["neogeo"])
+        res = updater.apply(f, info)
+        self.assertTrue(res["installed"])
+        self.assertFalse(os.path.exists(os.path.join(self.app, "cores", "android-arm64")))
+        all_files = tree(self.app)
+        self.assertFalse([k for k in all_files if "fbneo_libretro.so" in k or "android-arm64" in k])
 
 
 class Manifests(unittest.TestCase):

@@ -441,7 +441,7 @@ class MuosGrid(UITestCase):
 
     def test_five_tiles_without_cable_and_usb_diag_kept(self):
         for lang, labels in (("en", ["Wi-Fi", "AP & LAN", "Settings & status", "Cores", "Exit"]),
-                             ("es", ["Wi-Fi", "AP y LAN", "Configuración y estado", "Instalar cores", "Salir"])):
+                             ("es", ["Wi-Fi", "AP y LAN", "Configuración y estado", "Instalar y actualizar", "Salir"])):
             app = self.make_app(lang=lang)
             self.assertEqual([r.text for r in app.screen.rows(app)], labels)
             self.assertNotIn("cable", [r.id for r in app.screen.rows(app)])

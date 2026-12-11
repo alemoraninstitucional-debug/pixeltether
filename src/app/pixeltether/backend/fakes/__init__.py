@@ -104,10 +104,14 @@ exit 0
 '''
 
 RFKILL_SCRIPT = r'''#!/bin/bash
-# fake rfkill: the soft block of the Wi-Fi radio is the file $FAKE_RFKILL
+# fake rfkill: the soft/hard block of the Wi-Fi radio are $FAKE_RFKILL and $FAKE_RFKILL_HARD
 echo "rfkill $*" >> "$FAKE_LOG"
 case "$1" in
-  list) printf '0: phy0: Wireless LAN\n\tSoft blocked: %s\n\tHard blocked: no\n' "$([ -f "$FAKE_RFKILL" ] && echo yes || echo no)"; exit 0;;
+  list)
+    soft=$([ -f "$FAKE_RFKILL" ] && echo yes || echo no)
+    hard=$([ -n "$FAKE_RFKILL_HARD" ] && [ -f "$FAKE_RFKILL_HARD" ] && echo yes || echo no)
+    printf '0: phy0: Wireless LAN\n\tSoft blocked: %s\n\tHard blocked: %s\n' "$soft" "$hard"
+    exit 0;;
   block) : > "$FAKE_RFKILL"; exit 0;;
   unblock) rm -f "$FAKE_RFKILL"; exit 0;;
 esac
@@ -349,7 +353,7 @@ class FakeEnv:
             "PT_STATE_DIR": self.state, "PT_WPA_DIRS": self.wpa, "PT_SYSFS_NET": self.sysfs,
             "PT_CONFIGFS": self.configfs, "PT_UDC_DIR": self.udc, "PT_NO_SUDO": "1",
             "FAKE_LOG": self.log, "FAKE_CMDS": self.cmds, "FAKE_IP_STATE": self.ip_state, "FAKE_ROUTES": self.routes,
-            "FAKE_AP": j("ap.state"), "FAKE_RFKILL": j("rfkill.state"), "FAKE_PING_BUSY": self.ping_busy,
+            "FAKE_AP": j("ap.state"), "FAKE_RFKILL": j("rfkill.state"), "FAKE_RFKILL_HARD": j("rfkill.hard"), "FAKE_PING_BUSY": self.ping_busy,
             "FAKE_SURVEY": self.survey, "FAKE_SYSFS": self.sysfs, "FAKE_PS": j("ps"), "FAKE_LINK": j("link"),
             "PATH": self.bin + os.pathsep + os.environ.get("PATH", ""),
             "PT_ALLOW_TEST": "1", "PT_NO_PAIR": "1", "PT_SCAN_SECONDS": "2", "PT_P2P_TIMEOUT": "5",

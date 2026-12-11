@@ -37,6 +37,10 @@ if [[ " $SYSTEMS " == *" nes "* ]]; then
   o=$(cd $B && env CORE=$B/nes_pixeltether_libretro.so ROM_A=$B/roms/lock_test.nes ROM_B=$B/roms/lock_test.nes \
       STOCK=/tmp/ld_empty_stock WORK=/tmp/ld_nostock_$ARCH SCENARIO=nostock timeout 120 $RUN $B/lock_duo 2>&1)
   echo "$o" | grep -E "^(ok|FAIL|RESULT)"; grep -q "RESULT nostock=PASS" <<<"$o" || fail=1
+  echo "== nes slow (1.25x = 21ms + 8ms jitter)"
+  o=$(cd $B && env CORE=$B/nes_pixeltether_libretro.so ROM_A=$B/roms/lock_test.nes ROM_B=$B/roms/lock_test.nes \
+      STOCK=$B/stock WORK=/tmp/ld_slow_$ARCH SCENARIO=slow FRAMES=180 PACE_US=16640 SLOW_SIDE=1 SLOW_MS=21 JITTER_MS=8 timeout 300 $RUN $B/lock_duo 2>&1)
+  echo "$o" | grep -E "^(ok|FAIL|RESULT)"; grep -q "RESULT slow=PASS" <<<"$o" || fail=1
 fi
 if [[ " $SYSTEMS " == *" neogeo "* ]]; then
   # No free Neo Geo content exists (the BIOS is copyrighted): the Neo Geo build runs here with the NES stock core

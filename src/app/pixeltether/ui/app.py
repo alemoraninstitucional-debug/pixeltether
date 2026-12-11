@@ -62,6 +62,10 @@ class App(object):
         self._status_seen = False           # the first status read (a link that already existed) asks nothing
         self._mode_pending = None           # a Wi-Fi link just came up: offer the connection mode once
         self._mode_asked = None
+        self._wifi_repair_pending = False   # Wi-Fi blocked/off at launch (not by user): offer repair once
+        self._wifi_repair_offered = False
+        self._pending_teardown = 0          # in-flight wifi-direct restore / disconnect from leaving a screen
+        self._quit_when_teardown_done = False
         self.refresh_status()
 
     # -- helpers ----------------------------------------------------------------------
@@ -250,6 +254,10 @@ class App(object):
             self._exit_after(["wifi-direct", "restore"])
         elif busy:
             self._exit_after(["disconnect"])
+        elif self._pending_teardown > 0:
+            self.exit_text = self.tr("exit.closing")
+            self.exit_at = self.now() + EXIT_TEARDOWN_SECONDS
+            self._quit_when_teardown_done = True
         else:
             self.quit = True
 
@@ -390,6 +398,41 @@ class App(object):
         self.worker.submit(["cores", "tidy"], tidied, 60.0)
         self.refresh_cores_check()
 
+        def wcb(res):               # startup check: if rfkill soft-blocked / NM radio off (not by user), offer repair
+            if res.ok and isinstance(res.data, dict):
+                if res.data.get("needs_repair") and not res.data.get("user_radio_off"):
+                    if not self._wifi_repair_offered:
+                        log.info("wifi check at start: repair needed (rfkill/NM radio off)")
+                        self._wifi_repair_pending = True
+        self.worker.submit(["wifi", "state"], wcb, 30.0)
+
+    def run_wifi_repair(self, on_done=None):
+        def cb(res):
+            if not res.ok:
+                self.info(self.error_text(res))
+            elif isinstance(res.data, dict) and res.data.get("hard_blocked"):
+                self.info(self.tr("wifi.repair_hard_blocked"))
+            elif isinstance(res.data, dict) and res.data.get("repaired"):
+                key = "wifi.repair_ok_restart" if res.data.get("nm_restarted") else "wifi.repair_ok"
+                self.info(self.tr(key))
+            else:
+                self.info(self.tr("wifi.repair_failed"))
+            if on_done:
+                on_done()
+        self.screen.job(self, ["wifi", "repair"], "wifi.repairing", cb, 60.0)
+
+    def _watch_wifi_repair(self):
+        if not self._wifi_repair_pending or self.dialog or self.screen.busy or self.exit_at is not None:
+            return
+        self._wifi_repair_pending = False
+        self._wifi_repair_offered = True
+
+        def go():
+            from .screens import WifiScreen
+            on_done = (lambda: self.screen.refresh(self)) if isinstance(self.screen, WifiScreen) else None
+            self.run_wifi_repair(on_done=on_done)
+        self.ask(self.tr("wifi.repair_prompt"), go, yes_no=True)
+
     cores_check = None              # last `cores check` reply (offline: installed cores vs the app's copies)
     update_info = None              # last update check reply (online: core releases, app version)
 
@@ -415,6 +458,7 @@ class App(object):
         self._watch_pairing()
         self._watch_usb_warning()
         self._watch_link_mode()
+        self._watch_wifi_repair()
         if self._post_update and not self.dialog:
             flag, self._post_update = self._post_update, None
             update.after_update(self, flag)

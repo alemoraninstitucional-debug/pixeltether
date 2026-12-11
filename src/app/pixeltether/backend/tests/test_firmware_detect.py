@@ -46,6 +46,16 @@ class DetectTests(unittest.TestCase):
         self.assertEqual(r["version"], "2508.0_TEST")
         self.assertTrue(r["default_assign"]["verified"])
 
+    def test_muos_2606_andromeda_version_and_manifest_file_paths(self):
+        r = firmware.detect(self.tree("muos_2606"))
+        self.assertEqual(r["id"], "muos")
+        self.assertEqual(r["version"], "2606.0_ANDROMEDA")
+        self.assertEqual(r["cores_dir"], "/opt/muos/share/core")
+        ci = r["core_install"]
+        self.assertEqual((ci["strategy"], ci["register"]), ("dir", "muos_manifest"))
+        self.assertEqual(ci["manifest_file_base"], "/opt/muos/share/info/manifest/core.json")
+        self.assertEqual(ci["manifest_file_user"], "/run/muos/storage/info/manifest/core.json")
+
     def test_unverified_marked(self):
         for k in ("arkos", "rocknix", "unofficialos", "amberelec", "knulli"):
             r = firmware.detect(self.tree(k))

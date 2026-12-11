@@ -49,7 +49,11 @@ def station_iface(s=None):
     s = s or wifi_state.stack()
     try:
         if s == "nmcli":
-            return broker.nm_wifi_device()
+            dev = broker.nm_wifi_device()
+            if dev:
+                return dev
+            devs = broker.nm_wifi_devices() or []
+            return devs[0]["device"] if devs else None
         if s == "iwd":
             devs = broker.iwd_devices()
             return devs[0] if devs else None
@@ -322,6 +326,8 @@ def connect(req, log=None):
     st = wifi_state.read_state()
     if st.get("radio") is False:
         wifi_state._set_radio(s, True)
+        wifi_state.set_user_radio_off(False)
+        iface = station_iface(s) or iface
     saved_ok = True
     with broker.masked(ssid, secret):
         if s == "nmcli":

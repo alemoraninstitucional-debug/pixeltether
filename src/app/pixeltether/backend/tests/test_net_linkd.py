@@ -106,16 +106,18 @@ class StatusTests(Base):
     def test_crash_leftovers_are_undone_by_next_start(self):
         env = self.inst("a")
         marker = os.path.join(env["_dir"], "marker")
+        journal = os.path.join(env["_dir"], "journal.json")
         p = self.start(env, marker=marker)
-        wait_for(lambda: os.path.exists(marker))
+        self.assertTrue(wait_for(lambda: os.path.exists(marker) and os.path.exists(journal)))
         p.kill()
         p.wait()
         self.assertTrue(os.path.exists(marker))
-        self.assertTrue(os.path.exists(os.path.join(env["_dir"], "journal.json")))
+        self.assertTrue(os.path.exists(journal))
         p2 = self.start(env)
-        wait_for(lambda: not os.path.exists(marker))
+        self.assertTrue(wait_for(lambda: not os.path.exists(marker) and not os.path.exists(journal)))
         self.assertFalse(os.path.exists(marker))
-        self.stop(p2)
+        self.assertFalse(os.path.exists(journal))
+        self.assertEqual(self.stop(p2), 0)
 
     def test_link_down_when_interface_vanishes(self):
         os.makedirs(os.path.join(self.fe.sysfs, "ptx0"))

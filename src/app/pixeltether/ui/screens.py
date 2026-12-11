@@ -1114,7 +1114,14 @@ class TransportScreen(Screen):
         self.cc_active = False
         if args:
             ptlog_info("leaving %s: %s" % (self.kind, " ".join(args)))
-            app.worker.submit(args, lambda r: app.refresh_status(), 60.0)
+            app._pending_teardown += 1
+
+            def _done(r):
+                app._pending_teardown = max(0, app._pending_teardown - 1)
+                app.refresh_status()
+                if app._quit_when_teardown_done and app._pending_teardown == 0:
+                    app.quit = True
+            app.worker.submit(args, _done, 60.0)
             if (app.status.get("state") or "idle") in ("searching", "connecting", "pairing", "waiting_usb"):
                 app.status = dict(app.status, state="idle")     # no lingering "in progress" indicator
         app.pop()
@@ -3008,6 +3015,7 @@ class WifiScreen(Screen):
             rows.append(item("wifi-scan", t("wifi.scan"), w.get("radio") is not False, icon="wifi-scan"))
             if c.get("ssid"):
                 rows.append(item("wifi-forget", t("wifi.forget", ssid=c["ssid"]), icon="disconnect"))
+        rows.append(item("wifi-repair", t("wifi.repair"), icon="restore-cores"))
         rows.append(head(t("wifi.sect_rooms")))
         rows += self.band_rows(app)
         rows.append(item("wifi-tether", t("tools.wifi_tether", state=onoff(w.get("tether"))), icon="hotspot"))
@@ -3035,6 +3043,8 @@ class WifiScreen(Screen):
         elif i == "wifi-forget":
             ssid = (self.cur or {}).get("ssid")
             app.ask(app.tr("wifi.forget_confirm", ssid=ssid), lambda: self._forget(app, ssid))
+        elif i == "wifi-repair":
+            app.run_wifi_repair(on_done=lambda: self.refresh(app))
         elif i == "wifi-adv":
             app.push(WifiAdvancedScreen())
 

@@ -58,6 +58,15 @@
             android:text="@string/configure_controls" />
 
         <com.google.android.material.button.MaterialButton
+            android:id="@+id/editOnscreen"
+            style="@style/Widget.Material3.Button.TonalButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:minHeight="48dp"
+            android:text="@string/edit_onscreen_controls" />
+
+        <com.google.android.material.button.MaterialButton
             android:id="@+id/battery"
             style="@style/Widget.Material3.Button.OutlinedButton"
             android:layout_width="match_parent"

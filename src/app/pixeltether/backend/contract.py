@@ -6,7 +6,7 @@ environment (PT_PORT_DIAG ...) ONLY for tests; production never sets them.
 import ipaddress
 import os
 
-APP_VERSION = "0.9.1"      # semantic version; must match packaging/build_package.py VERSION
+APP_VERSION = "0.10.0"      # semantic version; must match packaging/build_package.py VERSION
 PROTO = "pt7"           # pairing handshake protocol id (contract section 3)
 APP_NAME = "PixelTether"
 

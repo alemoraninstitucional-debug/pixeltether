@@ -9,12 +9,36 @@ NMCLI_SCRIPT = r"""#!/bin/bash
 echo "nmcli $*" >> "$FAKE_LOG"
 d="$FAKE_NM"; mkdir -p "$d"
 [ "$1" = "-w" ] && shift 2
+wlan_state() {
+  if [ -f "$d/unmanaged_wlan0" ]; then echo unmanaged
+  elif [ -f "$d/radio_off" ] || [ -f "$FAKE_RFKILL" ] || { [ -n "$FAKE_RFKILL_HARD" ] && [ -f "$FAKE_RFKILL_HARD" ]; }; then echo unavailable
+  elif [ -f "$d/active" ]; then echo connected
+  else echo disconnected
+  fi
+}
 case "$*" in
   "-t -f RUNNING general") [ -f "$d/stopped" ] && echo "not running" || echo running; exit 0;;
-  "-t -f DEVICE,TYPE,STATE device") printf 'wlan0:wifi:connected\nlo:loopback:unmanaged\n'; exit 0;;
+  "-t -f DEVICE,TYPE,STATE device") printf 'wlan0:wifi:%s\nlo:loopback:unmanaged\n' "$(wlan_state)"; exit 0;;
+  "-t -f DEVICE,STATE dev") printf 'wlan0:%s\nlo:unmanaged\n' "$(wlan_state)"; exit 0;;
   "radio wifi") [ -f "$d/radio_off" ] && echo disabled || echo enabled; exit 0;;
-  "radio wifi on") rm -f "$d/radio_off"; exit 0;;
-  "radio wifi off") : > "$d/radio_off"; exit 0;;
+  "radio all")
+    w=$([ -f "$d/radio_off" ] && echo disabled || echo enabled)
+    printf 'WIFI-HW  WIFI      WWAN-HW  WWAN\nenabled  %-8s  enabled  enabled\n' "$w"; exit 0;;
+  "radio wifi on")
+    if [ -f "$d/stuck" ]; then echo "Error: failed to enable Wi-Fi radio."; exit 1; fi
+    rm -f "$d/radio_off"; exit 0;;
+  "radio wifi off")
+    : > "$d/radio_off"
+    [ -n "$FAKE_NM_RADIO_BLOCKS_RFKILL" ] && : > "$FAKE_RFKILL"
+    exit 0;;
+  "device set "*|"dev set "*)
+    iface="$3"; mode="$5"
+    if [ "$mode" = "no" ]; then : > "$d/unmanaged_$iface"
+    elif [ "$mode" = "yes" ]; then
+      if [ -f "$d/stuck" ]; then echo "Error: device $iface stuck unmanaged."; exit 1; fi
+      rm -f "$d/unmanaged_$iface"
+    fi
+    exit 0;;
   "device disconnect "*) echo "$3" >> "$d/dev_disconnected"; rm -f "$d/active"; exit 0;;
   "-t -f UUID,TYPE,DEVICE connection show --active") [ -f "$d/active" ] && cat "$d/active"; exit 0;;
   "-t -f SSID device wifi list "*) cat "$d/ssids" 2>/dev/null; exit 0;;
@@ -157,4 +181,16 @@ esac
 exit 0
 """
 
-SCRIPTS = {"nmcli": NMCLI_SCRIPT, "connmanctl": CONNMANCTL_SCRIPT, "iwctl": IWCTL_SCRIPT}
+SYSTEMCTL_SCRIPT = r"""#!/bin/bash
+# fake systemctl: clears NetworkManager stuck latch on `restart NetworkManager`
+echo "systemctl $*" >> "$FAKE_LOG"
+d="$FAKE_NM"; mkdir -p "$d"
+if [ "$1" = "restart" ] && [ "$2" = "NetworkManager" ]; then
+  rm -f "$d/stuck" "$d/stopped"
+  exit 0
+fi
+exit 0
+"""
+
+SCRIPTS = {"nmcli": NMCLI_SCRIPT, "connmanctl": CONNMANCTL_SCRIPT, "iwctl": IWCTL_SCRIPT,
+           "systemctl": SYSTEMCTL_SCRIPT}

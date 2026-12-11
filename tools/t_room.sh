@@ -10,6 +10,18 @@ run() { rm -rf $T/cache; mkdir -p $T/cache; (cd $T && timeout 300 $B/room_loop $
 runc() { rm -rf $T/cache; mkdir -p $T/cache; (cd $T && timeout 300 $B/room_core $CORE $T/siomulti16.gba "$@" 2> $T/last_core.err | tail -3); }
 runl() { rm -rf $T/cache; mkdir -p $T/cache; (cd $T && timeout 300 $B/room_local $CORE $T/siomulti16.gba "$@" 2> $T/last_local.err | tail -4); }
 sess() { rm -rf $T/sess; mkdir -p $T/sess; timeout 280 $B/room_sess $T/sess 2> $T/last_sess.err | tail -3; }
+sec() { rm -rf $T/sec; mkdir -p $T/sec; timeout 120 $B/room_sec $T/sec 2> $T/last_sec.err | tail -12; }
+netlink() {
+  rm -rf $T/nl; mkdir -p $T/nl
+  GBCORE=$V/build/gambatte-x86_64/gambatte_pixeltether_libretro.so
+  if [ -f "$GBCORE" ] && [ -f "$V/tests/gambatte/gen_link_roms.py" ]; then
+    python3 $V/tests/gambatte/gen_link_roms.py $T/nl/gbroms >/dev/null
+    timeout 120 $B/room_netlink self $CORE $T/siomulti16.gba $T/nl $GBCORE $T/nl/gbroms/link_master.gb $T/nl/gbroms/link_slave.gb
+  else
+    timeout 120 $B/room_netlink self $CORE $T/siomulti16.gba $T/nl
+  fi
+  python3 -I $V/tests/pt_netlink_console_py.py $B/room_netlink
+}
 case "${1:-all}" in
   all)
     echo "== 2 players, D=2"; run 2 600 $T/cache --delay 2
@@ -18,15 +30,24 @@ case "${1:-all}" in
     echo "== untrusted core (empty trust list)"; : > $T/empty.trust; run 2 60 $T/cache --trust $T/empty.trust
     echo "== room_core 2 players, D=2"; runc 2 600 $T/cache --delay 2
     echo "== room_core 4 players, D=2"; runc 4 600 $T/cache --delay 2
+    echo "== room_core frame-0 siomulti IDs/connected (2, 3, 4 players)"; runc 2 180 $T/cache --delay 2 --boot; runc 3 180 $T/cache --delay 2 --boot; runc 4 180 $T/cache --delay 2 --boot
+    echo "== room_core slow console + jitter (1.5x frame + 30ms jitter, D=2)"; runc 2 180 $T/cache --delay 2 --boot --slow 1:25 --jitter 30
+    echo "== room_core bench (link overhead + 1.25x slow peer + jitter)"; runc 2 300 $T/cache --delay 2 --bench; runc 2 180 $T/cache --delay 2 --boot --slow 1:21 --jitter 8 --bench
+    echo "== room_core frame-0 corruption at frame 100 -> resync"; runc 2 240 $T/cache --delay 2 --boot --corrupt 100
     echo "== room_local: phone player + 1 console, D=2"; runl 1 600 $T/cache --delay 2
     echo "== room_local: phone player + 3 consoles, D=2"; runl 3 600 $T/cache --delay 2
     echo "== room_local: phone player + 1 console, paced real-time pad"; runl 1 400 $T/cache --delay 2 --paced
+    echo "== room_local: phone player + 2 consoles, frame-0 paced + slow jittery console"; runl 2 400 $T/cache --delay 2 --boot --paced --slow 1:25 --jitter 30
     echo "== room_local: phone alone (Start with nobody else), phone = Player 1"; runl 0 400 $T/cache --delay 2
     echo "== room_core: DIFFERENT games (siomulti N=16 / N=8), 2 players"; runc 2 600 $T/cache --delay 2 --rom2 $T/siomulti8.gba
     echo "== room_core: different games, 4 players"; runc 4 600 $T/cache --delay 2 --rom2 $T/siomulti8.gba
     echo "== room_core: ONE console, phone not playing (unconnected cable), D=2"; runc 1 600 $T/cache --delay 2
-    echo "== room_sess: pairing reuse, refusals with reasons, 32 MiB upload, different games, slot 0, no solo console"; sess ;;
+    echo "== room_sess: pairing reuse, refusals with reasons, 32 MiB upload, different games, slot 0, no solo console"; sess
+    echo "== room_sec: security review regression suite (findings 1-9)"; sec
+    echo "== room_netlink: @pixeltether-link + real cores + PTC7 pairing vs net_pair.py/linkd.py"; netlink ;;
+  netlink) netlink ;;
   sess) sess ;;
+  sec) sec ;;
   single) echo "== room_core: ONE console alone, D=2"; runc 1 600 $T/cache --delay 2
           echo "== room_core: ONE console alone, corruption at 200 -> resync"; runc 1 600 $T/cache --corrupt 200 ;;
   solo) runl 0 400 $T/cache --delay 2 ;;

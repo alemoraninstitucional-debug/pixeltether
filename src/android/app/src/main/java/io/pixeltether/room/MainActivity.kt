@@ -16,6 +16,7 @@ import android.widget.Toast
 import com.google.android.material.button.MaterialButtonToggleGroup
 import android.view.ViewGroup
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
@@ -25,6 +26,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.google.android.material.textfield.TextInputEditText
+import org.json.JSONArray
 import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : PadActivity() {
@@ -37,6 +39,18 @@ class MainActivity : PadActivity() {
     private lateinit var name: TextInputEditText
     private lateinit var keep: MaterialSwitch
     private lateinit var openClose: MaterialButton
+    private lateinit var consoleRoom: MaterialButton
+    private lateinit var consoleCard: View
+    private lateinit var consoleInfo: TextView
+    private lateinit var pairBox: View
+    private lateinit var pairPrompt: TextView
+    private lateinit var pairCode: TextView
+    private lateinit var pairConfirm: MaterialButton
+    private lateinit var pairReject: MaterialButton
+    private lateinit var consolePlay: MaterialButton
+    private lateinit var serverCard: View
+    private lateinit var startWarn: TextView
+    private lateinit var serverControls: View
     private lateinit var start: MaterialButton
     private lateinit var end: MaterialButton
     private lateinit var stats: TextView
@@ -50,6 +64,7 @@ class MainActivity : PadActivity() {
     private lateinit var romText: TextView
     private lateinit var saveText: TextView
     private lateinit var gameScreen: MaterialButton
+    private lateinit var lobbyCoreOpts: MaterialButton
     private val romPicker = registerForActivityResult(OpenDoc()) { u -> if (u != null) {
         persist(u, false); RoomPrefs.setRom(this, u, displayName(u)); renderOptions() } }
     private val savePicker = registerForActivityResult(OpenDoc()) { u -> if (u != null) {
@@ -77,9 +92,13 @@ class MainActivity : PadActivity() {
     } catch (_: Exception) { u.lastPathSegment ?: "?" }
     private val rows = ArrayList<Pair<TextView, LinearProgressIndicator>>()
     private var askDialog: AlertDialog? = null
+    private var pairDialog: AlertDialog? = null
+    private var lastPairKey = ""
+    private var pendingOpenConsole = false
     private var lostDialog: AlertDialog? = null
     private var updateDialog: AlertDialog? = null
     private var downloadDialog: AlertDialog? = null
+    private var coreOptsDialog: AlertDialog? = null
     private var downloadCancel: AtomicBoolean? = null
     private var pendingInstallRelease: Updater.ReleaseInfo? = null
     private val listener = { render() }
@@ -116,6 +135,12 @@ class MainActivity : PadActivity() {
         setContentView(R.layout.activity_main)
         buddy = findViewById(R.id.buddy); status = findViewById(R.id.status); hint = findViewById(R.id.hint)
         name = findViewById(R.id.name); keep = findViewById(R.id.keep); openClose = findViewById(R.id.openClose)
+        consoleRoom = findViewById(R.id.consoleRoom); consoleCard = findViewById(R.id.consoleCard)
+        consoleInfo = findViewById(R.id.consoleInfo); pairBox = findViewById(R.id.pairBox)
+        pairPrompt = findViewById(R.id.pairPrompt); pairCode = findViewById(R.id.pairCode)
+        pairConfirm = findViewById(R.id.pairConfirm); pairReject = findViewById(R.id.pairReject)
+        consolePlay = findViewById(R.id.consolePlay)
+        serverCard = findViewById(R.id.serverCard); startWarn = findViewById(R.id.startWarn); serverControls = findViewById(R.id.serverControls)
         start = findViewById(R.id.start); end = findViewById(R.id.end); stats = findViewById(R.id.stats)
         updateBanner = findViewById(R.id.updateBanner); checkUpdateBtn = findViewById(R.id.checkUpdate)
         val prefs = getSharedPreferences("room", MODE_PRIVATE)
@@ -126,6 +151,7 @@ class MainActivity : PadActivity() {
         bgOff = findViewById(R.id.bgOff); playLocal = findViewById(R.id.playLocal)
         localBox = findViewById(R.id.localBox); romText = findViewById(R.id.romText); saveText = findViewById(R.id.saveText)
         gameScreen = findViewById(R.id.gameScreen)
+        lobbyCoreOpts = findViewById(R.id.lobbyCoreOpts)
         val wifi = applicationContext.getSystemService(WIFI_SERVICE) as WifiManager
         val has5 = wifi.is5GHzBandSupported
         if (!has5) { RoomPrefs.setBand5(this, false); findViewById<View>(R.id.band5).isEnabled = false
@@ -144,6 +170,7 @@ class MainActivity : PadActivity() {
         findViewById<MaterialButton>(R.id.pickSave).setOnClickListener { savePicker.launch(arrayOf("*/*")) }
         findViewById<MaterialButton>(R.id.settings).setOnClickListener { startActivity(Intent(this, SettingsActivity::class.java)) }
         gameScreen.setOnClickListener { startActivity(Intent(this, GameActivity::class.java)) }
+        lobbyCoreOpts.setOnClickListener { showLobbyCoreOptions() }
         findViewById<MaterialButton>(R.id.play).setOnClickListener { startActivity(Intent(this, PlayActivity::class.java)) }
         findViewById<MaterialButton>(R.id.exitApp).setOnClickListener { exitApp() }
         renderOptions()
@@ -154,10 +181,22 @@ class MainActivity : PadActivity() {
             box.addView(t); box.addView(p); rows += t to p
         }
         openClose.setOnClickListener {
-            if (RoomState.phase == RoomState.Phase.OPEN || RoomState.phase == RoomState.Phase.PLAYING ||
-                RoomState.phase == RoomState.Phase.OPENING) RoomService.send(this, RoomService.ACTION_CLOSE)
-            else if (permissionsOk()) preflight()
+            if (RoomState.isServerActive) RoomService.send(this, RoomService.ACTION_CLOSE)
+            else if (!RoomState.isConsoleActive) {
+                pendingOpenConsole = false
+                if (permissionsOk()) preflight()
+            }
         }
+        consoleRoom.setOnClickListener {
+            if (RoomState.isConsoleActive) RoomService.send(this, RoomService.ACTION_CLOSE)
+            else if (!RoomState.isServerActive) {
+                pendingOpenConsole = true
+                if (permissionsOk()) preflightConsole()
+            }
+        }
+        pairConfirm.setOnClickListener { RoomService.send(this, RoomService.ACTION_CONFIRM_PAIR) }
+        pairReject.setOnClickListener { RoomService.send(this, RoomService.ACTION_REJECT_PAIR) }
+        consolePlay.setOnClickListener { startActivity(Intent(this, PlayActivity::class.java)) }
         start.setOnClickListener { RoomService.send(this, RoomService.ACTION_START) }
         end.setOnClickListener { RoomService.send(this, RoomService.ACTION_END) }
         findViewById<MaterialButton>(R.id.cores).setOnClickListener { refreshCores() }
@@ -192,8 +231,7 @@ class MainActivity : PadActivity() {
 
     /** closes the app cleanly: with a room open the consoles lose the game, so it asks first */
     private fun exitApp() {
-        val roomOn = RoomState.phase == RoomState.Phase.OPEN || RoomState.phase == RoomState.Phase.PLAYING ||
-            RoomState.phase == RoomState.Phase.OPENING
+        val roomOn = RoomState.isServerActive || RoomState.isConsoleActive
         if (!roomOn) { doExit(); return }
         MaterialAlertDialogBuilder(this).setTitle(R.string.exit_app).setMessage(R.string.exit_room_confirm)
             .setPositiveButton(R.string.exit_app) { _, _ -> doExit() }
@@ -234,13 +272,14 @@ class MainActivity : PadActivity() {
         updateDialog?.dismiss(); updateDialog = null
         downloadDialog?.dismiss(); downloadDialog = null
         askDialog?.dismiss(); askDialog = null
+        pairDialog?.dismiss(); pairDialog = null
         lostDialog?.dismiss(); lostDialog = null
+        coreOptsDialog?.dismiss(); coreOptsDialog = null
         super.onDestroy()
     }
 
     private fun renderOptions() {
-        val busy = RoomState.phase == RoomState.Phase.OPEN || RoomState.phase == RoomState.Phase.PLAYING ||
-            RoomState.phase == RoomState.Phase.OPENING
+        val busy = RoomState.isServerActive || RoomState.isConsoleActive
         val has5 = (applicationContext.getSystemService(WIFI_SERVICE) as WifiManager).is5GHzBandSupported
         findViewById<View>(R.id.band24).isEnabled = !busy
         findViewById<View>(R.id.band5).isEnabled = !busy && has5
@@ -259,10 +298,20 @@ class MainActivity : PadActivity() {
         Preflight.capabilityStep(this) { Preflight.batteryStep(this, false) { openRoom() } }
     }
 
+    private fun preflightConsole() {
+        Preflight.batteryStep(this, false) { openConsoleRoom() }
+    }
+
     private fun openRoom() {
         val n = name.text?.toString()?.trim().orEmpty().ifEmpty { Build.MODEL.take(22) }
         getSharedPreferences("room", MODE_PRIVATE).edit().putString("name", n).apply()
         RoomService.send(this, RoomService.ACTION_OPEN) { it.putExtra(RoomService.EXTRA_NAME, n) }
+    }
+
+    private fun openConsoleRoom() {
+        val n = name.text?.toString()?.trim().orEmpty().ifEmpty { Build.MODEL.take(22) }
+        getSharedPreferences("room", MODE_PRIVATE).edit().putString("name", n).apply()
+        RoomService.send(this, RoomService.ACTION_OPEN_CONSOLE) { it.putExtra(RoomService.EXTRA_NAME, n) }
     }
 
     private fun permissionsOk(): Boolean {
@@ -281,31 +330,86 @@ class MainActivity : PadActivity() {
         super.onRequestPermissionsResult(code, perms, res)
         val essential = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.NEARBY_WIFI_DEVICES
                         else Manifest.permission.ACCESS_FINE_LOCATION
-        if (checkSelfPermission(essential) == PackageManager.PERMISSION_GRANTED) preflight()
-        else { RoomState.message = getString(R.string.err_permission); render() }
+        if (checkSelfPermission(essential) == PackageManager.PERMISSION_GRANTED) {
+            if (pendingOpenConsole) preflightConsole() else preflight()
+        } else { RoomState.message = getString(R.string.err_permission); render() }
     }
 
     private fun render() {
         val s = RoomState
-        val open = s.phase == RoomState.Phase.OPEN || s.phase == RoomState.Phase.PLAYING
+        val serverOn = s.isServerActive
+        val consoleOn = s.isConsoleActive
+        val serverOpen = s.mode == RoomState.Mode.SERVER && (s.phase == RoomState.Phase.OPEN || s.phase == RoomState.Phase.PLAYING)
+        val anyActive = serverOn || consoleOn
         status.text = s.message.ifEmpty { getString(R.string.status_closed) }
-        hint.text = (if (open) getString(R.string.hint_console, s.ssid.removePrefix("DIRECT-PT-")) else s.trustStatus) +
-            (if (open && s.lastIssue.isNotEmpty()) "\n" + s.lastIssue else "")
-        openClose.text = getString(if (open || s.phase == RoomState.Phase.OPENING) R.string.close_room else R.string.open_room)
-        name.isEnabled = !open && s.phase != RoomState.Phase.OPENING
-        // Start with 1 ready player: the phone alone, or a single console (unconnected link cable)
+        val peerLabel = s.peerName.ifEmpty { s.peerIp.ifEmpty { getString(R.string.console_peer_fallback) } }
+        hint.text = when {
+            consoleOn && s.isConsoleLinked -> getString(R.string.console_hint_linked, peerLabel, s.peerIp)
+            consoleOn && s.phase == RoomState.Phase.OPEN -> getString(R.string.console_hint_join, s.ssid.removePrefix("DIRECT-PT-"))
+            serverOpen -> getString(R.string.hint_console, s.ssid.removePrefix("DIRECT-PT-")) +
+                (if (s.lastIssue.isNotEmpty()) "\n" + s.lastIssue else "")
+            else -> s.trustStatus
+        }
+        openClose.isEnabled = !consoleOn
+        openClose.text = getString(if (serverOn) R.string.close_room else R.string.open_room)
+        consoleRoom.isEnabled = !serverOn
+        consoleRoom.text = getString(if (consoleOn) R.string.close_console_room else R.string.host_console_room)
+        name.isEnabled = !anyActive
+        consoleCard.visibility = if (consoleOn) View.VISIBLE else View.GONE
+        serverCard.visibility = if (consoleOn) View.GONE else View.VISIBLE
+        serverControls.visibility = if (consoleOn) View.GONE else View.VISIBLE
+        gameScreen.visibility = if (consoleOn) View.GONE else View.VISIBLE
+        if (consoleOn) {
+            consoleInfo.text = if (s.peerIp.isNotEmpty()) "${s.message}\n${s.ownerIp} ↔ ${s.peerIp}" else s.message
+            val showPair = s.linkState == "pairing" && s.pairCode.isNotEmpty()
+            pairBox.visibility = if (showPair) View.VISIBLE else View.GONE
+            if (showPair) {
+                pairCode.text = s.pairCode
+                pairPrompt.text = if (s.localConfirmed) getString(R.string.pair_waiting_peer, peerLabel)
+                                  else getString(R.string.pair_prompt, peerLabel)
+                pairConfirm.isEnabled = !s.localConfirmed
+                pairReject.isEnabled = true
+                val pk = "${s.pairCode}|${s.peerName}|${s.peerIp}"
+                if (!s.localConfirmed && pairDialog == null && pk != lastPairKey) {
+                    lastPairKey = pk
+                    pairDialog = MaterialAlertDialogBuilder(this).setTitle(R.string.pair_title)
+                        .setMessage(getString(R.string.pair_prompt, peerLabel) + "\n\n" + s.pairCode)
+                        .setCancelable(false)
+                        .setPositiveButton(R.string.pair_confirm) { _, _ ->
+                            pairDialog = null
+                            RoomService.send(this, RoomService.ACTION_CONFIRM_PAIR)
+                        }
+                        .setNegativeButton(R.string.pair_reject) { _, _ ->
+                            pairDialog = null
+                            RoomService.send(this, RoomService.ACTION_REJECT_PAIR)
+                        }.showPad()
+                } else if (s.localConfirmed && pairDialog != null) {
+                    pairDialog?.dismiss(); pairDialog = null
+                }
+            } else {
+                pairDialog?.dismiss(); pairDialog = null
+                if (s.linkState != "pairing") lastPairKey = ""
+            }
+            consolePlay.visibility = if (s.isConsoleLinked) View.VISIBLE else View.GONE
+        } else {
+            pairDialog?.dismiss(); pairDialog = null; lastPairKey = ""
+        }
+        // Start with 1 ready player: the phone alone, or a single console (unconnected link cable; gpSP >= 2.2.0)
         val localOn = s.localSlot in 0..3
         val ready = s.slots.withIndex().count { (i, sl) -> sl.state == 3 && i != s.localSlot } + (if (localOn) 1 else 0)
-        start.isEnabled = s.phase == RoomState.Phase.OPEN && ready >= 1
+        val soloBlocked = serverOpen && s.phase == RoomState.Phase.OPEN && CoreBuild.blocksSoloStart(s.slots, s.localSlot)
+        startWarn.visibility = if (soloBlocked) View.VISIBLE else View.GONE
+        start.isEnabled = serverOpen && s.phase == RoomState.Phase.OPEN && ready >= 1 && !soloBlocked
         renderOptions()
-        gameScreen.isEnabled = s.phase == RoomState.Phase.PLAYING
+        gameScreen.isEnabled = serverOpen && s.phase == RoomState.Phase.PLAYING
+        lobbyCoreOpts.visibility = if (serverOpen && s.phase == RoomState.Phase.OPEN && localOn) View.VISIBLE else View.GONE
         // the screen stays on while consoles are in the room
-        if (open || s.phase == RoomState.Phase.OPENING) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (anyActive) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        if (s.phase == RoomState.Phase.PLAYING) {
+        if (serverOpen && s.phase == RoomState.Phase.PLAYING) {
             if (!gameLaunched) { gameLaunched = true; startActivity(Intent(this, GameActivity::class.java)) }
         } else gameLaunched = false
-        end.isEnabled = s.phase == RoomState.Phase.PLAYING
+        end.isEnabled = serverOpen && s.phase == RoomState.Phase.PLAYING
         var uploading = false
         for (i in 0 until 4) {
             val sl = s.slots[i]; val (t, p) = rows[i]
@@ -314,34 +418,37 @@ class MainActivity : PadActivity() {
                 1 -> getString(R.string.st_joined); 2 -> getString(R.string.st_uploading); 3 -> getString(R.string.st_ready)
                 4 -> getString(R.string.st_playing); 5 -> getString(R.string.st_gone); else -> ""
             }.let { if (i == s.localSlot && sl.state in 3..4) getString(R.string.st_phone) + " " + it else it }
-            t.text = getString(R.string.player_row, i + 1, who, st)
+            val core = if (sl.state in 1..4) CoreBuild.format(sl.build) else ""
+            val row = getString(R.string.player_row, i + 1, who, st).trimEnd()
+            t.text = if (core.isNotEmpty()) "$row · $core" else row
             if (sl.state == 2 && sl.progress in 0..99) {
                 uploading = true
                 val what = when (sl.what) { "core" -> getString(R.string.what_core); "state" -> getString(R.string.what_state)
                                             else -> getString(R.string.what_game) }
-                t.text = getString(R.string.receiving, what, sl.name, sl.progress)
+                val rec = getString(R.string.receiving, what, sl.name, sl.progress)
+                t.text = if (core.isNotEmpty()) "$rec · $core" else rec
                 p.visibility = View.VISIBLE; p.progress = sl.progress
             } else p.visibility = View.GONE
         }
         buddy.mode = when {
-            s.stationLost || s.phase == RoomState.Phase.FAILED -> PixeltheView.Mode.SCARED
-            uploading -> PixeltheView.Mode.WORKING
-            s.phase == RoomState.Phase.PLAYING -> PixeltheView.Mode.HAPPY
-            open -> PixeltheView.Mode.LOOK
+            s.stationLost || s.phase == RoomState.Phase.FAILED || (consoleOn && s.linkState == "error") -> PixeltheView.Mode.SCARED
+            uploading || (consoleOn && s.linkState == "pairing") -> PixeltheView.Mode.WORKING
+            (serverOpen && s.phase == RoomState.Phase.PLAYING) || s.isConsoleLinked -> PixeltheView.Mode.HAPPY
+            serverOpen || consoleOn -> PixeltheView.Mode.LOOK
             else -> PixeltheView.Mode.FLOAT
         }
-        stats.text = if (!open) "" else buildString {
+        stats.text = if (!serverOpen) "" else buildString {
             append(getString(if (s.jit) R.string.jit_yes else R.string.jit_no)).append('\n')
             s.slots.forEachIndexed { i, sl ->
                 if (sl.state >= 3) append(getString(R.string.stats_row, i + 1, sl.frame, sl.rttMs, sl.resyncs)).append('\n')
             }
         }
         if (s.asks.isNotEmpty() && askDialog == null) {
-            val (peer, who) = s.asks.first()
+            val (sid, who) = s.asks.first()
             askDialog = MaterialAlertDialogBuilder(this).setTitle(R.string.ask_title)
                 .setMessage(getString(R.string.ask_text, who)).setCancelable(false)
-                .setPositiveButton(R.string.accept) { _, _ -> answer(peer, true) }
-                .setNegativeButton(R.string.reject) { _, _ -> answer(peer, false) }.showPad()
+                .setPositiveButton(R.string.accept) { _, _ -> answer(sid, true) }
+                .setNegativeButton(R.string.reject) { _, _ -> answer(sid, false) }.showPad()
         }
         if (s.stationLost && lostDialog == null) {
             lostDialog = MaterialAlertDialogBuilder(this).setTitle(R.string.lost_title)
@@ -362,10 +469,10 @@ class MainActivity : PadActivity() {
         }
     }
 
-    private fun answer(peer: Int, ok: Boolean) {
+    private fun answer(sid: String, ok: Boolean) {
         askDialog = null
         RoomService.send(this, RoomService.ACTION_ANSWER) {
-            it.putExtra(RoomService.EXTRA_PEER, peer); it.putExtra(RoomService.EXTRA_OK, ok)
+            it.putExtra(RoomService.EXTRA_SID, sid); it.putExtra(RoomService.EXTRA_OK, ok)
         }
     }
 
@@ -632,6 +739,42 @@ class MainActivity : PadActivity() {
             else -> getString(R.string.update_install_failed, res.detail ?: "unknown")
         }
         showMessage(R.string.update_available_title, msg)
+    }
+
+    private fun showLobbyCoreOptions() {
+        val arr = try { JSONArray(NativeHost.coreOptions()) } catch (_: Exception) { JSONArray() }
+        if (arr.length() == 0) {
+            Toast.makeText(this, R.string.core_wait_start, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        var dlg: AlertDialog? = null
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            val vals = o.getJSONArray("values")
+            val values = Array(vals.length()) { vals.getString(it) }
+            if (values.isEmpty()) continue
+            val locked = o.optBoolean("locked", false)
+            val key = o.getString("key"); val cur = o.getString("cur")
+            val b = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+                text = o.getString("desc") + ": " + cur + if (locked) "\n(" + getString(R.string.locked) + ")" else ""
+                isAllCaps = false; isEnabled = !locked
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                setOnClickListener {
+                    MaterialAlertDialogBuilder(this@MainActivity).setTitle(o.getString("desc"))
+                        .setSingleChoiceItems(values, values.indexOf(cur)) { d, which ->
+                            if (!NativeHost.setCoreOption(key, values[which]))
+                                Toast.makeText(this@MainActivity, R.string.core_set_failed, Toast.LENGTH_SHORT).show()
+                            d.dismiss(); dlg?.dismiss(); showLobbyCoreOptions()
+                        }.showPad()
+                }
+            }
+            box.addView(b)
+        }
+        coreOptsDialog?.dismiss()
+        dlg = MaterialAlertDialogBuilder(this).setTitle(R.string.menu_core).setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton(android.R.string.ok, null).showPad()
+        coreOptsDialog = dlg
     }
 
     private fun showMessage(titleRes: Int, message: String) {

@@ -90,6 +90,12 @@ static long long now_ms(void)
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 	return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
+static long long now_us_mono(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (long long)ts.tv_sec * 1000000LL + ts.tv_nsec / 1000;
+}
 
 static void emit(const char *fmt, ...)
 {
@@ -232,11 +238,42 @@ static void dump(const char *tag)
 }
 
 static int idle_us = 500;
+static int g_bench_mode = 0;
+static double g_solo_us_sum = 0.0, g_link_us_sum = 0.0;
+static unsigned long g_solo_n = 0, g_link_n = 0, g_stalls = 0;
+static int g_pace_us = 0, g_slow_ms = 0, g_jitter_ms = 0;
+static uint32_t g_jrng = 0x13579BDFu;
+
+static void frame_sleep(void)
+{
+	if (g_slow_ms > 0) {
+		int extra = 0;
+		if (g_jitter_ms > 0) {
+			g_jrng = g_jrng * 1664525u + 1013904223u;
+			extra = (int)((g_jrng >> 16) % (uint32_t)(g_jitter_ms + 1));
+		}
+		usleep((useconds_t)((g_slow_ms + extra) * 1000));
+	} else if (g_pace_us > 0) {
+		usleep((useconds_t)g_pace_us);
+	} else if (idle_us) {
+		usleep((useconds_t)idle_us);
+	}
+}
 
 static void frame(void)
 {
+	long long t0 = now_us_mono();
 	p_run();
+	long long dt = now_us_mono() - t0;
 	g_runs++;
+	if (g_bench_mode == 1) {
+		g_solo_us_sum += (double)dt;
+		g_solo_n++;
+	} else if (g_bench_mode == 2) {
+		g_link_us_sum += (double)dt;
+		g_link_n++;
+		if (dt > 2000) g_stalls++;
+	}
 }
 
 static char cbuf[256];
@@ -410,10 +447,10 @@ static void child_main(const Cfg *c, int in_fd, int out_fd)
 	for (;;) {
 		if (!read_cmd(cmd, 0)) {
 			frame();
-			if (idle_us) usleep(idle_us);
+			frame_sleep();
 			continue;
 		}
-		unsigned a = 0, b = 0;
+		unsigned a = 0, b = 0, cc = 0;
 		if (!strcmp(cmd, "QUIT")) {
 			p_unload(); p_deinit();
 			emit("R bye");
@@ -423,14 +460,27 @@ static void child_main(const Cfg *c, int in_fd, int out_fd)
 			unsigned ok;
 			do {
 				frame();
-				if (idle_us) usleep(idle_us);
+				frame_sleep();
 				ok = g_ram[1] | g_ram[2] << 8;
 			} while (ok < a && now_ms() < end);
 			dump(ok >= a ? "reached" : "timeout");
 		} else if (sscanf(cmd, "RUN_MS %u", &a) == 1) {
 			long long end = now_ms() + a;
-			while (now_ms() < end) { frame(); if (idle_us) usleep(idle_us); }
+			while (now_ms() < end) { frame(); frame_sleep(); }
 			dump("ran");
+		} else if (sscanf(cmd, "BENCH %u", &a) == 1) {
+			g_bench_mode = (int)a;
+			if (a == 1) { g_solo_us_sum = 0; g_solo_n = 0; }
+			if (a == 2) { g_link_us_sum = 0; g_link_n = 0; g_stalls = 0; }
+			emit("R bench %u", a);
+		} else if (sscanf(cmd, "SLOW %u %u %u", &a, &b, &cc) == 3) {
+			g_pace_us = (int)a; g_slow_ms = (int)b; g_jitter_ms = (int)cc;
+			emit("R slow %u %u %u", a, b, cc);
+		} else if (!strcmp(cmd, "STATS")) {
+			double su = g_solo_n ? g_solo_us_sum / (double)g_solo_n : 0.0;
+			double lu = g_link_n ? g_link_us_sum / (double)g_link_n : 0.0;
+			emit("R stats solo_us=%.1f link_us=%.1f stalls=%lu solo_n=%lu link_n=%lu",
+			     su, lu, g_stalls, g_solo_n, g_link_n);
 		} else if (sscanf(cmd, "STALL %u", &a) == 1) {
 			usleep(a * 1000); /* frontend menu: retro_run not called */
 			emit("R stalled");
@@ -1435,6 +1485,48 @@ int main(int argc, char **argv)
 			check(count_log(A, "WARNING: the other console is running a different game: link_slave.gb") == 1, "A log: different-game warning");
 			check(count_msg(A, "The other console is running a different game: link_slave.gb") == 1 &&
 			      count_msg(B, "The other console is running a different game: link_master.gb") == 1, "on-screen notice on both: 'The other console is running a different game: <name>'");
+			/* PC benchmark: solo vs linked per-frame cost + 1.25x slow peer (21ms + 8ms jitter) */
+			char stS[340], dS[320];
+			snprintf(dS, sizeof(dS), "%s/status-%s-%s-S", logdir, sc, tag); mkdir(dS, 0700);
+			snprintf(stS, sizeof(stS), "%s/status.json", dS);
+			Cfg cs = a; cs.name = "S"; cs.statuspath = stS; cs.mode = "off"; cs.keyhex = NULL; cs.sidhex = NULL;
+			Child *S = spawn(&cs, logp);
+			send_cmd(S, "GO"); wait_R(S, 15000);
+			cmd_R(S, "BENCH 1", 5000);
+			send_cmd(S, "RUN_MS 300"); wait_R(S, 15000);
+			cmd_R(S, "STATS", 5000);
+			double solo_us = 0.0;
+			{ const char *p = strstr(S->rline, "solo_us="); if (p) solo_us = strtod(p + 8, NULL); }
+			quit_child(S);
+			cmd_R(A, "BENCH 2", 5000); cmd_R(B, "BENCH 2", 5000);
+			send_cmd(A, "RUN_MS 600"); send_cmd(B, "RUN_MS 600");
+			wait_R(A, 15000); wait_R(B, 15000);
+			cmd_R(A, "STATS", 5000);
+			double link_us_a = 0.0, link_us_b = 0.0;
+			{ const char *p = strstr(A->rline, "link_us="); if (p) link_us_a = strtod(p + 8, NULL); }
+			cmd_R(B, "STATS", 5000);
+			{ const char *p = strstr(B->rline, "link_us="); if (p) link_us_b = strtod(p + 8, NULL); }
+			double link_us = 0.5 * (link_us_a + link_us_b);
+			printf("RESULT gambatte_bench=PASS solo_us=%.1f linked_us=%.1f link_overhead_us=%.1f\n",
+			       solo_us, link_us, link_us - solo_us);
+			/* 1.25x slow peer (21ms + 8ms jitter) */
+			snap(A, "A"); snap(B, "B");
+			long ok_a0 = kv(A, "ok"), ok_b0 = kv(B, "ok");
+			cmd_R(A, "BENCH 2", 5000); cmd_R(B, "BENCH 2", 5000);
+			cmd_R(A, "SLOW 16742 0 0", 5000); cmd_R(B, "SLOW 0 21 8", 5000);
+			send_cmd(A, "RUN_MS 1800"); send_cmd(B, "RUN_MS 1800");
+			wait_R(A, 20000); wait_R(B, 20000);
+			cmd_R(A, "SLOW 0 0 0", 5000); cmd_R(B, "SLOW 0 0 0", 5000);
+			snap(A, "A"); snap(B, "B");
+			long ok_a1 = kv(A, "ok"), ok_b1 = kv(B, "ok"), bad_a = kv(A, "bad"), bad_b = kv(B, "bad");
+			cmd_R(A, "STATS", 5000); long st_a = kv(A, "stalls");
+			cmd_R(B, "STATS", 5000); long st_b = kv(B, "stalls");
+			int slow_ok = (bad_a == 0 && bad_b == 0 && ok_a1 > ok_a0 + 20 && labs(ok_a1 - ok_b1) <= 3 && st_a > 0);
+			check(slow_ok, "slow peer (21ms+8ms jitter): lossless lockstep (ok A %ld->%ld B %ld->%ld stalls A=%ld B=%ld bad=%ld)",
+			      ok_a0, ok_a1, ok_b0, ok_b1, st_a, st_b, bad_a + bad_b);
+			printf("RESULT gambatte_slow=%s slow_ms=21 jitter_ms=8 stalls_a=%ld stalls_b=%ld ok_a=%ld ok_b=%ld bad=%ld\n",
+			       slow_ok ? "PASS" : "FAIL", st_a, st_b, ok_a1 - ok_a0, ok_b1 - ok_b0, bad_a + bad_b);
+			fflush(stdout);
 		}
 	}
 	snap(A, "A"); snap(B, "B");

@@ -112,6 +112,170 @@ class MuosStrategy(FwBase):
         self.assertEqual(self.run_cmd("info")[1]["cores"][1]["registered"], ["Nintendo Game Boy Advance"])
 
 
+class Muos2606Strategy(FwBase):
+    """muOS 2606.0 "Andromeda" single-file manifest (core.json: user SD copy overriding stock)."""
+    kind = "muos_2606"
+    STOCK_REL = "opt/muos/share/info/manifest/core.json"
+    USER_REL = "run/muos/storage/info/manifest/core.json"
+
+    def _add_catalog_cores(self):
+        import hashlib
+        specs = [
+            ("nes", "FCEUmm", "PixelTether Link (FCEUmm)", "fceumm_libretro.so", ["nes"],
+             {"nes": ["Nintendo NES-Famicom", "NES"]}),
+            ("snes", "Snes9x", "PixelTether Link (Snes9x)", "snes9x_libretro.so", ["snes"],
+             {"snes": ["Nintendo SNES-SFC", "SNES"]}),
+            ("neogeo", "FBNeo", "PixelTether Link (FBNeo)", "fbneo_libretro.so", ["neogeo"],
+             {"neogeo": ["SNK Neo Geo", "NEOGEO"]}),
+        ]
+        cdir = os.path.join(self.app, "cores", "catalog")
+        bdir = os.path.join(self.app, "cores", "aarch64", "glibc2.28")
+        os.makedirs(cdir, exist_ok=True)
+        for cid, name, label, stock, systems, muos_folders in specs:
+            so = b"\x7fELFfake-core-LIBNAME=" + name.encode() + b" " + cid.encode() * 64
+            info = ('display_name = "%s"\n' % label).encode()
+            with open(os.path.join(bdir, "%s_pixeltether_libretro.so" % cid), "wb") as f:
+                f.write(so)
+            with open(os.path.join(bdir, "%s_pixeltether_libretro.info" % cid), "wb") as f:
+                f.write(info)
+            man = {
+                "schema": 1, "kind": "core", "core": cid, "name": name, "label": label,
+                "version": "1.0.0", "min_app": "0.8.2", "capability": "link-serial",
+                "asset": "PixelTether-%s-v1.0.0-core.zip" % cid,
+                "so": "%s_pixeltether_libretro.so" % cid,
+                "info": "%s_pixeltether_libretro.info" % cid,
+                "stock": stock, "systems": systems, "muos_folders": muos_folders,
+                "files": {"aarch64": {
+                    "so": {"sha256": hashlib.sha256(so).hexdigest(), "size": len(so)},
+                    "info": {"sha256": hashlib.sha256(info).hexdigest(), "size": len(info)},
+                }},
+            }
+            with open(os.path.join(cdir, cid + ".json"), "w") as f:
+                json.dump(man, f)
+
+    def user_doc(self):
+        return jload(self.read(self.USER_REL))
+
+    def test_install_registers_all_six_systems_and_stock_is_never_touched(self):
+        self._add_catalog_cores()
+        stock_before = self.read(self.STOCK_REL)
+        self.assertFalse(os.path.exists(os.path.join(self.root, self.USER_REL)))
+
+        rc, r = self.run_cmd("install")
+        self.assertEqual(rc, 0, r)
+        self.assertEqual(r["registered"], ["core.json"])
+        self.assertEqual(r["register_mechanism"], "muos_manifest")
+        self.assertFalse(r["needs_frontend_restart"])
+        self.assertEqual(self.read(self.STOCK_REL), stock_before)
+
+        doc = self.user_doc()
+        expected = [
+            ("Nintendo Game Boy Advance", "PixelTether Link (gpSP)", "gpsp_pixeltether_libretro.so", "gpSP"),
+            ("Nintendo Game Boy", "PixelTether Link (Gambatte)", "gambatte_pixeltether_libretro.so", "Gambatte"),
+            ("Nintendo Game Boy Color", "PixelTether Link (Gambatte)", "gambatte_pixeltether_libretro.so", "Gambatte"),
+            ("Nintendo NES-Famicom", "PixelTether Link (FCEUmm)", "nes_pixeltether_libretro.so", "FCEUmm"),
+            ("Nintendo SNES-SFC", "PixelTether Link (Snes9x)", "snes_pixeltether_libretro.so", "Snes9x"),
+            ("SNK Neo Geo", "PixelTether Link (FBNeo)", "neogeo_pixeltether_libretro.so", "FBNeo"),
+        ]
+        for syskey, label, sofile, cfg in expected:
+            with self.subTest(syskey):
+                lr = doc[syskey]["libretro"]
+                self.assertIn(label, lr)
+                self.assertEqual(lr[label]["core"], sofile)
+                self.assertEqual(lr[label]["name"], label)
+                self.assertEqual((lr[label]["launcher"], lr[label]["config"]), ("general.sh", cfg))
+                self.assertTrue(doc[syskey]["folders"])
+
+        # Re-install is idempotent
+        before = self.tree_snapshot()
+        rc, r = self.run_cmd("install")
+        self.assertEqual((rc, r["registered"]), (0, []), r)
+        self.assertEqual(self.tree_snapshot(), before)
+
+    def test_uninstall_removes_created_user_core_json_and_partial_uninstall_keeps_others(self):
+        self._add_catalog_cores()
+        before = self.tree_snapshot()
+        stock_before = self.read(self.STOCK_REL)
+        self.assertEqual(self.run_cmd("install")[0], 0)
+        self.assertTrue(os.path.isfile(os.path.join(self.root, self.USER_REL)))
+
+        # Partial uninstall removes ONLY the uninstalled core's entry
+        rc, r = self.run_cmd("uninstall", "snes")
+        self.assertEqual(rc, 0, r)
+        doc = self.user_doc()
+        self.assertNotIn("PixelTether Link (Snes9x)", doc["Nintendo SNES-SFC"]["libretro"])
+        self.assertIn("PixelTether Link (gpSP)", doc["Nintendo Game Boy Advance"]["libretro"])
+        self.assertIn("PixelTether Link (FBNeo)", doc["SNK Neo Geo"]["libretro"])
+
+        # Full uninstall removes the user core.json we created and restores exact snapshot
+        rc, r = self.run_cmd("uninstall")
+        self.assertEqual(rc, 0, r)
+        self.assertFalse(os.path.exists(os.path.join(self.root, self.USER_REL)))
+        self.assertEqual(self.read(self.STOCK_REL), stock_before)
+        self.assertEqual(self.manifest()["registrations"], {})
+        self.assertEqual(self.tree_snapshot(), before)
+
+    def test_existing_user_core_json_wins_and_is_restored_byte_identical(self):
+        stock_before = self.read(self.STOCK_REL)
+        mine = json.dumps({
+            "Nintendo Game Boy Advance": {
+                "catalogue": "My GBA", "runtime": "retroarch", "default": "gpSP",
+                "folders": ["gba", "my-gba"],
+                "libretro": {"gpSP": {"name": "gpSP", "core": "gpsp_libretro.so",
+                                      "launcher": "custom.sh", "config": "MyGBA"}},
+                "custom_flag": True,
+            },
+            "Nintendo Game Boy": {
+                "catalogue": "My GB", "runtime": "retroarch", "default": "Gambatte",
+                "folders": ["gb"],
+                "libretro": {"Gambatte": {"name": "Gambatte", "core": "gambatte_libretro.so",
+                                          "launcher": "custom.sh", "config": "MyGB"}},
+            },
+        }, indent=2)
+        self.write(self.USER_REL, mine)
+        rc, r = self.run_cmd("install")
+        self.assertEqual(rc, 0, r)
+        doc = self.user_doc()
+        self.assertTrue(doc["Nintendo Game Boy Advance"]["custom_flag"])
+        self.assertEqual(doc["Nintendo Game Boy Advance"]["libretro"]["PixelTether Link (gpSP)"]["launcher"],
+                         "custom.sh")
+        self.assertEqual(self.read(self.STOCK_REL), stock_before)
+        self.assertEqual(self.run_cmd("uninstall")[0], 0)
+        self.assertEqual(self.read(self.USER_REL), mine.encode())
+
+    def test_user_edit_to_other_system_preserved_when_uninstalling(self):
+        self.assertEqual(self.run_cmd("install")[0], 0)
+        doc = self.user_doc()
+        doc["Nintendo SNES-SFC"]["user_note"] = "kept"
+        self.write(self.USER_REL, json.dumps(doc, indent=4) + "\n")
+        rc, r = self.run_cmd("uninstall")
+        self.assertEqual(rc, 0, r)
+        after = self.user_doc()
+        self.assertEqual(after["Nintendo SNES-SFC"]["user_note"], "kept")
+        self.assertNotIn("PixelTether Link (gpSP)", after["Nintendo Game Boy Advance"]["libretro"])
+        self.assertNotIn("PixelTether Link (Gambatte)", after["Nintendo Game Boy"]["libretro"])
+
+    def test_nested_namespace_core_json_layout_supported(self):
+        nested = {
+            "Nintendo": {
+                "Nintendo Game Boy Advance": {
+                    "catalogue": "Nintendo Game Boy Advance", "runtime": "retroarch", "default": "mGBA",
+                    "folders": ["gba"],
+                    "libretro": {"gpSP": {"name": "gpSP", "core": "gpsp_libretro.so",
+                                          "launcher": "general.sh", "config": "gpSP"}},
+                }
+            }
+        }
+        self.write(self.STOCK_REL, json.dumps(nested, indent=4) + "\n")
+        rc, r = self.run_cmd("install", "gpsp")
+        self.assertEqual(rc, 0, r)
+        doc = self.user_doc()
+        self.assertEqual(doc["Nintendo"]["Nintendo Game Boy Advance"]["libretro"]["PixelTether Link (gpSP)"]["core"],
+                         "gpsp_pixeltether_libretro.so")
+        self.assertEqual(self.run_cmd("uninstall", "gpsp")[0], 0)
+        self.assertFalse(os.path.exists(os.path.join(self.root, self.USER_REL)))
+
+
 class OverlayBase(FwBase):
     """ROCKNIX-like /tmp/cores overlay (lower RO squashfs, upper /storage/cores)."""
     kind = "rocknix"

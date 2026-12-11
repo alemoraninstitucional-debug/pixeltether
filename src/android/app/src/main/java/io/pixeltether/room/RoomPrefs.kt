@@ -23,6 +23,10 @@ object RoomPrefs {
     fun setInput(c: Context, v: Int) = p(c).edit().putInt("input", v).apply()
     fun batteryAsked(c: Context) = p(c).getBoolean("batteryAsked", false)
     fun setBatteryAsked(c: Context) = p(c).edit().putBoolean("batteryAsked", true).apply()
+    fun drcWarned(c: Context) = p(c).getBoolean("drcWarned", false)
+    fun setDrcWarned(c: Context) = p(c).edit().putBoolean("drcWarned", true).apply()
+    fun perfOverlay(c: Context) = p(c).getBoolean("perfOverlay", false)
+    fun setPerfOverlay(c: Context, v: Boolean) = p(c).edit().putBoolean("perfOverlay", v).apply()
 
     fun romUri(c: Context): Uri? = p(c).getString("romUri", null)?.let { Uri.parse(it) }
     fun romName(c: Context) = p(c).getString("romName", "") ?: ""

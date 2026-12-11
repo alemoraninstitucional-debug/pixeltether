@@ -485,9 +485,60 @@ def stacks():
     return out
 
 
-def wifi_summary(iwl=None, st=None):
+def _rfkill_info():
+    """Read rfkill soft/hard blocks from /sys/class/rfkill and `rfkill list` (read-only)."""
+    sys_lines, wlan_soft, wlan_hard = [], [], []
+    for r in _ls(_sys("/class/rfkill")):
+        d = _sys("/class/rfkill/" + r)
+        name = _rd(d + "/name", 40)
+        rtype = _rd(d + "/type", 20)
+        soft = _rd(d + "/soft", 4)
+        hard = _rd(d + "/hard", 4)
+        sys_lines.append("%s name=%s type=%s soft=%s hard=%s" % (r, name, rtype, soft, hard))
+        if rtype.lower() == "wlan":
+            if soft in ("0", "1"):
+                wlan_soft.append(soft == "1")
+            if hard in ("0", "1"):
+                wlan_hard.append(hard == "1")
+    cmd_lines = _run(["rfkill", "list"], 40)
+    if cmd_lines:
+        cur_wlan = False
+        for ln in cmd_lines:
+            if re.match(r"^\d+:", ln):
+                cur_wlan = bool(re.search(r"wireless\s+lan|\bwlan\b|\bwifi\b", ln, re.I))
+            elif cur_wlan:
+                ms = re.search(r"soft blocked:\s*(yes|no)", ln, re.I)
+                if ms:
+                    wlan_soft.append(ms.group(1).lower() == "yes")
+                mh = re.search(r"hard blocked:\s*(yes|no)", ln, re.I)
+                if mh:
+                    wlan_hard.append(mh.group(1).lower() == "yes")
+    return {"sys_lines": sys_lines, "cmd_lines": cmd_lines,
+            "soft": any(wlan_soft) if wlan_soft else None,
+            "hard": any(wlan_hard) if wlan_hard else None}
+
+
+def _nm_info():
+    """Read NetworkManager radio and device state via nmcli (read-only)."""
+    running = [x.strip() for x in _run(["nmcli", "-t", "-f", "RUNNING", "general"], 5) if x.strip()]
+    radio_wifi = [x.strip() for x in _run(["nmcli", "radio", "wifi"], 5) if x.strip()]
+    radio_all = _run(["nmcli", "radio", "all"], 10)
+    dev_lines = _run(["nmcli", "-t", "-f", "DEVICE,TYPE,STATE", "device"], 30)
+    devices = []
+    for ln in dev_lines:
+        p = ln.split(":")
+        if len(p) >= 3 and p[1] == "wifi":
+            devices.append({"device": p[0], "state": p[2].strip()})
+    rad = radio_wifi[0] if radio_wifi and radio_wifi[0] in ("enabled", "disabled") else None
+    return {"running": running[0] if running else None, "radio": rad,
+            "radio_all": radio_all, "dev_lines": dev_lines, "devices": devices}
+
+
+def wifi_summary(iwl=None, st=None, rf=None, nm=None):
     iwl = _run(["iw", "list"], 4000) if iwl is None else iwl
     st = stacks() if st is None else st
+    rf = _rfkill_info() if rf is None else rf
+    nm = _nm_info() if nm is None else nm
     m = iw_modes(iwl)
     in_use = [s["name"] for s in st if s["running"]]
     mgr = next((n for n in ("connmand", "NetworkManager", "iwd") if n in in_use), None)
@@ -495,7 +546,9 @@ def wifi_summary(iwl=None, st=None):
     return {"ap": m["ap"], "p2p": (m["p2p_go"] and m["p2p_client"]) if m["p2p_go"] is not None else None,
             "p2p_go": m["p2p_go"], "p2p_client": m["p2p_client"], "stack": stack, "running": in_use,
             "ifaces": [w["iface"] for w in wifi_ifaces()], "wpa_ctrl": wpa_ctrl(in_use),
-            "ap_concurrency": _iw_concurrency(iwl), "reg_country": _reg_country()}
+            "ap_concurrency": _iw_concurrency(iwl), "reg_country": _reg_country(),
+            "rfkill_soft": rf["soft"], "rfkill_hard": rf["hard"],
+            "nm_radio": nm["radio"], "nm_devices": nm["devices"]}
 
 
 def wpa_ctrl(in_use):
@@ -538,11 +591,24 @@ def sec_wifi(state):
     L += [x for x in _run(["iw", "dev"], 60) if not re.match(r"\s*(txpower|ssid)\b", x)] or ["(none)"]
     L.append("-- iw reg get")
     L += _run(["iw", "reg", "get"], 30) or ["(none)"]
+    rf = _rfkill_info()
     L.append("-- rfkill")
-    for r in _ls(_sys("/class/rfkill")):
-        d = _sys("/class/rfkill/" + r)
-        L.append("%s name=%s type=%s soft=%s hard=%s" % (r, _rd(d + "/name", 40), _rd(d + "/type", 20),
-                                                        _rd(d + "/soft", 4), _rd(d + "/hard", 4)))
+    L += rf["sys_lines"]
+    if rf["cmd_lines"]:
+        L += rf["cmd_lines"]
+    if not rf["sys_lines"] and not rf["cmd_lines"]:
+        L.append("(none)")
+    nm = _nm_info()
+    L.append("-- NetworkManager")
+    if nm["running"] or nm["radio"] or nm["radio_all"] or nm["dev_lines"]:
+        L.append("running: %s" % (nm["running"] or "-"))
+        L.append("radio wifi: %s" % (nm["radio"] or "-"))
+        if nm["radio_all"]:
+            L += ["  " + x for x in nm["radio_all"]]
+        if nm["dev_lines"]:
+            L += ["device: " + x for x in nm["dev_lines"]]
+    else:
+        L.append("(none)")
     drivers = {w["driver"] for w in wifi_ifaces() if w["driver"] != "-"}
     pat = re.compile(r"(?i)firmware|wlan|cfg80211|" + "|".join(re.escape(d) for d in drivers) if drivers else r"(?i)firmware|wlan|cfg80211")
     dm = [x for x in _dmesg() if pat.search(x)][-30:]
@@ -558,11 +624,13 @@ def sec_wifi(state):
                                                             if os.path.isdir(d)))
     except Exception:
         L.append("wpa_supplicant ctrl dirs: -")
-    ws = wifi_summary(iwl, st)
+    ws = wifi_summary(iwl, st, rf=rf, nm=nm)
     state["wifi"] = ws
-    L.append("verdict: AP=%s P2P-GO=%s P2P-client=%s stack=%s wpa_ctrl=%s AP+STA=%s country=%s"
+    nm_wifi = ",".join("%s=%s" % (d["device"], d["state"]) for d in ws["nm_devices"]) or None
+    L.append("verdict: AP=%s P2P-GO=%s P2P-client=%s stack=%s wpa_ctrl=%s AP+STA=%s country=%s "
+             "rfkill_soft=%s rfkill_hard=%s nm_radio=%s nm_wifi=%s"
              % (ws["ap"], ws["p2p_go"], ws["p2p_client"], ws["stack"], ws["wpa_ctrl"], ws["ap_concurrency"],
-                ws["reg_country"]))
+                ws["reg_country"], ws["rfkill_soft"], ws["rfkill_hard"], ws["nm_radio"], nm_wifi))
     return L
 
 

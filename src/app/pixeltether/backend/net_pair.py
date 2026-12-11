@@ -10,9 +10,12 @@ the same key can confirm; an active man-in-the-middle ends up with different key
 sides and therefore different codes on the two screens.
 
 Wire (UDP, same port 47771 as the echo; datagram = b"PTC7" + compact JSON):
-  {"t":"h","p":"pt7","n":<16 hex>,"k":<hex of g^x>[,"nm":<name>]}   hello (sent every 0.5 s until paired;
+  {"t":"h","p":"pt7","n":<16 hex>,"k":<hex of g^x>[,"nm":<name>][,"pk":"console"]}
+                                                      hello (sent every 0.5 s until paired;
                                                       "nm" = the sender's console name, v0.8.2+, shown in
-                                                      "<name> wants to link"; older peers ignore it)
+                                                      "<name> wants to link"; "pk" = optional peer kind,
+                                                      "console" when a phone room acts like a console;
+                                                      older peers ignore both)
   {"t":"c","m":<32 hex>}                              confirm  (HMAC "confirm")
   {"t":"r","m":<32 hex>}                              reject   (HMAC "reject")
 A hello with another protocol id -> msg.version_mismatch. Nothing here is ever passed to a
@@ -91,10 +94,12 @@ class Pairing:
     only for transports that are already authenticated: WPA2 Wi-Fi Direct group, USB cable);
     the code is still displayed."""
 
-    def __init__(self, auto=False, rng=os.urandom, local_confirm_required=True, name=None):
+    def __init__(self, auto=False, rng=os.urandom, local_confirm_required=True, name=None, kind=None):
         self.auto = auto
         self.name = clean_name(name)
+        self.kind = "console" if kind == "console" else None
         self.peer_name = None
+        self.peer_kind = None
         self.x = int.from_bytes(rng(32), "big") | (1 << 255)      # 256-bit exponent
         self.pub = pow(G, self.x, P)
         self.nonce = rng(8).hex()
@@ -117,6 +122,8 @@ class Pairing:
         h = {"t": "h", "p": contract.PROTO, "n": self.nonce, "k": "%0*x" % (PUB_LEN * 2, self.pub)}
         if self.name:
             h["nm"] = self.name
+        if self.kind:
+            h["pk"] = self.kind
         return self._frame(h)
 
     def tick(self):
@@ -133,6 +140,8 @@ class Pairing:
         """Process one datagram from the peer. Returns datagrams to send back (maybe empty)."""
         if not data.startswith(MAGIC) or len(data) > MAX_DGRAM:
             return []
+        if self.state in ("rejected", "failed"):
+            return []
         try:
             m = json.loads(data[len(MAGIC):].decode())
         except (ValueError, UnicodeDecodeError):
@@ -146,10 +155,11 @@ class Pairing:
             ok = isinstance(m.get("m"), str) and hmac.compare_digest(
                 m["m"], _mac(self.key, b"confirm" if t == "c" else b"reject", self.session_id))
             if not ok:
-                if t == "c":      # a confirm that does not verify = different keys on the two sides
-                    self._fail("msg.pair_rejected")
-                return []
-            if t == "r" and self.state != "confirmed":
+                return []          # drop bad MAC without mutating state
+            if self.state == "confirmed":
+                return [self._frame({"t": "c", "m": _mac(self.key, b"confirm", self.session_id)})] \
+                    if t == "c" and self.local_ok else []
+            if t == "r":
                 self.state, self.error = "rejected", "msg.pair_rejected"
                 return []
             self.peer_ok = True
@@ -159,33 +169,46 @@ class Pairing:
         return []
 
     def _on_hello(self, m):
-        proto = m.get("p")
-        self.peer_proto = proto
-        if proto != contract.PROTO:
-            self._fail("msg.version_mismatch")
+        if self.state in ("rejected", "failed"):
             return []
+        proto = m.get("p")
         n, k = m.get("n"), m.get("k")
-        if n == self.nonce:
-            return []                    # our own hello reflected back (echoing peer): never pair with ourselves
-        if not (isinstance(n, str) and len(n) == 16 and isinstance(k, str) and len(k) == PUB_LEN * 2):
+        if self.key is not None or self.state == "confirmed":
+            # already bound to a peer (pending or confirmed): never fail or rebind on spoofed/bad hellos
+            if proto != contract.PROTO:
+                return []
+            if not (isinstance(n, str) and len(n) == 16 and isinstance(k, str) and len(k) == PUB_LEN * 2):
+                return []
+            try:
+                int(n, 16)
+                y = int(k, 16)
+            except ValueError:
+                return []
+            if self.peer_pub == y and self.peer_nonce == n:
+                return [self._frame({"t": "c", "m": _mac(self.key, b"confirm", self.session_id)})] \
+                    if self.local_ok else []
+            return []
+        if not (isinstance(proto, str) and isinstance(n, str) and len(n) == 16 and isinstance(k, str) and len(k) >= 2):
             return []
         try:
             int(n, 16)
             y = int(k, 16)
         except ValueError:
             return []
-        if self.state in ("rejected", "failed"):
+        self.peer_proto = proto
+        if proto != contract.PROTO:
+            self._fail("msg.version_mismatch")
             return []
-        if self.peer_pub == y and self.peer_nonce == n:
-            return [self._frame({"t": "c", "m": _mac(self.key, b"confirm", self.session_id)})] \
-                if self.key and self.local_ok else []
-        if self.local_ok:
-            return []            # already confirmed against a peer; a changed hello is ignored
+        if n == self.nonce:
+            return []                    # our own hello reflected back (echoing peer): never pair with ourselves
+        if len(k) != PUB_LEN * 2:
+            return []
         if not valid_public(y):
             self._fail("msg.pair_rejected")
             return []
         self.peer_nonce, self.peer_pub = n, y
         self.peer_name = clean_name(m.get("nm"))
+        self.peer_kind = "console" if m.get("pk") == "console" else None
         self.session_id = session_id_for(self.nonce, n)
         self.key = derive(pow(y, self.x, P), self.session_id)
         self.code = pair_code(self.key)

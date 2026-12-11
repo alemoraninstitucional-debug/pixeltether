@@ -92,9 +92,26 @@ int pth_r_str(struct pth_r *r, char *out, size_t cap)
   unsigned n = pth_r_u8(r);
   const uint8_t *p = rget(r, n);
   if (!p || n + 1 > cap) { r->err = 1; if (cap) out[0] = 0; return -1; }
-  for (unsigned i = 0; i < n; i++)
-    if (p[i] < 0x20 || p[i] == 0x7F) { r->err = 1; out[0] = 0; return -1; }
+  /* Printable ASCII plus well-formed 2- and 3-byte UTF-8 (names like "Pokémon" or "Peña"). Refused: controls, DEL,
+   * C1 controls, overlong forms, surrogates and 4-byte sequences, so every accepted string is also valid modified
+   * UTF-8 for JNI NewStringUTF on the phone. */
+  for (unsigned i = 0; i < n; ) {
+    unsigned c = p[i], len, cp;
+    if (c < 0x80) { if (c < 0x20 || c == 0x7F) goto bad; i++; continue; }
+    if (c >= 0xC2 && c <= 0xDF) { len = 2; cp = c & 0x1F; }
+    else if (c >= 0xE0 && c <= 0xEF) { len = 3; cp = c & 0x0F; }
+    else goto bad;
+    if (i + len > n) goto bad;
+    for (unsigned k = 1; k < len; k++) {
+      if ((p[i + k] & 0xC0) != 0x80) goto bad;
+      cp = cp << 6 | (p[i + k] & 0x3F);
+    }
+    if (cp < 0xA0 || (len == 3 && cp < 0x800) || (cp >= 0xD800 && cp <= 0xDFFF)) goto bad;
+    i += len;
+  }
   memcpy(out, p, n);
   out[n] = 0;
   return 0;
+bad:
+  r->err = 1; out[0] = 0; return -1;
 }
