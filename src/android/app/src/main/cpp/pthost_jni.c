@@ -502,6 +502,16 @@ JNIEXPORT jboolean JNICALL Java_io_pixeltether_room_NativeHost_setTap(JNIEnv *e,
 }
 
 /* mode 0 off, 1 every frame, 2 every second frame (saves CPU) */
+JNIEXPORT jint JNICALL Java_io_pixeltether_room_NativeHost_localSlot(JNIEnv *e, jclass c)
+{
+  (void)e; (void)c;
+  struct pth_host *h = h_acquire();
+  if (!h) return -1;
+  jint r = pth_host_local_slot(h);
+  h_release();
+  return r;
+}
+
 JNIEXPORT jboolean JNICALL Java_io_pixeltether_room_NativeHost_setTapMode(JNIEnv *e, jclass c, jint slot, jint mode)
 {
   struct pth_host *h = h_acquire();

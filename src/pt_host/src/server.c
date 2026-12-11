@@ -633,11 +633,15 @@ static int open_local(struct pth_host *h, int k)
 static int start_game(struct pth_host *h)
 {
   int order[PTH_MAX_PLAYERS], n = 0;
-  for (int s = 0; s < PTH_MAX_PLAYERS; s++) {
-    if (h->lc.on && h->lc.slot == s) order[n++] = -1;       /* -1: the local player */
+  /* the consoles first (in roster order), the phone's own player LAST: on the cable the first end is the
+   * multiplayer parent (player 1). A console joins with its game already running and often already waiting in
+   * the game's link screen as player 1, while the phone's game boots when the session starts. With the phone
+   * first, both games believed they were player 1 (field, Four Swords: "communication error"; the recording
+   * replayed with the ends swapped links). */
+  for (int s = 0; s < PTH_MAX_PLAYERS; s++)
     for (int i = 0; i < MAXC; i++)
       if (h->cn[i].st == C_READY && h->cn[i].slot == s && n < PTH_MAX_PLAYERS) order[n++] = i;
-  }
+  if (h->lc.on && n < PTH_MAX_PLAYERS) order[n++] = -1;     /* -1: the local player */
   /* one player alone (the phone, or a single console) is a game with an unconnected cable: nothing is linked
    * and the console replays its own game (its core stays unlinked, as this instance does) */
   if (n < 1) {
@@ -1669,6 +1673,15 @@ static uint8_t *dup_n(const uint8_t *p, size_t n)
   uint8_t *d = n ? malloc(n) : NULL;
   if (d) memcpy(d, p, n);
   return d;
+}
+
+int pth_host_local_slot(struct pth_host *h)
+{
+  if (!h) return -1;
+  pthread_mutex_lock(&h->mu);
+  const int r = h->lc.on ? h->lc.slot : -1;
+  pthread_mutex_unlock(&h->mu);
+  return r;
 }
 
 int pth_host_add_local(struct pth_host *h, const struct pth_local_cfg *cfg)

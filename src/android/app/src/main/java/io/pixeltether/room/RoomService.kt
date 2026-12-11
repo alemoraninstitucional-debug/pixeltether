@@ -258,6 +258,10 @@ class RoomService : Service(), WifiDirectRoom.Callback {
     }
 
     private fun syncPlayers() {
+        if (RoomState.localSlot >= 0) {             // the server moves the phone's player to the last cable end
+            val ls = NativeHost.localSlot()
+            if (ls >= 0) RoomState.localSlot = ls
+        }
         val ps = NativeHost.players()
         val seen = BooleanArray(4)
         for (p in ps) {

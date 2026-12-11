@@ -1,5 +1,23 @@
 # Changelog
 
+## android-v0.4.4 — 2026-12-11 (PixelTether Room for Android, pre-release, AI-generated, not run on a phone)
+
+Phone's player = last cable end (consoles first); pth_host_local_slot() + app re-reads it after start. Field Four
+Swords recording replayed MATCH on PC and linked with the ends swapped. Evidence: PC room suites, FS repro.
+
+## gpsp-v2.3.2 — 2026-12-11 (core release for PixelTether 0.10.x, pre-release, AI-generated)
+
+Rebuilt for app 0.10.2 (PT_APP_VERSION only).
+
+## gambatte-v1.3.3 — 2026-12-11 (core release for PixelTether 0.10.x, pre-release, AI-generated)
+
+Rebuilt for app 0.10.2 (PT_GB_APP_VERSION only).
+
+## v0.10.2 — 2026-12-11 (pre-release, AI-generated, being tested on real consoles)
+
+NetworkManager station joins lock the BSSID (nm-supplicant-config: no bgscan with a BSSID) — field RG353V 2 s freezes
+every ~20 s. Bundles gpSP 2.3.2, Gambatte 1.3.3. Evidence: PC suites.
+
 ## android-v0.4.3 — 2026-12-11 (PixelTether Room for Android, pre-release, AI-generated, not run on a phone)
 
 Server link recording (PTREC1: start states, inputs, per-frame cable CRC, hashes) + Settings share via

@@ -54,6 +54,8 @@ object NativeHost {
     @JvmStatic external fun setTap(slot: Int, on: Boolean): Boolean
     /** 0 off, 1 every frame, 2 every second frame */
     @JvmStatic external fun setTapMode(slot: Int, mode: Int): Boolean
+    /** the phone's own player's slot now (-1: none); it becomes the last cable end when a game starts */
+    @JvmStatic external fun localSlot(): Int
     /** interleaved stereo int16 of the local slot; returns stereo frames copied (samples = 2 x) */
     @JvmStatic external fun audioRead(dst: ShortArray): Int
     /** waits up to [timeoutMs] for stereo frames from the local slot */

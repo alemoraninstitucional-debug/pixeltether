@@ -7,7 +7,8 @@
  *
  *   room_local <core.so> <rom.gba> <remote consoles 0..3> <frames> <cache dir> [--delay D]
  * With 0 consoles the phone plays alone (Start with nobody else in the room). The phone is always slot 0 (Player 1),
- * named in the roster from the moment it was added, consoles take slots 1..3.
+ * named in the roster from the moment it was added; in a game the consoles take the first cable ends and the phone
+ * the last one (start_game), so the tests look the local slot up with pth_host_local_slot().
  *
  * Prints RESULT room_local=PASS/FAIL. */
 #define _GNU_SOURCE
@@ -122,6 +123,10 @@ static const char *env_opt(void *ctx, const char *key)
   return getenv(k);
 }
 
+/* the phone's player is the last cable end once a game runs (server start_game) */
+#define LSLOT(h) (pth_host_local_slot(h) < 0 ? 0 : pth_host_local_slot(h))
+#define RSLOT(h) (LSLOT(h) == 0 ? 1 : 0)              /* the first console's slot (spectator tap tests) */
+
 static uint16_t pad(unsigned s, uint32_t f, unsigned D)
 {
   script_load();
@@ -166,28 +171,28 @@ static void drain_local(struct pth_host *H, unsigned D, uint32_t maxplayed, uint
   struct pth_frame_info fi;
   memset(&fi, 0, sizeof(fi));
   fi.seq = local_seq;
-  if (pth_host_frame(H, 0, vbuf, sizeof(vbuf), &fi) == 1) { local_seq = fi.seq; lw = fi.w; lh = fi.h; CHECK(fi.fmt == PTH_PIX_RGB565 && fi.pitch == fi.w * 2, "local frame format");
+  if (pth_host_frame(H, LSLOT(H), vbuf, sizeof(vbuf), &fi) == 1) { local_seq = fi.seq; lw = fi.w; lh = fi.h; CHECK(fi.fmt == PTH_PIX_RGB565 && fi.pitch == fi.w * 2, "local frame format");
     dump_ppm("L", fi.seq, vbuf, fi.w, fi.h, fi.pitch); }
   /* spectator tap on remote slot 1: on until 200, off 200..300, every 2nd frame from 300 */
-  if (nrem && phase == 0 && maxplayed >= 2) { CHECK(pth_host_set_tap(H, 1, PTH_TAP_ALL) == 0, "tap on"); phase = 1; }
-  if (nrem && phase == 1 && maxplayed >= 200) { CHECK(pth_host_set_tap(H, 1, PTH_TAP_OFF) == 0, "tap off");
+  if (nrem && phase == 0 && maxplayed >= 2) { CHECK(pth_host_set_tap(H, RSLOT(H), PTH_TAP_ALL) == 0, "tap on"); phase = 1; }
+  if (nrem && phase == 1 && maxplayed >= 200) { CHECK(pth_host_set_tap(H, RSLOT(H), PTH_TAP_OFF) == 0, "tap off");
     struct pth_frame_info lf;                          /* the newest frame grabbed before the switch */
     memset(&lf, 0, sizeof(lf)); lf.seq = spec_seq;
-    if (pth_host_frame(H, 1, vbuf, sizeof(vbuf), &lf) == 1) { spec_seq = lf.seq; spec_n++; }
+    if (pth_host_frame(H, RSLOT(H), vbuf, sizeof(vbuf), &lf) == 1) { spec_seq = lf.seq; spec_n++; }
     spec_off_seq = spec_seq; phase = 2; }
   if (nrem && phase == 2 && maxplayed >= 300) {
     CHECK(spec_seq == spec_off_seq, "frames kept coming after the tap was switched off (%u vs %u)", spec_seq, spec_off_seq);
     struct pth_player_stats ps[4];
     int m = pth_host_stats(H, ps, 4);
     for (int i = 0; i < m; i++) if (ps[i].slot == 1) half_frame0 = ps[i].frame;
-    CHECK(pth_host_set_tap(H, 1, PTH_TAP_HALF) == 0, "tap half");
+    CHECK(pth_host_set_tap(H, RSLOT(H), PTH_TAP_HALF) == 0, "tap half");
     half_seq0 = spec_seq; phase = 3;
   }
   if (nrem && phase >= 1) {
     struct pth_frame_info sf;
     memset(&sf, 0, sizeof(sf));
     sf.seq = spec_seq;
-    if (pth_host_frame(H, 1, vbuf, sizeof(vbuf), &sf) == 1) { spec_seq = sf.seq; spec_n++; sw = sf.w; sh = sf.h; }
+    if (pth_host_frame(H, RSLOT(H), vbuf, sizeof(vbuf), &sf) == 1) { spec_seq = sf.seq; spec_n++; sw = sf.w; sh = sf.h; }
   }
   if (!opt_done && maxplayed >= 100) {
     struct pth_option o[128];
@@ -655,7 +660,7 @@ int main(int argc, char **argv)
     while (now_s() - ts0 < 120 && lf < (int)frames) {
       struct pth_player_stats q[4];
       const int m = pth_host_stats(H, q, 4);
-      for (int i = 0; i < m; i++) if (q[i].slot == 0) lf = (int)q[i].frame;
+      for (int i = 0; i < m; i++) if (q[i].slot == LSLOT(H)) lf = (int)q[i].frame;
       drain_local(H, (unsigned)D, (uint32_t)lf, NULL);
       struct timespec ts = { 0, 1000000 };
       nanosleep(&ts, NULL);
@@ -664,7 +669,7 @@ int main(int argc, char **argv)
     struct pth_player_stats q[4];
     const int m = pth_host_stats(H, q, 4);
     int alone = 0, lfr = 0;
-    for (int i = 0; i < m; i++) if (q[i].slot == 0) { lfr = (int)q[i].frame; alone = !strcmp(q[i].name, "ThisPhone"); }
+    for (int i = 0; i < m; i++) if (q[i].slot == LSLOT(H)) { lfr = (int)q[i].frame; alone = !strcmp(q[i].name, "ThisPhone"); }
     CHECK(m == 1 && alone, "phone-only game: %d players", m);
     CHECK(lfr >= (int)frames, "phone alone ran %d frames", lfr);
     CHECK(local_seq >= frames && lw == 240 && lh == 160, "local video: %u frames, %ux%u", local_seq, lw, lh);
@@ -739,7 +744,7 @@ int main(int argc, char **argv)
         struct pth_player_stats qs[4];
         int qm = pth_host_stats(H, qs, 4);
         for (int i = 0; i < qm; i++)
-          if (qs[i].slot == 0 && nf >= 0 && nf - (int64_t)qs[i].frame > max_local_lag)
+          if (qs[i].slot == LSLOT(H) && nf >= 0 && nf - (int64_t)qs[i].frame > max_local_lag)
             max_local_lag = nf - (int64_t)qs[i].frame;
       }
       if (nd >= n) break;
@@ -815,10 +820,10 @@ int main(int argc, char **argv)
     fprintf(stderr, "half-rate tap: %.0f host frames, %.0f tapped\n", run, got);
     CHECK(run > 100 && got > run * 0.4 && got < run * 0.6, "every-2nd-frame tap ratio");
   }
-  for (int i = 0; i < k; i++) if (ps[i].slot == 0) local_frames = (int)ps[i].frame;
+  for (int i = 0; i < k; i++) if (ps[i].slot == LSLOT(H)) local_frames = (int)ps[i].frame;
   for (int i = 0; i < k; i++) {
-    if (ps[i].slot == 0) CHECK(!strcmp(ps[i].name, "ThisPhone"), "slot 0 is the phone, not '%s'", ps[i].name);
-    else CHECK(!strncmp(ps[i].name, "Console", 7) && ps[i].slot >= 1, "consoles take slots 2-4: slot %d '%s'", ps[i].slot, ps[i].name);
+    if (ps[i].slot == LSLOT(H)) CHECK(!strcmp(ps[i].name, "ThisPhone"), "the local slot is the phone, not '%s'", ps[i].name);
+    else CHECK(!strncmp(ps[i].name, "Console", 7) && ps[i].slot != LSLOT(H), "consoles take the other slots: slot %d '%s'", ps[i].slot, ps[i].name);
   }
   if (paced) CHECK(dt > frames / 59.7275 * 0.9, "paced mode ran at real time (%.1f s for %u frames)", dt, frames);
   CHECK(phase == 3, "tap phases ran (%d)", phase);
@@ -877,12 +882,12 @@ int main(int argc, char **argv)
            s, c->played, c->stalls, c->hashes, (unsigned long long)recs, c->bad ? " BAD" : "");
   }
 
-  /* --boot: check siomulti EWRAM on all remote consoles (slot 0 = phone, slots 1..n = consoles) from frame 0 */
+  /* --boot: check siomulti EWRAM on all remote consoles (consoles = cable ends 0..n-1, the phone = end n) */
   if (boot_mode && !refused_seen && n >= 1) {
     const unsigned total = n + 1;
     uint32_t xfers0 = 0, efr0 = 0;
     for (unsigned s = 0; s < n; s++) {
-      const unsigned slot = s + 1;
+      const unsigned slot = s;                       /* console s is cable end s; the phone is the last end */
       const uint8_t *ram = (const uint8_t *)C[s].mem_data(RETRO_MEMORY_SYSTEM_RAM);
       if (!ram) { fprintf(stderr, "console %u: no EWRAM\n", s); bad = 1; continue; }
       const uint32_t child = rd32_le(ram, 0x00);
@@ -894,7 +899,7 @@ int main(int argc, char **argv)
       for (unsigned j = 0; j < 4; j++) sw[j] = rd32_le(ram, 0x20 + 4 * j);
       fprintf(stderr, "[siomulti] console=%u slot=%u child=%u id=%u xfers=%u errs=%u efr=%u words=%05x,%05x,%05x,%05x\n",
               s, slot, child, ownid, xfers, errs, efr, sw[0], sw[1], sw[2], sw[3]);
-      if (child != 1u) { fprintf(stderr, "console %u: siomulti child=%u expected 1\n", s, child); bad = 1; }
+      if (child != (slot ? 1u : 0u)) { fprintf(stderr, "console %u: siomulti child=%u expected %u\n", s, child, slot ? 1u : 0u); bad = 1; }
       if (ownid != slot) { fprintf(stderr, "console %u: siomulti own_id=%u expected %u\n", s, ownid, slot); bad = 1; }
       if (errs != 0) { fprintf(stderr, "console %u: siomulti errors=%u (expected 0)\n", s, errs); bad = 1; }
       if (xfers < frames) { fprintf(stderr, "console %u: siomulti xfers=%u too low\n", s, xfers); bad = 1; }

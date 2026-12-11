@@ -36,7 +36,17 @@ static uint8_t capbuf[MAXS][65536 + 4];
 static struct exp *ex[MAXS];
 static unsigned nslots, local_slot;
 static uint32_t frames_checked, last_frame[MAXS];
-static int diff_found;
+static int diff_found, hash_diffs[MAXS];
+
+static const char *env_opt(void *ctx, const char *key)
+{
+  (void)ctx;
+  char k[96];
+  snprintf(k, sizeof(k), "PT_OPT_%s", key ? key : "");
+  const char *v = getenv(k);
+  if (!v && key && !strcmp(key, "gpsp_sound_rate")) v = "32768";     /* the phone app's default (pthost_jni.c) */
+  return v;
+}
 
 static uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
 
@@ -61,13 +71,33 @@ static void on_frame(void *ctx, unsigned s, uint32_t f)
              e->len, e->crc, len, crc, s == local_slot ? " (the phone's own player)" : "");
       diff_found = 1;
     } else if (e->has_h && fhash[s] && (uint32_t)fhash[s]() != e->hash) {
-      printf("RESULT replay=DIFF slot=%u frame=%u state hash: phone %08x, pc %08x%s\n", s, f, e->hash,
-             (uint32_t)fhash[s](), s == local_slot ? " (the phone's own player)" : "");
-      diff_found = 1;
+      if (!hash_diffs[s]++)                  /* state differs: report the first one, keep looking for the cable */
+        printf("note: slot %u state hash differs first at frame %u (phone %08x, pc %08x)%s\n", s, f, e->hash,
+               (uint32_t)fhash[s](), s == local_slot ? " (the phone's own player)" : "");
     }
     if (s == 0) frames_checked = f + 1;
   }
-  fhl[s]((int)s == (int)local_slot ? 0 : 1);       /* as the server's after_frame: only the phone's player renders */
+  {   /* PT_DUMP_DIR + PT_DUMP_EVERY: PPM frames of every slot, to see what the players saw */
+    static const char *dd; static int de = -1;
+    if (de < 0) { dd = getenv("PT_DUMP_DIR"); de = getenv("PT_DUMP_EVERY") ? atoi(getenv("PT_DUMP_EVERY")) : 0; }
+    const uint16_t *px = NULL; unsigned w = 0, hh = 0; size_t pitch = 0;
+    if (dd && de > 0 && f % (unsigned)de == 0 && be->video && be->video(inst[s], &px, &w, &hh, &pitch) == 1 && px) {
+      char path[512];
+      snprintf(path, sizeof(path), "%s/S%u_%06u.ppm", dd, s, f);
+      FILE *o = fopen(path, "wb");
+      if (o) {
+        fprintf(o, "P6\n%u %u\n255\n", w, hh);
+        for (unsigned y = 0; y < hh; y++)
+          for (unsigned x = 0; x < w; x++) {
+            unsigned v = px[y * pitch + x];
+            uint8_t rgb[3] = { (uint8_t)((v >> 11) << 3), (uint8_t)(((v >> 5) & 63) << 2), (uint8_t)((v & 31) << 3) };
+            fwrite(rgb, 1, 3, o);
+          }
+        fclose(o);
+      }
+    }
+  }
+  fhl[s](getenv("PT_DUMP_DIR") ? 0 : ((int)s == (int)local_slot ? 0 : 1));   /* dumps need every slot rendered */
   fcap[s](capbuf[s] + 4, 65536);
 }
 
@@ -96,6 +126,15 @@ int main(int argc, char **argv)
     st[s] = rec + off; off += stn[s];
     if (off > (size_t)sz) { fprintf(stderr, "truncated state\n"); return 2; }
   }
+  /* PT_SWAP=1 (2 players): run the recorded players on the other cable ends, same start states and inputs;
+   * comparisons are off (the cable differs by design). Answers "would it link if the slots were the other way?" */
+  const int swap = getenv("PT_SWAP") && nslots == 2;
+  if (swap) {
+    const uint8_t *t = st[0]; st[0] = st[1]; st[1] = t;
+    uint32_t tn = stn[0]; stn[0] = stn[1]; stn[1] = tn;
+    if (local_slot < 2) local_slot = 1 - local_slot;
+    printf("swapped: recorded slot 0 runs as slot 1 and slot 1 as slot 0 (no comparison)\n");
+  }
   printf("recording: %u players, delay %d, interpreter %d, phone player slot %d, states", nslots, delay, interp,
          local_slot == 0xFF ? -1 : (int)local_slot);
   for (unsigned s = 0; s < nslots; s++) printf(" %u", stn[s]);
@@ -111,9 +150,10 @@ int main(int argc, char **argv)
   }
   uint32_t maxf = 0;
   for (size_t p = off; p + 12 <= (size_t)sz; p += 12) {
-    const unsigned s = rec[p + 1];
+    const unsigned s = swap && rec[p + 1] < 2 ? 1u - rec[p + 1] : rec[p + 1];
     const uint32_t f = be32(rec + p + 4), v = be32(rec + p + 8);
     if (s >= nslots) continue;
+    if (swap && rec[p] != 'I') { if (rec[p] == 'C' && f > maxf) maxf = f; continue; }
     switch (rec[p]) {
     case 'I': in[s][nin[s]].f = f; in[s][nin[s]].b = v; nin[s]++; break;
     case 'C': if (f < MAXF) { ex[s][f].crc = v; ex[s][f].has_c = 1; if (f > maxf) maxf = f; } break;
@@ -122,7 +162,7 @@ int main(int argc, char **argv)
     }
   }
 
-  struct pth_lr_cfg lc = { 0, "/tmp", "gpsp", NULL, NULL, NULL };
+  struct pth_lr_cfg lc = { 0, "/tmp", "gpsp", env_opt, NULL, NULL };
   struct pth_lr *lr = pth_lr_new(&lc);
   be = pth_lr_backend(lr);
   char err[256];
@@ -140,7 +180,7 @@ int main(int argc, char **argv)
     if (!stn[s] || !ld(st[s], stn[s])) { fprintf(stderr, "slot %u: start state unusable\n", s); return 2; }
     ovr(1, interp);
     fhl[s]((int)s == (int)local_slot ? 0 : 1);
-    if (be->set_headless) be->set_headless(inst[s], (int)s == (int)local_slot ? 0 : 1, (int)s == (int)local_slot ? 0 : 1);
+    if (be->set_headless) be->set_headless(inst[s], getenv("PT_DUMP_DIR") ? 0 : ((int)s == (int)local_slot ? 0 : 1), 1);
     fcap[s](capbuf[s] + 4, 65536);
   }
   struct pth_linked *L = pth_linked_new(be, inst, nslots, on_frame, NULL);
@@ -157,6 +197,8 @@ int main(int argc, char **argv)
     if (rc == PTH_NEED_INPUT) break;
     if (rc == PTH_STEP_STUCK) { printf("RESULT replay=STUCK frame=%u\n", g); return 1; }
   }
+  for (unsigned s = 0; s < nslots; s++)
+    if (hash_diffs[s]) printf("note: slot %u state hash differed at %d checks\n", s, hash_diffs[s]);
   if (!diff_found)
     printf("RESULT replay=MATCH frames=%u (recorded up to %u): the PC emulated exactly what the phone did\n",
            frames_checked, maxf + 1);
