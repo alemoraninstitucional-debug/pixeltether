@@ -403,6 +403,7 @@ static unsigned parse_u(const char *s, const char *key)
 
 int main(int argc, char **argv)
 {
+  setenv("PIXELTETHER_R2_HOLD", "1", 0);   /* tests tap R2 to end a link (the consoles need a 1 s hold) */
   const char *trust_file = NULL, *core2 = NULL, *rom2 = NULL;
   int D = 2, corrupt_at = -1, boot_mode = 0, slow_slot = -1, slow_ms = 0, jitter_ms = 0, bench_mode = 0;
   char *pos[8];

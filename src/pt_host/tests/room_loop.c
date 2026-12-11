@@ -97,6 +97,7 @@ struct console {
 
 int main(int argc, char **argv)
 {
+  setenv("PIXELTETHER_R2_HOLD", "1", 0);   /* tests tap R2 to end a link (the consoles need a 1 s hold) */
   const char *trust_file = NULL;
   int copies = 0;
   int D = 2, corrupt_at = -1;

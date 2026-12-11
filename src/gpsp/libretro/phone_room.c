@@ -463,6 +463,17 @@ bool phone_room_active(void)
   return pr.active;
 }
 
+/* a phone room game is running (not just connecting): leaving it takes a held R2 (libretro.c pt_r2_tick) */
+bool phone_room_playing(void)
+{
+  return pr.active && pr.started;
+}
+
+bool phone_room_spanish(void)
+{
+  return pr_spanish();
+}
+
 bool phone_room_waiting(void)
 {
   return pr.active && !pr.started;

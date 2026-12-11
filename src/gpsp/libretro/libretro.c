@@ -2168,6 +2168,14 @@ void pt_r2_press(void)
    }
 }
 
+/* While a game is linked (phone room playing, or console to console), R2 must be HELD for PT_R2_HOLD frames to
+ * leave: a tap only shows the hint. Field, RG353V: a single stray R2 ended a Four Swords room mid-game. */
+#define PT_R2_HOLD 60
+static unsigned pt_r2_held;
+static bool pt_r2_armed;
+extern bool phone_room_playing(void);
+extern bool phone_room_spanish(void);
+
 static void pt_r2_tick(void)
 {
    bool r2;
@@ -2175,8 +2183,32 @@ static void pt_r2_tick(void)
       return;
    input_poll_cb();
    r2 = gpsp_frontend_button(RETRO_DEVICE_ID_JOYPAD_R2) != 0;
-   if (r2 && !pt_r2_prev)
-      pt_r2_press();
+   if (phone_room_playing() || (pt_replica_linked() && !replica_waiting())) {
+      /* only a press that STARTS while linked counts: the R2 that started the link may still be held */
+      if (r2 && !pt_r2_prev)
+         pt_r2_held = 0, pt_r2_armed = true;
+      if (r2 && pt_r2_armed) {
+         pt_r2_held++;
+         if (pt_r2_held == 1)
+            show_warning_message(phone_room_spanish() ? "Manten R2 1 segundo para salir del enlace."
+                                                      : "Hold R2 for 1 second to leave the link.", 1500);
+         {
+            static int hold = -1;           /* PIXELTETHER_R2_HOLD: frames (tests use 1); default PT_R2_HOLD */
+            if (hold < 0) { const char *e = getenv("PIXELTETHER_R2_HOLD"); hold = e && atoi(e) > 0 ? atoi(e) : PT_R2_HOLD; }
+            if (pt_r2_held == (unsigned)hold)
+               pt_r2_press();
+         }
+      } else if (!r2) {
+         pt_r2_held = 0;
+         pt_r2_armed = false;
+      }
+   } else {
+      pt_r2_armed = false;
+      if (r2 && !pt_r2_prev && pt_r2_held == 0)
+         pt_r2_press();
+      if (!r2)
+         pt_r2_held = 0;
+   }
    pt_r2_prev = r2;
 }
 #endif

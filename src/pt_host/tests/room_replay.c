@@ -36,7 +36,7 @@ static uint8_t capbuf[MAXS][65536 + 4];
 static struct exp *ex[MAXS];
 static unsigned nslots, local_slot;
 static uint32_t frames_checked, last_frame[MAXS];
-static int diff_found, hash_diffs[MAXS];
+static int diff_found, hash_diffs[MAXS], edited;
 
 static const char *env_opt(void *ctx, const char *key)
 {
@@ -63,7 +63,7 @@ static void on_frame(void *ctx, unsigned s, uint32_t f)
   int ovf = 0;
   size_t len = fcapd[s] ? fcapd[s](&ovf) : 0;
   last_frame[s] = f;
-  if (f < MAXF && !diff_found) {
+  if (f < MAXF && !diff_found && !edited && !getenv("PT_NOCMP")) {
     const struct exp *e = &ex[s][f];
     const uint32_t crc = crc32b(capbuf[s] + 4, len);
     if ((e->has_n && e->len != len) || (e->has_c && e->crc != crc)) {
@@ -155,7 +155,21 @@ int main(int argc, char **argv)
     if (s >= nslots) continue;
     if (swap && rec[p] != 'I') { if (rec[p] == 'C' && f > maxf) maxf = f; continue; }
     switch (rec[p]) {
-    case 'I': in[s][nin[s]].f = f; in[s][nin[s]].b = v; nin[s]++; break;
+    case 'I': {
+      /* PT_CLEAR="slot:from:to:hexmask[,...]": what-if replays with some buttons removed (comparisons then stop
+       * meaning anything after the first edited frame) */
+      uint32_t vv = v;
+      const char *cl = getenv("PT_CLEAR");
+      while (cl && *cl) {
+        unsigned cs, ca, cb, cm;
+        if (sscanf(cl, "%u:%u:%u:%x", &cs, &ca, &cb, &cm) == 4 && cs == s && f >= ca && f < cb) vv &= ~cm;
+        cl = strchr(cl, ',');
+        if (cl) cl++;
+      }
+      if (vv != v) edited = 1;
+      in[s][nin[s]].f = f; in[s][nin[s]].b = vv; nin[s]++;
+      break;
+    }
     case 'C': if (f < MAXF) { ex[s][f].crc = v; ex[s][f].has_c = 1; if (f > maxf) maxf = f; } break;
     case 'N': if (f < MAXF) { ex[s][f].len = v; ex[s][f].has_n = 1; } break;
     case 'H': if (f < MAXF) { ex[s][f].hash = v; ex[s][f].has_h = 1; } break;

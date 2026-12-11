@@ -470,6 +470,7 @@ static void wait_frames(struct dev *d, uint32_t n, int timeout_ms)
 
 int main(int argc, char **argv)
 {
+  setenv("PIXELTETHER_R2_HOLD", "1", 0);   /* tests tap R2 to end a link (the consoles need a 1 s hold) */
   if (argc < 2) { fprintf(stderr, "usage: %s core.so\n", argv[0]); return 2; }
   const char *scenario = getenv("SCENARIO") ? getenv("SCENARIO") : "run";
   const int frames = getenv("FRAMES") ? atoi(getenv("FRAMES")) : 1200;

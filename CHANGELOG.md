@@ -1,5 +1,22 @@
 # Changelog
 
+## android-v0.4.5 — 2026-12-11 (PixelTether Room for Android, pre-release, AI-generated, not run on a phone)
+
+Bundles gpSP 2.3.3 + twins 2.3.2..2.0.0. Evidence: PC suites.
+
+## gpsp-v2.3.3 — 2026-12-11 (core release for PixelTether 0.10.x, pre-release, AI-generated)
+
+R2 must be held 60 frames to leave a running link (phone room playing or console link up); only a press that starts
+while linked counts; PIXELTETHER_R2_HOLD for tests. Field: stray R2 ended a Four Swords room. Evidence: PC (l2, room).
+
+## gambatte-v1.3.4 — 2026-12-11 (core release for PixelTether 0.10.x, pre-release, AI-generated)
+
+Rebuilt for app 0.10.3 (PT_GB_APP_VERSION only).
+
+## v0.10.3 — 2026-12-11 (pre-release, AI-generated, being tested on real consoles)
+
+Bundles gpSP 2.3.3 (hold R2 to leave a link) and Gambatte 1.3.4. Evidence: PC suites.
+
 ## android-v0.4.4 — 2026-12-11 (PixelTether Room for Android, pre-release, AI-generated, not run on a phone)
 
 Phone's player = last cable end (consoles first); pth_host_local_slot() + app re-reads it after start. Field Four

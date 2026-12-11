@@ -532,6 +532,7 @@ static unsigned parse_u(const char *s, const char *key)
 
 int main(int argc, char **argv)
 {
+  setenv("PIXELTETHER_R2_HOLD", "1", 0);   /* tests tap R2 to end a link (the consoles need a 1 s hold) */
   const char *trust_file = NULL;
   int D = 2, corrupt_at = -1, boot_mode = 0, slow_idx = -1, slow_ms = 0, jitter_ms = 0;
   char *pos[8];
@@ -567,8 +568,16 @@ int main(int argc, char **argv)
   for (unsigned s = 0; s < n; s++) {
     if (open_console(&C[s], s, core, rom, rom_b, rom_n, cache)) return 2;
     /* each console runs some normal frames before pressing R2 (unless --boot starts all from frame 0) */
-    if (!boot_mode)
-      for (unsigned k = 0; k < 30 + 7 * s; k++) C[s].run();
+    if (!boot_mode) {
+      /* PT_PRE_FRAMES=N: the console plays N frames on its own before pressing R2, with the pad script lines of
+       * slot 9 (boot clock), e.g. to reach a game's link screen before joining the room (field case) */
+      const unsigned pre = getenv("PT_PRE_FRAMES") ? (unsigned)atoi(getenv("PT_PRE_FRAMES")) : 30 + 7 * s;
+      for (unsigned k = 0; k < pre; k++) {
+        if (getenv("PT_PRE_FRAMES")) C[s].buttons = pad(9, k, 0);
+        C[s].run();
+      }
+      C[s].buttons = 0;
+    }
   }
   const char *build;
   unsigned link_abi;

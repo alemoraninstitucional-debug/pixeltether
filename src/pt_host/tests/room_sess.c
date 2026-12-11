@@ -251,6 +251,7 @@ static int count_games(void)
 
 int main(int argc, char **argv)
 {
+  setenv("PIXELTETHER_R2_HOLD", "1", 0);   /* tests tap R2 to end a link (the consoles need a 1 s hold) */
   if (argc < 2) { fprintf(stderr, "usage: room_sess <cache dir>\n"); return 2; }
   CACHE = argv[1];
   mkdir(CACHE, 0700);
