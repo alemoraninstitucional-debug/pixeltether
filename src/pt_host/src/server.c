@@ -112,6 +112,8 @@ struct vframe {
 };
 
 struct pth_host {
+  FILE *rec;                    /* link recording of the current game (<cache_dir>/link.rec), see rec_open() */
+  uint32_t rec_bytes;
   struct pth_host_cfg c;
   struct local lc;
   int tap[PTH_MAX_PLAYERS];
@@ -385,12 +387,77 @@ static void after_frame(struct pth_host *h, unsigned s, uint32_t f)
   if (h->c.be->set_headless) h->c.be->set_headless(h->inst[s], next_hl, local ? 0 : 1);
 }
 
+/* ---- link recording (diagnostics): the exact start state of every instance, every accepted input and a CRC of
+ * what each instance put on the cable each frame, so tools/room_replay on a PC can re-run the game and report the
+ * first frame where the phone and the PC differ. Format "PTREC1": header, then 12-byte records
+ * (u8 type, u8 slot, u16 0, u32 frame, u32 value), all big endian. Capped at 16 MB, overwritten each game. */
+static uint32_t crc32b(const uint8_t *p, size_t n)
+{
+  uint32_t c = 0xFFFFFFFFu;
+  while (n--) { c ^= *p++; for (int k = 0; k < 8; k++) c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1u))); }
+  return ~c;
+}
+
+static void rec_be32(uint8_t *b, uint32_t v) { b[0] = v >> 24; b[1] = v >> 16; b[2] = v >> 8; b[3] = v; }
+
+static void rec_put(struct pth_host *h, char type, unsigned s, uint32_t f, uint32_t v)
+{
+  if (!h->rec || h->rec_bytes > (16u << 20)) return;
+  uint8_t b[12] = { (uint8_t)type, (uint8_t)s, 0, 0 };
+  rec_be32(b + 4, f); rec_be32(b + 8, v);
+  if (fwrite(b, 1, 12, h->rec) == 12) h->rec_bytes += 12;
+}
+
+static int lin(struct pth_host *h, unsigned s, uint32_t f, uint32_t btn)
+{
+  int r = pth_linked_input(h->L, s, f, btn);
+  if (!r) rec_put(h, 'I', s, f, btn);
+  return r;
+}
+
+static void rec_close(struct pth_host *h)
+{
+  if (h->rec) { fclose(h->rec); h->rec = NULL; }
+}
+
+static void rec_open(struct pth_host *h)
+{
+  rec_close(h);
+  char path[600];
+  snprintf(path, sizeof(path), "%s/link.rec", h->c.cache_dir);
+  h->rec = fopen(path, "wb");
+  h->rec_bytes = 0;
+  if (!h->rec) return;
+  uint8_t b[24] = { 'P', 'T', 'R', 'E', 'C', '1', 0, 0 };
+  rec_be32(b + 8, h->n); rec_be32(b + 12, (uint32_t)h->delay); rec_be32(b + 16, (uint32_t)h->c.interpreter);
+  rec_be32(b + 20, h->lc.on ? (uint32_t)h->lc.slot : 0xFFu);
+  fwrite(b, 1, sizeof(b), h->rec);
+  for (unsigned s = 0; s < h->n; s++) {
+    size_t n = h->fn_ssz[s] ? h->fn_ssz[s]() : 0;
+    uint8_t *st = n ? malloc(n) : NULL;
+    uint8_t hdr[4];
+    if (!st || !h->fn_sv[s](st, n)) n = 0;
+    /* reload what was saved (as a resync does): the frontend-side fractions restart here exactly as in a replay
+     * that loads this state, so the phone and the PC start from the very same point */
+    else if (h->fn_ld[s]) h->fn_ld[s](st, n);
+    rec_be32(hdr, (uint32_t)n);
+    fwrite(hdr, 1, 4, h->rec);
+    if (n) fwrite(st, 1, n, h->rec);
+    free(st);
+  }
+}
+
 static void on_frame(void *ctx, unsigned s, uint32_t f)
 {
   struct pth_host *h = ctx;
   struct conn *c = h->slot_conn[s] >= 0 ? &h->cn[h->slot_conn[s]] : NULL;
   int ovf = 0;
   size_t len = h->fn_capd[s] ? h->fn_capd[s](&ovf) : 0;
+  if (h->rec) {
+    rec_put(h, 'C', s, f, crc32b(h->cap[s] + 4, len));
+    rec_put(h, 'N', s, f, (uint32_t)len);
+    if ((f + 1) % 60 == 0 && h->fn_hash[s]) rec_put(h, 'H', s, f, (uint32_t)h->fn_hash[s]());
+  }
   h->frames[s] = f + 1;
   after_frame(h, s, f);
   const int is_local = h->lc.live && (int)s == h->lc.slot;
@@ -460,6 +527,7 @@ static int copy_file(const char *from, const char *to)
 static void end_game(struct pth_host *h, unsigned reason)
 {
   if (!h->started) return;
+  rec_close(h);
   LOG(h, "phone emulation: %u room frames, step avg %.2f ms max %.2f ms, %u frames over 16.7 ms",
       h->step_n, h->step_n ? h->step_ms_sum / h->step_n : 0.0, h->step_ms_max, h->slow_steps);
   for (unsigned s = 0; s < h->n; s++) {
@@ -625,10 +693,11 @@ static int start_game(struct pth_host *h)
     cache_slot_fns(h, (unsigned)k);
     h->fn_cap[k](h->cap[k] + 4, 65536);
   }
+  rec_open(h);                                      /* start states of every instance, before frame 0 */
   h->L = pth_linked_new(h->c.be, h->inst, h->n, on_frame, h);
   if (!h->L || pth_linked_start(h->L)) goto fail;
   for (unsigned s = 0; s < h->n; s++) {
-    for (int f = 0; f < h->delay; f++) pth_linked_input(h->L, s, (uint32_t)f, 0);
+    for (int f = 0; f < h->delay; f++) lin(h, s, (uint32_t)f, 0);
     h->frames[s] = 0;
     h->resync[s] = 0;
     h->stall_t0[s] = 0.0;
@@ -684,7 +753,7 @@ static void feed_local(struct pth_host *h)
   const unsigned s = (unsigned)l->slot;
   if (l->explicit_in) {
     const uint32_t qt = __atomic_load_n(&l->qt, __ATOMIC_ACQUIRE);
-    while (l->qh != qt && !pth_linked_input(h->L, s, l->qh, l->q[l->qh % LQ]))
+    while (l->qh != qt && !lin(h, s, l->qh, l->q[l->qh % LQ]))
       __atomic_store_n(&l->qh, l->qh + 1, __ATOMIC_RELEASE);
     return;
   }
@@ -703,7 +772,7 @@ static void feed_local(struct pth_host *h)
     }
     if (t - due > 0.25) { l->t0 += t - due; due = t; }         /* the host was stalled: do not fast-forward */
     if (t < due) break;
-    if (pth_linked_input(h->L, s, F, __atomic_load_n(&l->pad, __ATOMIC_ACQUIRE) & 0xFFFF)) break;
+    if (lin(h, s, F, __atomic_load_n(&l->pad, __ATOMIC_ACQUIRE) & 0xFFFF)) break;
     __atomic_store_n(&l->qt, F + 1, __ATOMIC_RELEASE);
   }
 }
@@ -1045,7 +1114,7 @@ static void on_msg(struct pth_host *h, struct conn *c, uint8_t t, const uint8_t 
     unsigned cnt = pth_r_u8(&r);
     for (unsigned i = 0; i < cnt && !r.err; i++) {
       unsigned btn = pth_r_u16(&r);
-      if (!r.err) pth_linked_input(h->L, (unsigned)c->slot, first + i, btn);
+      if (!r.err) lin(h, (unsigned)c->slot, first + i, btn);
     }
     return;
   }

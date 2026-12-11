@@ -28,6 +28,27 @@ class SettingsActivity : PadActivity() {
             startActivity(i)
         }
         findViewById<MaterialButton>(R.id.battery).setOnClickListener { Preflight.batteryStep(this, true) {} }
+        findViewById<MaterialButton>(R.id.shareRec).setOnClickListener {
+            // the server writes <room dir>/link.rec for every game; a copy goes to cache/share/ (the only folder the
+            // FileProvider exposes) and is sent as a file
+            val src = java.io.File(RoomService.roomDir(this), "link.rec")
+            if (!src.isFile || src.length() < 24) {
+                android.widget.Toast.makeText(this, R.string.rec_empty, android.widget.Toast.LENGTH_LONG).show()
+                return@setOnClickListener
+            }
+            try {
+                val dir = java.io.File(cacheDir, "share").apply { mkdirs() }
+                val out = java.io.File(dir, "pixeltether-link.rec")
+                src.copyTo(out, overwrite = true)
+                val uri = androidx.core.content.FileProvider.getUriForFile(this, "io.pixeltether.room.share", out)
+                val i = android.content.Intent(android.content.Intent.ACTION_SEND).setType("application/octet-stream")
+                    .putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                    .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                startActivity(android.content.Intent.createChooser(i, getString(R.string.rec_share)))
+            } catch (_: Exception) {
+                android.widget.Toast.makeText(this, R.string.rec_empty, android.widget.Toast.LENGTH_LONG).show()
+            }
+        }
         findViewById<MaterialButton>(R.id.shareLog).setOnClickListener {
             val txt = RoomLog.tail(this).ifEmpty { getString(R.string.log_empty) }
             val i = android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain")

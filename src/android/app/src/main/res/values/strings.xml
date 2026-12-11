@@ -98,6 +98,8 @@
     <string name="weak_nojit">The recompiler is not allowed on this phone, so games run slower.</string>
     <string name="weak_open">Open anyway</string>
     <string name="battery_already">Android battery optimization is already off for this app.</string>
+    <string name="rec_share">Share link recording (last game)</string>
+    <string name="rec_empty">No recording yet: play a game in a room first.</string>
     <string name="log_share">Share room log</string>
     <string name="log_empty">The log is empty: open a room and play first.</string>
     <string name="battery_title">Keep the room awake</string>

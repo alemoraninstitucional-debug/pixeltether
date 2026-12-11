@@ -269,6 +269,8 @@ class NmcliTests(WfdBase):
         self.assertEqual((link["local_ip"], link["peer_ip"], link["peer_name"]), (GUEST, HOST, "Rocknix-1234"))
         cons = self.fe.read_state("nm", "cons").split()
         self.assertEqual(cons, [HOST_SSID, "wlan0", "192.168.77.2/24", "sta", net_wfd.psk_for(HOST_SSID)])
+        self.assertIn("802-11-wireless.bssid AA:BB:CC:DD:EE:01", self.fe.log_text(),
+                      "BSSID locked: NetworkManager leaves background scans off")
         self.assertEqual(self.fe.ip_entries(), ["wlan0 %s/24" % GUEST])
         _, errors = j.undo_all()
         self.assertEqual(errors, [])

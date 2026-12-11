@@ -42,6 +42,7 @@ case "$*" in
   "device disconnect "*) echo "$3" >> "$d/dev_disconnected"; rm -f "$d/active"; exit 0;;
   "-t -f UUID,TYPE,DEVICE connection show --active") [ -f "$d/active" ] && cat "$d/active"; exit 0;;
   "-t -f SSID device wifi list "*) cat "$d/ssids" 2>/dev/null; exit 0;;
+  "-t -f SSID,BSSID,SIGNAL device wifi list "*) [ -f "$d/ssids" ] && grep -v '^$' "$d/ssids" | sed 's/$/:AA\\:BB\\:CC\\:DD\\:EE\\:01:80/'; exit 0;;
   "-t -f SSID,FREQ device wifi list "*) [ -f "$d/ssids" ] && sed "s/\$/:${FAKE_NM_FREQ:-2437} MHz/" "$d/ssids"; exit 0;;
   "connection delete "*)
     n="$3"

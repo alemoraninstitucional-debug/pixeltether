@@ -1,5 +1,10 @@
 # Changelog
 
+## android-v0.4.3 — 2026-12-11 (PixelTether Room for Android, pre-release, AI-generated, not run on a phone)
+
+Server link recording (PTREC1: start states, inputs, per-frame cable CRC, hashes) + Settings share via
+FileProvider; pt_host tests/room_replay.c replays it (PC Four Swords recording replays MATCH). Evidence: PC.
+
 ## android-v0.4.2 — 2026-12-11 (PixelTether Room for Android, pre-release, AI-generated, not run on a phone)
 
 Wi-Fi Direct BUSY retried (8 x 1 s); WIFI_MODE_FULL_LOW_LATENCY for the default quality on API 29+; room log

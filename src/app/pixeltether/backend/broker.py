@@ -1356,9 +1356,42 @@ def v_room_channel(ch):
     return ch
 
 
+MAC_RE = re.compile(r"[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}")
+
+
+def nm_bssid_of(iface, ssid):
+    """BSSID of the strongest AP named `ssid` in NetworkManager's last scan (read-only, no rescan), or None."""
+    v_iface(iface)
+    rc, out = _exec(["nmcli", "-t", "-f", "SSID,BSSID,SIGNAL", "device", "wifi", "list", "ifname", iface], root=False)
+    if rc:
+        return None
+    best, best_sig = None, -1
+    for line in (out or "").splitlines():
+        parts = re.split(r"(?<!\\):", line)
+        if len(parts) != 3:
+            continue
+        name, bssid, sig = (x.replace("\\:", ":") for x in parts)
+        if name != ssid or not MAC_RE.fullmatch(bssid):
+            continue
+        try:
+            sv = int(sig)
+        except ValueError:
+            sv = 0
+        if sv > best_sig:
+            best, best_sig = bssid.upper(), sv
+    return best
+
+
 def _nm_add_once(iface, ssid, psk, cidr, ap, fixed, channel5=None, phone=False):
     _exec(["nmcli", "connection", "delete", ssid], timeout=15)            # stale leftover, may not exist
     argv = ["nmcli", "connection", "add", "type", "wifi", "ifname", iface, "con-name", ssid, "ssid", ssid]
+    if not ap:
+        # a locked BSSID makes NetworkManager leave wpa_supplicant's background scan off (nm-supplicant-config.c:
+        # "if (nm_setting_wireless_get_bssid(s_wifi)) return TRUE"). Field, RG353V dArkOS in a phone room: 2 s
+        # freezes every ~20 s from background scans looking for the user's saved networks.
+        bssid = nm_bssid_of(iface, ssid)
+        if bssid:
+            argv += ["802-11-wireless.bssid", bssid]
     if ap:
         if channel5:
             fixed_args = ["802-11-wireless.band", "a", "802-11-wireless.channel", str(channel5)]

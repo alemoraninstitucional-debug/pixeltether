@@ -98,6 +98,8 @@
     <string name="weak_nojit">El recompilador no está permitido en este celular, así que los juegos van más lentos.</string>
     <string name="weak_open">Abrir igualmente</string>
     <string name="battery_already">La optimización de batería de Android ya está desactivada para esta app.</string>
+    <string name="rec_share">Compartir grabación del enlace (última partida)</string>
+    <string name="rec_empty">Aún no hay grabación: juega una partida en una sala primero.</string>
     <string name="log_share">Compartir registro de la sala</string>
     <string name="log_empty">El registro está vacío: abre una sala y juega primero.</string>
     <string name="battery_title">Mantener la sala despierta</string>
