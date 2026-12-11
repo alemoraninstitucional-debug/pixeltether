@@ -225,7 +225,8 @@ class PlayActivity : PadActivity() {
                 if (core == null) { build(); Toast.makeText(this, R.string.play_core_missing, Toast.LENGTH_LONG).show(); return@runOnUiThread }
                 if (!ok) { Toast.makeText(this, R.string.err_local_rom, Toast.LENGTH_LONG).show(); return@runOnUiThread }
                 startActivity(Intent(this, EmuActivity::class.java).putExtra(EmuActivity.EXTRA_SYS, s.id)
-                    .putExtra(EmuActivity.EXTRA_ROM, dst.absolutePath).putExtra(EmuActivity.EXTRA_KEY, safe(name.substringBeforeLast('.'))))
+                    .putExtra(EmuActivity.EXTRA_ROM, dst.absolutePath).putExtra(EmuActivity.EXTRA_KEY, safe(name.substringBeforeLast('.')))
+                    .putExtra(EmuActivity.EXTRA_NAME, name))
             }
         }.start()
     }

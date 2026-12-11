@@ -41,7 +41,7 @@ import java.util.Locale
  */
 class EmuActivity : AppCompatActivity(), InputManager.InputDeviceListener {
     companion object {
-        const val EXTRA_SYS = "sys"; const val EXTRA_ROM = "rom"; const val EXTRA_KEY = "key"
+        const val EXTRA_SYS = "sys"; const val EXTRA_ROM = "rom"; const val EXTRA_KEY = "key"; const val EXTRA_NAME = "name"
         fun saveDir(c: Context, s: Sys) = java.io.File(c.filesDir, "play/${s.id}/save")
         fun systemDir(c: Context) = java.io.File(c.filesDir, "play/system")
     }
@@ -58,6 +58,14 @@ class EmuActivity : AppCompatActivity(), InputManager.InputDeviceListener {
     private var sys = Sys.GBA
     private var open = false
     private var surfaceResumed = false
+    private var folderName: String? = null
+    private fun sramFile() = java.io.File(saveDir(this, sys), (intent.getStringExtra(EXTRA_KEY) ?: "game") + ".srm")
+    /** after the core wrote its SRAM: a copy into <PixelTether folder>/saves (the private file stays) */
+    private fun copySramToFolder() {
+        val n = folderName ?: return
+        val f = sramFile()
+        if (f.isFile && f.length() > 0) try { SaveFolder.write(this, n, f.readBytes()) } catch (_: Exception) {}
+    }
     private var perfOverlayOn = false
     private var touchMask = 0
     private var linkPulseMask = 0
@@ -128,6 +136,10 @@ class EmuActivity : AppCompatActivity(), InputManager.InputDeviceListener {
         val core = Cores.resolve(this, sys)
         if (core == null) { Toast.makeText(this, R.string.play_core_missing, Toast.LENGTH_LONG).show(); finish(); return }
         saveDir(this, sys).mkdirs(); systemDir(this).mkdirs()
+        // the PixelTether folder's save, when there is one, is the one to play: copied over the private copy
+        folderName = intent.getStringExtra(EXTRA_NAME)
+        folderName?.let { n -> SaveFolder.read(this, n)?.let { b ->
+            try { sramFile().writeBytes(b) } catch (_: Exception) {} } }
         // the recompiler needs writable + executable memory: without it the GBA core runs its interpreter
         val jitOk = if (sys == Sys.GBA) NativeHost.jitProbe() else true
         val opts = if (sys == Sys.GBA && !jitOk) "gpsp_drc=disabled\n" else ""
@@ -226,6 +238,7 @@ class EmuActivity : AppCompatActivity(), InputManager.InputDeviceListener {
             padInput.clear(); pad.release(); touchMask = 0; linkPulseMask = 0; r2PadMask = 0; sendInput()
             stopRunning()
             Frontend.saveSram()                                  // the app may be killed while in the background
+            copySramToFolder()
             menuDialog?.dismiss()
             padEditor?.dismissDialogs()
         } else if (surfaceResumed) {
@@ -238,7 +251,7 @@ class EmuActivity : AppCompatActivity(), InputManager.InputDeviceListener {
     override fun onDestroy() {
         menuDialog?.dismiss()
         padEditor?.close(silent = true)
-        if (open) { open = false; stopRunning(); Frontend.close() }              // saves the SRAM
+        if (open) { open = false; stopRunning(); Frontend.close(); copySramToFolder() }   // close() saves the SRAM
         super.onDestroy()
     }
 
@@ -341,6 +354,7 @@ class EmuActivity : AppCompatActivity(), InputManager.InputDeviceListener {
             open = false
             stopRunning()
             Frontend.close()
+            copySramToFolder()
         }
         startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
         finish()

@@ -604,10 +604,14 @@ static int open_local(struct pth_host *h, int k)
       if (h->c.be->set_option(h->inst[k], l->pend[i].k, l->pend[i].v))
         SFAIL(h, "start: core option %s=%s not accepted", l->pend[i].k, l->pend[i].v);
   if (h->c.be->load(h->inst[k], l->rom_path)) { SFAIL(h, "start: the local game does not load"); return -1; }
-  if (l->save) {
+  /* battery memory: the last game's in this room (save_out starts as the opening save), so progress made in one
+   * game is there in the next without reopening the room */
+  const uint8_t *sv = l->save_out ? l->save_out : l->save;
+  const size_t svn = l->save_out ? l->save_out_n : l->save_n;
+  if (sv && svn) {
     size_t sn = 0;
     void *m = h->c.be->save_mem(h->inst[k], &sn);
-    if (m && sn) memcpy(m, l->save, sn < l->save_n ? sn : l->save_n);
+    if (m && sn) memcpy(m, sv, sn < svn ? sn : svn);
   }
   ovr_fn ovr = (ovr_fn)X(h, (unsigned)k, "retro_gpsp_twin_session_overrides");
   hl_fn hl = (hl_fn)X(h, (unsigned)k, "retro_pt_headless");

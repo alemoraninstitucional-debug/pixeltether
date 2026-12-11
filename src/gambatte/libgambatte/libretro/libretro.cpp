@@ -1978,15 +1978,59 @@ static void pt_r2_press(void)
       pt_r2_start();
 }
 
+/* Leaving a running link takes R2 HELD for PT_R2_HOLD frames (~1 s), so a stray touch never ends a game in
+ * progress (same rule as gpSP 2.3.3). Only a press that starts while linked counts: the R2 that started the
+ * link, still held when it connects, does not. Starting and cancelling a wait stay a single press.
+ * PIXELTETHER_R2_HOLD=<frames> overrides it (tests). */
+#define PT_R2_HOLD 60
+static int  pt_r2_hold_frames = -1;
+static int  pt_r2_held = 0;
+static bool pt_r2_armed = false;
+
+static void pt_r2_hint(void)
+{
+   unsigned lang = RETRO_LANGUAGE_ENGLISH;
+   environ_cb(RETRO_ENVIRONMENT_GET_LANGUAGE, &lang);
+   pt_show(lang == RETRO_LANGUAGE_SPANISH ? "Mant\xc3\xa9n R2 1 segundo para salir del enlace."
+                                          : "Hold R2 for 1 second to leave the link.");
+}
+
 static void pt_r2_tick(void)
 {
    bool r2;
    if (!input_state_cb || !rom_loaded)
       return;
+   if (pt_r2_hold_frames < 0)
+   {
+      const char *e = getenv("PIXELTETHER_R2_HOLD");
+      int v = e ? atoi(e) : PT_R2_HOLD;
+      pt_r2_hold_frames = v < 1 ? 1 : v > 600 ? 600 : v;
+   }
    input_poll_cb();
    r2 = input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2) != 0;
-   if (r2 && !pt_r2_btn_prev)
-      pt_r2_press();
+   if (gb_pt_link.linked() && !pt_r2_waiting)
+   {
+      if (r2 && !pt_r2_btn_prev)
+      {
+         pt_r2_armed = true;
+         pt_r2_held = 0;
+         if (pt_r2_hold_frames > 1)
+            pt_r2_hint();
+      }
+      if (r2 && pt_r2_armed && ++pt_r2_held >= pt_r2_hold_frames)
+      {
+         pt_r2_armed = false;
+         pt_r2_press();
+      }
+      if (!r2)
+         pt_r2_armed = false;
+   }
+   else
+   {
+      pt_r2_armed = false;
+      if (r2 && !pt_r2_btn_prev)
+         pt_r2_press();
+   }
    pt_r2_btn_prev = r2;
    if (pt_r2_waiting && !gb_pt_link.linked() && pt_clock_ms() >= pt_r2_next_notice)
    {

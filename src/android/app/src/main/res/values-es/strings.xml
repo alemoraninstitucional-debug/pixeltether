@@ -86,6 +86,11 @@
     <string name="sys_nes">NES (próximamente)</string>
     <string name="sys_snes">SNES (próximamente)</string>
     <string name="sys_neo">Neo Geo (próximamente)</string>
+    <string name="pick_folder">Carpeta de PixelTether (guardados y ROMs)</string>
+    <string name="folder_none">Sin carpeta: los guardados quedan dentro de la app. Elige una (por ejemplo Documentos/PixelTether) para ver, copiar y respaldar tus guardados.</string>
+    <string name="folder_set">Carpeta: %1$s. Los guardados van a su carpeta saves/ como &lt;nombre de la ROM&gt;.srm (el mismo nombre que en las consolas); puedes poner tus ROMs en roms/.</string>
+    <string name="folder_failed">No se puede escribir en esa carpeta. Elige otra, por ejemplo dentro de Documentos.</string>
+    <string name="save_none_folder">Sin archivo de guardado elegido: el guardado del juego se conserva en la carpeta de PixelTether</string>
     <string name="pick_rom">Elegir juego (ROM)</string>
     <string name="pick_save">Elegir archivo de guardado (opcional)</string>
     <string name="rom_none">Ningún juego elegido</string>

@@ -1,5 +1,25 @@
 # Changelog
 
+## android-v0.4.6 — 2026-12-11 (PixelTether Room for Android, pre-release, AI-generated, not run on a phone)
+
+Room: a new game starts from the last game's battery memory (save_out), not the opening save. App-private save is
+per ROM (files/room/saves/<sha16>.sav) instead of one shared local.sav. PixelTether folder (SAF tree grant):
+saves/<ROM>.srm read/written by the room and solo play, roms/ for the ROM picker; private copy always kept. Room log
+notes phone Wi-Fi scan completions. Bundles gpSP 2.3.4 + twins 2.3.3..2.0.0. Evidence: PC room suite, APK build.
+
+## gpsp-v2.3.4 — 2026-12-11 (core release for PixelTether 0.10.x, pre-release, AI-generated)
+
+Rebuilt for app 0.10.4 (PT_APP_VERSION only).
+
+## gambatte-v1.3.5 — 2026-12-11 (core release for PixelTether 0.10.x, pre-release, AI-generated)
+
+R2 must be held 60 frames to leave a running link (as gpSP 2.3.3); only a press that starts while linked counts;
+PIXELTETHER_R2_HOLD for tests. Evidence: PC (t_gambatte l2 link 54/54).
+
+## v0.10.4 — 2026-12-11 (pre-release, AI-generated, being tested on real consoles)
+
+Bundles gpSP 2.3.4 and Gambatte 1.3.5 (hold R2 to leave a GB link). Evidence: PC suites.
+
 ## android-v0.4.5 — 2026-12-11 (PixelTether Room for Android, pre-release, AI-generated, not run on a phone)
 
 Bundles gpSP 2.3.3 + twins 2.3.2..2.0.0. Evidence: PC suites.

@@ -320,6 +320,19 @@
                     </RadioGroup>
 
                     <com.google.android.material.button.MaterialButton
+                        android:id="@+id/pickFolder"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/pick_folder" />
+
+                    <TextView
+                        android:id="@+id/folderText"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:textAppearance="?attr/textAppearanceBodySmall" />
+
+                    <com.google.android.material.button.MaterialButton
                         android:id="@+id/pickRom"
                         style="@style/Widget.Material3.Button.OutlinedButton"
                         android:layout_width="match_parent"

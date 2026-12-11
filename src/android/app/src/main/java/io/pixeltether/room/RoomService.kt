@@ -6,7 +6,9 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
+import android.content.BroadcastReceiver
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -54,6 +56,9 @@ class RoomService : Service(), WifiDirectRoom.Callback {
     private var wake: PowerManager.WakeLock? = null
     private var wlock: WifiManager.WifiLock? = null
     private var name = ""
+    /** diagnostics: when the phone's own Wi-Fi finished a scan (field: input gaps every ~20 s with the console fine) */
+    private var scanRx: BroadcastReceiver? = null
+    private var localSav: File? = null        // app-private battery save of the phone's game, one per ROM
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -116,6 +121,16 @@ class RoomService : Service(), WifiDirectRoom.Callback {
         }
         wlock = if (mode == 0) null else (applicationContext.getSystemService(WIFI_SERVICE) as WifiManager)
             .createWifiLock(mode, "PixelTether:room").apply { setReferenceCounted(false); acquire() }
+        if (scanRx == null) scanRx = object : BroadcastReceiver() {
+            override fun onReceive(c: Context, i: Intent) {
+                RoomLog.add(c, "phone wifi scan finished (new results ${i.getBooleanExtra(WifiManager.EXTRA_RESULTS_UPDATED, false)})")
+            }
+        }.also {
+            try {
+                val f = IntentFilter(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION)
+                if (Build.VERSION.SDK_INT >= 33) registerReceiver(it, f, Context.RECEIVER_NOT_EXPORTED) else registerReceiver(it, f)
+            } catch (_: Exception) {}
+        }
         RoomState.reset()
         RoomState.mode = if (asConsole) RoomState.Mode.CONSOLE else RoomState.Mode.SERVER
         RoomState.phase = RoomState.Phase.OPENING
@@ -221,8 +236,14 @@ class RoomService : Service(), WifiDirectRoom.Callback {
         if (!RoomPrefs.playLocal(this)) return
         val rom = try { readRom(RoomPrefs.romUri(this)) }
                   catch (e: LocalError) { RoomState.message = getString(R.string.err_local, e.message); return }
+        // without a chosen save file the save lives in app storage, one file per game (SHA-256 of the ROM): the old
+        // shared local.sav could hand one game's save to another (field: Four Swords never linked until it was cleared)
+        val key = java.security.MessageDigest.getInstance("SHA-256").digest(rom).joinToString("") { "%02x".format(it) }.take(16)
+        localSav = File(File(roomDir(this), "saves"), "$key.sav")
+        // order: the save file chosen on the main screen, then <PixelTether folder>/saves/<ROM>.srm, then the private copy
         val save = try { readUri(RoomPrefs.saveUri(this))?.takeIf { it.isNotEmpty() } } catch (_: Throwable) { null }
-            ?: File(roomDir(this), "local.sav").takeIf { it.isFile }?.readBytes()
+            ?: SaveFolder.read(this, RoomPrefs.romName(this))
+            ?: localSav?.takeIf { it.isFile }?.readBytes()
         val rc = try { NativeHost.addLocal(rom, save, name.take(31)) } catch (e: Throwable) { Int.MIN_VALUE }
         if (rc >= 0) {
             RoomState.localSlot = rc            // Player 1 from the room's opening, under the phone's name
@@ -236,10 +257,14 @@ class RoomService : Service(), WifiDirectRoom.Callback {
         if (RoomState.localSlot < 0) return
         val b = NativeHost.localSave() ?: return
         val u = RoomPrefs.saveUri(this)
+        var done = false
         try {
-            if (u != null) { contentResolver.openOutputStream(u, "wt")?.use { it.write(b) }; return }
+            if (u != null) { contentResolver.openOutputStream(u, "wt")?.use { it.write(b) }; done = true }
         } catch (_: Exception) {}
-        try { File(roomDir(this).apply { mkdirs() }, "local.sav").writeBytes(b) } catch (_: Exception) {}
+        if (!done) SaveFolder.write(this, RoomPrefs.romName(this), b)
+        // always also the app-private copy (one per ROM): a backup if the chosen file or folder goes away
+        val f = localSav ?: return
+        try { f.parentFile?.mkdirs(); f.writeBytes(b) } catch (_: Exception) {}
     }
 
     override fun onRoomFailed(reason: Int, detail: String) {
@@ -392,6 +417,8 @@ class RoomService : Service(), WifiDirectRoom.Callback {
         try { wake?.release() } catch (_: Exception) {}
         try { wlock?.release() } catch (_: Exception) {}
         wake = null; wlock = null
+        scanRx?.let { try { unregisterReceiver(it) } catch (_: Exception) {} }
+        scanRx = null
         RoomState.reset()
         RoomState.phase = if (error != null) RoomState.Phase.FAILED else RoomState.Phase.CLOSED
         RoomState.message = error ?: getString(R.string.status_closed)

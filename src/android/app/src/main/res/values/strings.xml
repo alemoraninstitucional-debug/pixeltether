@@ -86,6 +86,11 @@
     <string name="sys_nes">NES (coming soon)</string>
     <string name="sys_snes">SNES (coming soon)</string>
     <string name="sys_neo">Neo Geo (coming soon)</string>
+    <string name="pick_folder">PixelTether folder (saves and ROMs)</string>
+    <string name="folder_none">No folder chosen: saves stay inside the app. Choose one (for example Documents/PixelTether) to see, copy and back up your saves.</string>
+    <string name="folder_set">Folder: %1$s. Saves go to its saves/ folder as &lt;ROM name&gt;.srm (the same name as on the consoles); you can keep ROMs in roms/.</string>
+    <string name="folder_failed">That folder cannot be written. Choose another one, for example inside Documents.</string>
+    <string name="save_none_folder">No save file chosen: the game\'s save is kept in the PixelTether folder</string>
     <string name="pick_rom">Choose game (ROM)</string>
     <string name="pick_save">Choose save file (optional)</string>
     <string name="rom_none">No game chosen</string>

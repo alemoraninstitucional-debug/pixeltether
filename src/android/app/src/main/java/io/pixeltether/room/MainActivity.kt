@@ -65,15 +65,25 @@ class MainActivity : PadActivity() {
     private lateinit var saveText: TextView
     private lateinit var gameScreen: MaterialButton
     private lateinit var lobbyCoreOpts: MaterialButton
-    private val romPicker = registerForActivityResult(OpenDoc()) { u -> if (u != null) {
+    private val romDoc = OpenDoc()
+    private val romPicker = registerForActivityResult(romDoc) { u -> if (u != null) {
         persist(u, false); RoomPrefs.setRom(this, u, displayName(u)); renderOptions() } }
     private val savePicker = registerForActivityResult(OpenDoc()) { u -> if (u != null) {
         persist(u, true); RoomPrefs.setSave(this, u, displayName(u)); renderOptions() } }
+    private lateinit var folderText: TextView
+    private val folderPicker = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { u -> if (u != null) {
+        persist(u, true)
+        if (SaveFolder.setup(this, u)) RoomPrefs.setFolder(this, u)
+        else Toast.makeText(this, R.string.folder_failed, Toast.LENGTH_LONG).show()
+        renderOptions() } }
 
     /** ACTION_OPEN_DOCUMENT asking for a persistable (read + write) grant */
     class OpenDoc : ActivityResultContracts.OpenDocument() {
+        var initial: Uri? = null                    // opens the picker in the PixelTether folder's roms/
         override fun createIntent(context: android.content.Context, input: Array<String>): Intent =
-            super.createIntent(context, input).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or
+            super.createIntent(context, input).apply {
+                if (initial != null && Build.VERSION.SDK_INT >= 26) putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI, initial)
+            }.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or
                 Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
     }
 
@@ -166,7 +176,10 @@ class MainActivity : PadActivity() {
         bgOff.setOnCheckedChangeListener { _, v -> RoomPrefs.setBgOff(this, v) }
         playLocal.isChecked = RoomPrefs.playLocal(this)
         playLocal.setOnCheckedChangeListener { _, v -> RoomPrefs.setPlayLocal(this, v); renderOptions() }
-        findViewById<MaterialButton>(R.id.pickRom).setOnClickListener { romPicker.launch(arrayOf("*/*")) }
+        folderText = findViewById(R.id.folderText)
+        findViewById<MaterialButton>(R.id.pickFolder).setOnClickListener { folderPicker.launch(RoomPrefs.folderUri(this)) }
+        findViewById<MaterialButton>(R.id.pickRom).setOnClickListener {
+            romDoc.initial = SaveFolder.romsDir(this); romPicker.launch(arrayOf("*/*")) }
         findViewById<MaterialButton>(R.id.pickSave).setOnClickListener { savePicker.launch(arrayOf("*/*")) }
         findViewById<MaterialButton>(R.id.settings).setOnClickListener { startActivity(Intent(this, SettingsActivity::class.java)) }
         gameScreen.setOnClickListener { startActivity(Intent(this, GameActivity::class.java)) }
@@ -283,11 +296,14 @@ class MainActivity : PadActivity() {
         val has5 = (applicationContext.getSystemService(WIFI_SERVICE) as WifiManager).is5GHzBandSupported
         findViewById<View>(R.id.band24).isEnabled = !busy
         findViewById<View>(R.id.band5).isEnabled = !busy && has5
-        listOf(R.id.q0, R.id.q1, R.id.q2, R.id.pickRom, R.id.pickSave).forEach { findViewById<View>(it).isEnabled = !busy }
+        listOf(R.id.q0, R.id.q1, R.id.q2, R.id.pickFolder, R.id.pickRom, R.id.pickSave).forEach { findViewById<View>(it).isEnabled = !busy }
         playLocal.isEnabled = !busy; bgOff.isEnabled = !busy
         localBox.visibility = if (playLocal.isChecked) View.VISIBLE else View.GONE
         romText.text = RoomPrefs.romName(this).ifEmpty { getString(R.string.rom_none) }
-        saveText.text = RoomPrefs.saveName(this).ifEmpty { getString(R.string.save_none) }
+        val folder = SaveFolder.label(this)
+        folderText.text = if (folder != null) getString(R.string.folder_set, folder) else getString(R.string.folder_none)
+        saveText.text = RoomPrefs.saveName(this).ifEmpty {
+            getString(if (folder != null) R.string.save_none_folder else R.string.save_none) }
     }
 
     /** capability popup (weak phones), battery explanation (first open), then the room */

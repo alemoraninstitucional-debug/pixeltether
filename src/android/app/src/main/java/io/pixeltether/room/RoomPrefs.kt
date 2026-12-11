@@ -36,4 +36,7 @@ object RoomPrefs {
     fun saveName(c: Context) = p(c).getString("saveName", "") ?: ""
     fun setSave(c: Context, uri: Uri?, name: String) = p(c).edit().putString("saveUri", uri?.toString())
         .putString("saveName", name).apply()
+    /** the user's PixelTether folder (persisted tree grant): saves/<ROM>.srm and roms/ */
+    fun folderUri(c: Context): Uri? = p(c).getString("folderUri", null)?.let { Uri.parse(it) }
+    fun setFolder(c: Context, uri: Uri?) = p(c).edit().putString("folderUri", uri?.toString()).apply()
 }
