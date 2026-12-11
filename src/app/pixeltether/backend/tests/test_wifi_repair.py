@@ -228,3 +228,36 @@ class WifiRepairAndRestoreTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MuosWifiServiceTests(unittest.TestCase):
+    """Field, RG34XXSP muOS 2606: after a room, muOS' own wpa_supplicant was not running again; restore crashed
+    (find_sta_ctrl() None) and the Wi-Fi screen said "use the system settings". muOS' S02network.sh start fixes it."""
+
+    def setUp(self):
+        self.fe = FakeEnv().apply()
+        self.addCleanup(self.fe.cleanup)
+        self.wpa_dir = os.path.join(self.fe.vars.get("FAKE_ROOT", self.fe.sysfs), "run-wpa")
+        self.script = os.path.join(os.path.dirname(self.wpa_dir), "S02network.sh")
+        with open(self.script, "w") as f:
+            f.write("#!/bin/sh\n[ \"$1\" = start ] && mkdir -p '%s' && : > '%s/wlan0'\n" % (self.wpa_dir, self.wpa_dir))
+        env = mock.patch.dict(os.environ, {"PT_FAKE_MUOS_NET": self.script, "PT_FAKE_WPA_DIR": self.wpa_dir})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_detected_needs_repair_and_repair_starts_muos_service(self):
+        self.assertTrue(broker.muos_net_present())
+        self.assertFalse(broker.sta_ctrl_present())
+        self.assertEqual(wifi_state.stack(), "wpa")
+        self.assertTrue(wifi_state.needs_repair())
+        res = broker.wifi_repair()
+        self.assertIn("muOS network service start", res["steps"])
+        self.assertTrue(res["muos_started"])
+        self.assertTrue(res["repaired"])
+        self.assertTrue(broker.sta_ctrl_present())
+        self.assertFalse(wifi_state.needs_repair())
+
+    def test_restore_reconnect_starts_muos_service_instead_of_crashing(self):
+        with mock.patch.object(nc, "find_sta_ctrl", return_value=None):
+            wifi_state._connect("wpa", "home")
+        self.assertTrue(broker.sta_ctrl_present())

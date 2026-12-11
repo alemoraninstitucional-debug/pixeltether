@@ -149,6 +149,40 @@ class InstallTests(Base):
         self.assertEqual(r["error"], "msg.core_exists_foreign")
         self.assertEqual(open(p).read(), "other")
 
+    def test_retroarch_low_latency_overrides_for_our_cores_only(self):
+        cfgdir = os.path.join(self.root, "opt/muos/share/info/config/config")
+        mine = os.path.join(cfgdir, "keep", "keep.cfg")
+        os.makedirs(os.path.dirname(mine))
+        open(mine, "w").write('audio_latency = "32"\n')
+        rc, r = self.run_cmd("install", "gpsp")
+        self.assertEqual(rc, 0, r)
+        self.assertTrue(r["ra_overrides"], r)
+        f = os.path.join(self.root, r["ra_overrides"][0])
+        txt = open(f).read()
+        self.assertIn('audio_latency = "64"', txt)
+        self.assertIn('video_threaded = "false"', txt)
+        self.assertNotIn("run_ahead", txt)
+        self.assertEqual(open(mine).read(), 'audio_latency = "32"\n', "other overrides untouched")
+        rc, r2 = self.run_cmd("install", "gpsp")
+        self.assertEqual(r2["ra_overrides"], [], "idempotent")
+        rc, r3 = self.run_cmd("uninstall", "gpsp")
+        self.assertEqual(rc, 0, r3)
+        self.assertFalse(os.path.exists(f), "created by us: removed on uninstall")
+
+    def test_existing_override_keeps_user_values(self):
+        rc, r = self.run_cmd("install", "gpsp")
+        f = os.path.join(self.root, r["ra_overrides"][0])
+        self.run_cmd("uninstall", "gpsp")
+        os.makedirs(os.path.dirname(f), exist_ok=True)
+        open(f, "w").write('audio_latency = "96"\nvideo_smooth = "true"\n')
+        rc, r = self.run_cmd("install", "gpsp")
+        txt = open(f).read()
+        self.assertIn('audio_latency = "96"', txt)
+        self.assertNotIn('audio_latency = "64"', txt)
+        self.assertIn('video_threaded = "false"', txt)
+        self.run_cmd("uninstall", "gpsp")
+        self.assertEqual(open(f).read(), 'audio_latency = "96"\nvideo_smooth = "true"\n', "restored byte-identical")
+
     def test_older_pixeltether_build_is_updated_not_foreign(self):
         # field log: cores install refused /home/ark/.config/retroarch/cores/gambatte_pixeltether_libretro.so,
         # an older PixelTether build the manifest did not know

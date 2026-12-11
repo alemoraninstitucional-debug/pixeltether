@@ -1419,11 +1419,12 @@ int pth_host_run(struct pth_host *h)
           for (unsigned s = 0; s < h->n; s++) stall_sum += h->stalls[s];
           uint32_t new_stalls = stall_sum - h->last_stall_sum;
           h->last_stall_sum = stall_sum;
-          if (new_stalls >= 3 && want_d <= h->delay && h->delay < 4) want_d = h->delay + 1;
+          /* stalls alone never raise D: a console that is slow to emulate (CPU) stalls at any D, and a bigger D only
+           * adds input lag to everyone (field, RG353V at 15 ms/frame: D crept 2 -> 4). D follows the network budget. */
           if (want_d > h->delay) {
             h->delay_up_streak++;
             h->delay_dn_streak = 0;
-          } else if (want_d < h->delay && new_stalls == 0) {
+          } else if (want_d < h->delay) {
             h->delay_dn_streak++;
             h->delay_up_streak = 0;
           } else {

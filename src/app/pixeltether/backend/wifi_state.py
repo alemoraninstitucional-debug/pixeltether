@@ -73,6 +73,8 @@ def stack():
             return "iwd"
         if nc.find_sta_ctrl():
             return "wpa"
+        if broker.muos_net_present():
+            return "wpa"                # muOS always runs wpa_supplicant; it may just be stopped right now
     except (broker.BrokerError, OSError):
         pass
     return "none"
@@ -125,9 +127,12 @@ def read_state():
         elif s == "wpa":
             st["radio"] = None if blocked is None else (not blocked and hard is not True)
             ctrl = nc.find_sta_ctrl()
-            with nc.Ctrl(ctrl) as c:
-                out = c.cmd("STATUS")
-            st["network"] = "wpa" if "wpa_state=COMPLETED" in out else None
+            if ctrl:
+                with nc.Ctrl(ctrl) as c:
+                    out = c.cmd("STATUS")
+                st["network"] = "wpa" if "wpa_state=COMPLETED" in out else None
+            else:
+                st["network"] = None              # supplicant not running (muOS service stopped)
         else:
             st["radio"] = None if blocked is None else (not blocked and hard is not True)
     except (broker.BrokerError, OSError, IndexError) as e:
@@ -209,7 +214,13 @@ def _connect(s, ref):
     elif s == "iwd":
         broker.iwd_reconnect(broker.iwd_devices()[0], ref)
     elif s == "wpa":
-        with nc.Ctrl(nc.find_sta_ctrl()) as c:
+        ctrl = nc.find_sta_ctrl()
+        if not ctrl and broker.muos_net_present():
+            broker.muos_network_start()           # muOS reconnects its saved profiles by itself
+            return
+        if not ctrl:
+            raise nc.PTError("msg.wifi_system_settings", "no wpa_supplicant control socket to reconnect")
+        with nc.Ctrl(ctrl) as c:
             c.cmd("RECONNECT")
 
 
@@ -335,6 +346,11 @@ def needs_repair(st=None):
         return False
     if st.get("rfkill_soft") is True or st.get("nm_radio") is False:
         return True
+    try:
+        if broker.muos_net_present() and not broker.sta_ctrl_present():
+            return True                           # muOS Wi-Fi service stopped (left so by an older version)
+    except (broker.BrokerError, OSError):
+        pass
     devs = st.get("nm_devices") or []
     if devs and all(d.get("state") in ("unavailable", "unmanaged") for d in devs):
         return True

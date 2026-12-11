@@ -2216,8 +2216,9 @@ void retro_run(void)
       }
    }
 #endif
-   struct timespec diag_t0;
+   struct timespec diag_t0, diag_c0;
    clock_gettime(CLOCK_MONOTONIC, &diag_t0);
+   clock_gettime(CLOCK_THREAD_CPUTIME_ID, &diag_c0);
    suppress_video_output = pt_headless ||
       (environ_cb(RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE, &av_enable) && !(av_enable & 1));
 
@@ -2358,10 +2359,22 @@ void retro_run(void)
       struct timespec diag_t1;
       char diag[400];
       clock_gettime(CLOCK_MONOTONIC, &diag_t1);
+      struct timespec diag_c1;
+      clock_gettime(CLOCK_THREAD_CPUTIME_ID, &diag_c1);
       long long us = (long long)(diag_t1.tv_sec - diag_t0.tv_sec) * 1000000LL + (diag_t1.tv_nsec - diag_t0.tv_nsec) / 1000;
-      if (serial_diag_frame(us < 0 ? 0u : us > 0xFFFFFFFFLL ? 0xFFFFFFFFu : (u32)us, diag, sizeof(diag)))
-         replica_log_line("%s (link mode %u, twin %s side %u)", diag, (unsigned)serial_mode,
-                          twin_active() ? "on" : "off", twin_active() ? twin_side() : 0u);
+      long long cus = (long long)(diag_c1.tv_sec - diag_c0.tv_sec) * 1000000LL + (diag_c1.tv_nsec - diag_c0.tv_nsec) / 1000;
+      if (serial_diag_frame(us < 0 ? 0u : us > 0xFFFFFFFFLL ? 0xFFFFFFFFu : (u32)us,
+                            cus < 0 ? 0u : cus > 0xFFFFFFFFLL ? 0xFFFFFFFFu : (u32)cus, diag, sizeof(diag)))
+         replica_log_line("%s (link mode %u, twin %s side %u, %s %u-bit, drc %s)", diag, (unsigned)serial_mode,
+                          twin_active() ? "on" : "off", twin_active() ? twin_side() : 0u,
+#if defined(__aarch64__)
+                          "aarch64",
+#elif defined(__arm__)
+                          "arm",
+#else
+                          "other",
+#endif
+                          (unsigned)(sizeof(void *) * 8), dynarec_enable ? "on" : "off");
    }
 #endif
 

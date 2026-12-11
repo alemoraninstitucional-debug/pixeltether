@@ -38,13 +38,13 @@ class MuosStrategy(FwBase):
         self.assertEqual(r["register_mechanism"], "muos_manifest")
         self.assertFalse(r["needs_frontend_restart"])               # muOS re-reads the manifest on its own
         gba = self.user("Nintendo Game Boy Advance")
-        ent = gba["libretro"]["PixelTether Link (gpSP)"]
+        ent = gba["libretro"]["pixeltether link gpsp"]
         self.assertEqual(ent["core"], "gpsp_pixeltether_libretro.so")
         self.assertEqual((ent["launcher"], ent["config"]), ("general.sh", "gpSP"))   # cloned from the stock entry
         self.assertEqual(list(gba["libretro"])[:2], ["mGBA", "gpSP"])                # stock entries untouched, in order
         self.assertEqual(gba["default"], "mGBA")                                     # selectable, not forced
         gb = self.user("Nintendo Game Boy Color")
-        self.assertEqual(gb["libretro"]["PixelTether Link (Gambatte)"]["core"], "gambatte_pixeltether_libretro.so")
+        self.assertEqual(gb["libretro"]["pixeltether link gambatte"]["core"], "gambatte_pixeltether_libretro.so")
         self.assertEqual(base_files(), base_before)                                  # the image's files are never written
         self.assertTrue(os.path.isfile(os.path.join(self.root, "opt/muos/share/core/gpsp_pixeltether_libretro.so")))
 
@@ -64,7 +64,7 @@ class MuosStrategy(FwBase):
         self.assertEqual(self.run_cmd("install")[0], 0)
         d = self.user("Nintendo Game Boy Advance")
         self.assertEqual((d["catalogue"], d["x"]), ("Mine", 1))      # the user's definition wins, as in manifest.sh
-        self.assertEqual(d["libretro"]["PixelTether Link (gpSP)"]["launcher"], "mine.sh")
+        self.assertEqual(d["libretro"]["pixeltether link gpsp"]["launcher"], "mine.sh")
         self.assertEqual(self.run_cmd("uninstall")[0], 0)
         self.assertEqual(self.read("%s/Nintendo Game Boy Advance.json" % MANIFEST_REL), mine.encode())
 
@@ -180,10 +180,13 @@ class Muos2606Strategy(FwBase):
         for syskey, label, sofile, cfg in expected:
             with self.subTest(syskey):
                 lr = doc[syskey]["libretro"]
-                self.assertIn(label, lr)
-                self.assertEqual(lr[label]["core"], sofile)
-                self.assertEqual(lr[label]["name"], label)
-                self.assertEqual((lr[label]["launcher"], lr[label]["config"]), ("general.sh", cfg))
+                key = re.sub(r"\s+", " ", re.sub(r"[^a-z0-9+ -]", " ", label.lower())).strip()
+                self.assertEqual(key, key.lower(), "muOS keys are lowercase (launch name mu-<key>)")
+                self.assertIn(key, lr)
+                self.assertNotIn(label, lr)
+                self.assertEqual(lr[key]["core"], sofile)
+                self.assertEqual(lr[key]["name"], label)
+                self.assertEqual((lr[key]["launcher"], lr[key]["config"]), ("general.sh", cfg))
                 self.assertTrue(doc[syskey]["folders"])
 
         # Re-install is idempotent
@@ -203,9 +206,9 @@ class Muos2606Strategy(FwBase):
         rc, r = self.run_cmd("uninstall", "snes")
         self.assertEqual(rc, 0, r)
         doc = self.user_doc()
-        self.assertNotIn("PixelTether Link (Snes9x)", doc["Nintendo SNES-SFC"]["libretro"])
-        self.assertIn("PixelTether Link (gpSP)", doc["Nintendo Game Boy Advance"]["libretro"])
-        self.assertIn("PixelTether Link (FBNeo)", doc["SNK Neo Geo"]["libretro"])
+        self.assertNotIn("pixeltether link snes9x", doc["Nintendo SNES-SFC"]["libretro"])
+        self.assertIn("pixeltether link gpsp", doc["Nintendo Game Boy Advance"]["libretro"])
+        self.assertIn("pixeltether link fbneo", doc["SNK Neo Geo"]["libretro"])
 
         # Full uninstall removes the user core.json we created and restores exact snapshot
         rc, r = self.run_cmd("uninstall")
@@ -237,7 +240,7 @@ class Muos2606Strategy(FwBase):
         self.assertEqual(rc, 0, r)
         doc = self.user_doc()
         self.assertTrue(doc["Nintendo Game Boy Advance"]["custom_flag"])
-        self.assertEqual(doc["Nintendo Game Boy Advance"]["libretro"]["PixelTether Link (gpSP)"]["launcher"],
+        self.assertEqual(doc["Nintendo Game Boy Advance"]["libretro"]["pixeltether link gpsp"]["launcher"],
                          "custom.sh")
         self.assertEqual(self.read(self.STOCK_REL), stock_before)
         self.assertEqual(self.run_cmd("uninstall")[0], 0)
@@ -252,8 +255,8 @@ class Muos2606Strategy(FwBase):
         self.assertEqual(rc, 0, r)
         after = self.user_doc()
         self.assertEqual(after["Nintendo SNES-SFC"]["user_note"], "kept")
-        self.assertNotIn("PixelTether Link (gpSP)", after["Nintendo Game Boy Advance"]["libretro"])
-        self.assertNotIn("PixelTether Link (Gambatte)", after["Nintendo Game Boy"]["libretro"])
+        self.assertNotIn("pixeltether link gpsp", after["Nintendo Game Boy Advance"]["libretro"])
+        self.assertNotIn("pixeltether link gambatte", after["Nintendo Game Boy"]["libretro"])
 
     def test_nested_namespace_core_json_layout_supported(self):
         nested = {
@@ -270,7 +273,7 @@ class Muos2606Strategy(FwBase):
         rc, r = self.run_cmd("install", "gpsp")
         self.assertEqual(rc, 0, r)
         doc = self.user_doc()
-        self.assertEqual(doc["Nintendo"]["Nintendo Game Boy Advance"]["libretro"]["PixelTether Link (gpSP)"]["core"],
+        self.assertEqual(doc["Nintendo"]["Nintendo Game Boy Advance"]["libretro"]["pixeltether link gpsp"]["core"],
                          "gpsp_pixeltether_libretro.so")
         self.assertEqual(self.run_cmd("uninstall", "gpsp")[0], 0)
         self.assertFalse(os.path.exists(os.path.join(self.root, self.USER_REL)))
@@ -534,3 +537,16 @@ class NoRemount(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MuosOldLabelKeyMigration(unittest.TestCase):
+    def test_old_label_key_moved_to_lowercase_key(self):
+        from cores import _muos_put, CORES
+        lr = {"gpsp": {"name": "gpSP", "core": "gpsp_libretro.so"},
+              "PixelTether Link (gpSP)": {"name": "PixelTether Link (gpSP)", "core": "gpsp_pixeltether_libretro.so",
+                                          "governor": "performance"}}
+        self.assertTrue(_muos_put(lr, CORES["gpsp"], lr["gpsp"]))
+        self.assertNotIn("PixelTether Link (gpSP)", lr)
+        self.assertEqual(lr["pixeltether link gpsp"]["core"], "gpsp_pixeltether_libretro.so")
+        self.assertEqual(lr["pixeltether link gpsp"]["governor"], "performance")
+        self.assertFalse(_muos_put(lr, CORES["gpsp"], lr["gpsp"]), "second run: nothing to change")

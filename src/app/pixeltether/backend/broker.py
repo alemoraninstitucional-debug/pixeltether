@@ -725,6 +725,43 @@ def nm_restart():
     return res
 
 
+MUOS_NET = "/opt/muos/script/init/async/S02network.sh"
+WPA_CTRL_DIRS = ("/var/run/wpa_supplicant", "/run/wpa_supplicant")
+
+
+def _muos_net_path():
+    return os.environ.get("PT_FAKE_MUOS_NET", MUOS_NET) if _test_mode() else MUOS_NET
+
+
+def muos_net_present():
+    """muOS: its own network service script exists (it loads the driver, starts wpa_supplicant with the user's
+    saved profiles and runs DHCP). Read-only."""
+    return os.path.isfile(_muos_net_path())
+
+
+def sta_ctrl_present():
+    """A station wpa_supplicant control socket exists (not a p2p one). Read-only."""
+    for d in ([os.environ["PT_FAKE_WPA_DIR"]] if _test_mode() and os.environ.get("PT_FAKE_WPA_DIR") else WPA_CTRL_DIRS):
+        try:
+            if any(not n.startswith("p2p") for n in os.listdir(d)):
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def muos_network_start():
+    """muOS only: bring Wi-Fi back exactly as at boot with muOS' own script (`S02network.sh start`). Fixed path,
+    fixed argument: nothing from the caller reaches the command. Field, RG34XXSP muOS 2606: after a room our own
+    supplicant was stopped and muOS' was never started again, so Wi-Fi stayed dead."""
+    p = _muos_net_path()
+    if not os.path.isfile(p):
+        return 127, "muOS network script missing"
+    res = _exec(["/bin/sh", p, "start"], timeout=90)
+    ptlog.log("muos_network_start rc=%d %s" % (res[0], (res[1] or "")[-120:]))
+    return res
+
+
 def iface_add_ap(base, name):
     v_iface(base)
     v_ap_iface(name)
@@ -1588,6 +1625,11 @@ def wifi_repair(iface=None):
             steps.append("ip link set dev %s up" % dev + ("" if rc == 0 else " (rc=%d)" % rc))
 
     apply_once()
+    muos_started = False
+    if muos_net_present() and not sta_ctrl_present():
+        rc, _ = muos_network_start()
+        muos_started = rc == 0
+        steps.append("muOS network service start" + ("" if rc == 0 else " (rc=%d)" % rc))
     rf = rfkill_wifi_state()
     nm_rad = nm_radio_state()
     nm_devs = nm_wifi_devices()
@@ -1614,9 +1656,11 @@ def wifi_repair(iface=None):
     elif nm_present:
         repaired = (rf.get("soft_blocked") is not True and nm_rad is not False
                     and not (nm_devs and all(d["state"] in ("unavailable", "unmanaged") for d in nm_devs)))
+    elif muos_net_present():
+        repaired = rf.get("soft_blocked") is not True and sta_ctrl_present()
     else:
         repaired = rf.get("soft_blocked") is not True
-    return {"repaired": repaired, "hard_blocked": hard, "nm_restarted": nm_restarted,
+    return {"repaired": repaired, "hard_blocked": hard, "nm_restarted": nm_restarted, "muos_started": muos_started,
             "iface": ifaces[0] if ifaces else None, "ifaces": ifaces, "steps": steps,
             "rfkill": rf, "nm_radio": nm_rad, "nm_devices": nm_devs}
 
@@ -2560,7 +2604,7 @@ OPS = {
     "configfs_umount": configfs_umount, "configfs_mounted": configfs_mounted, "iface_add_ap": iface_add_ap, "iface_del": iface_del,
     "start_hostapd": start_hostapd, "start_ap_supplicant": start_ap_supplicant,
     "netmgr_set_managed": netmgr_set_managed, "nm_device_set_managed": nm_device_set_managed,
-    "nm_restart": nm_restart, "wifi_repair": wifi_repair, "get_power_save": get_power_save,
+    "nm_restart": nm_restart, "wifi_repair": wifi_repair, "muos_network_start": muos_network_start, "get_power_save": get_power_save,
     # Wi-Fi Direct without P2P (access-point link)
     "nm_wifi_devices": nm_wifi_devices, "nm_wifi_device": nm_wifi_device, "nm_active_wifi": nm_active_wifi, "nm_ap_up": nm_ap_up,
     "nm_wifi_join": nm_wifi_join, "nm_conn": nm_conn, "nm_list_ssids": nm_list_ssids, "nm_list_rooms": nm_list_rooms, "nm_our_profiles": nm_our_profiles,

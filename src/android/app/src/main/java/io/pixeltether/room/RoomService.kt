@@ -287,6 +287,8 @@ class RoomService : Service(), WifiDirectRoom.Callback {
     }
 
     private fun handle(e: NativeHost.Event) {
+        if (e.ev != NativeHost.EV_PROGRESS && e.ev != NativeHost.EV_ROSTER && e.ev != NativeHost.EV_ASK)
+            RoomLog.add(this, "ev ${e.ev} slot ${e.slot} v ${e.value}: ${e.text}")
         when (e.ev) {
             NativeHost.EV_ASK -> {
                 val parts = e.text.split('|', limit = 2)
@@ -372,6 +374,7 @@ class RoomService : Service(), WifiDirectRoom.Callback {
     }
 
     private fun close(error: String?) {
+        RoomLog.add(this, "room closed" + (error?.let { ": $it" } ?: ""))
         main.removeCallbacks(poll)
         main.removeCallbacks(pollConsole)
         if (netLinkUp) { netLinkUp = false; NetLink.close() }
@@ -404,7 +407,18 @@ class RoomService : Service(), WifiDirectRoom.Callback {
         for (f in files) { total += f.length(); if (total > KEEP_MAX) f.delete() }
     }
 
+    override fun onTrimMemory(level: Int) {
+        RoomLog.add(this, "system trim memory level $level")
+        super.onTrimMemory(level)
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        RoomLog.add(this, "app task removed (swiped away)")
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
+        RoomLog.add(this, "room service destroyed")
         if (serverUp || netLinkUp || room != null) close(null)
         running = false
         super.onDestroy()

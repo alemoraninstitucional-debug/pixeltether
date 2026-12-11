@@ -1042,6 +1042,8 @@ def cmd_install(ctx, name=None, update=False):
         for key in keys:                    # changed and unchanged: success is never claimed without a load
             probes[key] = run_probe(ctx, os.path.join(t["cores_real"], CORES[key]["file"]), key)
         registered = _apply_registrations(ctx, txn, man, reg_plans)
+        ra_names = {probes[k].get("library_name") for k in keys if probes.get(k) and probes[k].get("library_name")}
+        ra_tuned = _ra_tune_apply(ctx, txn, man, ra_names)
         if hook is not None:
             rec = _apply_change(ctx, txn, hook, "boot_overlay", 0)
             man["registrations"]["boot_overlay"] = {"adapter": "boot_overlay", "cores": sorted(CORES),
@@ -1118,6 +1120,7 @@ def cmd_install(ctx, name=None, update=False):
            "default_supported": sup["supported"], "default_support": sup,
            "default_mapping": {s: SYSTEM_CORE[s] for s in sorted(SYSTEM_CORE) if SYSTEM_CORE[s] in keys}}
     res.update(split)
+    res["ra_overrides"] = ra_tuned
     if retired:
         res["muos_overrides_retired"] = retired
         res["warnings"].append("msg.muos_overrides_retired")
@@ -1186,6 +1189,8 @@ def cmd_uninstall(ctx, name=None):
         raise CoreError("msg.restore_default_first")
     remaining = {e["core"] for e in man["entries"] if e["core"] not in keys}
     boot = ctx.core_install().get("strategy") == "boot_overlay"
+    gone_names = {e.get("library_name") for e in man["entries"] if e["core"] in keys and e.get("library_name")}
+    ra_undone = _ra_tune_undo(ctx, man, gone_names) if man.get("ra_tuning") else []
     unregistered = _unregister(ctx, man, keys, drop_hook=not remaining)
     if unregistered:
         _save_json(ctx.manifest_path, man)
@@ -1224,7 +1229,116 @@ def cmd_uninstall(ctx, name=None):
         if remaining:
             ovl_refresh(ctx)
     return {"uninstalled": keys[0] if len(keys) == 1 else keys, "removed": removed, "kept_modified": kept,
-            "already_missing": missing, "unregistered": unregistered, "overlay_unmounted": overlay_unmounted}
+            "already_missing": missing, "unregistered": unregistered, "overlay_unmounted": overlay_unmounted,
+            "ra_overrides_removed": ra_undone}
+
+
+# ------------------------------------------------------------------ RetroArch low-latency overrides (our cores only)
+# RetroArch "core override" files (<config dir>/<library_name>/<library_name>.cfg) change settings for ONE core.
+# Keys we add, only when the file does not set them already: smaller audio queue and no threaded video, both of
+# which add input lag (field, dArkOS RG353V: audio_latency 128, video_threaded true). Never run-ahead: it breaks the
+# lockstep link. Every retroarch.cfg found (the detected one plus a bounded search of the usual roots: dArkOS keeps
+# retroarch and retroarch32 apart) gets them. Undone on uninstall (byte-identical restore of an existing file).
+RA_TUNE = (("audio_latency", "64"), ("video_threaded", "false"))
+RA_ROOTS = ("/home", "/root/.config", "/userdata/system/configs", "/userdata/system/.config", "/storage/.config",
+            "/opt/muos/share/info/config", "/mnt/mmc/MUOS", "/etc/retroarch")
+RA_SKIP_DIRS = {"cores", "assets", "shaders", "overlays", "playlists", "thumbnails", "database", "saves", "states",
+                "cheats", "filters", "autoconfig", "system", "downloads", "logs", "screenshots", "records"}
+
+
+def _ra_cfg_files(ctx):
+    found = []
+    det = (ctx.ra or {}).get("cfg") if hasattr(ctx, "ra") else None
+    if det and os.path.isfile(ctx.full(det)):
+        found.append(os.path.realpath(ctx.full(det)))
+    for r in RA_ROOTS:
+        top = ctx.full(r)
+        if not os.path.isdir(top):
+            continue
+        base = top.rstrip(os.sep).count(os.sep)
+        for d, dirs, files in os.walk(top):
+            if d.count(os.sep) - base >= 4:
+                dirs[:] = []
+            dirs[:] = [x for x in dirs if x not in RA_SKIP_DIRS and not os.path.islink(os.path.join(d, x))]
+            if "retroarch.cfg" in files:
+                found.append(os.path.realpath(os.path.join(d, "retroarch.cfg")))
+    out = []
+    for f in found:
+        if f not in out:
+            out.append(f)
+    return out
+
+
+def _ra_override_dir(ctx, cfg):
+    try:
+        text = _read_text(cfg)
+    except OSError:
+        return None
+    m = re.search(r'^\s*rgui_config_directory\s*=\s*"([^"]*)"', text, re.M)
+    v = m.group(1).strip() if m else ""
+    if not v or v.lower() == "default":
+        return os.path.join(os.path.dirname(cfg), "config")
+    if v.startswith(":"):
+        return os.path.join(os.path.dirname(cfg), v[1:].lstrip("/"))
+    if v.startswith("~"):
+        return None                                   # home of another user: left alone
+    return ctx.full(v) if os.path.isabs(v) else os.path.join(os.path.dirname(cfg), v)
+
+
+def _ra_tune_plan(ctx, names):
+    """File changes adding RA_TUNE to the core override of each library name in ``names``."""
+    plans = []
+    for cfg in _ra_cfg_files(ctx):
+        odir = _ra_override_dir(ctx, cfg)
+        if not odir:
+            continue
+        for n in sorted(names):
+            if not n or "/" in n or n in (".", ".."):
+                continue
+            target = os.path.join(odir, n, n + ".cfg")
+            old = _read_text(target) if os.path.isfile(target) else ""
+            have = set(re.findall(r'^\s*([A-Za-z0-9_]+)\s*=', old, re.M))
+            add = ["%s = \"%s\"" % (k, v) for k, v in RA_TUNE if k not in have]
+            if not add:
+                continue
+            head = "" if old else "# PixelTether: lower input lag for this core only (remove the file to undo)\n"
+            new = old + ("" if not old or old.endswith("\n") else "\n") + head + "\n".join(add) + "\n"
+            plans.append({"type": "file", "target": target, "new": _enc(new), "mode": 0o644, "core_name": n})
+    return plans
+
+
+def _ra_tune_apply(ctx, txn, man, names):
+    done = []
+    try:
+        plans = _ra_tune_plan(ctx, names)
+    except Exception as e:                          # never fails the install
+        ctx.log("RetroArch overrides skipped: %s" % e)
+        return done
+    for i, ch in enumerate(plans):
+        try:
+            rec = _apply_change(ctx, txn, ch, "ra-tune", i)
+        except (CoreError, OSError) as e:
+            ctx.log("RetroArch override %s skipped: %s" % (ch["target"], getattr(e, "detail", None) or e))
+            continue
+        rec["core_name"] = ch["core_name"]
+        man.setdefault("ra_tuning", []).append(rec)
+        done.append(rec["target"])
+    return done
+
+
+def _ra_tune_undo(ctx, man, names):
+    keep, undone = [], []
+    for rec in man.get("ra_tuning", []):
+        if rec.get("core_name") not in names:
+            keep.append(rec)
+            continue
+        try:
+            _restore_change(ctx, rec)
+            undone.append(rec["target"])
+        except (CoreError, OSError) as e:          # edited by the user since: theirs now
+            ctx.log("RetroArch override %s kept: %s" % (rec["target"], getattr(e, "detail", None) or e))
+    man["ra_tuning"] = keep
+    return undone
 
 
 # ============================================================ default adapters
@@ -1762,6 +1876,29 @@ class EsOverlayRegistrar(Registrar):
         return all(re.search(r"<core(\s[^>]*)?>\s*%s\s*</core>" % re.escape(CORES[k]["short"]), txt) for k in cores)
 
 
+def _muos_key(spec):
+    """muOS core list key for one of our cores: lowercase like every stock key ("gpsp", "genesis plus gx"); muOS
+    builds the launch name from it (content cfg "mu-<key>"), so "PixelTether Link (gpSP)" never launched (field,
+    muOS 2606). The display name stays the label."""
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9+ -]", " ", spec["label"].lower())).strip()
+
+
+def _muos_put(lr, spec, src_ent):
+    """Put our entry under _muos_key in ``lr``; an older entry of ours under another key (the label) is moved.
+    Returns True when ``lr`` changed."""
+    want, f = _muos_key(spec), spec["file"]
+    mine = [kk for kk, v in lr.items() if isinstance(v, dict) and v.get("core") == f]
+    if mine == [want]:
+        return False
+    ent = copy.deepcopy(lr[mine[0]] if mine else src_ent)
+    for kk in mine:
+        del lr[kk]
+    ent["name"], ent["core"] = spec["label"], f
+    ent.pop("extra", None)
+    lr[want] = ent
+    return True
+
+
 class MuosManifestRegistrar(Registrar):
     name = "muos_manifest"
     reverify = True
@@ -1839,17 +1976,12 @@ class MuosManifestRegistrar(Registrar):
                 if not stock:
                     continue
                 src_ent = next((v for v in lr.values() if isinstance(v, dict) and v.get("core") == stock), None)
-                present = (spec["label"] in lr or any(isinstance(v, dict) and v.get("core") == spec["file"]
-                                                      for v in lr.values()))
-                if src_ent is not None and present:
-                    already = True
-                if src_ent is None or present:
+                if src_ent is None:
                     continue
-                ent = copy.deepcopy(src_ent)
-                ent["name"], ent["core"] = spec["label"], spec["file"]
-                ent.pop("extra", None)
-                lr[spec["label"]] = ent
-                added.append([k, list(path), spec["label"], spec["file"]])
+                if not _muos_put(lr, spec, src_ent):
+                    already = True
+                    continue
+                added.append([k, list(path), _muos_key(spec), spec["file"]])
                 hit_cores.add(k)
         if not added and not already:
             raise _reg_unsupported("no system definition lists a matching stock core in %s" % src)
@@ -1881,16 +2013,11 @@ class MuosManifestRegistrar(Registrar):
                 if not spec.get("stock"):
                     continue
                 src_ent = next((v for v in lr.values() if isinstance(v, dict) and v.get("core") == spec["stock"]), None)
-                if src_ent is not None and (spec["label"] in lr or any(isinstance(v, dict) and v.get("core") == spec["file"]
-                                                                       for v in lr.values())):
-                    already = True
-                if src_ent is None or spec["label"] in lr or any(isinstance(v, dict) and v.get("core") == spec["file"]
-                                                                 for v in lr.values()):
+                if src_ent is None:
                     continue
-                ent = copy.deepcopy(src_ent)
-                ent["name"], ent["core"] = spec["label"], spec["file"]
-                ent.pop("extra", None)
-                lr[spec["label"]] = ent
+                if not _muos_put(lr, spec, src_ent):
+                    already = True
+                    continue
                 hit.append(k)
             if hit:
                 target = os.path.join(user, ns, sysname + ".json")
@@ -1925,8 +2052,8 @@ class MuosManifestRegistrar(Registrar):
                 return False
             lrs = [sysdef["libretro"] for _p, sysdef in self._iter_systems(data)
                    if isinstance(sysdef.get("libretro"), dict)]
-            return all(any(isinstance(lr.get(CORES[k]["label"]), dict)
-                           and lr[CORES[k]["label"]].get("core") == CORES[k]["file"]
+            return all(any(isinstance(lr.get(_muos_key(CORES[k])), dict)
+                           and lr[_muos_key(CORES[k])].get("core") == CORES[k]["file"]
                            for lr in lrs) for k in cores)
         base, user = self._dirs(ctx)
         ent = self._index(base, user).get(name)
@@ -1936,7 +2063,7 @@ class MuosManifestRegistrar(Registrar):
             lr = json.loads(_read_text(ent[0])).get("libretro", {})
         except (OSError, ValueError, AttributeError):
             return False
-        return all(isinstance(lr.get(CORES[k]["label"]), dict) and lr[CORES[k]["label"]].get("core") == CORES[k]["file"]
+        return all(isinstance(lr.get(_muos_key(CORES[k])), dict) and lr[_muos_key(CORES[k])].get("core") == CORES[k]["file"]
                    for k in cores)
 
     def unregister(self, ctx, txn, reg, keys):

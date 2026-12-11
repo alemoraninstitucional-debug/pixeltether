@@ -97,9 +97,12 @@
     <string name="weak_msg">This phone has %1$d CPU cores and %2$.1f GB of RAM. Running several Game Boy Advance games at full speed may not work well. We recommend pairing only one console (2 players).</string>
     <string name="weak_nojit">The recompiler is not allowed on this phone, so games run slower.</string>
     <string name="weak_open">Open anyway</string>
+    <string name="battery_already">Android battery optimization is already off for this app.</string>
+    <string name="log_share">Share room log</string>
+    <string name="log_empty">The log is empty: open a room and play first.</string>
     <string name="battery_title">Keep the room awake</string>
     <string name="battery_msg">When the screen is off, Android may pause this app and the consoles could not reach the room. Allow PixelTether Room to ignore battery optimization.</string>
-    <string name="battery_oem">Xiaomi: Autostart on, battery saver \"No restrictions\". Samsung: remove the app from \"Sleeping apps\" and add it to \"Never sleeping apps\". Huawei: App launch, manage manually and allow everything.</string>
+    <string name="battery_oem">Xiaomi: Autostart on, battery saver \"No restrictions\". Samsung: remove the app from \"Sleeping apps\" and add it to \"Never sleeping apps\". Huawei: App launch, manage manually and allow everything. vivo / iQOO: Battery > Background power consumption > PixelTether Room: allow high background power use, and Settings > Apps > PixelTether Room > Battery: \"Unrestricted\".</string>
     <string name="battery_allow">Allow</string>
     <string name="battery_settings">App settings</string>
     <string name="battery_later">Not now</string>

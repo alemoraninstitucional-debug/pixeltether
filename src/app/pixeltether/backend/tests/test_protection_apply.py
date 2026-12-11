@@ -210,10 +210,13 @@ class ApplyRestoreTests(ProtBase):
             if e["kind"] == "core":
                 e["library_name"] = {"gpsp": "gpSP-PT", "gambatte": "Gambatte-PT"}[e["core"]]
         json.dump(m, open(self.conf("manifest.json"), "w"))
+        # install already wrote its low-latency override under the probed name: protection leaves it as it is
+        before = open(os.path.join(self.root, self.ov("gpSP").lstrip("/"))).read() if self.exists(self.ov("gpSP")) else None
         protection.apply(self.ctx())
         self.assertTrue(self.exists(self.ov("gpSP-PT")))
         self.assertTrue(self.exists(self.ov("Gambatte-PT")))
-        self.assertFalse(self.exists(self.ov("gpSP")))
+        after = open(os.path.join(self.root, self.ov("gpSP").lstrip("/"))).read() if self.exists(self.ov("gpSP")) else None
+        self.assertEqual(after, before, "no protection keys under the stale name")
         protection.restore(self.ctx())
 
 

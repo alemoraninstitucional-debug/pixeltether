@@ -223,7 +223,7 @@ static struct {
   u32 n, frame_n, max_frame, frames, frames_with, hist[6];
   u32 last_pos, gap_min, gap_n;
   u64 gap_sum, frame_no;
-  u64 run_us_sum;
+  u64 run_us_sum, cpu_us_sum;
   u32 run_us_max;
 } sd;
 
@@ -244,7 +244,7 @@ void serial_diag_xfer(void) {
 }
 
 /* Once per frame (visible GBA only). Returns true and fills `out` when a report line is due. */
-bool serial_diag_frame(u32 run_us, char *out, unsigned len) {
+bool serial_diag_frame(u32 run_us, u32 cpu_us, char *out, unsigned len) {
   static const u32 edges[] = { 1, 2, 4, 8, 16 };
   unsigned b = 0;
   while (b < 5 && sd.frame_n >= edges[b])
@@ -258,6 +258,7 @@ bool serial_diag_frame(u32 run_us, char *out, unsigned len) {
   sd.frames++;
   sd.frame_no++;
   sd.run_us_sum += run_us;
+  sd.cpu_us_sum += cpu_us;
   if (run_us > sd.run_us_max)
     sd.run_us_max = run_us;
   if (sd.frames < 600)
@@ -267,13 +268,15 @@ bool serial_diag_frame(u32 run_us, char *out, unsigned len) {
     u32 per100 = (u32)((u64)sd.n * 100u / sd.frames);
     u32 gap10 = sd.gap_n ? (u32)(sd.gap_sum * 10u / sd.gap_n) : 0;
     u32 run_avg = (u32)(sd.run_us_sum / sd.frames);
+    u32 cpu_avg = (u32)(sd.cpu_us_sum / sd.frames);
     snprintf(out, len, "sio-multi diag: %u frames, %u transfers (%u.%02u/frame, max %u), frames with transfers %u%%, "
              "per-frame histogram 0:%u 1:%u 2-3:%u 4-7:%u 8-15:%u 16+:%u, gap min %u avg %u.%u scanlines, "
-             "retro_run avg %u.%02u ms max %u.%02u ms",
+             "retro_run avg %u.%02u ms max %u.%02u ms (cpu %u.%02u ms: the rest is the frontend's audio/video wait)",
              sd.frames, sd.n, per100 / 100, per100 % 100, sd.max_frame, sd.frames_with * 100 / sd.frames,
              sd.hist[0], sd.hist[1], sd.hist[2], sd.hist[3], sd.hist[4], sd.hist[5],
              sd.gap_n ? sd.gap_min : 0, gap10 / 10, gap10 % 10,
-             run_avg / 1000, run_avg % 1000 / 10, sd.run_us_max / 1000, sd.run_us_max % 1000 / 10);
+             run_avg / 1000, run_avg % 1000 / 10, sd.run_us_max / 1000, sd.run_us_max % 1000 / 10,
+             cpu_avg / 1000, cpu_avg % 1000 / 10);
   }
   u64 fno = sd.frame_no;
   u32 lp = sd.last_pos;

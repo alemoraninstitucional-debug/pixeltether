@@ -28,6 +28,13 @@ class SettingsActivity : PadActivity() {
             startActivity(i)
         }
         findViewById<MaterialButton>(R.id.battery).setOnClickListener { Preflight.batteryStep(this, true) {} }
+        findViewById<MaterialButton>(R.id.shareLog).setOnClickListener {
+            val txt = RoomLog.tail(this).ifEmpty { getString(R.string.log_empty) }
+            val i = android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain")
+                .putExtra(android.content.Intent.EXTRA_SUBJECT, "PixelTether Room log")
+                .putExtra(android.content.Intent.EXTRA_TEXT, txt)
+            try { startActivity(android.content.Intent.createChooser(i, getString(R.string.log_share))) } catch (_: Exception) {}
+        }
         findViewById<android.view.View>(R.id.inAuto).requestFocus()
     }
 }

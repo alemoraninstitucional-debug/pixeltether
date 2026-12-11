@@ -124,6 +124,13 @@ def wpa_parse_list(text):
 
 def _wpa():
     ctrl = nc.find_sta_ctrl()
+    if not ctrl and broker.muos_net_present():
+        broker.muos_network_start()               # muOS: start its own Wi-Fi service, then manage it
+        for _ in range(20):
+            ctrl = nc.find_sta_ctrl()
+            if ctrl:
+                break
+            time.sleep(0.5)
     if not ctrl:
         raise WifiError("msg.wifi_system_settings", "no wpa_supplicant control socket")
     return nc.Ctrl(ctrl)

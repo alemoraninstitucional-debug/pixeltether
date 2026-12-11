@@ -97,9 +97,12 @@
     <string name="weak_msg">Este celular tiene %1$d núcleos de CPU y %2$.1f GB de RAM. Ejecutar varios juegos de Game Boy Advance a toda velocidad puede no funcionar bien. Recomendamos emparejar solo una consola (2 jugadores).</string>
     <string name="weak_nojit">El recompilador no está permitido en este celular, así que los juegos van más lentos.</string>
     <string name="weak_open">Abrir igualmente</string>
+    <string name="battery_already">La optimización de batería de Android ya está desactivada para esta app.</string>
+    <string name="log_share">Compartir registro de la sala</string>
+    <string name="log_empty">El registro está vacío: abre una sala y juega primero.</string>
     <string name="battery_title">Mantener la sala despierta</string>
     <string name="battery_msg">Con la pantalla apagada, Android puede pausar esta app y las consolas no alcanzarían la sala. Permite que PixelTether Sala ignore la optimización de batería.</string>
-    <string name="battery_oem">Xiaomi: Inicio automático activado y ahorro de batería \"Sin restricciones\". Samsung: quita la app de \"Apps en suspensión\" y añádela a \"Apps que nunca se suspenden\". Huawei: Inicio de apps, administrar manualmente y permitir todo.</string>
+    <string name="battery_oem">Xiaomi: Inicio automático activado y ahorro de batería \"Sin restricciones\". Samsung: quita la app de \"Apps en suspensión\" y añádela a \"Apps que nunca se suspenden\". Huawei: Inicio de apps, administrar manualmente y permitir todo. vivo / iQOO: Batería > Consumo de energía en segundo plano > PixelTether Sala: permitir alto consumo en segundo plano, y en la app de Ajustes > Apps > PixelTether Sala > Batería: \"Sin restricciones\".</string>
     <string name="battery_allow">Permitir</string>
     <string name="battery_settings">Ajustes de la app</string>
     <string name="battery_later">Ahora no</string>

@@ -78,7 +78,7 @@ class ValidatorTests(unittest.TestCase):
             "p2p_group_remove", "p2p_pair", "set_ip", "del_ip", "link_set", "routes", "route_get",
             "apply_optimizations", "restore_optimizations", "stats", "restore", "disconnect",
             "usb_prepare_configfs", "iface_add_ap", "iface_del", "start_hostapd", "start_ap_supplicant",
-            "netmgr_set_managed", "nm_device_set_managed", "nm_restart", "wifi_repair", "get_power_save",
+            "netmgr_set_managed", "nm_device_set_managed", "nm_restart", "wifi_repair", "muos_network_start", "get_power_save",
             # Wi-Fi Direct access-point fallback
             "nm_wifi_devices", "nm_wifi_device", "nm_active_wifi", "nm_ap_up", "nm_wifi_join", "nm_conn", "nm_list_ssids", "nm_list_rooms", "nm_our_profiles",
             "cm_wifi_present", "cm_enable_wifi", "cm_services", "cm_scan", "cm_tether", "cm_connect",

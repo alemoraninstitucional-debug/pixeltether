@@ -235,9 +235,10 @@ class App(object):
             self.ask(self.tr("exit.confirm"), lambda: self.do_exit(teardown=False))
 
     def do_exit(self, teardown=True):
-        """Close the UI. Start+Select (teardown): no question, the link or attempt is closed and the
-        Wi-Fi restored first. Main menu Exit / window close (teardown=False): an established link stays
-        for play (linkd keeps it alive); an attempt that is not linked yet is still closed."""
+        """Close the UI. Start+Select, main menu Exit and window close (teardown=False): an established link
+        stays for play (linkd keeps it alive, user request 2026-12-11: Start+Select no longer undoes it); an
+        attempt that is not linked yet is still closed and the Wi-Fi restored. teardown=True (closing the link
+        too) is only used by callers that ask for it."""
         if self.exit_at is not None:
             return
         self.refresh_status()
@@ -304,7 +305,7 @@ class App(object):
             return
         if action == inp.EXIT_COMBO:
             self.dialog = None
-            self.do_exit(teardown=True)         # Start+Select: no question, tear down and quit
+            self.do_exit(teardown=False)        # Start+Select: no question; an established link stays for play
             return
         kb = bool(getattr(self.screen, "keyboard", False)) and not self.dialog
         if action == inp.START and not kb:

@@ -208,6 +208,7 @@ class GameActivity : AppCompatActivity(), InputManager.InputDeviceListener {
     }
 
     override fun onPause() {
+        RoomLog.add(this, "game screen paused (app minimized or covered)")
         main.removeCallbacks(poll)
         main.removeCallbacks(hideOsd)
         RoomState.unlisten(roomListener)

@@ -1,5 +1,25 @@
 # Changelog
 
+## android-v0.4.1 — 2026-12-11 (PixelTether Room for Android, pre-release, AI-generated, not run on a phone)
+
+Stalls no longer raise the shared delay (network budget only); room log + share; battery button when already
+exempt (vivo/iQOO steps); bundles gpSP 2.3.1 + twins 2.3.0/2.2.0/2.1.0/2.0.1/2.0.0. Evidence: PC suites.
+
+## gpsp-v2.3.1 — 2026-12-11 (core release for PixelTether 0.10.x, pre-release, AI-generated)
+
+Link diag line: thread CPU time, arch, bits, real DRC state. Emulation unchanged.
+
+## gambatte-v1.3.2 — 2026-12-11 (core release for PixelTether 0.10.x, pre-release, AI-generated)
+
+Rebuilt for app 0.10.1 (PT_GB_APP_VERSION only).
+
+## v0.10.1 — 2026-12-11 (pre-release, AI-generated, being tested on real consoles)
+
+muOS Wi-Fi: restore/repair/manager start muOS' S02network.sh when its supplicant is down (field crash fixed); muOS
+2606 lowercase core keys (launch mu-<key>), old keys migrated; RetroArch per-core low-latency overrides for our
+cores (audio_latency 64, video_threaded false), undone on uninstall; Start+Select keeps an established link.
+Bundles gpSP 2.3.1, Gambatte 1.3.2. Evidence: PC suites.
+
 ## android-v0.4.0 — 2026-12-11 (PixelTether Room for Android, pre-release, AI-generated, not run on a phone)
 
 Low-latency video/audio/input, adaptive shared delay (start + mid-game, PTH_DELAY), headless non-local instances,

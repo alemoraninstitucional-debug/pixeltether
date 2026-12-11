@@ -72,8 +72,58 @@ static uint64_t perf_features(void) { return 0; }
 static void perf_noop(struct retro_perf_counter *c) { (void)c; }
 static void perf_log(void) {}
 
+/* field repro tooling (off unless set): PT_PAD_SCRIPT = file of "slot from to mask" lines (slot -1 = every slot)
+ * replacing the random pads; PT_DUMP_DIR + PT_DUMP_EVERY = PPM frames of the local slot (L_*) and consoles (C<s>_*) */
+static struct { int slot; uint32_t a, b; uint16_t m; } scr[512];
+static int nscr = -1;
+static const char *dump_dir;
+static unsigned dump_every;
+static void script_load(void)
+{
+  if (nscr >= 0) return;
+  nscr = 0;
+  const char *pth = getenv("PT_PAD_SCRIPT");
+  FILE *fp = pth ? fopen(pth, "r") : NULL;
+  if (fp) {
+    int sl; unsigned a, b, m;
+    while (nscr < 512 && fscanf(fp, "%d %u %u %x", &sl, &a, &b, &m) == 4) {
+      scr[nscr].slot = sl; scr[nscr].a = a; scr[nscr].b = b; scr[nscr].m = (uint16_t)m; nscr++;
+    }
+    fclose(fp);
+    fprintf(stderr, "pad script: %d lines\n", nscr);
+  }
+  dump_dir = getenv("PT_DUMP_DIR");
+  dump_every = getenv("PT_DUMP_EVERY") ? (unsigned)atoi(getenv("PT_DUMP_EVERY")) : 0;
+}
+static void dump_ppm(const char *tag, uint32_t f, const void *px, unsigned w, unsigned h, size_t pitch)
+{
+  if (!dump_dir || !dump_every || f % dump_every) return;
+  char path[512];
+  snprintf(path, sizeof(path), "%s/%s_%06u.ppm", dump_dir, tag, f);
+  FILE *fp = fopen(path, "wb");
+  if (!fp) return;
+  fprintf(fp, "P6\n%u %u\n255\n", w, h);
+  for (unsigned y = 0; y < h; y++) {
+    const uint16_t *row = (const uint16_t *)((const uint8_t *)px + y * pitch);
+    for (unsigned x = 0; x < w; x++) {
+      unsigned v = row[x];
+      uint8_t rgb[3] = { (uint8_t)((v >> 11) << 3), (uint8_t)(((v >> 5) & 63) << 2), (uint8_t)((v & 31) << 3) };
+      fwrite(rgb, 1, 3, fp);
+    }
+  }
+  fclose(fp);
+}
+
 static uint16_t pad(unsigned s, uint32_t f, unsigned D)
 {
+  script_load();
+  if (nscr > 0) {
+    if (f < D) return 0;
+    uint16_t m = 0;
+    for (int i = 0; i < nscr; i++)
+      if ((scr[i].slot < 0 || scr[i].slot == (int)s) && f >= scr[i].a && f < scr[i].b) m |= scr[i].m;
+    return m;
+  }
   if (f < D) return 0;                                /* frames before the first sent input: no buttons */
   uint32_t x = (f * 2654435761u) ^ (s * 0x9E3779B9u);
   x ^= x >> 15; x *= 0x2c1b3c6du; x ^= x >> 12;
@@ -108,7 +158,8 @@ static void drain_local(struct pth_host *H, unsigned D, uint32_t maxplayed, uint
   struct pth_frame_info fi;
   memset(&fi, 0, sizeof(fi));
   fi.seq = local_seq;
-  if (pth_host_frame(H, 0, vbuf, sizeof(vbuf), &fi) == 1) { local_seq = fi.seq; lw = fi.w; lh = fi.h; CHECK(fi.fmt == PTH_PIX_RGB565 && fi.pitch == fi.w * 2, "local frame format"); }
+  if (pth_host_frame(H, 0, vbuf, sizeof(vbuf), &fi) == 1) { local_seq = fi.seq; lw = fi.w; lh = fi.h; CHECK(fi.fmt == PTH_PIX_RGB565 && fi.pitch == fi.w * 2, "local frame format");
+    dump_ppm("L", fi.seq, vbuf, fi.w, fi.h, fi.pitch); }
   /* spectator tap on remote slot 1: on until 200, off 200..300, every 2nd frame from 300 */
   if (nrem && phase == 0 && maxplayed >= 2) { CHECK(pth_host_set_tap(H, 1, PTH_TAP_ALL) == 0, "tap on"); phase = 1; }
   if (nrem && phase == 1 && maxplayed >= 200) { CHECK(pth_host_set_tap(H, 1, PTH_TAP_OFF) == 0, "tap off");
@@ -203,6 +254,7 @@ struct core_console {
   char last_msg[256];
   /* test tracking */
   uint32_t played;
+  uint32_t boot_frames;          /* frames with video since power-on (pad script clock) */
   uint32_t stalls;
   unsigned hashes;
   unsigned feed_err;
@@ -372,7 +424,8 @@ static int16_t fe_input(struct core_console *c, unsigned port, unsigned dev, uns
     return fe_env(cur_con[i], cmd, data);                                                       \
   }                                                                                             \
   static void cvideo##i(const void *d, unsigned w, unsigned h, size_t p)                        \
-  { (void)w; (void)h; (void)p; cur_con[i]->video_real = (d != NULL); }                          \
+  { cur_con[i]->video_real = (d != NULL); if (d) cur_con[i]->boot_frames++;                    \
+    if (d) { char tg[8]; snprintf(tg, sizeof(tg), "C%d", i); dump_ppm(tg, cur_con[i]->played, d, w, h, p); } } \
   static void caudio##i(int16_t l, int16_t r) { (void)l; (void)r; }                             \
   static size_t cbatch##i(const int16_t *d, size_t f) { (void)d; return f; }                    \
   static int16_t cinput##i(unsigned port, unsigned dev, unsigned idx, unsigned id)              \

@@ -391,14 +391,17 @@ class LeaveTearsDown(UITestCase):
         self.assertTrue(app.quit)
         self.assertIn("wifi-direct restore", self.calls())
 
-    def test_start_select_with_a_link_disconnects_without_a_question(self):
+    def test_start_select_with_a_link_keeps_it_for_play(self):
         self.set_status(state="connected", transport="wifi-direct")
         app = self.make_app()
+        n = len(self.calls())
         app.handle(inp.EXIT_COMBO)
         self.assertIsNone(app.dialog)
         self.pump(app)
-        self.assertTrue(app.quit)
-        self.assertEqual(self.calls()[-1], "disconnect")
+        self.assertEqual(app.exit_text, "Connection will remain active.")   # short notice, then the app quits
+        self.assertIsNotNone(app.exit_at)
+        self.assertNotIn("disconnect", self.calls()[n:])
+        self.assertNotIn("wifi-direct restore", self.calls()[n:])
 
 
 class DiagnosticsWifiToggles(UITestCase):

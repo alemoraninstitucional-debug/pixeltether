@@ -37,6 +37,16 @@ object Preflight {
 
     /** first room open only: explain, offer the system exemption and the app settings page */
     fun batteryStep(a: Activity, force: Boolean, next: () -> Unit) {
+        if (force && ignoringBattery(a)) {
+            // Android's exemption is already granted, so its system dialog would not open again (field: iQOO 13,
+            // the button "did nothing"). Say so and point to the maker's own background limits, which Android's
+            // exemption does not cover.
+            MaterialAlertDialogBuilder(a).setTitle(R.string.battery_title)
+                .setMessage(a.getString(R.string.battery_already) + "\n\n" + a.getString(R.string.battery_oem))
+                .setPositiveButton(R.string.battery_settings) { _, _ -> next(); appSettings(a) }
+                .setNegativeButton(android.R.string.ok) { _, _ -> next() }.showPad()
+            return
+        }
         if (ignoringBattery(a) || (!force && RoomPrefs.batteryAsked(a))) { next(); return }
         RoomPrefs.setBatteryAsked(a)
         MaterialAlertDialogBuilder(a).setTitle(R.string.battery_title)
