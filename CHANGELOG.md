@@ -1,5 +1,10 @@
 # Changelog
 
+## android-v0.4.2 — 2026-12-11 (PixelTether Room for Android, pre-release, AI-generated, not run on a phone)
+
+Wi-Fi Direct BUSY retried (8 x 1 s); WIFI_MODE_FULL_LOW_LATENCY for the default quality on API 29+; room log
+adds phone emulation time per room frame. Evidence: PC room suites, APK built.
+
 ## android-v0.4.1 — 2026-12-11 (PixelTether Room for Android, pre-release, AI-generated, not run on a phone)
 
 Stalls no longer raise the shared delay (network budget only); room log + share; battery button when already

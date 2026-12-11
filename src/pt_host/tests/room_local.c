@@ -114,6 +114,14 @@ static void dump_ppm(const char *tag, uint32_t f, const void *px, unsigned w, un
   fclose(fp);
 }
 
+static const char *env_opt(void *ctx, const char *key)
+{
+  (void)ctx;
+  char k[96];
+  snprintf(k, sizeof(k), "PT_OPT_%s", key ? key : "");
+  return getenv(k);
+}
+
 static uint16_t pad(unsigned s, uint32_t f, unsigned D)
 {
   script_load();
@@ -373,8 +381,13 @@ static bool fe_env(struct core_console *c, unsigned cmd, void *data)
   case RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE:
     *(int *)data = 3;
     return true;
-  case RETRO_ENVIRONMENT_GET_VARIABLE:
-    return false;
+  case RETRO_ENVIRONMENT_GET_VARIABLE: {          /* PT_OPT_<key>=value mirrors a console's option file */
+    struct retro_variable *v = data;
+    char k[96];
+    snprintf(k, sizeof(k), "PT_OPT_%s", v->key ? v->key : "");
+    v->value = getenv(k);
+    return v->value != NULL;
+  }
   case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
     *(bool *)data = false;
     return true;
@@ -583,7 +596,7 @@ int main(int argc, char **argv)
 
   const int pair_port = 47881;
   const int pth_port = 47885;
-  struct pth_lr_cfg lc = { 0, "/tmp", "gpsp", NULL, NULL, NULL };
+  struct pth_lr_cfg lc = { 0, "/tmp", "gpsp", env_opt, NULL, NULL };
   struct pth_lr *lr = pth_lr_new(&lc);
   const struct pth_backend *be = pth_lr_backend(lr);
 

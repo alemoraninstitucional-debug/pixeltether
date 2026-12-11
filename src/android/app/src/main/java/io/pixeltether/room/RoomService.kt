@@ -108,7 +108,10 @@ class RoomService : Service(), WifiDirectRoom.Callback {
             "PixelTether:room").apply { setReferenceCounted(false); acquire(6 * 3600_000L) }
         val mode = when (RoomPrefs.quality(this)) {
             RoomPrefs.Q_TURBO -> WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-            RoomPrefs.Q_OPTIMIZED -> @Suppress("DEPRECATION") WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            // HIGH_PERF is a no-op on Android 10+; LOW_LATENCY turns Wi-Fi power save off and holds back background
+            // scans while the room is in front (field: 2 s freezes every 20 s during a game)
+            RoomPrefs.Q_OPTIMIZED -> if (Build.VERSION.SDK_INT >= 29) WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                                     else @Suppress("DEPRECATION") WifiManager.WIFI_MODE_FULL_HIGH_PERF
             else -> 0
         }
         wlock = if (mode == 0) null else (applicationContext.getSystemService(WIFI_SERVICE) as WifiManager)

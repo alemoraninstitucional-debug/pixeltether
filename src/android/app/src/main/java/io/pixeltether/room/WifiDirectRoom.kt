@@ -53,6 +53,7 @@ class WifiDirectRoom(private val ctx: Context, private val cb: Callback, private
     }
 
     private val main = Handler(Looper.getMainLooper())
+    @Volatile private var closed = false
     private val p2p = ctx.getSystemService(Context.WIFI_P2P_SERVICE) as WifiP2pManager?
     private val wifi = ctx.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
     private val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -101,16 +102,24 @@ class WifiDirectRoom(private val ctx: Context, private val cb: Callback, private
             .build()
         // a stale group of this app (crash) would block createGroup: remove it first, ignore the result
         p2p.removeGroup(ch, object : WifiP2pManager.ActionListener {
-            override fun onSuccess() = create(ch, config)
-            override fun onFailure(reason: Int) = create(ch, config)
+            override fun onSuccess() = create(ch, config, 0)
+            override fun onFailure(reason: Int) = create(ch, config, 0)
         })
     }
 
     @SuppressLint("MissingPermission")
-    private fun create(ch: WifiP2pManager.Channel, config: WifiP2pConfig) {
+    private fun create(ch: WifiP2pManager.Channel, config: WifiP2pConfig, attempt: Int) {
         p2p!!.createGroup(ch, config, object : WifiP2pManager.ActionListener {
             override fun onSuccess() { main.postDelayed({ queryInfo(ch, 0) }, 600) }
-            override fun onFailure(reason: Int) { cb.onRoomFailed(FAIL_CREATE, reasonText(reason)) }
+            override fun onFailure(reason: Int) {
+                // BUSY: the framework is still tearing down the previous group or scanning (field: 6 taps in a row
+                // until it worked). Wait and retry by ourselves for ~8 s before telling the user.
+                if (reason == WifiP2pManager.BUSY && attempt < 8) {
+                    main.postDelayed({ if (!closed) create(ch, config, attempt + 1) }, 1000)
+                    return
+                }
+                cb.onRoomFailed(FAIL_CREATE, reasonText(reason))
+            }
         })
     }
 
@@ -128,6 +137,7 @@ class WifiDirectRoom(private val ctx: Context, private val cb: Callback, private
     }
 
     fun close() {
+        closed = true
         watching = false
         try { cm.unregisterNetworkCallback(stationCb) } catch (_: Exception) {}
         val ch = channel ?: return

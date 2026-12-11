@@ -151,6 +151,8 @@ struct pth_host {
   double stall_t0[PTH_MAX_PLAYERS];
   double stall_notice_t[PTH_MAX_PLAYERS];
   uint32_t stalls[PTH_MAX_PLAYERS];
+  double step_ms_sum, step_ms_max, step_ms_win_max;   /* phone CPU per emulated room frame (all instances) */
+  uint32_t step_n, slow_steps;
   double stall_ms[PTH_MAX_PLAYERS];
   int delay, delay_auto;
   int pend_delay;
@@ -458,6 +460,8 @@ static int copy_file(const char *from, const char *to)
 static void end_game(struct pth_host *h, unsigned reason)
 {
   if (!h->started) return;
+  LOG(h, "phone emulation: %u room frames, step avg %.2f ms max %.2f ms, %u frames over 16.7 ms",
+      h->step_n, h->step_n ? h->step_ms_sum / h->step_n : 0.0, h->step_ms_max, h->slow_steps);
   for (unsigned s = 0; s < h->n; s++) {
     const struct conn *c = h->slot_conn[s] >= 0 ? &h->cn[h->slot_conn[s]] : NULL;
     LOG(h, "slot %u (%s) summary: frames=%u stalls=%u stall_ms=%.1f rtt=%.1f ms jitter=%.1f ms resyncs=%u D=%d",
@@ -630,6 +634,7 @@ static int start_game(struct pth_host *h)
     h->stall_t0[s] = 0.0;
     h->stall_notice_t[s] = 0.0;
     h->stalls[s] = 0;
+    h->step_ms_sum = h->step_ms_max = 0.0; h->step_n = h->slow_steps = 0;
     h->stall_ms[s] = 0.0;
     memset(h->hf[s], 0xFF, sizeof(h->hf[s]));
   }
@@ -744,7 +749,16 @@ static void advance(struct pth_host *h)
       }
     }
     if (!all) return;
+    const double st0 = now_s();
     int rc = pth_linked_step(h->L);
+    {
+      const double ms = (now_s() - st0) * 1000.0;
+      if (rc != PTH_NEED_INPUT) {
+        h->step_ms_sum += ms; h->step_n++;
+        if (ms > h->step_ms_max) h->step_ms_max = ms;
+        if (ms > GBA_FRAME_S * 1000.0) h->slow_steps++;     /* the phone itself could not keep 60 fps */
+      }
+    }
     if (rc == PTH_NEED_INPUT) return;
     if (rc == PTH_STEP_STUCK) { LOG(h, "scheduler stuck at frame %u", g); end_game(h, PTH_E_ERROR); return; }
   }
