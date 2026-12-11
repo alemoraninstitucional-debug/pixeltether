@@ -94,6 +94,7 @@ enum pth_event {
   PTH_EV_NOTICE = 7,       /* value = notice code, text */
   PTH_EV_ERROR = 8,
   PTH_EV_RESYNC = 9,       /* slot was resynchronized (hash mismatch) */
+  PTH_EV_PAUSED = 11,      /* the phone paused its game to wait for players (pth_host_pause_for_players) */
   PTH_EV_REFUSED = 10,     /* a console was refused: slot, value = PTH_R_* code, text = "<console>: <reason>" (also sent to it) */
 };
 
@@ -179,6 +180,9 @@ int pth_host_answer(struct pth_host *h, int ask_id, int accept);           /* th
 int pth_host_answer_sid(struct pth_host *h, const char *sid, int accept);  /* thread safe: bound to 16-hex pairing sid */
 int pth_host_start_game(struct pth_host *h);                     /* thread safe: request Start */
 int pth_host_end_game(struct pth_host *h);                       /* thread safe: request End */
+/* thread safe: the phone's game pauses (saved) and the room takes players again; pth_host_start_game continues it
+ * from there with everybody who is ready; pth_host_end_game ends it */
+int pth_host_pause_for_players(struct pth_host *h);
 int pth_host_stats(struct pth_host *h, struct pth_player_stats *out, int max);   /* thread safe */
 void pth_host_free(struct pth_host *h);
 

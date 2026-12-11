@@ -1,5 +1,26 @@
 # Changelog
 
+## android-v0.4.7 — 2026-12-11 (PixelTether Room for Android, pre-release, AI-generated, not run on a phone)
+
+Main screen as pages (Play solo / Multiplayer -> Create, Find, Link with a console), dark theme, pixel tiles,
+Pixelthe duo; join another phone (RoomJoin: network request + NetLink guest; pt_netlink guest takes the room kind
+from the pairing and counts a paired game room as connected); server keeps the phone's game when consoles leave;
+consoles come back while the phone plays alone (state saved, session paused, continued); in-game Pause and wait for players / Resume (pth_host_pause_for_players); Wi-Fi Direct group health check / re-create; saves only in <folder>/saves; Link button held 1.1 s. Bundles gpSP
+2.3.5 + twins 2.3.4..2.0.0. Evidence: PC room suite incl. room_join, API 34 emulator (portrait, landscape, 4:3).
+
+## gpsp-v2.3.5 — 2026-12-11 (core release for PixelTether 0.10.x, pre-release, AI-generated)
+
+Rebuilt for app 0.10.5 (PT_APP_VERSION only).
+
+## gambatte-v1.3.6 — 2026-12-11 (core release for PixelTether 0.10.x, pre-release, AI-generated)
+
+Rebuilt for app 0.10.5 (PT_GB_APP_VERSION only).
+
+## v0.10.5 — 2026-12-11 (pre-release, AI-generated, being tested on real consoles)
+
+broker.nm_list_rooms: no room in a scan -> probe "DIRECT-" and list again. Bundles gpSP 2.3.5, Gambatte 1.3.6.
+Evidence: PC suites.
+
 ## android-v0.4.6 — 2026-12-11 (PixelTether Room for Android, pre-release, AI-generated, not run on a phone)
 
 Room: a new game starts from the last game's battery memory (save_out), not the opening save. App-private save is

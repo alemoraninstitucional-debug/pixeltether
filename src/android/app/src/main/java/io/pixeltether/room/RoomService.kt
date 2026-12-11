@@ -29,6 +29,7 @@ class RoomService : Service(), WifiDirectRoom.Callback {
         const val ACTION_OPEN = "open"; const val ACTION_OPEN_CONSOLE = "open_console"
         const val ACTION_CLOSE = "close"
         const val ACTION_START = "start"; const val ACTION_END = "end"; const val ACTION_ANSWER = "answer"
+        const val ACTION_PAUSE = "pause"
         const val ACTION_CONFIRM_PAIR = "confirm_pair"; const val ACTION_REJECT_PAIR = "reject_pair"
         const val EXTRA_NAME = "name"; const val EXTRA_SID = "sid"; const val EXTRA_OK = "ok"
         const val KEEP_MAX = 32L * 1024 * 1024
@@ -78,6 +79,7 @@ class RoomService : Service(), WifiDirectRoom.Callback {
                 else RoomState.changed()
             }
             ACTION_END -> if (serverUp) NativeHost.endGame()
+            ACTION_PAUSE -> if (serverUp && RoomState.phase == RoomState.Phase.PLAYING && !RoomState.paused) NativeHost.pauseForPlayers()
             ACTION_ANSWER -> if (serverUp) {
                 val sid = intent.getStringExtra(EXTRA_SID).orEmpty()
                 if (sid.isNotEmpty()) NativeHost.answer(sid, intent.getBooleanExtra(EXTRA_OK, false))
@@ -142,7 +144,7 @@ class RoomService : Service(), WifiDirectRoom.Callback {
     override fun onRoomUp(ssid: String, ownerIp: String) {
         if (consoleMode) {
             val nlDir = File(filesDir, "netlink").apply { mkdirs() }
-            val err = NetLink.open(ownerIp, null, "host", name, nlDir.absolutePath, true)
+            val err = NetLink.open(ownerIp, null, "host", name, nlDir.absolutePath, true, null)
             if (err != null) { close(getString(R.string.err_netlink, err)); return }
             netLinkUp = true
             RoomState.mode = RoomState.Mode.CONSOLE
@@ -240,9 +242,9 @@ class RoomService : Service(), WifiDirectRoom.Callback {
         // shared local.sav could hand one game's save to another (field: Four Swords never linked until it was cleared)
         val key = java.security.MessageDigest.getInstance("SHA-256").digest(rom).joinToString("") { "%02x".format(it) }.take(16)
         localSav = File(File(roomDir(this), "saves"), "$key.sav")
-        // order: the save file chosen on the main screen, then <PixelTether folder>/saves/<ROM>.srm, then the private copy
-        val save = try { readUri(RoomPrefs.saveUri(this))?.takeIf { it.isNotEmpty() } } catch (_: Throwable) { null }
-            ?: SaveFolder.read(this, RoomPrefs.romName(this))
+        // saves always live in one place: <PixelTether folder>/saves/<ROM>.srm, else the private copy (ROMs can come
+        // from anywhere; a separately chosen save file is no longer used)
+        val save = SaveFolder.read(this, RoomPrefs.romName(this))
             ?: localSav?.takeIf { it.isFile }?.readBytes()
         val rc = try { NativeHost.addLocal(rom, save, name.take(31)) } catch (e: Throwable) { Int.MIN_VALUE }
         if (rc >= 0) {
@@ -256,12 +258,7 @@ class RoomService : Service(), WifiDirectRoom.Callback {
     private fun saveLocal() {
         if (RoomState.localSlot < 0) return
         val b = NativeHost.localSave() ?: return
-        val u = RoomPrefs.saveUri(this)
-        var done = false
-        try {
-            if (u != null) { contentResolver.openOutputStream(u, "wt")?.use { it.write(b) }; done = true }
-        } catch (_: Exception) {}
-        if (!done) SaveFolder.write(this, RoomPrefs.romName(this), b)
+        SaveFolder.write(this, RoomPrefs.romName(this), b)
         // always also the app-private copy (one per ROM): a backup if the chosen file or folder goes away
         val f = localSav ?: return
         try { f.parentFile?.mkdirs(); f.writeBytes(b) } catch (_: Exception) {}
@@ -276,6 +273,8 @@ class RoomService : Service(), WifiDirectRoom.Callback {
     }
 
     /** The phone dropped its normal Wi-Fi when the room started: say so, the user chooses (MainActivity). */
+    override fun onRoomNote(text: String) { RoomLog.add(this, text) }
+
     override fun onStationLost() {
         RoomState.stationLost = true
         RoomState.message = getString(R.string.err_concurrency)
@@ -334,11 +333,19 @@ class RoomService : Service(), WifiDirectRoom.Callback {
             NativeHost.EV_ROSTER -> syncPlayers()
             NativeHost.EV_PROGRESS -> if (e.slot in 0..3) RoomState.slots[e.slot].apply { progress = e.value; what = e.text }
             NativeHost.EV_STARTED -> {
+                RoomState.paused = false
                 syncPlayers()
                 RoomState.phase = RoomState.Phase.PLAYING
                 RoomState.message = getString(R.string.status_playing, e.value)
             }
+            NativeHost.EV_PAUSED -> {               // still PLAYING for the screens: the game waits, it did not end
+                saveLocal()
+                RoomState.paused = true
+                syncPlayers()
+                RoomState.message = getString(R.string.paused_waiting)
+            }
             NativeHost.EV_ENDED -> if (e.value == -1) { close(null); return } else {
+                RoomState.paused = false
                 saveLocal()
                 syncPlayers()
                 RoomState.phase = RoomState.Phase.OPEN; RoomState.message = getString(R.string.status_ended)

@@ -570,6 +570,12 @@ static bool cb_env(unsigned cmd, void *data)
   case RETRO_ENVIRONMENT_GET_LANGUAGE:
     *(unsigned *)data = (unsigned)f->language;
     return true;
+  case RETRO_ENVIRONMENT_GET_USERNAME: {         /* the phone's name in rooms (set by the app), else none */
+    const char *n = getenv("PIXELTETHER_NAME");
+    if (!n || !*n) return false;
+    *(const char **)data = n;
+    return true;
+  }
   case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT: {
     enum retro_pixel_format p = *(const enum retro_pixel_format *)data;
     if (p != RETRO_PIXEL_FORMAT_RGB565 && p != RETRO_PIXEL_FORMAT_XRGB8888 && p != RETRO_PIXEL_FORMAT_0RGB1555)

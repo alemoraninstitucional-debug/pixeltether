@@ -1,12 +1,83 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.PixelTether" parent="Theme.Material3.DynamicColors.DayNight.NoActionBar">
+    <!-- PixelTether look: always dark (night sky purple), Pixelthe's purple and the link cable's teal, pixel titles -->
+    <style name="Theme.PixelTether" parent="Theme.Material3.Dark.NoActionBar">
         <item name="colorPrimary">#9D8CF0</item>
+        <item name="colorOnPrimary">#1E1A3F</item>
+        <item name="colorPrimaryContainer">#3A3275</item>
+        <item name="colorOnPrimaryContainer">#E4DEFF</item>
         <item name="colorSecondary">#43D1C0</item>
+        <item name="colorOnSecondary">#0E2B28</item>
+        <item name="colorSecondaryContainer">#1F4D48</item>
+        <item name="colorOnSecondaryContainer">#C8F5EE</item>
+        <item name="colorTertiary">#FFCF5A</item>
+        <item name="android:colorBackground">#1E1A3F</item>
+        <item name="colorSurface">#1E1A3F</item>
+        <item name="colorOnSurface">#F1EEFF</item>
+        <item name="colorOnSurfaceVariant">#C9C3E8</item>
+        <item name="colorSurfaceContainerLowest">#17142F</item>
+        <item name="colorSurfaceContainerLow">#241F4B</item>
+        <item name="colorSurfaceContainer">#2A2552</item>
+        <item name="colorSurfaceContainerHigh">#332D60</item>
+        <item name="colorSurfaceContainerHighest">#3B346C</item>
+        <item name="colorOutline">#6E64A8</item>
+        <item name="android:windowBackground">@color/splash_bg</item>
+        <item name="android:statusBarColor">#1E1A3F</item>
+        <item name="android:navigationBarColor">#17142F</item>
     </style>
 
     <!-- start-up theme of MainActivity: dark window while the app starts; Android 12+ adds the system splash (values-v31) -->
     <style name="Theme.PixelTether.Splash" parent="Theme.PixelTether">
         <item name="android:windowBackground">@color/splash_bg</item>
+    </style>
+
+    <!-- base of the PT.* text styles (dot names inherit from it) -->
+    <style name="PT" />
+
+    <style name="PT.AppTitle">
+        <item name="android:fontFamily">monospace</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:textSize">22sp</item>
+        <item name="android:letterSpacing">0.12</item>
+        <item name="android:textColor">#FFFFFF</item>
+        <item name="android:gravity">center</item>
+        <item name="android:shadowColor">#9D8CF0</item>
+        <item name="android:shadowDx">2</item>
+        <item name="android:shadowDy">2</item>
+        <item name="android:shadowRadius">0.01</item>
+    </style>
+
+    <style name="PT.PageTitle">
+        <item name="android:fontFamily">monospace</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:textSize">16sp</item>
+        <item name="android:textColor">#43D1C0</item>
+        <item name="android:gravity">center</item>
+        <item name="android:layout_marginTop">2dp</item>
+    </style>
+
+    <!-- the big choices: a card with a pixel icon, a pixel title and one line under it; focus ring for gamepads -->
+    <style name="PT.Tile" parent="Widget.Material3.CardView.Elevated">
+        <item name="android:clickable">true</item>
+        <item name="android:focusable">true</item>
+        <item name="android:layout_marginTop">10dp</item>
+        <item name="android:minHeight">88dp</item>
+        <item name="cardBackgroundColor">#2A2552</item>
+        <item name="strokeColor">@color/tile_stroke</item>
+        <item name="strokeWidth">2dp</item>
+        <item name="cardCornerRadius">6dp</item>
+    </style>
+
+    <style name="PT.TileTitle">
+        <item name="android:fontFamily">monospace</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:textSize">18sp</item>
+        <item name="android:textColor">#FFFFFF</item>
+    </style>
+
+    <style name="PT.TileSub">
+        <item name="android:textSize">13sp</item>
+        <item name="android:textColor">#C9C3E8</item>
+        <item name="android:layout_marginTop">2dp</item>
     </style>
 </resources>

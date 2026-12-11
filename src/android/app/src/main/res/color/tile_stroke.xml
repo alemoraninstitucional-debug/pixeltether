@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- tile border: teal when focused by a gamepad / keyboard, gold when pressed, soft purple otherwise -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:color="#FFCF5A" android:state_pressed="true" />
+    <item android:color="#43D1C0" android:state_focused="true" />
+    <item android:color="#4A4285" />
+</selector>

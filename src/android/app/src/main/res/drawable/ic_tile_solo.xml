@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Play solo: Pixelthe on its own -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="56dp" android:height="56dp" android:viewportWidth="16" android:viewportHeight="16">
+    <path android:fillColor="#FF9D8CF0" android:pathData="M4,1h8v14h-8z" />
+    <path android:fillColor="#FF1C1A33" android:pathData="M5,2h6v7h-6z" />
+    <path android:fillColor="#FF9EE2D8" android:pathData="M5,3h6v5h-6z" />
+    <path android:fillColor="#FF1C1A33" android:pathData="M6,4h1v1h-1z M9,4h1v1h-1z M6,6h1v1h-1z M9,6h1v1h-1z M7,7h2v1h-2z" />
+    <path android:fillColor="#FFFF6B8A" android:pathData="M5,5h1v1h-1z M10,5h1v1h-1z" />
+    <path android:fillColor="#FF1C1A33" android:pathData="M6,10h1v3h-1z M5,11h3v1h-3z M9,11h1v1h-1z M10,10h1v1h-1z" />
+    <path android:fillColor="#FFFFCF5A" android:pathData="M14,2h1v1h-1z M1,5h1v1h-1z M14,12h1v1h-1z" />
+</vector>

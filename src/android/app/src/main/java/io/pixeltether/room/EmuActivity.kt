@@ -85,7 +85,7 @@ class EmuActivity : AppCompatActivity(), InputManager.InputDeviceListener {
                 val m = Frontend.nextMessage() ?: break
                 showOsd(m)
             }
-            linkBtn.visibility = if (RoomState.isConsoleLinked && padEditor?.isOpen != true) View.VISIBLE else View.GONE
+            linkBtn.visibility = if ((RoomState.isConsoleLinked || RoomJoin.isJoined) && padEditor?.isOpen != true) View.VISIBLE else View.GONE
             if (perfOverlayOn) {
                 val mf = Frontend.measuredFps().let { if (it > 0.1) it else Frontend.fps() }
                 val a = audio
@@ -116,14 +116,14 @@ class EmuActivity : AppCompatActivity(), InputManager.InputDeviceListener {
             allowSystemSwitch = false,
             onClosed = {
                 menuBtn.visibility = View.VISIBLE
-                linkBtn.visibility = if (RoomState.isConsoleLinked) View.VISIBLE else View.GONE
+                linkBtn.visibility = if (RoomState.isConsoleLinked || RoomJoin.isJoined) View.VISIBLE else View.GONE
                 applyInputMode()
                 menuBtn.requestFocus()
             },
         )
         menuBtn.setOnClickListener { openMenu() }
         linkBtn.setOnClickListener { triggerLink() }
-        linkBtn.visibility = if (RoomState.isConsoleLinked) View.VISIBLE else View.GONE
+        linkBtn.visibility = if (RoomState.isConsoleLinked || RoomJoin.isJoined) View.VISIBLE else View.GONE
         pad.onMask = { m -> touchMask = m; sendInput() }
         perfOverlayOn = RoomPrefs.perfOverlay(this)
         perfOverlay.visibility = if (perfOverlayOn) View.VISIBLE else View.GONE
@@ -333,7 +333,7 @@ class EmuActivity : AppCompatActivity(), InputManager.InputDeviceListener {
         if (menuDialog?.isShowing == true || padEditor?.isOpen == true || isFinishing || !open) return
         padInput.clear(); pad.release(); touchMask = 0; sendInput()
         val items = ArrayList<Pair<String, () -> Unit>>()
-        if (RoomState.isConsoleLinked) items += getString(R.string.menu_link_toggle) to { triggerLink() }
+        if (RoomState.isConsoleLinked || RoomJoin.isJoined) items += getString(R.string.menu_link_toggle) to { triggerLink() }
         items += getString(R.string.menu_core) to { coreOptions() }
         items += getString(R.string.menu_controls) to {
             startActivity(Intent(this, SettingsActivity::class.java).putExtra(PadEditorActivity.EXTRA_SYS, sys.id))

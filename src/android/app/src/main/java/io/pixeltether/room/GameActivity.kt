@@ -73,7 +73,9 @@ class GameActivity : AppCompatActivity(), InputManager.InputDeviceListener {
     private var statusDialog: Dialog? = null
     private var statusText: TextView? = null
     private val hideOsd = Runnable { osdText.visibility = View.GONE }
-    private val roomListener = { if (RoomState.phase != RoomState.Phase.PLAYING) finish() }
+    private val roomListener = { if (RoomState.phase != RoomState.Phase.PLAYING) finish() else renderPause() }
+    private var pausePanel: View? = null
+    private var pauseText: TextView? = null
     private val poll = object : Runnable {
         override fun run() { tick(); main.postDelayed(this, 500) }
     }
@@ -92,6 +94,7 @@ class GameActivity : AppCompatActivity(), InputManager.InputDeviceListener {
         menuBtn = findViewById(R.id.menuBtn); statusBtn = findViewById(R.id.statusBtn)
         perfOverlay = findViewById(R.id.perfOverlay); osdText = findViewById(R.id.osdText)
         menuBtn.setOnClickListener { openMenu() }
+        buildPausePanel()
         pad.onMask = { m -> touchMask = m; sendInput() }
         perfOverlayOn = RoomPrefs.perfOverlay(this)
         perfOverlay.visibility = if (perfOverlayOn) View.VISIBLE else View.GONE
@@ -366,10 +369,63 @@ class GameActivity : AppCompatActivity(), InputManager.InputDeviceListener {
         }
         items += getString(if (perfOverlayOn) R.string.menu_perf_hide else R.string.menu_perf_show) to { togglePerfOverlay() }
         items += getString(R.string.conn_status) to { connStatus() }
+        if (local >= 0 && !RoomState.paused) items += getString(R.string.menu_pause_wait) to {
+            RoomService.send(this, RoomService.ACTION_PAUSE)
+        }
         items += getString(R.string.menu_end) to { confirmEnd() }
         items += getString(R.string.menu_resume) to {}
         menuDialog = MaterialAlertDialogBuilder(this).setTitle(R.string.menu)
             .setItems(items.map { it.first }.toTypedArray()) { _, i -> items[i].second() }.showPad()
+    }
+
+    /**
+     * "Pause and wait for players": the phone's game is saved and waits while the room takes consoles again (new
+     * ones, or ones that left); Resume continues it from the same moment with everybody who is ready.
+     */
+    private fun buildPausePanel() {
+        val dp = resources.displayMetrics.density
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((20 * dp).toInt(), (18 * dp).toInt(), (20 * dp).toInt(), (18 * dp).toInt())
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(0xEE1E1A3F.toInt()); cornerRadius = 8 * dp; setStroke((2 * dp).toInt(), 0xFF43D1C0.toInt())
+            }
+            visibility = View.GONE
+            isClickable = true
+        }
+        box.addView(TextView(this).apply {
+            setText(R.string.pause_title); textSize = 20f; setTextColor(0xFFFFFFFF.toInt())
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD); gravity = android.view.Gravity.CENTER
+        })
+        val t = TextView(this).apply { textSize = 15f; setTextColor(0xFFC9C3E8.toInt()); gravity = android.view.Gravity.CENTER
+            setPadding(0, (8 * dp).toInt(), 0, (12 * dp).toInt()) }
+        box.addView(t)
+        box.addView(MaterialButton(this).apply {
+            setText(R.string.pause_resume)
+            setOnClickListener { RoomService.send(this@GameActivity, RoomService.ACTION_START) }
+        })
+        box.addView(MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+            setText(R.string.menu_end)
+            setOnClickListener { confirmEnd() }
+        })
+        root.addView(box, FrameLayout.LayoutParams((340 * dp).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT,
+            android.view.Gravity.CENTER))
+        pausePanel = box; pauseText = t
+        renderPause()
+    }
+
+    private fun renderPause() {
+        val box = pausePanel ?: return
+        val on = RoomState.paused
+        if (on) {
+            val ready = RoomState.slots.withIndex().filter { (i, sl) -> i != RoomState.localSlot && sl.state == 3 }
+                .map { it.value.name }
+            val joining = RoomState.slots.withIndex().count { (i, sl) -> i != RoomState.localSlot && sl.state in 1..2 }
+            pauseText?.text = getString(R.string.pause_text, RoomState.ssid.removePrefix("DIRECT-PT-")) + "\n" +
+                (if (ready.isEmpty()) getString(R.string.pause_nobody) else getString(R.string.pause_ready, ready.joinToString(", "))) +
+                (if (joining > 0) "\n" + getString(R.string.pause_joining, joining) else "")
+            if (box.visibility != View.VISIBLE) { box.visibility = View.VISIBLE; (box as ViewGroup).getChildAt(2).requestFocus() }
+        } else if (box.visibility == View.VISIBLE) { box.visibility = View.GONE; menuBtn.requestFocus() }
     }
 
     private fun confirmEnd() {

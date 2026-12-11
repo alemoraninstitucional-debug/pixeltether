@@ -29,14 +29,15 @@ static void cstr(JNIEnv *e, jstring s, char *out, size_t cap)
 
 /* open(localIp, peerIp?, role, name, sockDir?, abstractSock): null = ok, else error text */
 JNIEXPORT jstring JNICALL Java_io_pixeltether_room_NetLink_open(JNIEnv *e, jclass c, jstring jlocal, jstring jpeer,
-    jstring jrole, jstring jname, jstring jdir, jboolean jabs)
+    jstring jrole, jstring jname, jstring jdir, jboolean jabs, jstring jkind)
 {
-  char local[64], peer[64], role[16], name[32], dir[512], err[256];
+  char local[64], peer[64], role[16], name[32], dir[512], err[256], kind[16];
   cstr(e, jlocal, local, sizeof(local));
   cstr(e, jpeer, peer, sizeof(peer));
   cstr(e, jrole, role, sizeof(role));
   cstr(e, jname, name, sizeof(name));
   cstr(e, jdir, dir, sizeof(dir));
+  cstr(e, jkind, kind, sizeof(kind));
 
   NLOCK();
   if (NL) { NUNLOCK(); return (*e)->NewStringUTF(e, "console room already open"); }
@@ -50,7 +51,9 @@ JNIEXPORT jstring JNICALL Java_io_pixeltether_room_NetLink_open(JNIEnv *e, jclas
   cfg.port = 0;
   cfg.sock_dir = dir[0] ? dir : NULL;
   cfg.abstract = jabs ? 1 : 0;
-  cfg.auto_confirm = 0;
+  /* a guest's consent is choosing the room (as on a console); the room's owner confirms on their side */
+  cfg.auto_confirm = !strcmp(cfg.role, "guest");
+  cfg.peer_kind = kind[0] ? kind : NULL;
   cfg.log = nl_log;
   err[0] = 0;
   NL = pt_nl_open(&cfg, err, sizeof(err));

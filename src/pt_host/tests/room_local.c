@@ -972,6 +972,109 @@ int main(int argc, char **argv)
     }
   }
 
+  /* Every console has left (R2 above): the phone's own game must go on, alone (field: the phone lost its game
+   * whenever the console left the room). */
+  if (!refused_seen && !bad && n >= 1) {
+    int lf0 = -1, lf1 = -1;
+    const double tl = now_s();
+    while (now_s() - tl < 20) {
+      struct pth_player_stats q[4];
+      const int m = pth_host_stats(H, q, 4);
+      int cur = -1;
+      for (int i = 0; i < m; i++) if (q[i].slot == LSLOT(H)) cur = (int)q[i].frame;
+      if (lf0 < 0) lf0 = cur;
+      lf1 = cur;
+      if (lf0 >= 0 && cur >= lf0 + 120) break;
+      drain_local(H, (unsigned)D, (uint32_t)(cur < 0 ? 0 : cur) + 4, NULL);
+      struct timespec ts = { 0, 1000000 };
+      nanosleep(&ts, NULL);
+    }
+    fprintf(stderr, "after the consoles left: phone frame %d -> %d\n", lf0, lf1);
+    if (lf0 < 0 || lf1 < lf0 + 120) {
+      fprintf(stderr, "the phone's game stopped when the consoles left (%d -> %d)\n", lf0, lf1);
+      bad = 1;
+    }
+  }
+
+  /* ...and a console that left can come back while the phone plays alone: R2 again, the room saves the phone's
+   * game, takes the console in and both play on (field: "game already started" kept it out for good) */
+  if (!refused_seen && !bad && n >= 1) {
+    struct core_console *c = &C[0];
+    setenv("PT_PHONE_TEST", c->env_val, 1);           /* the same session, as linkd keeps serving it */
+    c->buttons = 1u << RETRO_DEVICE_ID_JOYPAD_R2;
+    c->run();
+    c->buttons = 0;
+    unsetenv("PT_PHONE_TEST");
+    unsigned real = 0;
+    const double tr = now_s();
+    while (now_s() - tr < 60 && real < 120) {
+      struct pth_player_stats q[4];
+      const int m = pth_host_stats(H, q, 4);
+      int cur = 0;
+      for (int i = 0; i < m; i++) if (q[i].slot == LSLOT(H)) cur = (int)q[i].frame;
+      drain_local(H, (unsigned)D, (uint32_t)cur + 4, NULL);
+      c->video_real = 0;
+      c->run();
+      if (c->ff_inhibited && c->video_real) real++;
+      struct timespec ts = { 0, 1000000 };
+      nanosleep(&ts, NULL);
+    }
+    struct pth_player_stats q[4];
+    const int m = pth_host_stats(H, q, 4);
+    int both = 0;
+    for (int i = 0; i < m; i++) if (q[i].state == 4) both++;
+    fprintf(stderr, "console 0 came back: %u frames in the room, %d players playing\n", real, both);
+    if (real < 120 || both < 2) {
+      fprintf(stderr, "a console could not come back while the phone played alone\n");
+      bad = 1;
+    }
+  }
+
+  /* "Pause and wait for players" on the phone: the session pauses (the console is told the game ended), the
+   * console joins again with R2, and Resume on the phone continues with both */
+  if (!refused_seen && !bad && n >= 1) {
+    struct core_console *c = &C[0];
+    pth_host_pause_for_players(H);
+    double tp = now_s();
+    while (now_s() - tp < 10 && c->ff_inhibited) { c->video_real = 0; c->run(); struct timespec ts = { 0, 2000000 }; nanosleep(&ts, NULL); }
+    int ended = !c->ff_inhibited;
+    setenv("PT_PHONE_TEST", c->env_val, 1);
+    c->buttons = 1u << RETRO_DEVICE_ID_JOYPAD_R2;
+    c->run();
+    c->buttons = 0;
+    unsetenv("PT_PHONE_TEST");
+    int ready = 0;
+    tp = now_s();
+    while (now_s() - tp < 30 && !ready) {                    /* the console uploads; the room must NOT start alone */
+      c->run();
+      struct pth_player_stats q[4];
+      const int m = pth_host_stats(H, q, 4);
+      for (int i = 0; i < m; i++) if (q[i].slot != LSLOT(H) && q[i].state == 3) ready = 1;
+      struct timespec ts = { 0, 2000000 };
+      nanosleep(&ts, NULL);
+    }
+    pth_host_start_game(H);                                   /* Resume */
+    unsigned real = 0;
+    tp = now_s();
+    while (now_s() - tp < 60 && real < 120) {
+      struct pth_player_stats q[4];
+      const int m = pth_host_stats(H, q, 4);
+      int cur = 0;
+      for (int i = 0; i < m; i++) if (q[i].slot == LSLOT(H)) cur = (int)q[i].frame;
+      drain_local(H, (unsigned)D, (uint32_t)cur + 4, NULL);
+      c->video_real = 0;
+      c->run();
+      if (c->ff_inhibited && c->video_real) real++;
+      struct timespec ts = { 0, 1000000 };
+      nanosleep(&ts, NULL);
+    }
+    fprintf(stderr, "phone pause: console ended %d, ready %d, after Resume %u frames together\n", ended, ready, real);
+    if (!ended || !ready || real < 120) {
+      fprintf(stderr, "pause and wait for players did not work\n");
+      bad = 1;
+    }
+  }
+
   printf("room_local: players=%u frames=%u delay=%d %.0f fps per console, server resyncs %u, refused %d%s%s\n",
          n, frames, D, dt > 0 ? frames / dt : 0.0, srv_resyncs, refused_seen,
          refused_seen ? ": " : "", last_refusal);

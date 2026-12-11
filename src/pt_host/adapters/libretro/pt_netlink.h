@@ -26,6 +26,9 @@ struct pt_nl_cfg {
   int abstract;               /* also serve the abstract name @pixeltether-link */
   int auto_confirm;           /* confirm the pairing by itself (tests only: the app asks the user) */
   void (*log)(const char *line);
+  /* link.sock "peer_kind" for the cores until pairing: NULL = "console". A guest then takes it from the pairing
+   * ("android_host" for a phone's game room, so the in-app gpSP joins that room with R2 like a console does). */
+  const char *peer_kind;
 };
 
 /* NULL + err on failure (no listener could be created, the address cannot be bound...) */

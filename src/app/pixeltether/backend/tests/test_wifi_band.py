@@ -232,6 +232,32 @@ class Searcher(unittest.TestCase):
         with mock.patch.object(broker, "_checked", return_value=(0, NMCLI_SCAN)):
             self.assertEqual(broker.nm_list_ssids("wlan0"), ["PixelTether-Alpha-a1b2", "PixelTether-Beta-c3d4"])
 
+    def test_found_rooms_need_no_probe(self):
+        with mock.patch.object(broker, "_checked", return_value=(0, NMCLI_SCAN)) as ch:
+            broker.nm_list_rooms("wlan0")
+        self.assertEqual(ch.call_count, 1)
+
+    def test_nothing_found_probes_for_direct_rooms(self):
+        """a phone room not heard in a normal scan: one probe scan for the Wi-Fi Direct wildcard, then the list"""
+        phone = "DIRECT-PT-V2408A:5765 MHz\nOffice:2412 MHz\n"
+        replies = [(0, "Office:2412 MHz\n"), (0, ""), (0, phone)]
+        with mock.patch.object(broker, "_checked", side_effect=replies) as ch, \
+                mock.patch.object(broker.time, "sleep") as sl:
+            rooms = broker.nm_list_rooms("wlan0")
+        self.assertEqual(rooms, [["DIRECT-PT-V2408A", 5765]])
+        cmds = [c.args[0] for c in ch.call_args_list]
+        self.assertEqual(cmds[1], ["nmcli", "device", "wifi", "rescan", "ifname", "wlan0", "ssid", "DIRECT-"])
+        self.assertEqual(cmds[2][-2:], ["--rescan", "no"])
+        sl.assert_called_once()
+
+    def test_failed_probe_is_not_waited_for(self):
+        replies = [(0, ""), (1, "Error: scanning not allowed")]
+        with mock.patch.object(broker, "_checked", side_effect=replies) as ch, \
+                mock.patch.object(broker.time, "sleep") as sl:
+            self.assertEqual(broker.nm_list_rooms("wlan0"), [])
+        self.assertEqual(ch.call_count, 2)
+        sl.assert_not_called()
+
     def test_iw_scan_keeps_the_frequency(self):
         self.assertEqual(broker.iw_scan_rooms("wlan0", IW_SCAN),
                          [["PixelTether-Delta-0708", 2412], ["PixelTether-Gamma-e5f6", 5200]])

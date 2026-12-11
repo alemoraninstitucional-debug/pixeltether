@@ -12,7 +12,7 @@ object NetLink {
 
     /** null = running, else error text. Pass peerIp = null with role = "host" to latch the joining console. */
     @JvmStatic external fun open(localIp: String, peerIp: String?, role: String, name: String,
-                                 sockDir: String?, abstractSock: Boolean): String?
+                                 sockDir: String?, abstractSock: Boolean, peerKind: String?): String?
     @JvmStatic external fun close()
     @JvmStatic external fun confirm(): Boolean
     @JvmStatic external fun reject(): Boolean

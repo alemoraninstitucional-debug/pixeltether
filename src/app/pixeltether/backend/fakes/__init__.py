@@ -15,6 +15,9 @@ import tempfile
 import threading
 import time
 
+# the broker's "probe for DIRECT-" fallback waits for a real scan; the fake nmcli answers at once
+os.environ.setdefault("PT_NM_PROBE_WAIT_S", "0")
+
 IP_SCRIPT = r'''#!/bin/bash
 echo "ip $*" >> "$FAKE_LOG"
 args="$*"

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Find a room: a pixel magnifying glass over the waves -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="56dp" android:height="56dp" android:viewportWidth="16" android:viewportHeight="16">
+    <path android:fillColor="#FF43D1C0" android:pathData="M1,3h1v1h-1z M2,2h3v1h-3z M5,3h1v1h-1z M1,13h1v1h-1z M2,12h3v1h-3z M5,13h1v1h-1z" />
+    <path android:fillColor="#FFFFFFFF" android:pathData="M7,2h5v1h-5z M6,3h1v5h-1z M12,3h1v5h-1z M7,8h5v1h-5z" />
+    <path android:fillColor="#FF9EE2D8" android:pathData="M7,3h5v5h-5z" />
+    <path android:fillColor="#FFFFFFFF" android:pathData="M8,4h1v1h-1z" />
+    <path android:fillColor="#FFFFCF5A" android:pathData="M12,9h1v1h-1z M13,10h1v1h-1z M14,11h1v1h-1z M12,10h1v1h-1z M13,11h1v1h-1z M14,12h1v2h-1z M13,12h1v1h-1z" />
+</vector>

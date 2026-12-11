@@ -1,6 +1,11 @@
 package io.pixeltether.room
 
 import android.Manifest
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.IntentFilter
+import android.content.res.Configuration
+import androidx.activity.OnBackPressedCallback
 import android.content.DialogInterface
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -32,6 +37,14 @@ import java.util.concurrent.atomic.AtomicBoolean
 class MainActivity : PadActivity() {
     companion object { private var gameLaunched = false; private var introShown = false }
     private var intro: IntroView? = null
+
+    /** the main screen's pages (one visible at a time); Back goes one page up */
+    enum class Page { HOME, MULTI, CREATE, SEARCH, CONSOLE }
+    private var page = Page.HOME
+    private var wasServer = false
+    private var wasConsole = false
+    private var scanRx: BroadcastReceiver? = null
+    private var scanning = false
 
     private lateinit var buddy: PixeltheView
     private lateinit var status: TextView
@@ -68,8 +81,6 @@ class MainActivity : PadActivity() {
     private val romDoc = OpenDoc()
     private val romPicker = registerForActivityResult(romDoc) { u -> if (u != null) {
         persist(u, false); RoomPrefs.setRom(this, u, displayName(u)); renderOptions() } }
-    private val savePicker = registerForActivityResult(OpenDoc()) { u -> if (u != null) {
-        persist(u, true); RoomPrefs.setSave(this, u, displayName(u)); renderOptions() } }
     private lateinit var folderText: TextView
     private val folderPicker = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { u -> if (u != null) {
         persist(u, true)
@@ -180,11 +191,10 @@ class MainActivity : PadActivity() {
         findViewById<MaterialButton>(R.id.pickFolder).setOnClickListener { folderPicker.launch(RoomPrefs.folderUri(this)) }
         findViewById<MaterialButton>(R.id.pickRom).setOnClickListener {
             romDoc.initial = SaveFolder.romsDir(this); romPicker.launch(arrayOf("*/*")) }
-        findViewById<MaterialButton>(R.id.pickSave).setOnClickListener { savePicker.launch(arrayOf("*/*")) }
         findViewById<MaterialButton>(R.id.settings).setOnClickListener { startActivity(Intent(this, SettingsActivity::class.java)) }
         gameScreen.setOnClickListener { startActivity(Intent(this, GameActivity::class.java)) }
         lobbyCoreOpts.setOnClickListener { showLobbyCoreOptions() }
-        findViewById<MaterialButton>(R.id.play).setOnClickListener { startActivity(Intent(this, PlayActivity::class.java)) }
+        setupPages(savedInstanceState)
         findViewById<MaterialButton>(R.id.exitApp).setOnClickListener { exitApp() }
         renderOptions()
         val box = findViewById<LinearLayout>(R.id.players)
@@ -226,10 +236,10 @@ class MainActivity : PadActivity() {
         if (savedInstanceState == null && Updater.shouldAutoCheck(this)) {
             checkForUpdates(manual = false)
         }
-        openClose.requestFocus()
+        focusPage()
         if (savedInstanceState == null && !introShown && IntroView.animationsOn(this)) {
             introShown = true
-            val v = IntroView(this) { intro = null; openClose.requestFocus() }
+            val v = IntroView(this) { intro = null; focusPage() }
             intro = v
             findViewById<ViewGroup>(android.R.id.content).addView(v, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         }
@@ -280,7 +290,203 @@ class MainActivity : PadActivity() {
         super.onStop()
     }
 
+    override fun onSaveInstanceState(out: Bundle) {
+        super.onSaveInstanceState(out)
+        out.putString("page", page.name)
+    }
+
+    /* ---------------------------------------------------------------- pages */
+
+    private fun setupPages(saved: Bundle?) {
+        page = saved?.getString("page")?.let { runCatching { Page.valueOf(it) }.getOrNull() } ?: when {
+            RoomState.isServerActive -> Page.CREATE
+            RoomState.isConsoleActive -> Page.CONSOLE
+            else -> Page.HOME
+        }
+        wasServer = RoomState.isServerActive; wasConsole = RoomState.isConsoleActive
+        findViewById<View>(R.id.tileSolo).setOnClickListener { startActivity(Intent(this, PlayActivity::class.java)) }
+        findViewById<View>(R.id.tileMulti).setOnClickListener { showPage(Page.MULTI) }
+        findViewById<View>(R.id.tileCreate).setOnClickListener { showPage(Page.CREATE) }
+        findViewById<View>(R.id.tileSearch).setOnClickListener { showPage(Page.SEARCH) }
+        findViewById<View>(R.id.tileConsole).setOnClickListener { showPage(Page.CONSOLE) }
+        findViewById<View>(R.id.back).setOnClickListener { goUp() }
+        findViewById<View>(R.id.searchScan).setOnClickListener { startSearch() }
+        findViewById<View>(R.id.joinPlay).setOnClickListener { startActivity(Intent(this, PlayActivity::class.java)) }
+        findViewById<View>(R.id.joinLeave).setOnClickListener { RoomJoin.leave(this); render() }
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (page != Page.HOME) goUp()
+                else { isEnabled = false; onBackPressedDispatcher.onBackPressed(); isEnabled = true }
+            }
+        })
+        applyShape()
+        showPage(page)
+    }
+
+    private fun goUp() = showPage(when (page) { Page.HOME, Page.MULTI -> Page.HOME; else -> Page.MULTI })
+
+    private fun showPage(p: Page) {
+        page = p
+        val ids = mapOf(Page.HOME to R.id.pageHome, Page.MULTI to R.id.pageMulti, Page.CREATE to R.id.pageCreate,
+                        Page.SEARCH to R.id.pageSearch, Page.CONSOLE to R.id.pageConsole)
+        for ((k, id) in ids) findViewById<View>(id).visibility = if (k == p) View.VISIBLE else View.GONE
+        findViewById<View>(R.id.back).visibility = if (p == Page.HOME) View.GONE else View.VISIBLE
+        val title = findViewById<TextView>(R.id.pageTitle)
+        val t = when (p) { Page.HOME -> 0; Page.MULTI -> R.string.page_multi; Page.CREATE -> R.string.page_create
+                           Page.SEARCH -> R.string.page_search; Page.CONSOLE -> R.string.page_console }
+        if (t == 0) title.visibility = View.GONE else { title.visibility = View.VISIBLE; title.setText(t) }
+        // the room status line belongs to the room pages; home and the menus stay clean
+        val roomPage = p == Page.CREATE || p == Page.CONSOLE
+        status.visibility = if (roomPage) View.VISIBLE else View.GONE
+        hint.visibility = if (roomPage) View.VISIBLE else View.GONE
+        if (p == Page.SEARCH) startSearch() else stopSearch()
+        findViewById<ScrollView>(R.id.scroll).scrollTo(0, 0)
+        render()
+        focusPage()
+    }
+
+    /** the first thing a gamepad / D-pad lands on, per page */
+    private fun focusPage() {
+        val id = when (page) { Page.HOME -> R.id.tileSolo; Page.MULTI -> R.id.tileCreate; Page.CREATE -> R.id.openClose
+                               Page.SEARCH -> R.id.searchScan; Page.CONSOLE -> R.id.consoleRoom }
+        findViewById<View>(id)?.requestFocus()
+    }
+
+    override fun onConfigurationChanged(c: Configuration) { super.onConfigurationChanged(c); applyShape() }
+
+    /**
+     * Phone upright (9:16): tiles stacked, big Pixelthe. Wide screens (16:9 phones turned, 4:3 Android handhelds):
+     * tiles side by side, a smaller Pixelthe, and the content kept to a comfortable reading width in the middle.
+     */
+    private fun applyShape() {
+        val cfg = resources.configuration
+        val wide = cfg.screenWidthDp > cfg.screenHeightDp
+        val dp = resources.displayMetrics.density
+        for (id in intArrayOf(R.id.homeTiles, R.id.multiTiles)) {
+            val box = findViewById<LinearLayout>(id)
+            box.orientation = if (wide) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+            for (i in 0 until box.childCount) {
+                val v = box.getChildAt(i)
+                val lp = v.layoutParams as LinearLayout.LayoutParams
+                if (wide) { lp.width = 0; lp.weight = 1f; lp.marginStart = if (i == 0) 0 else (10 * dp).toInt() }
+                else { lp.width = ViewGroup.LayoutParams.MATCH_PARENT; lp.weight = 0f; lp.marginStart = 0 }
+                v.layoutParams = lp
+            }
+        }
+        buddy.layoutParams = buddy.layoutParams.apply {
+            height = ((if (wide) (cfg.screenHeightDp * 0.26f).coerceIn(80f, 140f) else 150f) * dp).toInt()
+        }
+        val content = findViewById<View>(R.id.content)
+        val maxW = (if (wide) 900 else 560) * dp
+        val lp = content.layoutParams as android.widget.FrameLayout.LayoutParams
+        lp.width = if (cfg.screenWidthDp * dp > maxW) maxW.toInt() else ViewGroup.LayoutParams.MATCH_PARENT
+        lp.gravity = android.view.Gravity.CENTER_HORIZONTAL
+        content.layoutParams = lp
+    }
+
+    /* ---------------------------------------------------------------- find a room */
+
+    private fun startSearch() {
+        if (!permissionsOkQuiet()) return
+        val wifi = applicationContext.getSystemService(WIFI_SERVICE) as WifiManager
+        if (scanRx == null) {
+            scanRx = object : BroadcastReceiver() {
+                override fun onReceive(c: Context, i: Intent) { scanning = false; showRooms() }
+            }
+            val f = IntentFilter(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION)
+            if (Build.VERSION.SDK_INT >= 33) registerReceiver(scanRx, f, Context.RECEIVER_NOT_EXPORTED) else registerReceiver(scanRx, f)
+        }
+        @Suppress("DEPRECATION")
+        val started = try { wifi.startScan() } catch (_: Exception) { false }
+        scanning = started
+        findViewById<TextView>(R.id.searchInfo).setText(if (started) R.string.search_scanning else R.string.search_throttled)
+        showRooms()
+        render()
+    }
+
+    private fun stopSearch() {
+        scanning = false
+        scanRx?.let { try { unregisterReceiver(it) } catch (_: Exception) {} }
+        scanRx = null
+    }
+
+    /** PixelTether rooms in the last scan: phones (DIRECT-PT-*) and consoles (PixelTether-*), strongest first */
+    @android.annotation.SuppressLint("MissingPermission")
+    private fun showRooms() {
+        val wifi = applicationContext.getSystemService(WIFI_SERVICE) as WifiManager
+        val rooms = try { wifi.scanResults } catch (_: Exception) { emptyList() }
+            .mapNotNull { r ->
+                @Suppress("DEPRECATION") val ssid = r.SSID ?: return@mapNotNull null
+                if (ssid.startsWith("DIRECT-PT-") || ssid.startsWith("PixelTether-")) Triple(ssid, r.level, r.frequency) else null
+            }.groupBy { it.first }.map { (_, v) -> v.maxBy { it.second } }.sortedByDescending { it.second }
+        val box = findViewById<LinearLayout>(R.id.roomList)
+        box.removeAllViews()
+        val info = findViewById<TextView>(R.id.searchInfo)
+        if (!scanning) info.text = if (rooms.isEmpty()) getString(R.string.search_none) else getString(R.string.search_found, rooms.size)
+        val dp = resources.displayMetrics.density
+        for ((ssid, level, freq) in rooms) {
+            val shown = ssid.removePrefix("DIRECT-PT-").removePrefix("PixelTether-")
+            val band = if (freq > 4900) "5 GHz" else "2.4 GHz"
+            val bars = WifiManager.calculateSignalLevel(level, 4)
+            val row = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+                text = getString(R.string.search_room_row, shown, band) + "  " + "▮".repeat(bars + 1)
+                isAllCaps = false
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                    .apply { topMargin = (6 * dp).toInt() }
+                setOnClickListener { askJoin(ssid) }
+            }
+            box.addView(row)
+        }
+    }
+
+    /** a phone room: join it as a player (Wi-Fi of the room, pairing accepted on the other phone, then play) */
+    private fun askJoin(ssid: String) {
+        val shown = RoomJoin.roomName(ssid)
+        if (!ssid.startsWith("DIRECT-PT-")) {          // a console's own room: consoles join it, not phones
+            MaterialAlertDialogBuilder(this).setTitle(getString(R.string.search_join_title, shown))
+                .setMessage(R.string.join_console_room).setPositiveButton(android.R.string.ok, null).showPad(); return
+        }
+        if (RoomState.isServerActive || RoomState.isConsoleActive) {
+            MaterialAlertDialogBuilder(this).setTitle(getString(R.string.search_join_title, shown))
+                .setMessage(R.string.join_close_own_room).setPositiveButton(android.R.string.ok, null).showPad(); return
+        }
+        MaterialAlertDialogBuilder(this).setTitle(getString(R.string.search_join_title, shown))
+            .setMessage(R.string.join_explain)
+            .setPositiveButton(R.string.search_join) { _, _ -> doJoin(ssid) }
+            .setNegativeButton(android.R.string.cancel, null).showPad()
+    }
+
+    private fun doJoin(ssid: String) {
+        val me = name.text?.toString()?.trim().orEmpty().ifEmpty { Build.MODEL.take(22) }
+        val msg = TextView(this).apply { setPadding(64, 32, 64, 8); textSize = 16f }
+        val dlg = MaterialAlertDialogBuilder(this).setTitle(getString(R.string.search_join_title, RoomJoin.roomName(ssid)))
+            .setView(msg).setCancelable(false)
+            .setNegativeButton(android.R.string.cancel) { _, _ -> RoomJoin.leave(this); render() }.showPad()
+        stopSearch()
+        RoomJoin.join(this, ssid, me, object : RoomJoin.Listener {
+            override fun onStep(text: String) { msg.text = text; buddy.mode = PixeltheView.Mode.WORKING }
+            override fun onJoined(room: String) {
+                dlg.dismiss(); render()
+                buddy.mode = PixeltheView.Mode.SUCCESS
+            }
+            override fun onFailed(text: String) {
+                dlg.dismiss(); render()
+                MaterialAlertDialogBuilder(this@MainActivity).setTitle(R.string.join_failed_title).setMessage(text)
+                    .setPositiveButton(android.R.string.ok, null).showPad()
+            }
+        })
+    }
+
+    /** the scan needs the Wi-Fi permission: asked once, then the search starts again from the result */
+    private fun permissionsOkQuiet(): Boolean {
+        val need = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.NEARBY_WIFI_DEVICES else Manifest.permission.ACCESS_FINE_LOCATION
+        if (checkSelfPermission(need) == PackageManager.PERMISSION_GRANTED) return true
+        requestPermissions(arrayOf(need), 2)
+        return false
+    }
+
     override fun onDestroy() {
+        stopSearch()
         downloadCancel?.set(true)
         updateDialog?.dismiss(); updateDialog = null
         downloadDialog?.dismiss(); downloadDialog = null
@@ -296,14 +502,18 @@ class MainActivity : PadActivity() {
         val has5 = (applicationContext.getSystemService(WIFI_SERVICE) as WifiManager).is5GHzBandSupported
         findViewById<View>(R.id.band24).isEnabled = !busy
         findViewById<View>(R.id.band5).isEnabled = !busy && has5
-        listOf(R.id.q0, R.id.q1, R.id.q2, R.id.pickFolder, R.id.pickRom, R.id.pickSave).forEach { findViewById<View>(it).isEnabled = !busy }
+        listOf(R.id.q0, R.id.q1, R.id.q2, R.id.pickFolder, R.id.pickRom).forEach { findViewById<View>(it).isEnabled = !busy }
         playLocal.isEnabled = !busy; bgOff.isEnabled = !busy
         localBox.visibility = if (playLocal.isChecked) View.VISIBLE else View.GONE
         romText.text = RoomPrefs.romName(this).ifEmpty { getString(R.string.rom_none) }
         val folder = SaveFolder.label(this)
         folderText.text = if (folder != null) getString(R.string.folder_set, folder) else getString(R.string.folder_none)
-        saveText.text = RoomPrefs.saveName(this).ifEmpty {
-            getString(if (folder != null) R.string.save_none_folder else R.string.save_none) }
+        val rom = RoomPrefs.romName(this)
+        saveText.text = when {
+            folder != null && rom.isNotEmpty() -> getString(R.string.save_at_folder, SaveFolder.saveName(rom))
+            folder != null -> getString(R.string.save_none_folder)
+            else -> getString(R.string.save_none)
+        }
     }
 
     /** capability popup (weak phones), battery explanation (first open), then the room */
@@ -344,6 +554,7 @@ class MainActivity : PadActivity() {
 
     override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, res: IntArray) {
         super.onRequestPermissionsResult(code, perms, res)
+        if (code == 2) { if (page == Page.SEARCH && res.all { it == PackageManager.PERMISSION_GRANTED }) startSearch(); return }
         val essential = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.NEARBY_WIFI_DEVICES
                         else Manifest.permission.ACCESS_FINE_LOCATION
         if (checkSelfPermission(essential) == PackageManager.PERMISSION_GRANTED) {
@@ -352,11 +563,22 @@ class MainActivity : PadActivity() {
     }
 
     private fun render() {
+        if (rows.size < 4) return                   // still in onCreate (pages set up before the player rows)
         val s = RoomState
         val serverOn = s.isServerActive
         val consoleOn = s.isConsoleActive
         val serverOpen = s.mode == RoomState.Mode.SERVER && (s.phase == RoomState.Phase.OPEN || s.phase == RoomState.Phase.PLAYING)
         val anyActive = serverOn || consoleOn
+        if (serverOn && !wasServer && page != Page.CREATE) showPage(Page.CREATE)
+        if (consoleOn && !wasConsole && page != Page.CONSOLE) showPage(Page.CONSOLE)
+        wasServer = serverOn; wasConsole = consoleOn
+        findViewById<TextView>(R.id.tileCreateSub).setText(if (serverOn) R.string.tile_create_open else R.string.tile_create_sub)
+        findViewById<TextView>(R.id.tileConsoleSub).setText(if (consoleOn) R.string.tile_console_open else R.string.tile_console_sub)
+        val joined = RoomJoin.joinedRoom
+        findViewById<TextView>(R.id.tileSearchSub).text =
+            if (joined != null) getString(R.string.join_tile_sub, joined) else getString(R.string.tile_search_sub)
+        findViewById<View>(R.id.joinBox).visibility = if (joined != null) View.VISIBLE else View.GONE
+        if (joined != null) findViewById<TextView>(R.id.joinedText).text = getString(R.string.join_joined, joined)
         status.text = s.message.ifEmpty { getString(R.string.status_closed) }
         val peerLabel = s.peerName.ifEmpty { s.peerIp.ifEmpty { getString(R.string.console_peer_fallback) } }
         hint.text = when {
@@ -415,7 +637,8 @@ class MainActivity : PadActivity() {
         val ready = s.slots.withIndex().count { (i, sl) -> sl.state == 3 && i != s.localSlot } + (if (localOn) 1 else 0)
         val soloBlocked = serverOpen && s.phase == RoomState.Phase.OPEN && CoreBuild.blocksSoloStart(s.slots, s.localSlot)
         startWarn.visibility = if (soloBlocked) View.VISIBLE else View.GONE
-        start.isEnabled = serverOpen && s.phase == RoomState.Phase.OPEN && ready >= 1 && !soloBlocked
+        start.isEnabled = serverOpen && ((s.phase == RoomState.Phase.OPEN && ready >= 1 && !soloBlocked) || s.paused)
+        start.setText(if (s.paused) R.string.pause_resume else R.string.start)
         renderOptions()
         gameScreen.isEnabled = serverOpen && s.phase == RoomState.Phase.PLAYING
         lobbyCoreOpts.visibility = if (serverOpen && s.phase == RoomState.Phase.OPEN && localOn) View.VISIBLE else View.GONE
@@ -451,8 +674,11 @@ class MainActivity : PadActivity() {
             uploading || (consoleOn && s.linkState == "pairing") -> PixeltheView.Mode.WORKING
             (serverOpen && s.phase == RoomState.Phase.PLAYING) || s.isConsoleLinked -> PixeltheView.Mode.HAPPY
             serverOpen || consoleOn -> PixeltheView.Mode.LOOK
+            scanning -> PixeltheView.Mode.WORKING
+            page == Page.HOME -> PixeltheView.Mode.HAPPY
             else -> PixeltheView.Mode.FLOAT
         }
+        buddy.duo = page != Page.HOME
         stats.text = if (!serverOpen) "" else buildString {
             append(getString(if (s.jit) R.string.jit_yes else R.string.jit_no)).append('\n')
             s.slots.forEachIndexed { i, sl ->

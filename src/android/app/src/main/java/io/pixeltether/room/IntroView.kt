@@ -24,7 +24,12 @@ import kotlin.math.sin
  */
 class IntroView(ctx: Context, private val onDone: () -> Unit) : FrameLayout(ctx) {
     companion object {
-        const val DURATION_MS = 1500L
+        /** the hop, cable and title (t = 0..1 runs over this), then Pixelthe lands from its last jump */
+        const val DURATION_MS = 1700L
+        /** after landing, Pixelthe stands still with the title for this long before the main screen fades in */
+        const val HOLD_MS = 1000L
+        /** upper bound of the whole intro (the hold normally ends it first) */
+        const val MAX_MS = 4500L
         fun animationsOn(c: Context): Boolean = try {
             Settings.Global.getFloat(c.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0f
         } catch (_: Exception) { true }
@@ -40,6 +45,8 @@ class IntroView(ctx: Context, private val onDone: () -> Unit) : FrameLayout(ctx)
     private val cable = Path()
     private val cableSeg = Path()
     private var t = 0f                       // 0..1 over DURATION_MS
+    private var successAt = -1L              // when the celebration jump started (ms since the intro started)
+    private var idleAt = -1L                 // when Pixelthe landed and stood still
     private var anim: ValueAnimator? = null
     private var done = false
     private val dp = ctx.resources.displayMetrics.density
@@ -73,9 +80,14 @@ class IntroView(ctx: Context, private val onDone: () -> Unit) : FrameLayout(ctx)
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        anim = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = DURATION_MS
-            addUpdateListener { t = it.animatedValue as Float; step(); invalidate() }
+        anim = ValueAnimator.ofFloat(0f, MAX_MS.toFloat()).apply {
+            duration = MAX_MS
+            interpolator = android.view.animation.LinearInterpolator()
+            addUpdateListener {
+                val ms = (it.animatedValue as Float).toLong()
+                t = (ms.toFloat() / DURATION_MS).coerceAtMost(1f)
+                step(ms); invalidate()
+            }
             addListener(object : android.animation.AnimatorListenerAdapter() { override fun onAnimationEnd(a: android.animation.Animator) { finish() } })
             start()
         }
@@ -84,7 +96,7 @@ class IntroView(ctx: Context, private val onDone: () -> Unit) : FrameLayout(ctx)
 
     override fun onDetachedFromWindow() { anim?.cancel(); super.onDetachedFromWindow() }
 
-    private fun step() {
+    private fun step(ms: Long) {
         // hop in: 0..0.35, a bounce from above
         val hop = (t / 0.35f).coerceIn(0f, 1f)
         buddy.translationY = -(1f - BounceInterpolator().getInterpolation(hop)) * height * 0.6f
@@ -92,7 +104,14 @@ class IntroView(ctx: Context, private val onDone: () -> Unit) : FrameLayout(ctx)
         // title: 0.6..0.85
         title.alpha = ((t - 0.6f) / 0.25f).coerceIn(0f, 1f)
         title.translationY = (1f - DecelerateInterpolator().getInterpolation(title.alpha)) * 12 * dp
-        buddy.mode = if (t > 0.55f) PixeltheView.Mode.SUCCESS else PixeltheView.Mode.HAPPY
+        // celebrate with one full jump (SUCCESS: 0.9 s per jump), land, then stand still for HOLD_MS and leave.
+        // Field: it used to end mid-jump at 1.5 s, which looked cut off.
+        when {
+            idleAt >= 0 -> if (ms - idleAt >= HOLD_MS) finish()
+            successAt >= 0 -> if (ms - successAt >= 900 && t >= 1f) { idleAt = ms; buddy.mode = PixeltheView.Mode.IDLE }
+            t > 0.55f -> { successAt = ms; buddy.mode = PixeltheView.Mode.SUCCESS }
+            else -> buddy.mode = PixeltheView.Mode.HAPPY
+        }
     }
 
     override fun onDraw(c: Canvas) {
@@ -131,7 +150,7 @@ class IntroView(ctx: Context, private val onDone: () -> Unit) : FrameLayout(ctx)
         if (done) return
         done = true
         anim?.cancel()
-        animate().alpha(0f).setDuration(120).withEndAction { (parent as? android.view.ViewGroup)?.removeView(this); onDone() }.start()
+        animate().alpha(0f).setDuration(250).withEndAction { (parent as? android.view.ViewGroup)?.removeView(this); onDone() }.start()
     }
 
     override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent): Boolean { finish(); return true }

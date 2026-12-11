@@ -125,6 +125,12 @@ struct pth_host {
   pthread_cond_t acond;        /* CLOCK_MONOTONIC: wakes audio consumer on push_audio / wake */
   int awaiters, awake;         /* atomic */
   int ufd, lfd, stop, started, start_req, end_req;
+  /* a console comes back while the phone plays alone: the phone's game was saved (lc.state) and the session paused;
+   * the next start (as soon as the console is ready, or after REJOIN_WAIT) continues it with the console */
+  int rejoin;                  /* 1: a console came back (continue as soon as it is ready); 2: the phone paused to
+                                  wait for players (continue when the phone says so: pth_host_start_game) */
+  double rejoin_t;
+  int pause_req;
   pthread_mutex_t mu;
   struct conn cn[MAXC];
   struct peer pr[MAXP];
@@ -559,7 +565,7 @@ static void end_game(struct pth_host *h, unsigned reason)
   for (int s = 0; s < PTH_MAX_PLAYERS; s++) h->tap[s] = 0;
   for (unsigned s = 0; s < h->n; s++) if (h->inst[s]) { h->c.be->close(h->inst[s]); h->inst[s] = NULL; }
   h->started = 0;
-  ev(h, PTH_EV_ENDED, -1, (int)reason, NULL);
+  if (!h->rejoin) ev(h, PTH_EV_ENDED, -1, (int)reason, NULL);   /* a rejoin pause is not the end of the phone's game */
   if (!h->c.keep_content) {                 /* games are deleted unless "keep for next time" */
     for (int i = 0; i < MAXC; i++) if (h->cn[i].rom_path[0]) { unlink(h->cn[i].rom_path); h->cn[i].rom_path[0] = 0; }
   }
@@ -732,6 +738,11 @@ static int start_game(struct pth_host *h)
     __atomic_store_n(&l->live, 1, __ATOMIC_RELEASE);
   }
   h->started = 1;
+  if (h->rejoin) {                                  /* the phone's saved game was loaded: back to normal starts */
+    h->rejoin = 0;
+    free(h->lc.state); h->lc.state = NULL; h->lc.state_n = 0;
+    LOG(h, "the phone's game continues with %u player(s)", h->n);
+  }
   for (unsigned s = 0; s < h->n; s++) {
     if (h->slot_conn[s] < 0) continue;              /* the local player has no connection */
     struct conn *c = &h->cn[h->slot_conn[s]];
@@ -841,6 +852,35 @@ static void advance(struct pth_host *h)
   }
 }
 
+/* ---------------------------------------------------------------- rejoin */
+#define REJOIN_WAIT 60.0
+static int rejoin_pause(struct pth_host *h, const char *who, int manual)
+{
+  struct local *l = &h->lc;
+  const unsigned k = (unsigned)l->slot;
+  if (h->rejoin || !h->inst[k] || !h->fn_ssz[k] || !h->fn_sv[k]) return -1;
+  const size_t n = h->fn_ssz[k]();
+  uint8_t *st = n ? malloc(n) : NULL;
+  if (!st || !h->fn_sv[k](st, n)) { free(st); return -1; }
+  free(l->state); l->state = st; l->state_n = n;
+  if (manual) LOG(h, "the phone paused its game to wait for players (saved; it continues when the phone resumes)");
+  else LOG(h, "%s comes back: the phone's game is saved and continues with it as soon as it is ready", who);
+  h->rejoin = manual ? 2 : 1; h->rejoin_t = now_s();
+  if (manual) ev(h, PTH_EV_PAUSED, -1, 0, NULL);
+  else ev(h, PTH_EV_NOTICE, -1, PTH_N_WAITING, "%s", who);
+  end_game(h, PTH_E_HOST);
+  return 0;
+}
+
+/* the paused phone game continues: everybody connected is ready (or the one coming back gave up / took too long) */
+static void rejoin_check(struct pth_host *h, int force)
+{
+  if (!h->rejoin || h->started || h->rejoin == 2) return;     /* a phone pause waits for the phone */
+  int busy = 0;
+  for (int i = 0; i < MAXC; i++) if (h->cn[i].st != C_FREE && h->cn[i].st != C_READY) busy++;
+  if (!busy || force || now_s() - h->rejoin_t > REJOIN_WAIT) __atomic_store_n(&h->start_req, 1, __ATOMIC_RELEASE);
+}
+
 /* ---------------------------------------------------------------- console messages */
 static void drop_conn(struct pth_host *h, struct conn *c, const char *why)
 {
@@ -860,7 +900,11 @@ static void drop_conn(struct pth_host *h, struct conn *c, const char *why)
   c->fd = -1; c->slot = -1;
   int left = 0;
   for (int i = 0; i < MAXC; i++) if (h->cn[i].st == C_PLAY) left++;
-  if (h->started && left + (h->lc.live ? 1 : 0) < (h->n >= 2 ? 2 : 1)) end_game(h, PTH_E_HOST);
+  /* the phone's own game lives in this room: while the phone plays, a console leaving only unplugs its cable
+   * end and the phone keeps its game (field: the phone lost its game every time the console left). Without the
+   * phone, a game needs two consoles. */
+  if (h->started && !h->lc.live && left < (h->n >= 2 ? 2 : 1)) end_game(h, PTH_E_HOST);
+  rejoin_check(h, 0);
   roster(h);
 }
 
@@ -950,7 +994,14 @@ static void on_msg(struct pth_host *h, struct conn *c, uint8_t t, const uint8_t 
       h->keys[ki].pth2_only = 1;
     }
     h->keys[ki].t = tn;
-    if (h->started) return refuse(h, c, PTH_R_STARTED, "game already started");
+    if (h->started) {
+      int others = 0;
+      for (int i = 0; i < MAXC; i++) if (&h->cn[i] != c && h->cn[i].st == C_PLAY) others++;
+      /* the phone plays alone (its consoles left): save its game, pause, and continue it with the one coming back
+       * (field: a console that left could never come back, "game already started") */
+      if (!h->lc.live || others || rejoin_pause(h, name[0] ? name : "console", 0))
+        return refuse(h, c, PTH_R_STARTED, "game already started");
+    }
     /* A pairing is NOT used up by a PTH2 connection: the console presses R2 again after a refusal, a game or a Wi-Fi
      * hiccup and reconnects with the same session. Evict a stale connection of the same console ONLY after seq==0
      * (PTH_HELLO) has been authenticated under the per-connection subkey. */
@@ -1109,10 +1160,11 @@ static void on_msg(struct pth_host *h, struct conn *c, uint8_t t, const uint8_t 
     if (c->st != C_STATE || !c->state || c->state_got != c->state_size) return refuse(h, c, PTH_R_BAD_STATE, "not ready");
     c->st = C_READY;
     roster(h);
+    rejoin_check(h, 0);
     {
       int ready = 0;
       for (int i = 0; i < MAXC; i++) if (h->cn[i].st == C_READY) ready++;
-      if (h->c.auto_accept && h->c.max_players && ready + (h->lc.on ? 1 : 0) >= h->c.max_players)
+      if (h->c.auto_accept && h->c.max_players && h->rejoin != 2 && ready + (h->lc.on ? 1 : 0) >= h->c.max_players)
         __atomic_store_n(&h->start_req, 1, __ATOMIC_RELEASE);
     }
     return;
@@ -1471,8 +1523,16 @@ int pth_host_run(struct pth_host *h)
     }
     pair_tick(h);
     drain_run(h);
+    rejoin_check(h, 0);
     if (__atomic_exchange_n(&h->start_req, 0, __ATOMIC_ACQ_REL) && !h->started) start_game(h);
-    if (__atomic_exchange_n(&h->end_req, 0, __ATOMIC_ACQ_REL)) end_game(h, PTH_E_HOST);
+    if (__atomic_exchange_n(&h->pause_req, 0, __ATOMIC_ACQ_REL) && h->started && h->lc.live) rejoin_pause(h, "phone", 1);
+    if (__atomic_exchange_n(&h->end_req, 0, __ATOMIC_ACQ_REL)) {
+      if (!h->started && h->rejoin) {             /* ended while paused: the phone's game ends here */
+        h->rejoin = 0;
+        free(h->lc.state); h->lc.state = NULL; h->lc.state_n = 0;
+        ev(h, PTH_EV_ENDED, -1, (int)PTH_E_HOST, NULL);
+      } else end_game(h, PTH_E_HOST);
+    }
     advance(h);
     const double t = now_s();
     for (int i = 0; i < MAXC; i++) {
@@ -1606,6 +1666,7 @@ int pth_host_answer(struct pth_host *h, int ask_id, int accept)
 
 int pth_host_start_game(struct pth_host *h) { __atomic_store_n(&h->start_req, 1, __ATOMIC_RELEASE); return 0; }
 int pth_host_end_game(struct pth_host *h) { __atomic_store_n(&h->end_req, 1, __ATOMIC_RELEASE); return 0; }
+int pth_host_pause_for_players(struct pth_host *h) { __atomic_store_n(&h->pause_req, 1, __ATOMIC_RELEASE); return 0; }
 
 int pth_host_stats(struct pth_host *h, struct pth_player_stats *out, int max)
 {

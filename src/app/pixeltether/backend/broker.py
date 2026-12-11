@@ -1480,12 +1480,31 @@ def nm_list_ssids(iface):
 
 
 def nm_list_rooms(iface):
-    """[[ssid, MHz or None]] of PixelTether SSIDs in range (every band the radio scans). Privileged (rescan)."""
+    """[[ssid, MHz or None]] of PixelTether SSIDs in range (every band the radio scans). Privileged (rescan).
+
+    A normal scan only hears a phone room if one of its beacons lands while the radio listens on that channel,
+    and field reports say a room open for a long time took very long to show up. So, when a scan finds no room,
+    one more scan asks for it by name: probe requests for "DIRECT-", the Wi-Fi Direct wildcard every group owner
+    (all PixelTether phone rooms) must answer, then the list again without a new scan."""
     v_iface(iface)
-    rc, out = _checked(["nmcli", "-t", "-f", "SSID,FREQ", "device", "wifi", "list", "ifname", iface,
-                        "--rescan", "yes"], timeout=30)
+    found = _nm_rooms_from(_checked(["nmcli", "-t", "-f", "SSID,FREQ", "device", "wifi", "list", "ifname", iface,
+                                     "--rescan", "yes"], timeout=30))
+    if not found:
+        rc, _out = _checked(["nmcli", "device", "wifi", "rescan", "ifname", iface, "ssid", "DIRECT-"], timeout=15)
+        if rc == 0:
+            time.sleep(NM_PROBE_WAIT_S)
+            found = _nm_rooms_from(_checked(["nmcli", "-t", "-f", "SSID,FREQ", "device", "wifi", "list",
+                                             "ifname", iface, "--rescan", "no"], timeout=15))
+    return sorted([s, f] for s, f in found.items())
+
+
+NM_PROBE_WAIT_S = float(os.environ.get("PT_NM_PROBE_WAIT_S", "3.5"))   # a 2.4 + 5 GHz active scan
+
+
+def _nm_rooms_from(res):
+    rc, out = res
     if rc:
-        return []
+        return {}
     found = {}
     for line in out.splitlines():
         ssid, _sep, freq = line.strip().rpartition(":")
@@ -1495,7 +1514,7 @@ def nm_list_rooms(iface):
             continue
         m = re.match(r"^(\d{4})", freq.strip())
         found.setdefault(ssid, int(m[1]) if m else None)
-    return sorted([s, f] for s, f in found.items())
+    return found
 
 
 # ConnMan

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Multiplayer: two handhelds joined by the link cable -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="56dp" android:height="56dp" android:viewportWidth="16" android:viewportHeight="16">
+    <path android:fillColor="#FF9D8CF0" android:pathData="M0,3h6v10h-6z" />
+    <path android:fillColor="#FF9EE2D8" android:pathData="M1,4h4v3h-4z" />
+    <path android:fillColor="#FF1C1A33" android:pathData="M1,9h1v1h-1z M3,10h1v1h-1z" />
+    <path android:fillColor="#FF43D1C0" android:pathData="M10,3h6v10h-6z" />
+    <path android:fillColor="#FF9EE2D8" android:pathData="M11,4h4v3h-4z" />
+    <path android:fillColor="#FF1C1A33" android:pathData="M11,9h1v1h-1z M13,10h1v1h-1z" />
+    <path android:fillColor="#FFFFCF5A" android:pathData="M6,8h1v1h-1z M7,9h2v1h-2z M9,8h1v1h-1z" />
+    <path android:fillColor="#FFFFFFFF" android:pathData="M7,9h1v1h-1z" />
+</vector>

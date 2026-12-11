@@ -27,6 +27,8 @@ class WifiDirectRoom(private val ctx: Context, private val cb: Callback, private
         fun onRoomUp(ssid: String, ownerIp: String)
         fun onRoomFailed(reason: Int, detail: String)
         fun onStationLost()
+        /** diagnostics for the room log (group frequency, clients, a lost group re-created) */
+        fun onRoomNote(text: String) {}
     }
 
     companion object {
@@ -36,6 +38,7 @@ class WifiDirectRoom(private val ctx: Context, private val cb: Callback, private
         const val FAIL_INFO = 4
         private const val PSK_KEY = "PixelTether/wifi-direct-ap/v1"
         private const val WATCH_MS = 20_000L
+        private const val HEALTH_MS = 15_000L
 
         /** room name -> SSID: "DIRECT-PT-" + up to 22 safe ASCII characters (SSIDs are 32 bytes at most) */
         fun ssidFor(name: String): String {
@@ -61,6 +64,10 @@ class WifiDirectRoom(private val ctx: Context, private val cb: Callback, private
     private var stationNet: Network? = null
     private var stationBefore = false
     private var watching = false
+    private var upOnce = false             // onRoomUp was reported: a re-created group must not report it again
+    private var groupConfig: WifiP2pConfig? = null
+    private var healthMisses = 0
+    private var lastGroupNote = ""
     var ssid = ""
         private set
 
@@ -100,6 +107,7 @@ class WifiDirectRoom(private val ctx: Context, private val cb: Callback, private
                                    else WifiP2pConfig.GROUP_OWNER_BAND_2GHZ)   // default 2.4 GHz: the consoles' radios
             .enablePersistentMode(false)
             .build()
+        groupConfig = config
         // a stale group of this app (crash) would block createGroup: remove it first, ignore the result
         p2p.removeGroup(ch, object : WifiP2pManager.ActionListener {
             override fun onSuccess() = create(ch, config, 0)
@@ -118,6 +126,7 @@ class WifiDirectRoom(private val ctx: Context, private val cb: Callback, private
                     main.postDelayed({ if (!closed) create(ch, config, attempt + 1) }, 1000)
                     return
                 }
+                if (upOnce) { cb.onRoomNote("wifi direct group re-create failed (${reasonText(reason)}), retrying"); return }
                 cb.onRoomFailed(FAIL_CREATE, reasonText(reason))
             }
         })
@@ -127,16 +136,54 @@ class WifiDirectRoom(private val ctx: Context, private val cb: Callback, private
         p2p!!.requestConnectionInfo(ch) { info ->
             val ip = info?.groupOwnerAddress?.hostAddress
             if (info != null && info.groupFormed && info.isGroupOwner && ip != null) {
-                watching = true
-                main.postDelayed({ watching = false }, WATCH_MS)
-                cb.onRoomUp(ssid, ip)
+                if (!upOnce) {
+                    upOnce = true
+                    watching = true
+                    main.postDelayed({ watching = false }, WATCH_MS)
+                    cb.onRoomUp(ssid, ip)
+                    main.postDelayed(health, HEALTH_MS)
+                } else cb.onRoomNote("wifi direct group re-created, owner $ip")
             } else if (attempt < 20) {
                 main.postDelayed({ queryInfo(ch, attempt + 1) }, 500)
-            } else cb.onRoomFailed(FAIL_INFO, "")
+            } else if (!upOnce) cb.onRoomFailed(FAIL_INFO, "")
+        }
+    }
+
+    /**
+     * Every 15 s: is our group still up? Field: after the room was open a long time, consoles took very long to
+     * find it. Some phones quietly drop or idle an owner group without clients; a group gone for two checks in a
+     * row is re-created with the same name and password (the consoles find and join it as before). Frequency and
+     * client count go to the room log when they change.
+     */
+    @SuppressLint("MissingPermission")
+    private val health: Runnable = object : Runnable {
+        override fun run() {
+            val ch = channel ?: return
+            if (closed) return
+            try {
+                p2p!!.requestGroupInfo(ch) { g ->
+                    if (closed) return@requestGroupInfo
+                    if (g == null || !g.isGroupOwner) {
+                        healthMisses++
+                        if (healthMisses >= 2) {
+                            healthMisses = 0
+                            cb.onRoomNote("wifi direct group gone, re-creating ${ssid}")
+                            groupConfig?.let { create(ch, it, 0) }
+                        }
+                    } else {
+                        healthMisses = 0
+                        val f = if (android.os.Build.VERSION.SDK_INT >= 29) g.frequency else 0
+                        val note = "wifi direct group up: ${f} MHz, ${g.clientList.size} client(s)"
+                        if (note != lastGroupNote) { lastGroupNote = note; cb.onRoomNote(note) }
+                    }
+                    main.postDelayed(this, HEALTH_MS)
+                }
+            } catch (_: Exception) { main.postDelayed(this, HEALTH_MS) }
         }
     }
 
     fun close() {
+        main.removeCallbacks(health)
         closed = true
         watching = false
         try { cm.unregisterNetworkCallback(stationCb) } catch (_: Exception) {}

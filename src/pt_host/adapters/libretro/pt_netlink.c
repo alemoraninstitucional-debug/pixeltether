@@ -37,7 +37,7 @@ static const char *const ST_NAME[] = { "connecting", "pairing", "connected", "er
 struct pend { uint8_t d[PROBE_LEN]; double t; int used; };
 
 struct pt_nl {
-  char local[48], peer[48], role[8], name[28], transport[24], dir[480], path[540];
+  char local[48], peer[48], role[8], name[28], transport[24], dir[480], path[540], peer_kind[16];
   int port, abstract, auto_confirm, dynamic_peer, have_peer, just_latched, has_abstract;
   unsigned served;
   uint32_t local_addr;
@@ -105,9 +105,9 @@ static size_t doc_info(struct pt_nl *n, char *out, size_t cap)
       "{\"service\": \"pt-android\", \"pid\": %d, \"state\": \"%s\", \"reason\": \"%s\", \"message\": \"%s\", "
       "\"role\": \"%s\", \"transport\": \"%s\", \"usb_via\": null, \"usb_stack\": null, \"local_ip\": \"%s\", "
       "\"peer_ip\": %s, \"peer_name\": %s, \"qos\": false, \"rom_share\": null, \"profile\": \"normal\", "
-      "\"peer_kind\": \"console\"",
+      "\"peer_kind\": \"%s\"",
       (int)getpid(), ST_NAME[n->state], reason, n->message ? n->message : "msg.connecting", n->role, n->transport,
-      n->local, pip, pn);
+      n->local, pip, pn, n->peer_kind);
   if (k > 0 && (size_t)k < cap && n->state == ST_CONNECTED && n->paired)
     k += snprintf(out + k, cap - (size_t)k, ", \"session_id\": \"%s\", \"session_key\": \"%s\"", n->sid, n->keyhex);
   if (k > 0 && (size_t)k + 3 < cap) k += snprintf(out + k, cap - (size_t)k, "}\n");
@@ -134,9 +134,10 @@ size_t pt_nl_status(struct pt_nl *n, char *out, size_t cap)
   if (n->state == ST_CONNECTED && n->rtt >= 0) snprintf(rtt, sizeof(rtt), "%.1f", n->rtt);
   k = snprintf(out, cap,
       "{\"state\": \"%s\", \"message\": \"%s\", \"code\": %s, \"local_confirmed\": %s, \"peer_confirmed\": %s, "
-      "\"peer_name\": %s, \"rtt_ms\": %s, \"paired\": %s, \"role\": \"%s\", \"local_ip\": \"%s\", \"peer_ip\": %s}",
+      "\"peer_name\": %s, \"rtt_ms\": %s, \"paired\": %s, \"role\": \"%s\", \"local_ip\": \"%s\", \"peer_ip\": %s, "
+      "\"peer_kind\": \"%s\"}",
       ST_NAME[n->state], n->message ? n->message : "msg.connecting", code, n->pair.local_ok ? "true" : "false",
-      n->pair.peer_ok ? "true" : "false", pn, rtt, n->paired ? "true" : "false", n->role, n->local, pip);
+      n->pair.peer_ok ? "true" : "false", pn, rtt, n->paired ? "true" : "false", n->role, n->local, pip, n->peer_kind);
   pthread_mutex_unlock(&n->mu);
   return k > 0 && (size_t)k < cap ? (size_t)k : 0;
 }
@@ -178,13 +179,21 @@ static void update_state(struct pt_nl *n, double t)
     memcpy(n->sid, n->pair.sid, sizeof(n->sid));
     pth_hex_encode(n->pair.key, 32, n->keyhex);
     nl_log(n, "pairing: confirmed on both sides (session %s)", n->sid);
+    /* a guest learns what it joined from the pairing, as linkd does: a phone in "Link with a console" (and a
+     * console) advertises "pk":"console"; a phone's game room does not, so it is "android_host" */
+    if (!strcmp(n->role, "guest")) {
+      snprintf(n->peer_kind, sizeof(n->peer_kind), "%s", !strcmp(n->pair.peer_kind, "console") ? "console" : "android_host");
+      nl_log(n, "pairing: the other side is %s", !strcmp(n->peer_kind, "console") ? "a console link" : "a phone game room");
+    }
   }
   if (!n->have_peer) {
     n->state = ST_CONNECTING;
     n->message = "msg.waiting_console";
     return;
   }
-  if (n->paired && reach(n, t)) {
+  /* a phone's game room answers no PT1 heartbeat: paired is connected there (linkd: android_host + paired) */
+  if (n->paired && (reach(n, t) || (!strcmp(n->role, "guest") && !strcmp(n->peer_kind, "android_host")
+                                    && n->last_reply <= 0))) {
     if (n->state != ST_CONNECTED) {
       n->ever_linked = 1;
       n->diag_ok = 1;
@@ -488,6 +497,8 @@ struct pt_nl *pt_nl_open(const struct pt_nl_cfg *c, char *err, size_t el)
   snprintf(n->role, sizeof(n->role), "%s", is_host ? "host" : "guest");
   snprintf(n->transport, sizeof(n->transport), "%s", c->transport && *c->transport ? c->transport : "wifi-direct");
   if (c->name) snprintf(n->name, sizeof(n->name), "%s", c->name);
+  snprintf(n->peer_kind, sizeof(n->peer_kind), "%s",
+           c->peer_kind && !strcmp(c->peer_kind, "android_host") ? "android_host" : "console");
   if (c->sock_dir) snprintf(n->dir, sizeof(n->dir), "%s", c->sock_dir);
   n->port = c->port > 0 ? c->port : DEF_PORT;
   n->abstract = c->abstract; n->auto_confirm = c->auto_confirm; n->log = c->log;

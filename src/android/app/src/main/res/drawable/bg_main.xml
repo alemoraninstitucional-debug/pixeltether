@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- main screen background: night-sky purple fading to a deeper blue, a few pixel stars -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <gradient android:angle="270" android:startColor="#2A2357" android:centerColor="#1E1A3F" android:endColor="#120F2B" />
+        </shape>
+    </item>
+    <item android:gravity="top|start" android:left="28dp" android:top="36dp">
+        <shape><size android:width="3dp" android:height="3dp" /><solid android:color="#80FFFFFF" /></shape>
+    </item>
+    <item android:gravity="top|end" android:right="40dp" android:top="90dp">
+        <shape><size android:width="3dp" android:height="3dp" /><solid android:color="#9943D1C0" /></shape>
+    </item>
+    <item android:gravity="top|start" android:left="70dp" android:top="160dp">
+        <shape><size android:width="2dp" android:height="2dp" /><solid android:color="#66FFCF5A" /></shape>
+    </item>
+    <item android:gravity="top|end" android:right="90dp" android:top="24dp">
+        <shape><size android:width="2dp" android:height="2dp" /><solid android:color="#66FFFFFF" /></shape>
+    </item>
+    <item android:gravity="bottom|start" android:left="50dp" android:bottom="60dp">
+        <shape><size android:width="3dp" android:height="3dp" /><solid android:color="#559D8CF0" /></shape>
+    </item>
+    <item android:gravity="bottom|end" android:right="30dp" android:bottom="140dp">
+        <shape><size android:width="2dp" android:height="2dp" /><solid android:color="#66FFFFFF" /></shape>
+    </item>
+</layer-list>

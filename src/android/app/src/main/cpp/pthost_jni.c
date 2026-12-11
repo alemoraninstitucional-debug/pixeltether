@@ -367,6 +367,15 @@ JNIEXPORT jint JNICALL Java_io_pixeltether_room_NativeHost_endGame(JNIEnv *e, jc
   return rc;
 }
 
+/* the phone's game pauses (saved) and the room takes players again; startGame continues it */
+JNIEXPORT jint JNICALL Java_io_pixeltether_room_NativeHost_pauseForPlayers(JNIEnv *e, jclass c)
+{
+  struct pth_host *h = h_acquire();
+  jint rc = h ? pth_host_pause_for_players(h) : -1;
+  if (h) h_release();
+  return rc;
+}
+
 /* next queued event "ev|slot|value|text" or null */
 JNIEXPORT jstring JNICALL Java_io_pixeltether_room_NativeHost_nextEvent(JNIEnv *e, jclass c)
 {
@@ -665,3 +674,4 @@ JNIEXPORT jboolean JNICALL Java_io_pixeltether_room_NativeHost_setCoreOption(JNI
   if (h) h_release();
   return r;
 }
+

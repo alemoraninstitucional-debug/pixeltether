@@ -23,6 +23,7 @@ object NativeHost {
     const val EV_NOTICE = 7
     const val EV_ERROR = 8
     const val EV_RESYNC = 9
+    const val EV_PAUSED = 11           // the phone paused its game to wait for players
     const val EV_REFUSED = 10          // a console was refused: value = reason code, text = "<console>: <reason>"
 
     @JvmStatic external fun jitProbe(): Boolean
@@ -33,6 +34,8 @@ object NativeHost {
     @JvmStatic external fun answer(sid: String, accept: Boolean): Int
     @JvmStatic external fun startGame(): Int
     @JvmStatic external fun endGame(): Int
+    /** pause the phone's game (saved) and take players again; startGame() continues it with everybody ready */
+    @JvmStatic external fun pauseForPlayers(): Int
     @JvmStatic external fun nextEvent(): String?
     @JvmStatic external fun stats(): String
 

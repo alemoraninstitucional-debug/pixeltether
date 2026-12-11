@@ -14,6 +14,7 @@ object RoomState {
     var ownerIp = ""
     var message = ""            // last status / error line, already localized
     var jit = true
+    var paused = false          // the phone's game is paused, the room takes players until it is resumed
     var stationLost = false     // this phone could not keep its Wi-Fi together with the room
     val slots = Array(4) { Slot() }
     val asks = ArrayDeque<Pair<String, String>>()   // (sid, console name) waiting for "Accept?"
@@ -45,7 +46,7 @@ object RoomState {
 
     fun reset() {
         lastIssue = ""; localSlot = -1; phase = Phase.CLOSED; mode = Mode.NONE
-        ssid = ""; ownerIp = ""; stationLost = false
+        ssid = ""; ownerIp = ""; stationLost = false; paused = false
         linkState = ""; linkMessage = ""; pairCode = ""; peerName = ""; peerIp = ""
         localConfirmed = false; peerConfirmed = false; rttMs = null
         slots.indices.forEach { slots[it] = Slot() }

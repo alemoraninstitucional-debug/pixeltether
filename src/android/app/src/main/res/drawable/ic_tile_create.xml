@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Create a room: Pixelthe broadcasting its room -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="56dp" android:height="56dp" android:viewportWidth="16" android:viewportHeight="16">
+    <path android:fillColor="#FF9D8CF0" android:pathData="M1,1h8v14h-8z" />
+    <path android:fillColor="#FF1C1A33" android:pathData="M2,2h6v7h-6z" />
+    <path android:fillColor="#FF9EE2D8" android:pathData="M2,3h6v5h-6z" />
+    <path android:fillColor="#FF1C1A33" android:pathData="M3,4h1v1h-1z M6,4h1v1h-1z M3,6h1v1h-1z M6,6h1v1h-1z M4,7h2v1h-2z" />
+    <path android:fillColor="#FFFF6B8A" android:pathData="M2,5h1v1h-1z M7,5h1v1h-1z" />
+    <path android:fillColor="#FF1C1A33" android:pathData="M3,10h1v3h-1z M2,11h3v1h-3z M6,11h1v1h-1z M7,10h1v1h-1z" />
+    <path android:fillColor="#FF43D1C0" android:pathData="M10,6h1v2h-1z M12,4h1v6h-1z M14,2h1v10h-1z" />
+</vector>

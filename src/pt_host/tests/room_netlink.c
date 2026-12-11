@@ -86,7 +86,9 @@ static void test_abstract(const char *work)
   char gdir[600], err[200] = "", st[768], doc[2048], gdoc[2048];
   snprintf(gdir, sizeof(gdir), "%s/abs_guest", work);
   struct pt_nl_cfg ch = { "127.0.0.2", NULL, "host", "phone-host", NULL, 47793, NULL, 1, 0, nl_dbg };
-  struct pt_nl_cfg cg = { "127.0.0.3", "127.0.0.2", "guest", "console-guest", NULL, 47793, gdir, 0, 1, nl_dbg };
+  /* the guest starts out guessing a phone game room ("android_host"); the pairing then says this host is a
+   * console-style link (a phone in "Link with a console" advertises pk console), so the guest must switch */
+  struct pt_nl_cfg cg = { "127.0.0.3", "127.0.0.2", "guest", "console-guest", NULL, 47793, gdir, 0, 1, nl_dbg, "android_host" };
   struct pt_nl *H = pt_nl_open(&ch, err, sizeof(err));
   CHECK(H != NULL, "open dynamic host: %s", err);
   if (!H) { printf("RESULT netlink_abstract=FAIL\n"); return; }
@@ -119,6 +121,11 @@ static void test_abstract(const char *work)
 
   CHECK(pt_nl_confirm(H) == 0, "confirm on host");
   CHECK(wait_state(H, "connected", 8000) && wait_state(G, "connected", 8000), "both reach connected");
+  {
+    char gli[1024];
+    CHECK(pt_nl_link_info(G, gli, sizeof(gli)) > 0 && strstr(gli, "\"peer_kind\": \"console\"")
+          && strstr(gli, "\"session_key\""), "guest link info: peer_kind console (from the pairing) with the session");
+  }
 
   nr = query_abstract(doc, sizeof(doc));
   CHECK(nr > 0, "query @pixeltether-link while connected");
