@@ -73,7 +73,10 @@ class GameActivity : AppCompatActivity(), InputManager.InputDeviceListener {
     private var statusDialog: Dialog? = null
     private var statusText: TextView? = null
     private val hideOsd = Runnable { osdText.visibility = View.GONE }
-    private val roomListener = { if (RoomState.phase != RoomState.Phase.PLAYING) finish() else renderPause() }
+    private val roomListener = { if (RoomState.phase != RoomState.Phase.PLAYING) finish() else { renderPause(); renderAsk() } }
+    private var askDialog: android.app.Dialog? = null
+    private var askSid: String? = null
+    private val askToasted = HashSet<String>()
     private var pausePanel: View? = null
     private var pauseText: TextView? = null
     private val poll = object : Runnable {
@@ -412,6 +415,34 @@ class GameActivity : AppCompatActivity(), InputManager.InputDeviceListener {
             android.view.Gravity.CENTER))
         pausePanel = box; pauseText = t
         renderPause()
+    }
+
+    /**
+     * A console asks to join the room ("<name> wants to join. Accept?"): while the game is paused ("Pause and wait
+     * for players") the question is answered right here, without leaving the game; while it runs, a short note says
+     * to pause first (a dialog would take the controls away mid-game).
+     */
+    private fun renderAsk() {
+        val head = RoomState.asks.firstOrNull()
+        if (askDialog != null && (head == null || head.first != askSid)) { askDialog?.dismiss(); askDialog = null; askSid = null }
+        if (head == null || askDialog != null) return
+        val (sid, who) = head
+        if (!RoomState.paused) {
+            if (askToasted.add(sid)) Toast.makeText(this, getString(R.string.ask_pause_first, who), Toast.LENGTH_LONG).show()
+            return
+        }
+        askSid = sid
+        askDialog = com.google.android.material.dialog.MaterialAlertDialogBuilder(this).setTitle(R.string.ask_title)
+            .setMessage(getString(R.string.ask_text, who)).setCancelable(false)
+            .setPositiveButton(R.string.accept) { _, _ -> answerAsk(sid, true) }
+            .setNegativeButton(R.string.reject) { _, _ -> answerAsk(sid, false) }.showPad()
+    }
+
+    private fun answerAsk(sid: String, ok: Boolean) {
+        askDialog = null; askSid = null
+        RoomService.send(this, RoomService.ACTION_ANSWER) {
+            it.putExtra(RoomService.EXTRA_SID, sid); it.putExtra(RoomService.EXTRA_OK, ok)
+        }
     }
 
     private fun renderPause() {

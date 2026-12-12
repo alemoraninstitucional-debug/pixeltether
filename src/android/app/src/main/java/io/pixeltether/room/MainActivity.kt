@@ -113,6 +113,7 @@ class MainActivity : PadActivity() {
     } catch (_: Exception) { u.lastPathSegment ?: "?" }
     private val rows = ArrayList<Pair<TextView, LinearProgressIndicator>>()
     private var askDialog: AlertDialog? = null
+    private var askSid: String? = null
     private var pairDialog: AlertDialog? = null
     private var lastPairKey = ""
     private var pendingOpenConsole = false
@@ -685,8 +686,12 @@ class MainActivity : PadActivity() {
                 if (sl.state >= 3) append(getString(R.string.stats_row, i + 1, sl.frame, sl.rttMs, sl.resyncs)).append('\n')
             }
         }
+        if (askDialog != null && s.asks.none { it.first == askSid }) {   // answered elsewhere (in the game screen)
+            askDialog?.dismiss(); askDialog = null; askSid = null
+        }
         if (s.asks.isNotEmpty() && askDialog == null) {
             val (sid, who) = s.asks.first()
+            askSid = sid
             askDialog = MaterialAlertDialogBuilder(this).setTitle(R.string.ask_title)
                 .setMessage(getString(R.string.ask_text, who)).setCancelable(false)
                 .setPositiveButton(R.string.accept) { _, _ -> answer(sid, true) }

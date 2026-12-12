@@ -337,7 +337,11 @@ bool twin_start_transfer(uint16_t siocnt)
   if (tw_trace)
     fprintf(tw_trace, "START now=%llu pc=%08x\n", (unsigned long long)tw.now, reg[REG_PC]);
   tw.pend_send = read_ioreg(REG_SIOMLT_SEND);
-  tw.pend_dur = twin_rate_cycles[siocnt & 3] * (tw.nsides ? tw.nsides : 2);
+  /* Two units of transfer time, also with 3-4 GBAs. Field (Four Swords, 3 players, phone room recording replayed on
+   * a PC): with 3 units the parent never joined its own lobby (0 of 1706 packets) and every player lost its place;
+   * up to 2.75 units it joined (1939 of 3668). The game runs on real 4-GBA cables, so the real transfer cannot grow
+   * by a whole unit per GBA the way this model did; 2 units is what 2-player games have always used here. */
+  tw.pend_dur = twin_rate_cycles[siocnt & 3] * 2;
   return true;
 }
 

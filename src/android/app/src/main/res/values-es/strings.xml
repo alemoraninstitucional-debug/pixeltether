@@ -30,6 +30,7 @@
     <string name="what_core">núcleo</string>
     <string name="ask_title">¿Aceptar?</string>
     <string name="ask_text">%1$s quiere unirse a esta sala.</string>
+    <string name="ask_pause_first">%1$s quiere unirse: abre el menú y elige Pausar y esperar jugadores para dejarlo entrar.</string>
     <string name="accept">Aceptar</string>
     <string name="reject">Rechazar</string>
     <string name="jit_yes">Recompilador: activo</string>

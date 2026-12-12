@@ -1,5 +1,29 @@
 # Changelog
 
+## android-v0.4.15 — 2026-12-12 (PixelTether Room for Android, pre-release, AI-generated, not run on a phone)
+
+Bundles gpSP 2.3.10 (3-4 player Multi-Play timing) + twins 2.3.9..2.0.0; includes 0.4.14. Evidence: APK build.
+
+## gpsp-v2.3.10 — 2026-12-12 (core release for PixelTether 0.10.x, pre-release, AI-generated)
+
+twin_link: Multi-Play transfer duration = 2 units regardless of the GBA count (was units x count). Field 3-player
+Four Swords recording replayed (room_replay, PT_NOCMP) with the duration varied: parent joined its lobby at <= 2.75
+units (1939/3668 packets), never at 3 or 4 (0/1706). 2-player unchanged.
+
+## gambatte-v1.3.11 — 2026-12-12 (core release for PixelTether 0.10.x, pre-release, AI-generated)
+
+Rebuilt for app 0.10.10 (PT_GB_APP_VERSION only).
+
+## v0.10.10 — 2026-12-12 (pre-release, AI-generated, being tested on real consoles)
+
+Bundles gpSP 2.3.10 (3-4 player Multi-Play timing), Gambatte 1.3.11. Evidence: PC suites.
+
+## android-v0.4.14 — 2026-12-12 (PixelTether Room for Android, pre-release, AI-generated, not run on a phone)
+
+GameActivity: join requests (RoomState.asks) answered in the game screen while paused; a toast while playing.
+MainActivity drops its dialog when the request was answered elsewhere. Bundles the same gpSP 2.3.9 build as 0.4.13.
+Evidence: APK build.
+
 ## android-v0.4.13 — 2026-12-12 (PixelTether Room for Android, pre-release, AI-generated, not run on a phone)
 
 Bundles gpSP 2.3.9 + twins 2.3.8..2.0.0. Evidence: APK build.
