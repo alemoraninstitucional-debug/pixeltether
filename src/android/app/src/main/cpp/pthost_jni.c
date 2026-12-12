@@ -381,6 +381,40 @@ JNIEXPORT jint JNICALL Java_io_pixeltether_room_NativeHost_pauseForPlayers(JNIEn
   return rc;
 }
 
+/* solo controls (pth_host_solo): op 0 query (1 allowed / 0 not), 1 pause (value 1/0), 2 speed (1..4), 3 reset */
+JNIEXPORT jint JNICALL Java_io_pixeltether_room_NativeHost_solo(JNIEnv *e, jclass c, jint op, jint value)
+{
+  struct pth_host *h = h_acquire();
+  jint rc = h ? pth_host_solo(h, op, value) : -1;
+  if (h) h_release();
+  return rc;
+}
+
+/* solo save (true) / load (false) state of the phone's game to / from path; 0 ok, -1 not allowed / failed */
+JNIEXPORT jint JNICALL Java_io_pixeltether_room_NativeHost_soloState(JNIEnv *e, jclass c, jboolean save, jstring jpath)
+{
+  if (!jpath) return -1;
+  const char *p = (*e)->GetStringUTFChars(e, jpath, NULL);
+  if (!p) return -1;
+  struct pth_host *h = h_acquire();
+  jint rc = h ? pth_host_solo_state(h, save ? 1 : 0, p) : -1;
+  if (h) h_release();
+  (*e)->ReleaseStringUTFChars(e, jpath, p);
+  return rc;
+}
+
+/* SHA-256 (hex) of the room's game, "" when none: names the phone's state file */
+JNIEXPORT jstring JNICALL Java_io_pixeltether_room_NativeHost_roomGameSha(JNIEnv *e, jclass c)
+{
+  uint8_t sha[32];
+  char hex[65] = "";
+  struct pth_host *h = h_acquire();
+  if (h && pth_host_room_game(h, sha) == 0)
+    for (int i = 0; i < 32; i++) snprintf(hex + i * 2, 3, "%02x", sha[i]);
+  if (h) h_release();
+  return (*e)->NewStringUTF(e, hex);
+}
+
 /* next queued event "ev|slot|value|text" or null */
 JNIEXPORT jstring JNICALL Java_io_pixeltether_room_NativeHost_nextEvent(JNIEnv *e, jclass c)
 {

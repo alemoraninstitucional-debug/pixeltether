@@ -204,6 +204,62 @@ def _kernel_vermagic(prefer):
     return None
 
 
+def _compatible():
+    return _read(_sys("/proc/device-tree/compatible")) or ""
+
+
+_KSYMS = {}
+
+
+def _kallsyms():
+    """Names in /proc/kallsyms (addresses are hidden to non-root; names are enough): tells kernel builds of the same
+    release apart (e.g. NL80211_TESTMODE changes struct cfg80211_ops)."""
+    if "names" not in _KSYMS:
+        names = set()
+        try:
+            with open(_sys("/proc/kallsyms"), "rb") as f:
+                for line in f:
+                    parts = line.split()
+                    if len(parts) >= 3:
+                        names.add(parts[2].decode("ascii", "replace"))
+        except OSError:
+            pass
+        _KSYMS["names"] = names
+    return _KSYMS["names"]
+
+
+def _app_version():
+    try:
+        import contract
+        return tuple(int(x) for x in contract.APP_VERSION.split(".")[:3])
+    except Exception:
+        return (0, 0, 0)
+
+
+def _gates_ok(p):
+    """Extra checks of newer catalog entries (v0.10.13 format; older apps never match them: their "kernel" field
+    carries a suffix no running kernel has)."""
+    need = p.get("needs_app")
+    if need:
+        try:
+            if tuple(int(x) for x in str(need).split(".")[:3]) > _app_version():
+                return False
+        except ValueError:
+            return False
+    dt = p.get("dt_any")
+    if dt and not any(s in _compatible() for s in dt):
+        return False
+    if p.get("kallsyms_present") or p.get("kallsyms_absent"):
+        names = _kallsyms()
+        if not names:
+            return False
+        if any(n not in names for n in p.get("kallsyms_present") or []):
+            return False
+        if any(n in names for n in p.get("kallsyms_absent") or []):
+            return False
+    return True
+
+
 def detect():
     return {"firmware": _firmware(), "soc": _soc(), "kernel": _kernel_release(), "chips": chips(),
             "loaded": loaded_modules()}
@@ -227,11 +283,13 @@ def match(det=None):
     why = "no_package"
     act = active()
     for p in pks:
-        if det["kernel"] != p.get("kernel") or not _chip_of(p, det):
+        if det["kernel"] != (p.get("kernel_release") or p.get("kernel")) or not _chip_of(p, det):
             continue
         if p.get("os") and det["firmware"] not in p["os"]:
             continue
         if p.get("soc") and det["soc"] not in p["soc"]:
+            continue
+        if not _gates_ok(p):
             continue
         if act == p["id"]:
             return p, None

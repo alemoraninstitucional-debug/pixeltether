@@ -343,4 +343,25 @@
     <string name="pause_joining">%1$d joining…</string>
     <string name="pause_resume">Resume</string>
     <string name="paused_waiting">Game paused: waiting for players</string>
+    <string name="ff_desc">Fast forward (only while you play alone in the room)</string>
+    <string name="ff_on">Fast forward ×4</string>
+    <string name="ff_off">Normal speed</string>
+    <string name="solo_only">Only while the phone is the last player in the room</string>
+    <string name="solo_paused">Paused</string>
+    <string name="solo_resumed">Resumed</string>
+    <string name="menu_solo_pause">Pause</string>
+    <string name="menu_solo_resume">Resume</string>
+    <string name="menu_state_save">Save state</string>
+    <string name="menu_state_load">Load state</string>
+    <string name="menu_reset">Reset game</string>
+    <string name="reset_confirm">Reset the game? Progress since the last save is lost.</string>
+    <string name="reset_done">Game reset</string>
+    <string name="state_failed">The state could not be saved or loaded</string>
+    <string name="state_none">No saved state for this game yet</string>
+    <string name="hk_title">Shortcuts (playing alone)</string>
+    <string name="hk_help">Fast forward and save / load state work only while the phone is the last player in the room. A key used by a GBA button cannot be a shortcut.</string>
+    <string name="hk_ff">Fast forward</string>
+    <string name="hk_save">Save state</string>
+    <string name="hk_load">Load state</string>
+    <string name="hk_key_taken">That key is a GBA button: pick another one for the shortcut</string>
 </resources>

@@ -333,9 +333,13 @@ class MainMenu(Screen):
     # v0.10.12: a downloaded Wi-Fi driver for this console is loaded (in memory) when entering Wi-Fi; the app picks
     # the package itself (firmware, SoC, kernel build, chip), the user only says yes to the download once.
     def _enter_wifi(self, app):
-        st = getattr(app, "wifi_driver", None) or {}
-        av = st.get("available") or {}
         go = lambda: app.push(TransportScreen("wifi-direct"))
+        if getattr(app, "wifi_driver", None) is None:
+            # field 2026-12-12: Wi-Fi opened 1 s after the app started, before the start-up status arrived, ran on
+            # the original driver; the backend decides (a downloaded driver for this console loads, else nothing)
+            return self._load_driver(app, go)
+        st = app.wifi_driver
+        av = st.get("available") or {}
         if not av or st.get("pref") == "original" or st.get("active") == av.get("id"):
             return go()
         if av.get("downloaded"):
@@ -366,6 +370,8 @@ class MainMenu(Screen):
         def cb(res):
             d = res.data if res.ok and isinstance(res.data, dict) else {}
             st = getattr(app, "wifi_driver", None)
+            if not isinstance(st, dict) and d.get("loaded"):
+                st = app.wifi_driver = {"active": None, "available": {"id": d.get("id"), "downloaded": True}}
             if isinstance(st, dict):
                 st["active"] = d.get("id") if d.get("loaded") else None
             if not d.get("loaded") and d.get("reason") == "failed":
@@ -1241,11 +1247,12 @@ class TransportScreen(Screen):
         if self.mode == "menu":
             self._cc_stop(app)
         if self.kind == "wifi-direct" and (getattr(app, "wifi_driver", None) or {}).get("active"):
-            # v0.10.12: leaving Wi-Fi: the console's own Wi-Fi driver back (kept until the link ends if one runs)
-            def cb(res):
-                if res.ok and isinstance(app.wifi_driver, dict) and not res.data.get("loaded"):
-                    app.wifi_driver["active"] = None
-            app.worker.submit(["wifi", "driver", "release"], cb, 60.0)
+            # v0.10.12: leaving Wi-Fi: the console's own Wi-Fi driver back (kept until the link ends if one runs).
+            # Marked inactive at once (field 2026-12-12: Wi-Fi entered again 3 s later, before the release ran, was
+            # taken as "still loaded" and the game ran on the original driver): entering again queues a load, and the
+            # worker runs it after this release.
+            app.wifi_driver["active"] = None
+            app.worker.submit(["wifi", "driver", "release"], lambda res: None, 60.0)
 
     def _give_power(self, app, confirmed=False):
         def go():

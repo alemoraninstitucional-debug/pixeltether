@@ -1,0 +1,46 @@
+{
+  "name": "Realtek RTL8814AU low-latency (USB)",
+  "os": [
+    "darkos"
+  ],
+  "soc": [
+    "rk3326"
+  ],
+  "kernel": "4.4.189",
+  "vermagic": "4.4.189 SMP mod_unload aarch64",
+  "bus": "usb",
+  "ids": [
+    "056e:400b",
+    "056e:400d",
+    "0846:9054",
+    "0b05:1817",
+    "0b05:1852",
+    "0b05:1853",
+    "0bda:8813",
+    "0e66:0026",
+    "2001:331a",
+    "20f4:809a",
+    "20f4:809b",
+    "2357:0106",
+    "7392:a833",
+    "7392:a834"
+  ],
+  "replaces": [
+    "8814au"
+  ],
+  "modules": [
+    "8814au"
+  ],
+  "firmware_files": [],
+  "status": "untested",
+  "needs_app": "0.10.13",
+  "source": "morrownr/8814au, power saving off, USB RX aggregation off (tools/build_realtek_vendor.sh)",
+  "dt_any": [
+    "rk3326-rg351p",
+    "rk3326-rg351v",
+    "rk3326-odroidgo3"
+  ],
+  "kallsyms_absent": [
+    "nl80211_testmode_do"
+  ]
+}

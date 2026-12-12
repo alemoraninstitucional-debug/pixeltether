@@ -221,6 +221,42 @@ class WifiDriverTests(unittest.TestCase):
         wifi_driver.remove()                                   # removing drivers keeps the catalog
         self.assertEqual(wifi_driver.match()[0]["id"], p2["id"])
 
+    def gated(self, **kw):
+        with open(self.catfile) as f:
+            cat = json.load(f)
+        pk = cat["packages"][0]
+        pk.update({"kernel": "5.10.226~needs-app-0.0.1", "kernel_release": "5.10.226", "needs_app": "0.0.1"}, **kw)
+        with open(self.catfile, "w") as f:
+            json.dump(cat, f)
+        wifi_driver._KSYMS.clear()
+
+    def ksyms(self, *names):
+        with open(os.path.join(self.sysroot, "proc/kallsyms"), "w") as f:
+            for n in names:
+                f.write("0000000000000000 T %s\n" % n)
+        wifi_driver._KSYMS.clear()
+
+    def test_gates_of_newer_entries(self):
+        # same release, different builds (RK3326 4.4.189 rg351 / odroidgoA): told apart by DT and kernel symbols
+        self.ksyms("nl80211_testmode_do", "cfg80211_scan_done")
+        self.gated(dt_any=["rk3566"], kallsyms_present=["nl80211_testmode_do"])
+        self.assertEqual(wifi_driver.match()[0]["id"], PID)
+        self.gated(dt_any=["odroidgo2"])
+        self.assertIsNone(wifi_driver.match()[0])
+        self.gated(kallsyms_absent=["nl80211_testmode_do"])
+        self.assertIsNone(wifi_driver.match()[0])
+        self.gated(needs_app="99.0.0")
+        self.assertIsNone(wifi_driver.match()[0])
+        os.unlink(os.path.join(self.sysroot, "proc/kallsyms"))   # unreadable symbols: never guess
+        self.gated(kallsyms_absent=["x"])
+        self.assertIsNone(wifi_driver.match()[0])
+
+    def test_old_apps_never_match_gated_entries(self):
+        self.gated()
+        with open(self.catfile) as f:
+            pk = json.load(f)["packages"][0]
+        self.assertNotEqual(pk["kernel"], "5.10.226")          # what a 0.10.12 app compares with uname -r
+
     def test_catalog_shipped_matches_the_repository_folder(self):
         root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "..", ".."))
         drivers = os.path.join(root, "drivers")

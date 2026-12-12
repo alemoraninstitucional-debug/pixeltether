@@ -27,7 +27,7 @@ class WifiDriverEntry(UITestCase):
         return app
 
     def driver_calls(self):
-        return [c for c in self.calls() if c.startswith("wifi driver")]
+        return [c for c in self.calls(keep_info=True) if c.startswith("wifi driver")]
 
     def test_downloaded_driver_loads_before_the_wifi_screen(self):
         self.board(downloaded=True)
@@ -37,6 +37,26 @@ class WifiDriverEntry(UITestCase):
         self.assertEqual(app.screen.__class__.__name__, "TransportScreen")
         self.assertEqual(app.wifi_driver["active"], AV["id"])
         self.press(app, B)                                     # leaving Wi-Fi: own driver back
+        self.assertIn("wifi driver release", self.driver_calls())
+
+    def test_quick_reentry_loads_again_after_the_release(self):
+        self.board(downloaded=True)
+        app = self.app()
+        self.goto(app, "wifi-direct")
+        self.press(app, B)                                     # leave: release queued
+        self.goto(app, "wifi-direct")                          # back at once: load again, after the release
+        pid = os.getpid()
+        self.assertEqual(self.driver_calls(), ["wifi driver load %d" % pid, "wifi driver release",
+                                               "wifi driver load %d" % pid])
+
+    def test_wifi_before_the_startup_status_still_loads(self):
+        self.board(downloaded=True)
+        self.set_status(state="idle")
+        app = self.make_app(lang="en")                         # board status not asked / not back yet
+        self.goto(app, "wifi-direct")
+        self.assertEqual(self.driver_calls(), ["wifi driver load %d" % os.getpid()])
+        self.assertEqual(app.wifi_driver["active"], AV["id"])
+        self.press(app, B)
         self.assertIn("wifi driver release", self.driver_calls())
 
     def test_offer_once_yes_downloads_then_loads(self):
@@ -68,7 +88,9 @@ class WifiDriverEntry(UITestCase):
         self.goto(app, "wifi-direct")
         self.assertEqual(self.driver_calls(), [])
         self.assertEqual(app.screen.__class__.__name__, "TransportScreen")
-        self.scenario({})
+        self.scenario({"board": {"reply": {"board": {"r36s": False}, "wifi_driver": {
+            "firmware": "muos", "soc": "h700", "kernel": "4.9.170", "available": None, "active": None,
+            "pref": "auto", "reason": "no_package"}}}})
         app2 = self.app()
         self.goto(app2, "wifi-direct")
         self.assertEqual(self.driver_calls(), [])

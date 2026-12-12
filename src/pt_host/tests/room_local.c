@@ -1013,6 +1013,48 @@ int main(int argc, char **argv)
       fprintf(stderr, "the phone's game stopped when the consoles left (%d -> %d)\n", lf0, lf1);
       bad = 1;
     }
+    /* alone now: the phone's solo controls (reset, save / load state, speed, pause) are allowed */
+    if (!bad) {
+      char sp[256];
+      snprintf(sp, sizeof(sp), "/tmp/pth-solo-%d.state", (int)getpid());
+      int q1 = pth_host_solo(H, PTH_SOLO_QUERY, 0);
+      int sv = -1, ld = -1, rs = -1, spd = -1, bad_spd = 0, ps = -1;
+      for (int tries = 0; tries < 50 && q1 != 1; tries++) {   /* set by the host thread on its next round */
+        struct timespec ts = { 0, 20000000 };
+        nanosleep(&ts, NULL);
+        q1 = pth_host_solo(H, PTH_SOLO_QUERY, 0);
+      }
+      struct pth_player_stats q[4];
+      int cur = 0;
+      for (int i = 0, m = pth_host_stats(H, q, 4); i < m; i++) if (q[i].slot == LSLOT(H)) cur = (int)q[i].frame;
+      drain_local(H, (unsigned)D, (uint32_t)cur + 4, NULL);
+      sv = pth_host_solo_state(H, 1, sp);
+      ld = pth_host_solo_state(H, 0, sp);
+      rs = pth_host_solo(H, PTH_SOLO_RESET, 0);
+      spd = pth_host_solo(H, PTH_SOLO_SPEED, 4);
+      bad_spd = pth_host_solo(H, PTH_SOLO_SPEED, 9);
+      pth_host_solo(H, PTH_SOLO_SPEED, 1);
+      ps = pth_host_solo(H, PTH_SOLO_PAUSE, 1);
+      pth_host_solo(H, PTH_SOLO_PAUSE, 0);
+      struct stat stt;
+      const long ssize = stat(sp, &stt) == 0 ? (long)stt.st_size : -1;
+      remove(sp);
+      int cur2 = cur;                                   /* the game goes on after a reset */
+      const double tz = now_s();
+      while (now_s() - tz < 10 && cur2 < cur + 60) {
+        for (int i = 0, m = pth_host_stats(H, q, 4); i < m; i++) if (q[i].slot == LSLOT(H)) cur2 = (int)q[i].frame;
+        drain_local(H, (unsigned)D, (uint32_t)cur2 + 4, NULL);
+        struct timespec ts = { 0, 1000000 };
+        nanosleep(&ts, NULL);
+      }
+      fprintf(stderr, "solo controls: query %d save %d (%ld bytes) load %d reset %d speed4 %d speed9 %d pause %d, "
+              "frames %d -> %d\n", q1, sv, ssize, ld, rs, spd, bad_spd, ps, cur, cur2);
+      if (q1 != 1 || sv != 0 || ssize <= 0 || ld != 0 || rs != 0 || spd != 0 || bad_spd != -1 || ps != 0 ||
+          cur2 < cur + 60) {
+        fprintf(stderr, "solo controls failed while the phone played alone\n");
+        bad = 1;
+      }
+    }
   }
 
   /* ...and a console that left can come back while the phone plays alone: R2 again, the room saves the phone's
@@ -1043,6 +1085,12 @@ int main(int argc, char **argv)
     int both = 0;
     for (int i = 0; i < m; i++) if (q[i].state == 4) both++;
     fprintf(stderr, "console 0 came back: %u frames in the room, %d players playing\n", real, both);
+    const int qback = pth_host_solo(H, PTH_SOLO_QUERY, 0);
+    const int rsback = pth_host_solo(H, PTH_SOLO_RESET, 0);
+    if (qback != 0 || rsback != -1) {
+      fprintf(stderr, "solo controls still allowed with a console in the game (query %d reset %d)\n", qback, rsback);
+      bad = 1;
+    }
     if (real < 120 || both < 2) {
       fprintf(stderr, "a console could not come back while the phone played alone\n");
       bad = 1;

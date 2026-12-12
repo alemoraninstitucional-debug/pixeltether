@@ -1,5 +1,32 @@
 # Changelog
 
+## android-v0.4.19 — 2026-12-12 (PixelTether Room for Android, pre-release, AI-generated, not run on a phone)
+
+pt_host: pth_host_solo (query / pause / speed 1-4, no audio above 1 / retro_reset) and pth_host_solo_state
+(retro_serialize to a file, between frames), allowed only while the phone's slot is the only active one (no C_PLAY
+console, no rejoin); reset to normal when someone joins. GameActivity: fast-forward icon, menu Pause / Save state /
+Load state / Reset; Controls: shortcuts HK_FF / HK_SAVE / HK_LOAD. Bundles gpSP 2.3.13 + twins 2.3.12..2.0.0.
+Evidence: room_local (explicit and paced) solo checks, room suite, APK build.
+
+## gpsp-v2.3.13 — 2026-12-12 (core release for PixelTether 0.10.x, pre-release, AI-generated)
+
+Rebuilt for app 0.10.13 (PT_APP_VERSION only).
+
+## gambatte-v1.3.14 — 2026-12-12 (core release for PixelTether 0.10.x, pre-release, AI-generated)
+
+Rebuilt for app 0.10.13 (PT_GB_APP_VERSION only).
+
+## v0.10.13 — 2026-12-12 (pre-release, AI-generated, being tested on real consoles)
+
+net_wfd._country_for_join: broker.room_country (scan dump Country IE of the room's SSID) set with iw reg set before
+the join whenever the domain differs (journal "regdomain" -> 00 at the end); field cause: cfg80211
+REG_ENFORCE_GRACE_MS 60 s after the phone's SV country IE made the 80 MHz channel invalid (rtw88 obeys cfg80211).
+UI: Wi-Fi entry loads the driver when the start-up status is unknown; leaving Wi-Fi marks the driver inactive at
+once. wifi_driver gates for newer catalog entries (needs_app, dt_any, kallsyms_present/absent; old apps see a
+suffixed "kernel"); 8 Realtek vendor USB packages (morrownr, CONFIG_POWER_SAVING=n, rtw_usb_rxagg_mode=0) for
+dArkOS RK3326 4.4.189 rg351 / odroidgoA (NL80211_TESTMODE differs); ids from the modules' alias tables; ambiguous
+ids dropped. sysreport: NM / wpa_supplicant journal. Evidence: PC suites, field logs (RG353V).
+
 ## android-v0.4.18 — 2026-12-12 (PixelTether Room for Android, pre-release, AI-generated, not run on a phone)
 
 Bundles gpSP 2.3.12 + twins 2.3.11..2.0.0. Evidence: APK build.

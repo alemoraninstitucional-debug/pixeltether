@@ -49,6 +49,11 @@ class GameActivity : AppCompatActivity(), InputManager.InputDeviceListener {
     private lateinit var statsScroll: ScrollView
     private lateinit var statsGrid: GridLayout
     private lateinit var menuBtn: MaterialButton
+    private lateinit var ffBtn: MaterialButton
+    // solo controls (the phone is the last player in the room): fast forward, pause, reset, save / load state
+    private var soloOk = false
+    private var ffOn = false
+    private var soloPaused = false
     private lateinit var statusBtn: MaterialButton
     private lateinit var perfOverlay: TextView
     private lateinit var osdText: TextView
@@ -97,6 +102,9 @@ class GameActivity : AppCompatActivity(), InputManager.InputDeviceListener {
         menuBtn = findViewById(R.id.menuBtn); statusBtn = findViewById(R.id.statusBtn)
         perfOverlay = findViewById(R.id.perfOverlay); osdText = findViewById(R.id.osdText)
         menuBtn.setOnClickListener { openMenu() }
+        ffBtn = findViewById(R.id.ffBtn)
+        ffBtn.setOnClickListener { toggleFf() }
+        padInput.onHotkey = { hk -> onHotkey(hk) }
         buildPausePanel()
         pad.onMask = { m -> touchMask = m; sendInput() }
         perfOverlayOn = RoomPrefs.perfOverlay(this)
@@ -292,6 +300,7 @@ class GameActivity : AppCompatActivity(), InputManager.InputDeviceListener {
 
     private fun tick() {
         if (isFinishing) return
+        renderSolo()
         val ps = NativeHost.players()
         val playing = ps.filter { it.state in 3..4 }.map { it.slot }.sorted()
         val want: List<Int> = when {
@@ -354,6 +363,67 @@ class GameActivity : AppCompatActivity(), InputManager.InputDeviceListener {
         }
     }
 
+    // ---- solo controls: only while the phone is the last player in the room (the room checks it too)
+
+    private fun renderSolo() {
+        val ok = local >= 0 && NativeHost.solo(NativeHost.SOLO_QUERY, 0) == 1
+        if (ok != soloOk) {
+            soloOk = ok
+            if (!ok) { ffOn = false; soloPaused = false }      // a console is in the game: normal play (room side too)
+        }
+        ffBtn.visibility = if (soloOk && padEditor?.isOpen != true) View.VISIBLE else View.GONE
+        ffBtn.alpha = if (ffOn) 1f else 0.6f
+    }
+
+    private fun soloRefused() = showOsd(getString(R.string.solo_only))
+
+    private fun toggleFf() {
+        if (!soloOk) return soloRefused()
+        val want = !ffOn
+        if (NativeHost.solo(NativeHost.SOLO_SPEED, if (want) NativeHost.SOLO_FF_SPEED else 1) == 0) {
+            ffOn = want
+            showOsd(getString(if (ffOn) R.string.ff_on else R.string.ff_off), 1200)
+        } else soloRefused()
+        renderSolo()
+    }
+
+    private fun setSoloPause(on: Boolean) {
+        if (NativeHost.solo(NativeHost.SOLO_PAUSE, if (on) 1 else 0) == 0) {
+            soloPaused = on
+            showOsd(getString(if (on) R.string.solo_paused else R.string.solo_resumed), 1500)
+        } else soloRefused()
+    }
+
+    private fun stateFile(): java.io.File? {
+        val sha = NativeHost.roomGameSha()
+        if (sha.length != 64) return null
+        return java.io.File(java.io.File(filesDir, "states").apply { mkdirs() }, "$sha.state")
+    }
+
+    private fun soloState(save: Boolean) {
+        if (!soloOk) return soloRefused()
+        val f = stateFile() ?: return showOsd(getString(R.string.state_failed))
+        if (!save && !f.exists()) return showOsd(getString(R.string.state_none))
+        Thread {
+            val rc = NativeHost.soloState(save, f.absolutePath)      // waits for a frame boundary (up to 3 s)
+            main.post {
+                showOsd(getString(when {
+                    rc != 0 -> R.string.state_failed
+                    save -> R.string.state_saved
+                    else -> R.string.state_loaded
+                }), 1500)
+            }
+        }.start()
+    }
+
+    private fun onHotkey(hk: Int) {
+        when (hk) {
+            GamepadMap.HK_FF -> toggleFf()
+            GamepadMap.HK_SAVE -> soloState(true)
+            GamepadMap.HK_LOAD -> soloState(false)
+        }
+    }
+
     // ---- menu (does not pause the emulation)
 
     private fun openMenu() {
@@ -368,6 +438,20 @@ class GameActivity : AppCompatActivity(), InputManager.InputDeviceListener {
             items += getString(R.string.edit_onscreen_controls) to { openPadEditor() }
             if (!bgOff) items += getString(if (showOthers) R.string.menu_hide_others else R.string.menu_show_others) to {
                 showOthers = !showOthers; tick()
+            }
+        }
+        if (soloOk) {                                         // alone in the room: emulator controls
+            items += getString(if (soloPaused) R.string.menu_solo_resume else R.string.menu_solo_pause) to {
+                setSoloPause(!soloPaused)
+            }
+            items += getString(R.string.menu_state_save) to { soloState(true) }
+            items += getString(R.string.menu_state_load) to { soloState(false) }
+            items += getString(R.string.menu_reset) to {
+                MaterialAlertDialogBuilder(this).setMessage(R.string.reset_confirm)
+                    .setPositiveButton(R.string.menu_reset) { _, _ ->
+                        if (NativeHost.solo(NativeHost.SOLO_RESET, 0) == 0) showOsd(getString(R.string.reset_done), 1500)
+                        else soloRefused()
+                    }.setNegativeButton(android.R.string.cancel, null).showPad()
             }
         }
         items += getString(if (perfOverlayOn) R.string.menu_perf_hide else R.string.menu_perf_show) to { togglePerfOverlay() }

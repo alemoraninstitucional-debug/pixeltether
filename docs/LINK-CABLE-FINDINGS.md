@@ -149,6 +149,13 @@ freeze. What helped:
   firmware, SoC, kernel build and chip, from the repository's `drivers/` folder) and loads them in memory while the
   user is in Wi-Fi (`backend/wifi_driver.py`; sources in `src/drivers/`). Remaining: p95 still 70-100 ms and one
   6.7 s stall in a 1-minute game, so rtw88 on SDIO still has occasional spikes the RG34XXSP does not show.
+- **A driver that obeys the kernel's regulatory rules can be dropped every 61 s (measured, cause confirmed).** With
+  rtw88 the RG353V left the phone's room "by local choice" (reason 3) exactly 61 s after every association, with no
+  request from NetworkManager or wpa_supplicant. Cause: it associated at 80 MHz under the world domain, the phone's
+  beacons then set the country (SV: 20 MHz only at 5170-5250 MHz in the regulatory database), and after cfg80211's
+  60 s grace period (REG_ENFORCE_GRACE_MS) the kernel left the no-longer-valid channel; back on the world domain it
+  joined at 80 MHz again. Realtek's vendor drivers keep their own channel plan and never showed it. Fix (v0.10.13):
+  set the country the room advertises before joining.
 - **A prebuilt driver only fits one kernel build.** A module must match the kernel's version *and* build options
   (vermagic, and the symbol versions when CONFIG_MODVERSIONS is on). rtw88 needs Linux ≥ 5.4 APIs, so the older
   4.4 kernels of RK3326 firmwares (R36S and similar) cannot use it; there only Realtek's vendor drivers build.

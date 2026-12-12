@@ -183,6 +183,16 @@ int pth_host_end_game(struct pth_host *h);                       /* thread safe:
 /* thread safe: the phone's game pauses (saved) and the room takes players again; pth_host_start_game continues it
  * from there with everybody who is ready; pth_host_end_game ends it */
 int pth_host_pause_for_players(struct pth_host *h);
+/* Solo controls: only while the phone's own player is the last one in the game (every console left, or the phone
+ * plays alone). Thread safe. QUERY: 1 allowed now, 0 not. PAUSE value 1/0; SPEED value 1..PTH_SOLO_SPEED_MAX
+ * (fast forward, no sound above 1); RESET (the core's retro_reset). -1 when not allowed (a console still plays):
+ * pause and speed go back to normal by themselves as soon as another player is in the game. */
+enum { PTH_SOLO_QUERY = 0, PTH_SOLO_PAUSE = 1, PTH_SOLO_SPEED = 2, PTH_SOLO_RESET = 3 };
+#define PTH_SOLO_SPEED_MAX 4
+int pth_host_solo(struct pth_host *h, int op, int value);
+/* Solo save (save=1) / load (0) state of the phone's own game to / from a file (libretro serialize), done between
+ * frames; waits up to 3 s. 0 ok, -1 not allowed (not alone) / failed. */
+int pth_host_solo_state(struct pth_host *h, int save, const char *path);
 int pth_host_stats(struct pth_host *h, struct pth_player_stats *out, int max);   /* thread safe */
 void pth_host_free(struct pth_host *h);
 

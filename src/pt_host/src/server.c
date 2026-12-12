@@ -10,6 +10,7 @@
 #include <poll.h>
 #include <pthread.h>
 #include <stdarg.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -130,6 +131,11 @@ struct local {
   int nopts;                                  /* -1: not probed yet, >=0: cached count */
   uint32_t awr, ard;                          /* audio ring counters (atomic) */
   unsigned rate;
+  /* solo controls (pth_host_solo): only while the phone is the last player of the game */
+  int solo_ok;                                /* atomic, set by the host thread */
+  int ctl_pause, ctl_speed, ctl_reset;        /* atomic requests from the app */
+  double pause_since;                         /* host thread: wall time the pause began, 0 = running */
+  int cur_speed;                              /* host thread: speed the pacing is based on */
 };
 
 struct vslot { uint8_t *buf; size_t cap; unsigned w, h; uint32_t seq, frame; };
@@ -162,6 +168,9 @@ struct pth_host {
                                   wait for players (continue when the phone says so: pth_host_start_game) */
   double rejoin_t;
   int pause_req;
+  /* solo save / load state request (pth_host_solo_state): done by the host thread between frames */
+  pthread_mutex_t st_mu; pthread_cond_t st_cond;
+  int st_pending, st_save, st_result; char st_path[512];
   /* who sat where in the last game: a paused game continues with every console on its old cable end (field, 3 GBAs:
    * after a pause the consoles came back in another order, swapped slots 0/1, and each game believed it was the
    * other player: no link) */
@@ -423,7 +432,7 @@ static void after_frame(struct pth_host *h, unsigned s, uint32_t f)
   const int local = __atomic_load_n(&h->lc.live, __ATOMIC_ACQUIRE) && (int)s == h->lc.slot;
   const int mode = local ? PTH_TAP_ALL : h->tap[s];
   if (mode) grab_video(h, s, f);
-  if (local) push_audio(h, s);
+  if (local && h->lc.cur_speed <= 1) push_audio(h, s);       /* fast forward (solo): no sound */
   const int next_hl = (mode == PTH_TAP_ALL) ? 0 : (mode == PTH_TAP_HALF) ? (int)((f + 1) & 1) : 1;
   if (h->fn_hl[s]) h->fn_hl[s](next_hl);
   if (h->c.be->set_headless) h->c.be->set_headless(h->inst[s], next_hl, local ? 0 : 1);
@@ -876,6 +885,12 @@ static int start_game(struct pth_host *h)
     __atomic_store_n(&l->qh, (uint32_t)h->delay, __ATOMIC_RELEASE);
     __atomic_store_n(&l->qt, (uint32_t)h->delay, __ATOMIC_RELEASE);
     l->t0 = now_s();
+    l->pause_since = 0.0;
+    l->cur_speed = 1;
+    __atomic_store_n(&l->solo_ok, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&l->ctl_pause, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&l->ctl_speed, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&l->ctl_reset, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&l->live, 1, __ATOMIC_RELEASE);
   }
   h->started = 1;
@@ -918,15 +933,28 @@ static void feed_local(struct pth_host *h)
       __atomic_store_n(&l->qh, l->qh + 1, __ATOMIC_RELEASE);
     return;
   }
+  const double t = now_s();
+  if (__atomic_load_n(&l->solo_ok, __ATOMIC_ACQUIRE) && __atomic_load_n(&l->ctl_pause, __ATOMIC_ACQUIRE)) {
+    if (l->pause_since == 0.0) l->pause_since = t;   /* paused (phone alone): no input, the game holds */
+    return;
+  }
+  if (l->pause_since != 0.0) { l->t0 += t - l->pause_since; l->pause_since = 0.0; }
+  int speed = __atomic_load_n(&l->solo_ok, __ATOMIC_ACQUIRE) ? __atomic_load_n(&l->ctl_speed, __ATOMIC_ACQUIRE) : 1;
+  if (speed < 1 || speed > PTH_SOLO_SPEED_MAX) speed = 1;
+  const double period = GBA_FRAME_S / (double)speed;
+  if (speed != l->cur_speed) {                        /* re-base the pacing on the new frame time */
+    const uint32_t F0 = pth_linked_input_upto(h->L, s);
+    l->t0 = t - (double)((int64_t)F0 - h->delay) * period;
+    l->cur_speed = speed;
+  }
   /* paced: the input of frame F is sampled at t0 + (F - delay) frame times, i.e. `delay` frames of input delay.
    * Never queue further than h->frames[s] + delay ahead of the emulated frame (same window as remote consoles)
    * so slower consoles or host stalls cannot build up 64 frames of local lag; re-baselining t0 only adjusts
    * wall-clock pacing and never skips or duplicates an emulated frame F. */
-  const double t = now_s();
   const uint32_t max_F = h->frames[s] + (uint32_t)h->delay;
   for (int guard = 0; guard < 8; guard++) {
     const uint32_t F = pth_linked_input_upto(h->L, s);
-    double due = l->t0 + (double)((int64_t)F - h->delay) * GBA_FRAME_S;
+    double due = l->t0 + (double)((int64_t)F - h->delay) * period;
     if (F > max_F) {
       if (t > due) l->t0 += t - due;
       break;
@@ -936,6 +964,42 @@ static void feed_local(struct pth_host *h)
     if (lin(h, s, F, __atomic_load_n(&l->pad, __ATOMIC_ACQUIRE) & 0xFFFF)) break;
     __atomic_store_n(&l->qt, F + 1, __ATOMIC_RELEASE);
   }
+}
+
+/* solo save / load state of the phone's own instance (libretro serialize), host thread, between frames */
+static int solo_state_io(struct pth_host *h, int save, const char *path)
+{
+  const unsigned s = (unsigned)h->lc.slot;
+  size_t (*ssz)(void) = (size_t (*)(void))X(h, s, "retro_serialize_size");
+  bool (*ser)(void *, size_t) = (bool (*)(void *, size_t))X(h, s, "retro_serialize");
+  bool (*unser)(const void *, size_t) = (bool (*)(const void *, size_t))X(h, s, "retro_unserialize");
+  if (!ssz || !ser || !unser) return -1;
+  const size_t n = ssz();
+  if (n == 0 || n > (64u << 20)) return -1;
+  uint8_t *buf = malloc(n);
+  if (!buf) return -1;
+  int rc = -1;
+  if (save) {
+    if (ser(buf, n)) {
+      char tmp[540];
+      snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+      FILE *f = fopen(tmp, "wb");
+      if (f) {
+        const int okw = fwrite(buf, 1, n, f) == n;
+        if (fclose(f) == 0 && okw && rename(tmp, path) == 0) rc = 0; else remove(tmp);
+      }
+    }
+  } else {
+    FILE *f = fopen(path, "rb");
+    if (f) {
+      const size_t got = fread(buf, 1, n, f);
+      fclose(f);
+      if (got == n && unser(buf, n)) rc = 0;
+    }
+  }
+  free(buf);
+  LOG(h, "the phone %s a state (alone in the room): %s", save ? "saved" : "loaded", rc == 0 ? "ok" : "failed");
+  return rc;
 }
 
 static void advance(struct pth_host *h)
@@ -951,6 +1015,31 @@ static void advance(struct pth_host *h)
         h->lc.t0 += (double)(h->delay - old_d) * GBA_FRAME_S;
       LOG(h, "adaptive shared delay switched %d -> %d at frame %u", old_d, h->delay, g);
     }
+    {
+      /* solo controls only while the phone's own slot is the only one still in the game */
+      const unsigned act = pth_linked_port(h->L)->active;
+      int ok = h->lc.live && !h->rejoin && act == (1u << (unsigned)h->lc.slot);
+      for (int i = 0; ok && i < MAXC; i++)
+        if (h->cn[i].st == C_PLAY) ok = 0;
+      if (__atomic_load_n(&h->lc.solo_ok, __ATOMIC_RELAXED) != ok) {
+        __atomic_store_n(&h->lc.solo_ok, ok, __ATOMIC_RELEASE);
+        if (!ok) {                                   /* someone else in the game: normal play again */
+          __atomic_store_n(&h->lc.ctl_pause, 0, __ATOMIC_RELEASE);
+          __atomic_store_n(&h->lc.ctl_speed, 1, __ATOMIC_RELEASE);
+        }
+      }
+      pthread_mutex_lock(&h->st_mu);
+      if (h->st_pending) {
+        h->st_result = ok ? solo_state_io(h, h->st_save, h->st_path) : -1;
+        h->st_pending = 0;
+        pthread_cond_broadcast(&h->st_cond);
+      }
+      pthread_mutex_unlock(&h->st_mu);
+      if (ok && __atomic_exchange_n(&h->lc.ctl_reset, 0, __ATOMIC_ACQ_REL)) {
+        void (*rst)(void) = (void (*)(void))X(h, (unsigned)h->lc.slot, "retro_reset");
+        if (rst) { rst(); LOG(h, "the phone reset its game (alone in the room)"); }
+      }
+    }
     feed_local(h);
     int all = 1;
     const unsigned active = pth_linked_port(h->L)->active;
@@ -959,6 +1048,7 @@ static void advance(struct pth_host *h)
       if (!(active & (1u << s))) continue;
       if (pth_linked_input_upto(h->L, s) <= g) {
         all = 0;
+        if ((int)s == h->lc.slot && h->lc.pause_since != 0.0) continue;   /* the phone paused on purpose */
         if (h->stall_t0[s] == 0.0) {
           h->stall_t0[s] = now;
         } else {
@@ -1591,6 +1681,8 @@ struct pth_host *pth_host_new(const struct pth_host_cfg *cfg)
   h->delay = 0;
   h->ufd = h->lfd = h->gfd = -1;
   pthread_mutex_init(&h->mu, NULL);
+  pthread_mutex_init(&h->st_mu, NULL);
+  pthread_cond_init(&h->st_cond, NULL);
   pthread_mutex_init(&h->amu, NULL);
   {
     pthread_condattr_t cattr;
@@ -1879,6 +1971,42 @@ int pth_host_answer(struct pth_host *h, int ask_id, int accept)
 int pth_host_start_game(struct pth_host *h) { __atomic_store_n(&h->start_req, 1, __ATOMIC_RELEASE); return 0; }
 int pth_host_end_game(struct pth_host *h) { __atomic_store_n(&h->end_req, 1, __ATOMIC_RELEASE); return 0; }
 int pth_host_pause_for_players(struct pth_host *h) { __atomic_store_n(&h->pause_req, 1, __ATOMIC_RELEASE); return 0; }
+
+int pth_host_solo_state(struct pth_host *h, int save, const char *path)
+{
+  if (!path || !path[0] || strlen(path) >= sizeof(h->st_path) || !__atomic_load_n(&h->lc.solo_ok, __ATOMIC_ACQUIRE))
+    return -1;
+  pthread_mutex_lock(&h->st_mu);
+  if (h->st_pending) { pthread_mutex_unlock(&h->st_mu); return -1; }
+  snprintf(h->st_path, sizeof(h->st_path), "%s", path);
+  h->st_save = save ? 1 : 0;
+  h->st_result = -1;
+  h->st_pending = 1;
+  struct timespec dl;
+  clock_gettime(CLOCK_REALTIME, &dl);
+  dl.tv_sec += 3;
+  while (h->st_pending)
+    if (pthread_cond_timedwait(&h->st_cond, &h->st_mu, &dl) == ETIMEDOUT) break;
+  int rc = h->st_pending ? -1 : h->st_result;
+  h->st_pending = 0;                                  /* a late request is dropped */
+  pthread_mutex_unlock(&h->st_mu);
+  return rc;
+}
+
+int pth_host_solo(struct pth_host *h, int op, int value)
+{
+  struct local *l = &h->lc;
+  if (op == PTH_SOLO_QUERY) return __atomic_load_n(&l->solo_ok, __ATOMIC_ACQUIRE) ? 1 : 0;
+  if (!__atomic_load_n(&l->solo_ok, __ATOMIC_ACQUIRE)) return -1;
+  switch (op) {
+  case PTH_SOLO_PAUSE: __atomic_store_n(&l->ctl_pause, value ? 1 : 0, __ATOMIC_RELEASE); return 0;
+  case PTH_SOLO_SPEED:
+    if (value < 1 || value > PTH_SOLO_SPEED_MAX) return -1;
+    __atomic_store_n(&l->ctl_speed, value, __ATOMIC_RELEASE); return 0;
+  case PTH_SOLO_RESET: __atomic_store_n(&l->ctl_reset, 1, __ATOMIC_RELEASE); return 0;
+  default: return -1;
+  }
+}
 
 int pth_host_stats(struct pth_host *h, struct pth_player_stats *out, int max)
 {
@@ -2309,5 +2437,7 @@ void pth_host_free(struct pth_host *h)
   pthread_cond_destroy(&h->acond);
   pthread_mutex_destroy(&h->amu);
   pthread_mutex_destroy(&h->mu);
+  pthread_mutex_destroy(&h->st_mu);
+  pthread_cond_destroy(&h->st_cond);
   free(h);
 }

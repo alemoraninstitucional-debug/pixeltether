@@ -269,6 +269,54 @@ class Restore(Base):
         self.assertEqual(nc.Journal().ops, [])
 
 
+ROOM_DUMP = ("BSS 36:05:57:2d:f0:fb(on wlan0)\n\tfreq: 5180\n\tSSID: DIRECT-PT-V2457\n"
+             "\tCountry: MX\tEnvironment: Indoor/Outdoor\n"
+             "BSS 98:77:e7:84:26:9a(on wlan0)\n\tfreq: 2412\n\tSSID: Home\n\tCountry: ES\tEnvironment: Indoor\n")
+
+
+class JoinPhoneRoom(Base):
+    """Field 2026-12-12 (RG353V, rtw88): joined at 80 MHz under the world domain, the phone's beacons brought its
+    country (20 MHz there) and 60 s later the kernel left the channel, every minute. The room's own country is
+    set before joining (the fake radio knows MX / ES)."""
+
+    def join(self, r, ssid="DIRECT-PT-V2457"):
+        import net_wfd
+        ctx = mock.MagicMock()
+        ctx.journal = nc.Journal()
+        with mock.patch.object(wifi_country, "phy_of", return_value=None):
+            net_wfd._country_for_join(ctx, "wlan0", ssid, wait=0.0)
+        return ctx
+
+    def test_room_country_set_before_joining_and_world_after(self):
+        r = Radio(REG_00, dump=ROOM_DUMP)
+        self.radio(r)
+        wifi_country.set_manual("ES")                    # the user's choice is not what the room uses
+        ctx = self.join(r)
+        self.assertEqual(r.sets, ["MX"])
+        self.assertIn("country MX", r.reg)
+        ctx.journal.undo_all()                           # link end
+        self.assertEqual(r.sets, ["MX", "00"])
+
+    def test_room_without_country_or_domain_already_set_changes_nothing(self):
+        r = Radio(REG_00, dump=ROOM_DUMP)
+        self.radio(r)
+        self.join(r, ssid="DIRECT-PT-Other")
+        self.assertEqual(r.sets, [])
+        r2 = Radio(REG_MX, dump=ROOM_DUMP)                 # already the room's country
+        self.radio(r2)
+        self.join(r2)
+        self.assertEqual(r2.sets, [])
+
+    def test_other_country_left_by_the_home_network_is_replaced(self):
+        # field: the domain was MX (the home router's beacons) when joining a room advertising another country
+        r = Radio(REG_ES, dump=ROOM_DUMP)
+        self.radio(r)
+        ctx = self.join(r)
+        self.assertEqual(r.sets, ["MX"])
+        ctx.journal.undo_all()
+        self.assertEqual(r.sets, ["MX", "00"])           # the kernel's own rules afterwards
+
+
 class Validation(Base):
     def test_codes(self):
         for bad in ("mx", "MEX", "00", "99", "", "M1", "ES;", 5):

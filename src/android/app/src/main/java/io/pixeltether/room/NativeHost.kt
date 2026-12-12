@@ -36,6 +36,14 @@ object NativeHost {
     @JvmStatic external fun endGame(): Int
     /** pause the phone's game (saved) and take players again; startGame() continues it with everybody ready */
     @JvmStatic external fun pauseForPlayers(): Int
+    /** solo controls while the phone is the last player: op SOLO_QUERY (1 allowed), SOLO_PAUSE, SOLO_SPEED, SOLO_RESET */
+    @JvmStatic external fun solo(op: Int, value: Int): Int
+    /** save (true) / load (false) the phone's game state to / from a file (only while alone): 0 ok */
+    @JvmStatic external fun soloState(save: Boolean, path: String): Int
+    /** SHA-256 hex of the room's game ("" when none) */
+    @JvmStatic external fun roomGameSha(): String
+    const val SOLO_QUERY = 0; const val SOLO_PAUSE = 1; const val SOLO_SPEED = 2; const val SOLO_RESET = 3
+    const val SOLO_FF_SPEED = 4
     @JvmStatic external fun nextEvent(): String?
     @JvmStatic external fun stats(): String
 

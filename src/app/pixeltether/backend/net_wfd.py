@@ -682,6 +682,38 @@ def _join_wpa(ctx, iface, ssid, psk, phone=False):
 JOINERS = {"nmcli-ap": _join_nmcli, "connman-ap": _join_connman, "iwd-ap": _join_iwd, "hostapd": _join_wpa}
 
 
+def _country_for_join(ctx, iface, ssid, wait=2.0):
+    """Before joining a room: the country the room's own access point advertises, set first whenever the
+    console's domain differs (world domain, or another country left by the user's home network or a hint). Field 2026-12-12, RG353V with rtw88 (a driver that follows the kernel's regulatory rules) on
+    a phone room at 5180 MHz: it associated at 80 MHz under the world domain, then took the phone's country (SV:
+    20 MHz only in that band) from the beacons, and 60 s later (cfg80211's REG_ENFORCE_GRACE_MS) the kernel left
+    the channel ("deauthenticating ... by local choice, Reason 3"); back on the world domain it joined at 80 MHz
+    again: a 5-7 s freeze every 61 s. With the room's country set first (what the kernel adopts anyway after
+    joining) it associates at a width that country allows and nothing changes later. Journaled ("regdomain": the
+    world domain comes back when the link ends)."""
+    if not iface:
+        return
+    try:
+        import wifi_country
+        cc = broker.room_country(iface, ssid)
+        phy = wifi_country.phy_of(iface)
+        before = broker.reg_country(phy=phy)
+        if not cc or cc in wifi_country.WORLD or before == cc:
+            ctx.log("wifi country before the join: room advertises %s, domain %s: unchanged" % (cc or "none", before))
+            return
+        ctx.journal.add("regdomain", prev="00", country=cc)
+        broker.reg_set(cc)
+        end, after = time.monotonic() + wait, before
+        while True:
+            after = broker.reg_country(phy=phy)
+            if after == cc or time.monotonic() >= end:
+                break
+            time.sleep(0.2)
+        ctx.log("wifi country before the join: room advertises %s, domain %s -> %s" % (cc, before, after))
+    except Exception as e:  # never blocks a join
+        ctx.log("wifi country before the join: skipped (%s)" % str(e)[:100])
+
+
 def setup_connect(ctx, addr):
     ssid = ssid_of_addr(addr)
     if not ssid:
@@ -704,6 +736,7 @@ def setup_connect(ctx, addr):
         mark = len(ctx.journal.ops)
         try:
             ctx.status(state="connecting", message="msg.connecting")
+            _country_for_join(ctx, iface, ssid)
             if phone:
                 link_if, local_ip, peer_ip = JOINERS[mode](ctx, iface, ssid, psk, phone=True)
             else:

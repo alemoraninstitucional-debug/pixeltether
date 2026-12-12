@@ -90,7 +90,8 @@ class UITestCase(unittest.TestCase):
         with open(self.log) as f:
             lines = [ln.strip() for ln in f if ln.strip()]
         return lines if keep_info else [ln for ln in lines if ln not in ("cores info", "usb power", "wifi state", "board",
-                                                                    "cores tidy", "cores census", "cores check", "wifi band")]
+                                                                    "cores tidy", "cores census", "cores check", "wifi band")
+                                        and not ln.startswith("wifi driver")]   # v0.10.13: test_ui_wifi_driver checks them
 
     ROUTES = {"wifi-direct": ("wifi",), "usb": ("cable",), "hotspot": ("aplan", "hotspot"),
               "lan": ("aplan", "lan"), "status": ("tools", "status"), "diag": ("tools", "diag"), "usbdiag": ("tools", "usbdiag"),

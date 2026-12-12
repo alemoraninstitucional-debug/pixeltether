@@ -1979,6 +1979,23 @@ def nearby_countries(iface, active=False):
     return {"counts": scan_countries(text), "bss": len(re.findall(r"(?m)^BSS ", text)), "how": how}
 
 
+def room_country(iface, ssid):
+    """Read-only: the country a room's access point advertises (Country element), from the kernel's cached scan
+    results (`iw dev X scan dump`); None when it advertises none / was not seen."""
+    v_iface(iface)
+    if not isinstance(ssid, str) or not (0 < len(ssid) <= 32):
+        raise BrokerError("msg.bad_args", "ssid")
+    rc, out = _exec(["iw", "dev", iface, "scan", "dump"], root=False)
+    if rc:
+        rc, out = _exec(["iw", "dev", iface, "scan", "dump"])
+    for block in re.split(r"(?m)^BSS ", out if rc == 0 else "")[1:]:
+        if re.search(r"(?m)^\s*SSID: %s\s*$" % re.escape(ssid), block):
+            c = scan_countries("BSS " + block)
+            if c:
+                return sorted(c)[0]
+    return None
+
+
 def iw_phy_texts(text):
     """`iw list` split per wiphy: {"phy0": text, "phy1": text}. The order is the driver's (the RG35XX-H lists
     phy1 first). Read-only parsing."""
@@ -2837,6 +2854,7 @@ OPS = {
     "mulink_umount_ffs": mulink_umount_ffs, "usb_devnode": usb_devnode,
     # temporary Wi-Fi driver swap of a known console (wifi_driver.SPECS, SHA-256 checked)
     "file_sha256": file_sha256, "module_vermagic": module_vermagic, "wifi_driver_swap": wifi_driver_swap,
+    "room_country": room_country,
 }
 
 

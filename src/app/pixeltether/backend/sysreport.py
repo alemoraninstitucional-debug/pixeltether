@@ -652,6 +652,10 @@ def sec_wifi(state):
     dm = [x for x in _dmesg() if pat.search(x)][-30:]
     L.append("-- dmesg (wifi / firmware, last 30)")
     L += dm or ["(none)"]
+    # v0.10.12 field: an RG353V left the phone room "by local choice" 61 s after every association; the
+    # supplicant / NetworkManager say why (same clock as dmesg: monotonic seconds)
+    L.append("-- NetworkManager / wpa_supplicant journal (last 60)")
+    L += _journal()[-60:] or ["(none)"]
     st = stacks()
     L.append("-- network stacks")
     for s in st:
@@ -670,6 +674,14 @@ def sec_wifi(state):
              % (ws["ap"], ws["p2p_go"], ws["p2p_client"], ws["stack"], ws["wpa_ctrl"], ws["ap_concurrency"],
                 ws["reg_country"], ws["rfkill_soft"], ws["rfkill_hard"], ws["nm_radio"], nm_wifi))
     return L
+
+
+def _journal():
+    if _test():
+        f = os.environ.get("PT_JOURNAL_FILE")
+        return _rd(f, 200000).splitlines() if f else []
+    return _run(["journalctl", "-u", "NetworkManager", "-u", "wpa_supplicant", "-n", "60", "--no-pager",
+                 "-o", "short-monotonic"], 30000)
 
 
 def _dmesg():

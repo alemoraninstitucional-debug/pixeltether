@@ -95,7 +95,7 @@ class ValidatorTests(unittest.TestCase):
             "usb_role_read", "usb_role_write", "proc_signal", "usb_udc_write",
             "mulink_modprobe", "mulink_mount_ffs", "mulink_umount_ffs", "usb_devnode",
             "usb_modprobe", "configfs_mount", "configfs_umount", "configfs_mounted",
-            "file_sha256", "module_vermagic", "wifi_driver_swap"})
+            "file_sha256", "module_vermagic", "wifi_driver_swap", "room_country"})
         with self.assertRaises(broker.BrokerError):
             broker.call("run_shell", "rm -rf /")
         with self.assertRaises(broker.BrokerError):

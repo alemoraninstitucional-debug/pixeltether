@@ -14,6 +14,14 @@ object GamepadMap {
     const val A = 8; const val X = 9; const val Y = 1; const val L = 10; const val R = 11
 
     val BITS = intArrayOf(A, B, X, Y, L, R, START, SELECT, UP, DOWN, LEFT, RIGHT)
+
+    /** Shortcuts (not GBA buttons; unassigned until the user picks a key): only act while the phone is the last
+     *  player in the room (fast forward, save / load state). Stored in the same map as the buttons. */
+    const val HK_FF = 100; const val HK_SAVE = 101; const val HK_LOAD = 102
+    val HOTKEYS = intArrayOf(HK_FF, HK_SAVE, HK_LOAD)
+    val HOTKEY_LABELS = intArrayOf(io.pixeltether.room.R.string.hk_ff, io.pixeltether.room.R.string.hk_save,
+        io.pixeltether.room.R.string.hk_load)
+    fun isHotkey(bit: Int) = bit >= 100
     val LABELS = intArrayOf(io.pixeltether.room.R.string.gba_a, io.pixeltether.room.R.string.gba_b, io.pixeltether.room.R.string.pad_x, io.pixeltether.room.R.string.pad_y, io.pixeltether.room.R.string.gba_l, io.pixeltether.room.R.string.gba_r, io.pixeltether.room.R.string.gba_start,
         io.pixeltether.room.R.string.gba_select, io.pixeltether.room.R.string.gba_up, io.pixeltether.room.R.string.gba_down, io.pixeltether.room.R.string.gba_left, io.pixeltether.room.R.string.gba_right)
 
@@ -73,6 +81,8 @@ class PadInput(private val ctx: Context) {
     private val maps = HashMap<Int, Map<Int, Int>>()
     @Volatile var mask = 0
         private set
+    /** a shortcut key (GamepadMap.HK_*) went down */
+    var onHotkey: ((Int) -> Unit)? = null
 
     fun reload() { maps.clear() }
     fun clear() { held.clear(); axis.clear(); mask = 0 }
@@ -83,7 +93,7 @@ class PadInput(private val ctx: Context) {
 
     private fun recompute() {
         var m = 0
-        held.values.forEach { m = m or (1 shl it) }
+        held.values.forEach { if (!GamepadMap.isHotkey(it)) m = m or (1 shl it) }
         axis.values.forEach { m = m or it }
         mask = m
     }
@@ -91,6 +101,10 @@ class PadInput(private val ctx: Context) {
     /** true when the key is a mapped button (consumed) */
     fun onKey(e: KeyEvent): Boolean {
         val bit = mapFor(e.device)[e.keyCode] ?: return false
+        if (GamepadMap.isHotkey(bit)) {
+            if (e.action == KeyEvent.ACTION_DOWN && e.repeatCount == 0) onHotkey?.invoke(bit)
+            return true
+        }
         val k = (e.deviceId.toLong() shl 32) or e.keyCode.toLong()
         if (e.action == KeyEvent.ACTION_DOWN) held[k] = bit else if (e.action == KeyEvent.ACTION_UP) held.remove(k)
         recompute()

@@ -1,0 +1,64 @@
+{
+  "name": "Realtek RTL8822BU/8812BU low-latency (USB)",
+  "os": [
+    "darkos"
+  ],
+  "soc": [
+    "rk3326"
+  ],
+  "kernel": "4.4.189",
+  "vermagic": "4.4.189 SMP mod_unload aarch64",
+  "bus": "usb",
+  "ids": [
+    "04ca:8602",
+    "056e:4011",
+    "0846:9055",
+    "0b05:1841",
+    "0b05:184c",
+    "0b05:1870",
+    "0b05:1874",
+    "0b05:19aa",
+    "0bda:2102",
+    "0bda:b812",
+    "0bda:b81a",
+    "0bda:b82c",
+    "0e66:0025",
+    "13b1:0043",
+    "13b1:0045",
+    "2001:331c",
+    "2001:331e",
+    "2001:331f",
+    "20f4:805a",
+    "20f4:808a",
+    "2357:0115",
+    "2357:0116",
+    "2357:0117",
+    "2357:012d",
+    "2357:012e",
+    "2357:0138",
+    "2c4e:0107",
+    "7392:b822",
+    "7392:c822",
+    "7392:d822",
+    "7392:e822",
+    "7392:f822"
+  ],
+  "replaces": [
+    "88x2bu"
+  ],
+  "modules": [
+    "88x2bu"
+  ],
+  "firmware_files": [],
+  "status": "untested",
+  "needs_app": "0.10.13",
+  "source": "morrownr/88x2bu-20210702, power saving off, USB RX aggregation off (tools/build_realtek_vendor.sh)",
+  "dt_any": [
+    "rk3326-rg351p",
+    "rk3326-rg351v",
+    "rk3326-odroidgo3"
+  ],
+  "kallsyms_absent": [
+    "nl80211_testmode_do"
+  ]
+}

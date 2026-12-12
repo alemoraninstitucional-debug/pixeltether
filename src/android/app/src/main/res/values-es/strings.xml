@@ -343,4 +343,25 @@
     <string name="pause_joining">%1$d entrando…</string>
     <string name="pause_resume">Reanudar</string>
     <string name="paused_waiting">Juego en pausa: esperando jugadores</string>
+    <string name="ff_desc">Avance rápido (solo cuando juegas solo en la sala)</string>
+    <string name="ff_on">Avance rápido ×4</string>
+    <string name="ff_off">Velocidad normal</string>
+    <string name="solo_only">Solo cuando el celular es el último jugador de la sala</string>
+    <string name="solo_paused">En pausa</string>
+    <string name="solo_resumed">Continuando</string>
+    <string name="menu_solo_pause">Pausar</string>
+    <string name="menu_solo_resume">Continuar</string>
+    <string name="menu_state_save">Guardar estado</string>
+    <string name="menu_state_load">Cargar estado</string>
+    <string name="menu_reset">Reiniciar juego</string>
+    <string name="reset_confirm">¿Reiniciar el juego? Se pierde lo avanzado desde el último guardado.</string>
+    <string name="reset_done">Juego reiniciado</string>
+    <string name="state_failed">No se pudo guardar o cargar el estado</string>
+    <string name="state_none">Todavía no hay un estado guardado para este juego</string>
+    <string name="hk_title">Atajos (jugando solo)</string>
+    <string name="hk_help">El avance rápido y guardar / cargar estado solo funcionan cuando el celular es el último jugador de la sala. Una tecla usada por un botón del GBA no puede ser un atajo.</string>
+    <string name="hk_ff">Avance rápido</string>
+    <string name="hk_save">Guardar estado</string>
+    <string name="hk_load">Cargar estado</string>
+    <string name="hk_key_taken">Esa tecla es un botón del GBA: elige otra para el atajo</string>
 </resources>

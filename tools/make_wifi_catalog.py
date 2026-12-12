@@ -50,6 +50,25 @@ def main(root):
                      "modules": m["modules"], "firmware": m.get("firmware_files") or [],
                      "status": m.get("status", "untested"), "files": files,
                      "size": sum(os.path.getsize(os.path.join(d, f)) for f in files)})
+        if m.get("needs_app"):        # v0.10.13 gates: older apps compare "kernel" only, so they never match these
+            pkgs[-1].update({"kernel": "%s~needs-app-%s" % (m["kernel"], m["needs_app"]), "kernel_release": m["kernel"],
+                             "needs_app": m["needs_app"]})
+            for k in ("dt_any", "kallsyms_present", "kallsyms_absent"):
+                if m.get(k):
+                    pkgs[-1][k] = m[k]
+    # an id two packages of the same kernel build claim (e.g. 13b1:0043 in rtw88's 8822bu and 8822cu tables) is
+    # dropped from both: the app never guesses which driver a device needs; such a device keeps its own driver
+    seen = {}
+    for p in pkgs:
+        key = (p.get("kernel_release") or p["kernel"], json.dumps(p.get("dt_any")), json.dumps(p.get("os")))
+        for i in p["ids"]:
+            seen.setdefault((key, i), []).append(p["id"])
+    for (key, i), owners in sorted(seen.items()):
+        if len(owners) > 1:
+            print("ambiguous id %s (%s): left out of every package" % (i, ", ".join(owners)))
+            for p in pkgs:
+                if p["id"] in owners:
+                    p["ids"] = [x for x in p["ids"] if x != i]
     out = os.path.join(root, "src", "app", "pixeltether", "backend", "wifi_drivers.json")
     with open(out, "w") as f:
         json.dump({"base_url": BASE_URL, "packages": pkgs}, f, indent=1, sort_keys=True)

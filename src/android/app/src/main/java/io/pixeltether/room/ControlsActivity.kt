@@ -62,6 +62,16 @@ class ControlsActivity : PadActivity() {
             val key = map[bit]?.let { GamepadMap.keyName(it) } ?: getString(R.string.ctl_unset)
             box.addView(btn(getString(R.string.ctl_row, name, key)) { capture(bit, name) })
         }
+        box.addView(TextView(this).apply {
+            setText(R.string.hk_title); textSize = 18f
+            setPadding(0, (16 * resources.displayMetrics.density).toInt(), 0, 0)
+        })
+        box.addView(TextView(this).apply { setText(R.string.hk_help) })
+        GamepadMap.HOTKEYS.forEachIndexed { i, bit ->
+            val name = getString(GamepadMap.HOTKEY_LABELS[i])
+            val key = map[bit]?.let { GamepadMap.keyName(it) } ?: getString(R.string.ctl_unset)
+            box.addView(btn(getString(R.string.ctl_row, name, key)) { capture(bit, name) })
+        }
     }
 
     private fun capture(bit: Int, name: String) {
@@ -69,6 +79,11 @@ class ControlsActivity : PadActivity() {
             .setNegativeButton(android.R.string.cancel, null).create()
         d.setOnKeyListener { dlg, code, e ->
             if (e.action == KeyEvent.ACTION_DOWN && code != KeyEvent.KEYCODE_BACK && code != KeyEvent.KEYCODE_UNKNOWN) {
+                if (GamepadMap.isHotkey(bit) && map.any { !GamepadMap.isHotkey(it.key) && it.value == code }) {
+                    android.widget.Toast.makeText(this, R.string.hk_key_taken, android.widget.Toast.LENGTH_LONG).show()
+                    return@setOnKeyListener true                    // a GBA button keeps its key
+                }
+                map.entries.removeAll { it.key != bit && it.value == code && GamepadMap.isHotkey(it.key) }
                 map[bit] = code; store(); dlg.dismiss(); build(); true
             } else false
         }
