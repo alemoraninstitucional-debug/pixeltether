@@ -141,6 +141,17 @@ freeze. What helped:
   (`rtw_power_mgnt`, `rtw_lps_level`, `rtw_ips_mode`) that `iw` may not reach, and SDIO drivers may aggregate packets
   (**inferred**, not yet confirmed). The diagnostics report reads those parameters; on the RG353V the driver seems to be
   built into the kernel, so they were not found under the module path yet. Open item.
+- **The driver itself was the cause on the RG353V (measured).** v0.10.11 read the vendor driver's parameters
+  (`rtw_power_mgnt=0`, power saving off on `wlan0` and `p2p0`, Bluetooth off): the data still came 40-90 ms late. The
+  RG34XXSP has the same chip and got ~16 ms. Loading rtw88 (Linux's own driver for the chip, lwfinger/rtw88 built for
+  dArkOS' kernel 5.10.226) in place of the vendor `8821cs` v5.12, with everything else equal: refreshes lost 269-307
+  → 23-26 per 600 frames, median lateness 39-54 → 7-17 ms. Since v0.10.12 the app downloads such drivers (per
+  firmware, SoC, kernel build and chip, from the repository's `drivers/` folder) and loads them in memory while the
+  user is in Wi-Fi (`backend/wifi_driver.py`; sources in `src/drivers/`). Remaining: p95 still 70-100 ms and one
+  6.7 s stall in a 1-minute game, so rtw88 on SDIO still has occasional spikes the RG34XXSP does not show.
+- **A prebuilt driver only fits one kernel build.** A module must match the kernel's version *and* build options
+  (vermagic, and the symbol versions when CONFIG_MODVERSIONS is on). rtw88 needs Linux ≥ 5.4 APIs, so the older
+  4.4 kernels of RK3326 firmwares (R36S and similar) cannot use it; there only Realtek's vendor drivers build.
 - **NetworkManager** applies its own per-connection power saving: the room connection is created with
   `802-11-wireless.powersave 2` (disable). A connection with a locked BSSID makes NetworkManager leave wpa_supplicant's
   background scan off (field: 2 s freezes every ~20 s from background scans on dArkOS).

@@ -1,5 +1,33 @@
 # Changelog
 
+## android-v0.4.18 — 2026-12-12 (PixelTether Room for Android, pre-release, AI-generated, not run on a phone)
+
+Bundles gpSP 2.3.12 + twins 2.3.11..2.0.0. Evidence: APK build.
+
+## gpsp-v2.3.12 — 2026-12-12 (core release for PixelTether 0.10.x, pre-release, AI-generated)
+
+Rebuilt for app 0.10.12 (PT_APP_VERSION only).
+
+## gambatte-v1.3.13 — 2026-12-12 (core release for PixelTether 0.10.x, pre-release, AI-generated)
+
+Rebuilt for app 0.10.12 (PT_GB_APP_VERSION only).
+
+## v0.10.12 — 2026-12-12 (pre-release, AI-generated, being tested on real consoles)
+
+backend/wifi_driver.py: catalog (backend/wifi_drivers.json, refreshed from drivers/catalog.json at each update
+check) of driver packages per firmware/SoC/kernel release+vermagic/chip (SDIO+USB ids) with SHA-256 per file; the
+app picks the match, downloads it to conf/wifi-drivers/ on one yes, loads it on entering Wi-Fi (broker op
+wifi_driver_swap: rmmod the loaded vendor module, insmod, firmware_class.path in /tmp), releases it on leaving Wi-Fi
+or at the link end (marker + holder pid; crash recovery at app start). 13 rtw88 packages for dArkOS RK3566 5.10.226
+(lwfinger/rtw88 f1dd7c3 + compat.h, Module.symvers checked); RTL8821CS hand-tested on an RG353V (refreshes lost
+269-307 -> 23-26 per 600 frames). Evidence: PC suites (fake sysfs/insmod/catalog), one manual hardware run.
+
+## android-v0.4.17 — 2026-12-12 (PixelTether Room for Android, pre-release, AI-generated, not run on a phone)
+
+server.c PTH_AUTO_DELAY_MAX 6 (was 4) for the adaptive and the fixed delay. room_local --vsync + netem: 30+-25 ms
+57 -> 60 fps, slot 60-90 ms 32 -> 46 fps. Clients since gpSP 2.0.0 accept delays up to 8. Bundles the same gpSP
+2.3.11 build as 0.4.16. Evidence: room suite, APK build.
+
 ## android-v0.4.16 — 2026-12-12 (PixelTether Room for Android, pre-release, AI-generated, not run on a phone)
 
 Room log shared as a file (cache/share, FileProvider); server keeps link-resync.rec for a game with >= 3 resyncs and

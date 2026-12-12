@@ -1,0 +1,9 @@
+ccflags-y += -Wno-declaration-after-statement -DCONFIG_RTW88_LEDS=1 -DCONFIG_RTW88_DEBUG=1 -DCONFIG_RTW88_DEBUGFS=1 -D__CHECK_ENDIAN__ -include $(src)/compat.h
+obj-m += rtw_core.o
+rtw_core-objs += main.o led.o mac80211.o util.o debug.o tx.o rx.o mac.o phy.o coex.o efuse.o fw.o ps.o sec.o bf.o regd.o sar.o wow.o
+obj-m += rtw_8821c.o
+rtw_8821c-objs := rtw8821c.o rtw8821c_table.o
+obj-m += rtw_8821cs.o
+rtw_8821cs-objs := rtw8821cs.o
+obj-m += rtw_sdio.o
+rtw_sdio-objs := sdio.o

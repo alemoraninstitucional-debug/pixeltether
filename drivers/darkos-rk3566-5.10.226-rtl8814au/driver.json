@@ -1,0 +1,46 @@
+{
+  "name": "rtw88 for RTL8814AU (USB)",
+  "os": [
+    "darkos"
+  ],
+  "soc": [
+    "rk3566"
+  ],
+  "kernel": "5.10.226",
+  "vermagic": "5.10.226 SMP mod_unload aarch64",
+  "bus": "usb",
+  "ids": [
+    "056e:400b",
+    "056e:400d",
+    "0846:9054",
+    "0b05:1817",
+    "0b05:1852",
+    "0b05:1853",
+    "0bda:8813",
+    "0e66:0026",
+    "2001:331a",
+    "20f4:809a",
+    "20f4:809b",
+    "2357:0106",
+    "7392:a833",
+    "7392:a834"
+  ],
+  "replaces": [
+    "8814au",
+    "rtl8814au"
+  ],
+  "modules": [
+    "rtw_core",
+    "rtw_usb",
+    "rtw_8814a",
+    "rtw_8814au"
+  ],
+  "firmware_files": [
+    [
+      "rtw8814a_fw.firmware",
+      "rtw88/rtw8814a_fw.bin"
+    ]
+  ],
+  "status": "untested",
+  "source": "lwfinger/rtw88 + compat.h, see src/drivers/"
+}

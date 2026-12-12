@@ -1,0 +1,61 @@
+{
+  "name": "rtw88 for RTL8821AU (USB)",
+  "os": [
+    "darkos"
+  ],
+  "soc": [
+    "rk3566"
+  ],
+  "kernel": "5.10.226",
+  "vermagic": "5.10.226 SMP mod_unload aarch64",
+  "bus": "usb",
+  "ids": [
+    "0411:0242",
+    "0411:029b",
+    "04bb:0953",
+    "056e:4007",
+    "056e:400e",
+    "056e:400f",
+    "0846:9052",
+    "0bda:0811",
+    "0bda:0820",
+    "0bda:0821",
+    "0bda:0823",
+    "0bda:8822",
+    "0bda:a811",
+    "0e66:0023",
+    "2001:3314",
+    "2001:3318",
+    "2019:ab32",
+    "20f4:804b",
+    "2357:011e",
+    "2357:011f",
+    "2357:0120",
+    "3823:6249",
+    "7392:a811",
+    "7392:a812",
+    "7392:a813",
+    "7392:b611"
+  ],
+  "replaces": [
+    "8821au",
+    "8811au",
+    "88XXau",
+    "rtl8812au"
+  ],
+  "modules": [
+    "rtw_core",
+    "rtw_usb",
+    "rtw_88xxa",
+    "rtw_8821a",
+    "rtw_8821au"
+  ],
+  "firmware_files": [
+    [
+      "rtw8821a_fw.firmware",
+      "rtw88/rtw8821a_fw.bin"
+    ]
+  ],
+  "status": "untested",
+  "source": "lwfinger/rtw88 + compat.h, see src/drivers/"
+}

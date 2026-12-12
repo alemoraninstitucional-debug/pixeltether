@@ -1,0 +1,694 @@
+{
+ "base_url": "https://raw.githubusercontent.com/alemoraninstitucional-debug/pixeltether/main/drivers",
+ "packages": [
+  {
+   "bus": "sdio",
+   "files": {
+    "rtw8723b_fw.firmware": "9ed919e9a6977b3d0cb05e7bbf5e8b1bd8edb20db6d4bc1b279273aa333ab9e4",
+    "rtw_8723b.ko": "d353ee5e6553e25801fd3a21b6df2c7c45bbcaf608faf7d0537b50756594c267",
+    "rtw_8723bs.ko": "8f359515ecceb6dda57fce9f8406a1af167de27dc9492d70c678dd17f05ccef0",
+    "rtw_8723x.ko": "4d4fb3983221f27a862a1c268d48097e50b4649361e9a2f3c7beaadf6f8af343",
+    "rtw_core.ko": "230f9005d4c9396c1760315b3da8c7f65b9e4078716dbfc0e30e8d877cccbeb7",
+    "rtw_sdio.ko": "758794a2fda7148a77eadb454b9acaf6149c11fcab17928e5d39274c0ffb0f83"
+   },
+   "firmware": [
+    [
+     "rtw8723b_fw.firmware",
+     "rtw88/rtw8723b_fw.bin"
+    ]
+   ],
+   "id": "darkos-rk3566-5.10.226-rtl8723bs",
+   "ids": [
+    "024c:b723"
+   ],
+   "kernel": "5.10.226",
+   "modules": [
+    "rtw_core",
+    "rtw_8723x",
+    "rtw_8723b",
+    "rtw_sdio",
+    "rtw_8723bs"
+   ],
+   "name": "rtw88 for RTL8723BS (SDIO)",
+   "os": [
+    "darkos"
+   ],
+   "replaces": [
+    "8723bs",
+    "r8723bs"
+   ],
+   "size": 472792,
+   "soc": [
+    "rk3566"
+   ],
+   "status": "untested",
+   "vermagic": "5.10.226 SMP mod_unload aarch64"
+  },
+  {
+   "bus": "sdio",
+   "files": {
+    "rtw8703b_fw.firmware": "5e32bd891c74a0719c871726b74490cf5e1a05cdcefb8fe2414f80fffdeb9f9d",
+    "rtw8703b_wow_fw.firmware": "7156b0d2b4580e63d11a3a78258c35ff28e840c7c6428953920ae6a1cd5d05ac",
+    "rtw_8703b.ko": "72910a453d4f13f6fe7d0baeb67323134e4075619ce01b4255ef9759a24d8a3b",
+    "rtw_8723cs.ko": "3b8204b0b302f5f4de09d76a3286ac3b7cd9b7dda4dae969ae2394aac6001ed9",
+    "rtw_8723x.ko": "4d4fb3983221f27a862a1c268d48097e50b4649361e9a2f3c7beaadf6f8af343",
+    "rtw_core.ko": "230f9005d4c9396c1760315b3da8c7f65b9e4078716dbfc0e30e8d877cccbeb7",
+    "rtw_sdio.ko": "758794a2fda7148a77eadb454b9acaf6149c11fcab17928e5d39274c0ffb0f83"
+   },
+   "firmware": [
+    [
+     "rtw8703b_fw.firmware",
+     "rtw88/rtw8703b_fw.bin"
+    ],
+    [
+     "rtw8703b_wow_fw.firmware",
+     "rtw88/rtw8703b_wow_fw.bin"
+    ]
+   ],
+   "id": "darkos-rk3566-5.10.226-rtl8723cs",
+   "ids": [
+    "024c:b703"
+   ],
+   "kernel": "5.10.226",
+   "modules": [
+    "rtw_core",
+    "rtw_8723x",
+    "rtw_8703b",
+    "rtw_sdio",
+    "rtw_8723cs"
+   ],
+   "name": "rtw88 for RTL8723CS (SDIO)",
+   "os": [
+    "darkos"
+   ],
+   "replaces": [
+    "8723cs"
+   ],
+   "size": 481436,
+   "soc": [
+    "rk3566"
+   ],
+   "status": "untested",
+   "vermagic": "5.10.226 SMP mod_unload aarch64"
+  },
+  {
+   "bus": "sdio",
+   "files": {
+    "rtw8723d_fw.firmware": "9c64e079815a333a3f7b731be7cc0be65206ebc883891659dc8ff5ed36a5e2f5",
+    "rtw_8723d.ko": "5303de80356ede7e570593f29c9f4bbe531c11f16e8e9891c84b61f3d199d32b",
+    "rtw_8723ds.ko": "4930a8eaae90bb912d626fee67acb30d0476674d961fd1a1bee12c9c812c4902",
+    "rtw_8723x.ko": "4d4fb3983221f27a862a1c268d48097e50b4649361e9a2f3c7beaadf6f8af343",
+    "rtw_core.ko": "230f9005d4c9396c1760315b3da8c7f65b9e4078716dbfc0e30e8d877cccbeb7",
+    "rtw_sdio.ko": "758794a2fda7148a77eadb454b9acaf6149c11fcab17928e5d39274c0ffb0f83"
+   },
+   "firmware": [
+    [
+     "rtw8723d_fw.firmware",
+     "rtw88/rtw8723d_fw.bin"
+    ]
+   ],
+   "id": "darkos-rk3566-5.10.226-rtl8723ds",
+   "ids": [
+    "024c:d723",
+    "024c:d724"
+   ],
+   "kernel": "5.10.226",
+   "modules": [
+    "rtw_core",
+    "rtw_8723x",
+    "rtw_8723d",
+    "rtw_sdio",
+    "rtw_8723ds"
+   ],
+   "name": "rtw88 for RTL8723DS (SDIO)",
+   "os": [
+    "darkos"
+   ],
+   "replaces": [
+    "8723ds"
+   ],
+   "size": 476284,
+   "soc": [
+    "rk3566"
+   ],
+   "status": "untested",
+   "vermagic": "5.10.226 SMP mod_unload aarch64"
+  },
+  {
+   "bus": "usb",
+   "files": {
+    "rtw8723d_fw.firmware": "9c64e079815a333a3f7b731be7cc0be65206ebc883891659dc8ff5ed36a5e2f5",
+    "rtw_8723d.ko": "5303de80356ede7e570593f29c9f4bbe531c11f16e8e9891c84b61f3d199d32b",
+    "rtw_8723du.ko": "6fd77fe82a7386a06002149dbd376763f58d0c305f2a873c8357d098f63d44cd",
+    "rtw_8723x.ko": "4d4fb3983221f27a862a1c268d48097e50b4649361e9a2f3c7beaadf6f8af343",
+    "rtw_core.ko": "230f9005d4c9396c1760315b3da8c7f65b9e4078716dbfc0e30e8d877cccbeb7",
+    "rtw_usb.ko": "69183aa4bf087eaac1ad9d0ac54474e56ded02d008077622fd33f3dd8919d249"
+   },
+   "firmware": [
+    [
+     "rtw8723d_fw.firmware",
+     "rtw88/rtw8723d_fw.bin"
+    ]
+   ],
+   "id": "darkos-rk3566-5.10.226-rtl8723du",
+   "ids": [
+    "0bda:d723",
+    "7392:d611"
+   ],
+   "kernel": "5.10.226",
+   "modules": [
+    "rtw_core",
+    "rtw_usb",
+    "rtw_8723x",
+    "rtw_8723d",
+    "rtw_8723du"
+   ],
+   "name": "rtw88 for RTL8723DU (USB)",
+   "os": [
+    "darkos"
+   ],
+   "replaces": [
+    "8723du"
+   ],
+   "size": 472716,
+   "soc": [
+    "rk3566"
+   ],
+   "status": "untested",
+   "vermagic": "5.10.226 SMP mod_unload aarch64"
+  },
+  {
+   "bus": "usb",
+   "files": {
+    "rtw8812a_fw.firmware": "abdcca4e8bf76ebfba23d433de310ffefebd0ff9d01990639d4cd9602b32b71a",
+    "rtw_8812a.ko": "1456537e437b6f7077c857f5bb66f7bd930416182fbcbed5218df00c32205cf9",
+    "rtw_8812au.ko": "93a6dc3bb39985b00a2ee3985abc3336e15f576d39855cb376486cd5c3921524",
+    "rtw_88xxa.ko": "b37ef6fcc1b6c4e0fe84e4ff02c1b6ecfa907d6cc153ca973f86f314077ce28c",
+    "rtw_core.ko": "230f9005d4c9396c1760315b3da8c7f65b9e4078716dbfc0e30e8d877cccbeb7",
+    "rtw_usb.ko": "69183aa4bf087eaac1ad9d0ac54474e56ded02d008077622fd33f3dd8919d249"
+   },
+   "firmware": [
+    [
+     "rtw8812a_fw.firmware",
+     "rtw88/rtw8812a_fw.bin"
+    ]
+   ],
+   "id": "darkos-rk3566-5.10.226-rtl8812au",
+   "ids": [
+    "0409:0408",
+    "0411:025d",
+    "04bb:0952",
+    "050d:1106",
+    "050d:1109",
+    "0586:3426",
+    "0789:016e",
+    "07b8:8812",
+    "0846:9051",
+    "0b05:17d2",
+    "0bda:8812",
+    "0bda:881a",
+    "0bda:881b",
+    "0bda:881c",
+    "0df6:0074",
+    "0e66:0022",
+    "1058:0632",
+    "13b1:003f",
+    "148f:9097",
+    "1740:0100",
+    "2001:330e",
+    "2001:3313",
+    "2001:3315",
+    "2001:3316",
+    "2019:ab30",
+    "20f4:805b",
+    "2357:0101",
+    "2357:0103",
+    "2357:010d",
+    "2357:010e",
+    "2357:010f",
+    "2357:0122",
+    "2604:0012",
+    "7392:a822"
+   ],
+   "kernel": "5.10.226",
+   "modules": [
+    "rtw_core",
+    "rtw_usb",
+    "rtw_88xxa",
+    "rtw_8812a",
+    "rtw_8812au"
+   ],
+   "name": "rtw88 for RTL8812AU (USB)",
+   "os": [
+    "darkos"
+   ],
+   "replaces": [
+    "8812au",
+    "88XXau",
+    "rtl8812au"
+   ],
+   "size": 491126,
+   "soc": [
+    "rk3566"
+   ],
+   "status": "untested",
+   "vermagic": "5.10.226 SMP mod_unload aarch64"
+  },
+  {
+   "bus": "usb",
+   "files": {
+    "rtw8814a_fw.firmware": "aa6bf9d62b2d2d8a37254fd6d917ba2839888cdedc21850d4481874cb1d3d7cb",
+    "rtw_8814a.ko": "442c0409f1caf4d0a555135f430b0b1836252b699177bf826aa0a5647c05b275",
+    "rtw_8814au.ko": "3ddfeca28ceb986efd3546f4023e914b1b962e09114775e76334fbb922e5453c",
+    "rtw_core.ko": "230f9005d4c9396c1760315b3da8c7f65b9e4078716dbfc0e30e8d877cccbeb7",
+    "rtw_usb.ko": "69183aa4bf087eaac1ad9d0ac54474e56ded02d008077622fd33f3dd8919d249"
+   },
+   "firmware": [
+    [
+     "rtw8814a_fw.firmware",
+     "rtw88/rtw8814a_fw.bin"
+    ]
+   ],
+   "id": "darkos-rk3566-5.10.226-rtl8814au",
+   "ids": [
+    "056e:400b",
+    "056e:400d",
+    "0846:9054",
+    "0b05:1817",
+    "0b05:1852",
+    "0b05:1853",
+    "0bda:8813",
+    "0e66:0026",
+    "2001:331a",
+    "20f4:809a",
+    "20f4:809b",
+    "2357:0106",
+    "7392:a833",
+    "7392:a834"
+   ],
+   "kernel": "5.10.226",
+   "modules": [
+    "rtw_core",
+    "rtw_usb",
+    "rtw_8814a",
+    "rtw_8814au"
+   ],
+   "name": "rtw88 for RTL8814AU (USB)",
+   "os": [
+    "darkos"
+   ],
+   "replaces": [
+    "8814au",
+    "rtl8814au"
+   ],
+   "size": 696376,
+   "soc": [
+    "rk3566"
+   ],
+   "status": "untested",
+   "vermagic": "5.10.226 SMP mod_unload aarch64"
+  },
+  {
+   "bus": "usb",
+   "files": {
+    "rtw8821a_fw.firmware": "4693ece655044d96f81bd3f3e8db14dc352b493219c4fd0a75788a6fbd9eac3c",
+    "rtw_8821a.ko": "756c15d4a617c0bc10ff7ab4cf0fed542fe46127ec02327770cb136f27c24609",
+    "rtw_8821au.ko": "6c3338a19c8d41b331e41aa26e94f0af6280ad240267e8bc76502fb77697e6e1",
+    "rtw_88xxa.ko": "b37ef6fcc1b6c4e0fe84e4ff02c1b6ecfa907d6cc153ca973f86f314077ce28c",
+    "rtw_core.ko": "230f9005d4c9396c1760315b3da8c7f65b9e4078716dbfc0e30e8d877cccbeb7",
+    "rtw_usb.ko": "69183aa4bf087eaac1ad9d0ac54474e56ded02d008077622fd33f3dd8919d249"
+   },
+   "firmware": [
+    [
+     "rtw8821a_fw.firmware",
+     "rtw88/rtw8821a_fw.bin"
+    ]
+   ],
+   "id": "darkos-rk3566-5.10.226-rtl8821au",
+   "ids": [
+    "0411:0242",
+    "0411:029b",
+    "04bb:0953",
+    "056e:4007",
+    "056e:400e",
+    "056e:400f",
+    "0846:9052",
+    "0bda:0811",
+    "0bda:0820",
+    "0bda:0821",
+    "0bda:0823",
+    "0bda:8822",
+    "0bda:a811",
+    "0e66:0023",
+    "2001:3314",
+    "2001:3318",
+    "2019:ab32",
+    "20f4:804b",
+    "2357:011e",
+    "2357:011f",
+    "2357:0120",
+    "3823:6249",
+    "7392:a811",
+    "7392:a812",
+    "7392:a813",
+    "7392:b611"
+   ],
+   "kernel": "5.10.226",
+   "modules": [
+    "rtw_core",
+    "rtw_usb",
+    "rtw_88xxa",
+    "rtw_8821a",
+    "rtw_8821au"
+   ],
+   "name": "rtw88 for RTL8821AU (USB)",
+   "os": [
+    "darkos"
+   ],
+   "replaces": [
+    "8821au",
+    "8811au",
+    "88XXau",
+    "rtl8812au"
+   ],
+   "size": 483258,
+   "soc": [
+    "rk3566"
+   ],
+   "status": "untested",
+   "vermagic": "5.10.226 SMP mod_unload aarch64"
+  },
+  {
+   "bus": "sdio",
+   "files": {
+    "rtw8821c_fw.firmware": "2ef409bc418549fcf294061dd0cae1fc22fd9da79b60524950b25de18732f3f0",
+    "rtw_8821c.ko": "9361fcaf68f7ca3397cf45217406c92d999e1601d0297578047b5623b5a6bfae",
+    "rtw_8821cs.ko": "71e22d0b99004955cfa81df43789abd849bce1d297b1da3623f5bb7213212584",
+    "rtw_core.ko": "bffe5ea2336622ee6798f891ee1bc6ea95e7de588b657bae5702ffcc9c03bc82",
+    "rtw_sdio.ko": "758794a2fda7148a77eadb454b9acaf6149c11fcab17928e5d39274c0ffb0f83"
+   },
+   "firmware": [
+    [
+     "rtw8821c_fw.firmware",
+     "rtw88/rtw8821c_fw.bin"
+    ]
+   ],
+   "id": "darkos-rk3566-5.10.226-rtl8821cs",
+   "ids": [
+    "024c:c821"
+   ],
+   "kernel": "5.10.226",
+   "modules": [
+    "rtw_core",
+    "rtw_sdio",
+    "rtw_8821c",
+    "rtw_8821cs"
+   ],
+   "name": "rtw88 for RTL8821CS (SDIO)",
+   "os": [
+    "darkos"
+   ],
+   "replaces": [
+    "8821cs"
+   ],
+   "size": 604744,
+   "soc": [
+    "rk3566"
+   ],
+   "status": "tested",
+   "vermagic": "5.10.226 SMP mod_unload aarch64"
+  },
+  {
+   "bus": "usb",
+   "files": {
+    "rtw8821c_fw.firmware": "2ef409bc418549fcf294061dd0cae1fc22fd9da79b60524950b25de18732f3f0",
+    "rtw_8821c.ko": "9361fcaf68f7ca3397cf45217406c92d999e1601d0297578047b5623b5a6bfae",
+    "rtw_8821cu.ko": "31f15a4283a1e5903534d065ca8eb6d44e9868092f67590aaec87506b3c9147f",
+    "rtw_core.ko": "230f9005d4c9396c1760315b3da8c7f65b9e4078716dbfc0e30e8d877cccbeb7",
+    "rtw_usb.ko": "69183aa4bf087eaac1ad9d0ac54474e56ded02d008077622fd33f3dd8919d249"
+   },
+   "firmware": [
+    [
+     "rtw8821c_fw.firmware",
+     "rtw88/rtw8821c_fw.bin"
+    ]
+   ],
+   "id": "darkos-rk3566-5.10.226-rtl8821cu",
+   "ids": [
+    "0bda:2006",
+    "0bda:8731",
+    "0bda:8811",
+    "0bda:b820",
+    "0bda:b82b",
+    "0bda:c80c",
+    "0bda:c811",
+    "0bda:c820",
+    "0bda:c821",
+    "0bda:c82a",
+    "0bda:c82b",
+    "2001:331d",
+    "2c4e:0105",
+    "7392:c811",
+    "7392:d811"
+   ],
+   "kernel": "5.10.226",
+   "modules": [
+    "rtw_core",
+    "rtw_usb",
+    "rtw_8821c",
+    "rtw_8821cu"
+   ],
+   "name": "rtw88 for RTL8821CU (USB)",
+   "os": [
+    "darkos"
+   ],
+   "replaces": [
+    "8821cu",
+    "rtl8821cu"
+   ],
+   "size": 603248,
+   "soc": [
+    "rk3566"
+   ],
+   "status": "untested",
+   "vermagic": "5.10.226 SMP mod_unload aarch64"
+  },
+  {
+   "bus": "sdio",
+   "files": {
+    "rtw8822b_fw.firmware": "a72da690597bfa99d8eb6fc2ab090d18d8ad92ac2befd35db1c9e3662d8d8418",
+    "rtw_8822b.ko": "fbe8b67ff126b29bd7ea26ab9cd410e1f81cad0315ea88a50e565702667d1a2b",
+    "rtw_8822bs.ko": "ad370c2a44e5591104989dcc6840dd51a45ed265c14a1f0b0d054ce1866b8f36",
+    "rtw_core.ko": "230f9005d4c9396c1760315b3da8c7f65b9e4078716dbfc0e30e8d877cccbeb7",
+    "rtw_sdio.ko": "758794a2fda7148a77eadb454b9acaf6149c11fcab17928e5d39274c0ffb0f83"
+   },
+   "firmware": [
+    [
+     "rtw8822b_fw.firmware",
+     "rtw88/rtw8822b_fw.bin"
+    ]
+   ],
+   "id": "darkos-rk3566-5.10.226-rtl8822bs",
+   "ids": [
+    "024c:b822"
+   ],
+   "kernel": "5.10.226",
+   "modules": [
+    "rtw_core",
+    "rtw_8822b",
+    "rtw_sdio",
+    "rtw_8822bs"
+   ],
+   "name": "rtw88 for RTL8822BS (SDIO)",
+   "os": [
+    "darkos"
+   ],
+   "replaces": [
+    "8822bs",
+    "88x2bs"
+   ],
+   "size": 761392,
+   "soc": [
+    "rk3566"
+   ],
+   "status": "untested",
+   "vermagic": "5.10.226 SMP mod_unload aarch64"
+  },
+  {
+   "bus": "usb",
+   "files": {
+    "rtw8822b_fw.firmware": "a72da690597bfa99d8eb6fc2ab090d18d8ad92ac2befd35db1c9e3662d8d8418",
+    "rtw_8822b.ko": "fbe8b67ff126b29bd7ea26ab9cd410e1f81cad0315ea88a50e565702667d1a2b",
+    "rtw_8822bu.ko": "9e3cf9509bb2d46060b9fb86be3032328397698201734fcaf9023ce79eb84262",
+    "rtw_core.ko": "230f9005d4c9396c1760315b3da8c7f65b9e4078716dbfc0e30e8d877cccbeb7",
+    "rtw_usb.ko": "69183aa4bf087eaac1ad9d0ac54474e56ded02d008077622fd33f3dd8919d249"
+   },
+   "firmware": [
+    [
+     "rtw8822b_fw.firmware",
+     "rtw88/rtw8822b_fw.bin"
+    ]
+   ],
+   "id": "darkos-rk3566-5.10.226-rtl8822bu",
+   "ids": [
+    "0411:03d0",
+    "0411:03d1",
+    "04ca:8602",
+    "056e:4011",
+    "0846:9055",
+    "0b05:1841",
+    "0b05:184c",
+    "0b05:1870",
+    "0b05:1874",
+    "0b05:19aa",
+    "0bda:2102",
+    "0bda:b812",
+    "0bda:b81a",
+    "0bda:b82c",
+    "0e66:0025",
+    "13b1:0043",
+    "13b1:0045",
+    "2001:331c",
+    "2001:331e",
+    "2001:331f",
+    "2001:3322",
+    "20f4:805a",
+    "20f4:808a",
+    "2357:0115",
+    "2357:0116",
+    "2357:0117",
+    "2357:012d",
+    "2357:012e",
+    "2357:0138",
+    "2c4e:0107",
+    "2c4e:010a",
+    "7392:b822",
+    "7392:c822",
+    "7392:d822",
+    "7392:e822",
+    "7392:f822"
+   ],
+   "kernel": "5.10.226",
+   "modules": [
+    "rtw_core",
+    "rtw_usb",
+    "rtw_8822b",
+    "rtw_8822bu"
+   ],
+   "name": "rtw88 for RTL8822BU (USB)",
+   "os": [
+    "darkos"
+   ],
+   "replaces": [
+    "88x2bu",
+    "8822bu",
+    "rtl88x2bu"
+   ],
+   "size": 763040,
+   "soc": [
+    "rk3566"
+   ],
+   "status": "untested",
+   "vermagic": "5.10.226 SMP mod_unload aarch64"
+  },
+  {
+   "bus": "sdio",
+   "files": {
+    "rtw8822c_fw.firmware": "3deecb31210986d98cdbfb000391e08d602a6eee4ffc883969faa2b907ab03ba",
+    "rtw8822c_wow_fw.firmware": "6717fc6ff426a74571ac4f04cd9698fb2f356012c05c58aa64cf21ceb6b958a2",
+    "rtw_8822c.ko": "21d17a3a83d3f499fd0e9b8ee852e8064c3ad542454890dd7d9c4fb0f6535759",
+    "rtw_8822cs.ko": "a3306198f14c418993ae549fdd00d6445bd76ac6f13a34a1486caab7da1ece5a",
+    "rtw_core.ko": "230f9005d4c9396c1760315b3da8c7f65b9e4078716dbfc0e30e8d877cccbeb7",
+    "rtw_sdio.ko": "758794a2fda7148a77eadb454b9acaf6149c11fcab17928e5d39274c0ffb0f83"
+   },
+   "firmware": [
+    [
+     "rtw8822c_fw.firmware",
+     "rtw88/rtw8822c_fw.bin"
+    ],
+    [
+     "rtw8822c_wow_fw.firmware",
+     "rtw88/rtw8822c_wow_fw.bin"
+    ]
+   ],
+   "id": "darkos-rk3566-5.10.226-rtl8822cs",
+   "ids": [
+    "024c:c822"
+   ],
+   "kernel": "5.10.226",
+   "modules": [
+    "rtw_core",
+    "rtw_8822c",
+    "rtw_sdio",
+    "rtw_8822cs"
+   ],
+   "name": "rtw88 for RTL8822CS (SDIO)",
+   "os": [
+    "darkos"
+   ],
+   "replaces": [
+    "8822cs",
+    "88x2cs"
+   ],
+   "size": 1210712,
+   "soc": [
+    "rk3566"
+   ],
+   "status": "untested",
+   "vermagic": "5.10.226 SMP mod_unload aarch64"
+  },
+  {
+   "bus": "usb",
+   "files": {
+    "rtw8822c_fw.firmware": "3deecb31210986d98cdbfb000391e08d602a6eee4ffc883969faa2b907ab03ba",
+    "rtw8822c_wow_fw.firmware": "6717fc6ff426a74571ac4f04cd9698fb2f356012c05c58aa64cf21ceb6b958a2",
+    "rtw_8822c.ko": "21d17a3a83d3f499fd0e9b8ee852e8064c3ad542454890dd7d9c4fb0f6535759",
+    "rtw_8822cu.ko": "615c2f131c861ea057ac0a656dd17790cf9bac089eda347987f4e8717127adee",
+    "rtw_core.ko": "230f9005d4c9396c1760315b3da8c7f65b9e4078716dbfc0e30e8d877cccbeb7",
+    "rtw_usb.ko": "69183aa4bf087eaac1ad9d0ac54474e56ded02d008077622fd33f3dd8919d249"
+   },
+   "firmware": [
+    [
+     "rtw8822c_fw.firmware",
+     "rtw88/rtw8822c_fw.bin"
+    ],
+    [
+     "rtw8822c_wow_fw.firmware",
+     "rtw88/rtw8822c_wow_fw.bin"
+    ]
+   ],
+   "id": "darkos-rk3566-5.10.226-rtl8822cu",
+   "ids": [
+    "0bda:c812",
+    "0bda:c82c",
+    "0bda:c82e",
+    "0bda:d820",
+    "0bda:d82b",
+    "13b1:0043",
+    "2001:3329"
+   ],
+   "kernel": "5.10.226",
+   "modules": [
+    "rtw_core",
+    "rtw_usb",
+    "rtw_8822c",
+    "rtw_8822cu"
+   ],
+   "name": "rtw88 for RTL8822CU (USB)",
+   "os": [
+    "darkos"
+   ],
+   "replaces": [
+    "88x2cu",
+    "8822cu",
+    "rtl88x2cu"
+   ],
+   "size": 1207992,
+   "soc": [
+    "rk3566"
+   ],
+   "status": "untested",
+   "vermagic": "5.10.226 SMP mod_unload aarch64"
+  }
+ ]
+}

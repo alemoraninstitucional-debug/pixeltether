@@ -22,6 +22,7 @@ residual risk is documented in docs/NETWORK-BROKER.md.
 Test-only: PT_ALLOW_TEST=1 lets PATH and PT_* overrides through; production uses a fixed PATH.
 """
 import ipaddress
+import json
 import os
 import re
 import shlex
@@ -2659,6 +2660,144 @@ def uw_dhcp(iface):
     return 127, "no DHCP client"
 
 
+# ================================================================== temporary Wi-Fi driver swap (wifi_driver.py)
+def file_sha256(path):
+    """Read-only: hex SHA-256 of a file, None when unreadable."""
+    import hashlib
+    h = hashlib.sha256()
+    try:
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(65536), b""):
+                h.update(chunk)
+    except OSError:
+        return None
+    return h.hexdigest()
+
+
+def module_vermagic(name):
+    """Read-only: vermagic of an installed kernel module (modinfo), None when unknown."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", name or ""):
+        raise BrokerError("msg.bad_args", "module name")
+    rc, out = _exec(["modinfo", "-F", "vermagic", name], root=False)
+    return out.strip() if rc == 0 and out.strip() else None
+
+
+def wifi_driver_swap(pkg_id, action):
+    """Load a downloaded Wi-Fi driver package in place of the console's own module ("load") or put the original back
+    ("restore"). Closed: pkg_id must be in the app's catalog (wifi_driver.catalog()), every file must match its
+    SHA-256, only the package's module names are removed or inserted, and the firmware is read from a folder in /tmp
+    (firmware_class's runtime extra path, restored afterwards). Nothing is installed: a reboot always brings the
+    original back."""
+    import wifi_driver
+    import net_common as nc  # local: net_common imports this module
+    pkg = wifi_driver.package(pkg_id)
+    if pkg is None or action not in ("load", "restore"):
+        raise BrokerError("msg.bad_args", "wifi driver")
+    d = wifi_driver.store_dir(pkg["id"])
+    fwdir = (os.environ.get("PT_WIFI_FW_DIR") if _test_mode() else None) or wifi_driver.FW_DIR
+    fwparam = (os.environ.get("PT_SYS_ROOT", "") if _test_mode() else "") + "/sys/module/firmware_class/parameters/path"
+    keep = os.path.join(nc.state_dir(), "wifi-driver-swap.json")   # what "load" changed: firmware path, modules
+
+    def kept():
+        try:
+            with open(keep) as f:
+                k = json.load(f)
+            return k if isinstance(k, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def save_kept(k):
+        nc.ensure_state_dir()
+        with open(keep, "w") as f:
+            json.dump(k, f)
+    log = []
+
+    def run(argv, timeout=20):
+        rc, out = _exec(argv, timeout=timeout)
+        log.append("%s %s rc=%d %s" % (os.path.basename(argv[0]), os.path.basename(argv[1]) if len(argv) > 1 else "",
+                                         rc, (out or "").strip()[-80:]))
+        return rc
+
+    def ifaces_down():
+        try:
+            for n in os.listdir(nc.sysfs_net()):
+                if os.path.isdir(os.path.join(nc.sysfs_net(), n, "wireless")) and IFACE_RE.fullmatch(n):
+                    _exec(["ip", "link", "set", n, "down"], timeout=5)
+        except OSError:
+            pass
+
+    def set_fwpath(value):
+        _exec(["tee", fwparam], timeout=5, input=value)
+
+    def restore():
+        ifaces_down()
+        loaded = wifi_driver.loaded_modules()
+        for m in reversed(pkg["modules"]):
+            if m in loaded:
+                run(["rmmod", m])
+        k = kept()
+        rc = 0
+        for m in k.get("unloaded") or []:
+            if m in (pkg.get("replaces") or []):
+                rc = run(["modprobe", m], timeout=30) or rc
+        if "fw" in k:
+            set_fwpath(k["fw"] or "")
+        try:
+            os.unlink(keep)
+        except OSError:
+            pass
+        shutil.rmtree(fwdir, ignore_errors=True)
+        return rc
+
+    if action == "restore":
+        rc = restore()
+        ptlog.log("wifi_driver_swap restore %s: %s" % (pkg_id, "; ".join(log)))
+        return rc, "; ".join(log)
+    for name, want in pkg["files"].items():
+        if file_sha256(os.path.join(d, name)) != want:
+            return 1, "file %s does not match its SHA-256" % name
+    try:                                              # firmware from /tmp: nothing written under /lib/firmware
+        shutil.rmtree(fwdir, ignore_errors=True)
+        for src, dst in pkg.get("firmware") or []:
+            out = os.path.normpath(os.path.join(fwdir, dst))
+            if not out.startswith(fwdir + os.sep):
+                return 1, "bad firmware path"
+            os.makedirs(os.path.dirname(out), exist_ok=True)
+            shutil.copyfile(os.path.join(d, src), out)
+        prev = ""
+        try:
+            with open(fwparam) as f:
+                prev = f.read().strip()
+        except OSError:
+            pass
+        k = kept()
+        k.setdefault("fw", prev)
+        k.setdefault("unloaded", [])
+        save_kept(k)
+    except OSError as e:
+        return 1, "firmware staging: %s" % e
+    if pkg.get("firmware"):
+        set_fwpath(fwdir)
+    ifaces_down()
+    loaded = wifi_driver.loaded_modules()
+    for m in pkg.get("replaces") or []:
+        if m in loaded:
+            if run(["rmmod", m]):
+                restore()
+                return 1, "; ".join(log)
+            k["unloaded"].append(m)
+            save_kept(k)
+    for m in pkg["modules"]:
+        if m in wifi_driver.loaded_modules():
+            continue
+        if run(["insmod", os.path.join(d, m + ".ko")]):
+            restore()
+            ptlog.log("wifi_driver_swap load %s FAILED: %s" % (pkg_id, "; ".join(log)))
+            return 1, "; ".join(log)
+    ptlog.log("wifi_driver_swap load %s: %s" % (pkg_id, "; ".join(log)))
+    return 0, "; ".join(log)
+
+
 # ================================================================== the closed list
 OPS = {
     "list_interfaces": list_interfaces, "query_capabilities": query_capabilities, "wifi_on": wifi_on,
@@ -2696,6 +2835,8 @@ OPS = {
     # muOS-protocol USB link
     "mulink_modprobe": mulink_modprobe, "mulink_mount_ffs": mulink_mount_ffs,
     "mulink_umount_ffs": mulink_umount_ffs, "usb_devnode": usb_devnode,
+    # temporary Wi-Fi driver swap of a known console (wifi_driver.SPECS, SHA-256 checked)
+    "file_sha256": file_sha256, "module_vermagic": module_vermagic, "wifi_driver_swap": wifi_driver_swap,
 }
 
 

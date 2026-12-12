@@ -199,6 +199,11 @@ def cmd_wifi(args):
             except (broker.BrokerError, PTError, OSError):
                 pass
         wifi_country.learn(ptlog.log)          # app start: remember the country of the user's network
+        try:
+            import wifi_driver
+            wifi_driver.recover(ptlog.log)     # a downloaded Wi-Fi driver left loaded by a crash: original back
+        except Exception:
+            ptlog.log_exc("wifi driver recover")
         return {"baseline": wifi_state.snapshot()}, 0
     if sub == "state" and len(args) == 1:
         b = wifi_state.load() or {}
@@ -217,6 +222,20 @@ def cmd_wifi(args):
             return err(e.key, e.detail)
     if sub == "restore" and len(args) == 1:
         return {"restored": wifi_state.restore(ptlog.log)}, 0
+    if sub == "driver" and len(args) in (1, 2, 3):   # downloadable Wi-Fi drivers (wifi_driver.py)
+        import wifi_driver
+        act = args[1] if len(args) > 1 else "status"
+        if act == "status" and len(args) <= 2:
+            return wifi_driver.status(), 0
+        if act == "download" and len(args) == 2:
+            return wifi_driver.download(ptlog.log), 0
+        if act == "remove" and len(args) == 2:
+            return wifi_driver.remove(ptlog.log), 0
+        if act == "load" and len(args) == 3 and args[2].isdigit():      # holder: the app's pid
+            return wifi_driver.load(int(args[2]), ptlog.log), 0
+        if act == "release" and len(args) == 2:
+            return wifi_driver.release(ptlog.log), 0
+        raise Usage("wifi driver [status|download|remove|load PID|release]")
     if sub == "band" and len(args) == 1:      # read-only: can this console create a 5 GHz room?
         import wifi_country
         return wifi_country.band_check(ptlog.log), 0
@@ -355,7 +374,13 @@ def cmd_board(args):
     if args:
         raise Usage("board")
     import board
-    return {"board": board.info()}, 0
+    out = {"board": board.info()}
+    try:
+        import wifi_driver
+        out["wifi_driver"] = wifi_driver.status()   # v0.10.12: downloadable Wi-Fi driver for this console
+    except Exception:
+        ptlog.log_exc("wifi driver status")
+    return out, 0
 
 
 def cmd_caps(args):
@@ -623,6 +648,11 @@ def cmd_wifi_direct(args):
         if alive and nc.read_status().get("state") != "connected":
             stop_daemon_and_restore()                 # leaving the screen ends an attempt at once
         _u, errors = nc.Journal(nc.spath(nc.WIFI_PREP)).undo_all(ptlog.log)
+        try:
+            import wifi_driver
+            wifi_driver.release(ptlog.log)            # downloaded Wi-Fi driver: original back (or at the link's end)
+        except Exception:
+            ptlog.log_exc("wifi driver release")
         wifi = _wifi_restore()
         return ({"restored": True, "wifi": wifi}, 0) if not errors else err("msg.restore_failed", "; ".join(errors))
     raise Usage("wifi-direct scan|connect <addr> [--auto|--decline]|listen [--ask] [--call <id>] [--auto] "
@@ -816,7 +846,15 @@ def cmd_update(args):
         import updater
     except Exception as e:
         return err("msg.internal", "updater: %s" % e)
-    return updater.main(list(args))
+    out, code = updater.main(list(args))
+    if args[:1] == ["check"] and isinstance(out, dict):
+        try:                                   # v0.10.12: newest Wi-Fi driver catalog (drivers added after a release)
+            import wifi_driver
+            wifi_driver.refresh_catalog(ptlog.log)
+            out["wifi_driver"] = wifi_driver.status()
+        except Exception:
+            ptlog.log_exc("wifi driver catalog")
+    return out, code
 
 
 COMMANDS = {"status": cmd_status, "caps": cmd_caps, "board": cmd_board, "diag": cmd_diag, "pair": cmd_pair, "profile": cmd_profile,

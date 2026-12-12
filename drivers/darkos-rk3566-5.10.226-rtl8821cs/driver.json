@@ -1,0 +1,15 @@
+{
+  "name": "rtw88 for RTL8821CS (SDIO)",
+  "os": ["darkos"],
+  "soc": ["rk3566"],
+  "kernel": "5.10.226",
+  "vermagic": "5.10.226 SMP mod_unload aarch64",
+  "bus": "sdio",
+  "ids": ["024c:c821"],
+  "replaces": ["8821cs"],
+  "modules": ["rtw_core", "rtw_sdio", "rtw_8821c", "rtw_8821cs"],
+  "firmware_files": [["rtw8821c_fw.firmware", "rtw88/rtw8821c_fw.bin"]],
+  "status": "tested",
+  "tested_on": "Anbernic RG353V, dArkOS 2026-05 (kernel built 2026-05-12): refreshes lost 269-307 -> 23-26 per 600 frames",
+  "source": "src/drivers/rtw88-dArkOS-5.10.226 (lwfinger/rtw88 f1dd7c3 + compat.h)"
+}

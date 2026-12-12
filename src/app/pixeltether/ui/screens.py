@@ -315,7 +315,7 @@ class MainMenu(Screen):
     def on_accept(self, app, row):
         i = row.id
         if i == "wifi":
-            app.push(TransportScreen("wifi-direct"))
+            self._enter_wifi(app)
         elif i == "cable":
             app.push(TransportScreen("usb"))
         elif i == "aplan":
@@ -329,6 +329,50 @@ class MainMenu(Screen):
 
     def on_back(self, app):
         app.request_exit()
+
+    # v0.10.12: a downloaded Wi-Fi driver for this console is loaded (in memory) when entering Wi-Fi; the app picks
+    # the package itself (firmware, SoC, kernel build, chip), the user only says yes to the download once.
+    def _enter_wifi(self, app):
+        st = getattr(app, "wifi_driver", None) or {}
+        av = st.get("available") or {}
+        go = lambda: app.push(TransportScreen("wifi-direct"))
+        if not av or st.get("pref") == "original" or st.get("active") == av.get("id"):
+            return go()
+        if av.get("downloaded"):
+            return self._load_driver(app, go)
+        if app.settings.wifi_driver_declined == av.get("id"):
+            return go()
+        kb = max(1, int(av.get("size") or 0) // 1024)
+        key = "driver.offer" if av.get("status") == "tested" else "driver.offer_untested"
+
+        def no():
+            app.settings.set_wifi_driver_declined(av.get("id"))
+            go()
+        app.ask(app.tr(key, kb=kb), lambda: self._download_driver(app, go), yes_no=True, on_no=no)
+
+    def _download_driver(self, app, go):
+        def cb(res):
+            if res.ok and isinstance(res.data, dict) and res.data.get("ok"):
+                st = getattr(app, "wifi_driver", None) or {}
+                if st.get("available"):
+                    st["available"]["downloaded"] = True
+                self._load_driver(app, go)
+            else:
+                ptlog_info("wifi driver: download failed: %s" % ptlog.clip(res.data if res.ok else res.error))
+                app.info(app.tr("driver.download_failed"), on_close=go)
+        self.job(app, ["wifi", "driver", "download"], "driver.downloading", cb, 180.0)
+
+    def _load_driver(self, app, go):
+        def cb(res):
+            d = res.data if res.ok and isinstance(res.data, dict) else {}
+            st = getattr(app, "wifi_driver", None)
+            if isinstance(st, dict):
+                st["active"] = d.get("id") if d.get("loaded") else None
+            if not d.get("loaded") and d.get("reason") == "failed":
+                app.info(app.tr("driver.load_failed"), on_close=go)
+                return
+            go()
+        self.job(app, ["wifi", "driver", "load", str(os.getpid())], "driver.loading", cb, 90.0)
 
 
 class ListMenu(Screen):
@@ -1196,6 +1240,12 @@ class TransportScreen(Screen):
     def on_leave(self, app):
         if self.mode == "menu":
             self._cc_stop(app)
+        if self.kind == "wifi-direct" and (getattr(app, "wifi_driver", None) or {}).get("active"):
+            # v0.10.12: leaving Wi-Fi: the console's own Wi-Fi driver back (kept until the link ends if one runs)
+            def cb(res):
+                if res.ok and isinstance(app.wifi_driver, dict) and not res.data.get("loaded"):
+                    app.wifi_driver["active"] = None
+            app.worker.submit(["wifi", "driver", "release"], cb, 60.0)
 
     def _give_power(self, app, confirmed=False):
         def go():
@@ -3177,6 +3227,7 @@ class WifiAdvancedScreen(Screen):
     def __init__(self):
         Screen.__init__(self)
         self.wc = None
+        self.drv = None
 
     def on_enter(self, app):
         def cb(res):
@@ -3184,15 +3235,65 @@ class WifiAdvancedScreen(Screen):
                 self.wc = res.data["wifi_country"]
         self.poll_job(app, ["wifi", "country"], cb, 20.0)
 
+        self._drv_refresh(app)
+
+    def _drv_refresh(self, app):
+        def dcb(res):
+            if res.ok and isinstance(res.data, dict):
+                self.drv = app.wifi_driver = res.data
+        app.worker.submit(["wifi", "driver"], dcb, 30.0)
+
     def rows(self, app):
         t = app.tr
-        return [item("country", t("country.row", value=country_value(app, self.wc)), self.wc is not None,
+        rows = [item("country", t("country.row", value=country_value(app, self.wc)), self.wc is not None,
                      icon="language"),
                 text(t("country.help"), "muted")]
+        d = self.drv
+        if d is None:
+            return rows
+        # v0.10.12: the app decides which driver fits (firmware, SoC, kernel build, chip); nothing to choose here
+        chips = (d.get("chips") or {}).get("sdio", []) + (d.get("chips") or {}).get("usb", [])
+        av = d.get("available") or {}
+        rows.append(head(t("driver.sect")))
+        rows.append(kv(t("driver.console"), "%s · %s · %s" % (d.get("firmware") or "?", d.get("soc") or "?",
+                                                            d.get("kernel") or "?")))
+        if av:
+            rows.append(kv(t("driver.found"), "%s (%s)" % (av.get("name"), av.get("chip"))))
+            if av.get("downloaded"):
+                orig = app.settings.wifi_driver == "original"
+                rows.append(item("wifi-driver", t("driver.row", value=t("driver.original" if orig else "driver.improved")),
+                                 icon="optimize"))
+                rows.append(item("wifi-driver-rm", t("driver.remove"), icon="disconnect"))
+            else:
+                rows.append(item("wifi-driver-dl", t("driver.download", kb=max(1, int(av.get("size") or 0) // 1024)),
+                                 icon="install-cores"))
+            if av.get("status") != "tested":
+                rows.append(text(t("driver.untested"), "warn"))
+            rows.append(text(t("driver.help"), "muted"))
+        else:
+            rows.append(text(t("driver.none"), "muted"))
+        return rows
 
     def on_accept(self, app, row):
         if row.id == "country":
             app.push(CountryScreen(self))
+        elif row.id == "wifi-driver":
+            new = "auto" if app.settings.wifi_driver == "original" else "original"
+            app.settings.set_wifi_driver(new)
+            if isinstance(app.wifi_driver, dict):
+                app.wifi_driver["pref"] = new
+            ptlog_info("wifi driver: %s" % new)
+            app.info(app.tr("driver.set_original" if new == "original" else "driver.set_improved"))
+        elif row.id == "wifi-driver-dl":
+            def cb(res):
+                ok = res.ok and res.data.get("ok")
+                app.info(app.tr("driver.downloaded" if ok else "driver.download_failed"))
+                self._drv_refresh(app)
+            self.job(app, ["wifi", "driver", "download"], "driver.downloading", cb, 180.0)
+        elif row.id == "wifi-driver-rm":
+            def rcb(res):
+                self._drv_refresh(app)
+            self.job(app, ["wifi", "driver", "remove"], "common.working", rcb, 60.0)
 
 
 class CountryScreen(Screen):

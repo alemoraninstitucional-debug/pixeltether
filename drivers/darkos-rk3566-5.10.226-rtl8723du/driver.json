@@ -1,0 +1,34 @@
+{
+  "name": "rtw88 for RTL8723DU (USB)",
+  "os": [
+    "darkos"
+  ],
+  "soc": [
+    "rk3566"
+  ],
+  "kernel": "5.10.226",
+  "vermagic": "5.10.226 SMP mod_unload aarch64",
+  "bus": "usb",
+  "ids": [
+    "0bda:d723",
+    "7392:d611"
+  ],
+  "replaces": [
+    "8723du"
+  ],
+  "modules": [
+    "rtw_core",
+    "rtw_usb",
+    "rtw_8723x",
+    "rtw_8723d",
+    "rtw_8723du"
+  ],
+  "firmware_files": [
+    [
+      "rtw8723d_fw.firmware",
+      "rtw88/rtw8723d_fw.bin"
+    ]
+  ],
+  "status": "untested",
+  "source": "lwfinger/rtw88 + compat.h, see src/drivers/"
+}

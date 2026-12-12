@@ -45,6 +45,10 @@ static void tune_game_socket(int fd)
 #define KEY_LIFE (12 * 3600.0) /* a pairing stays valid this long while the room is open */
 #define NDRAIN 8               /* refused connections being closed gently (see refuse()) */
 #define HRING 64
+/* Highest shared delay (frames). 6 = 100 ms: field, an RG353V (rtl8821cs over SDIO) got its data up to 80-90 ms late
+ * in bursts whatever its power settings; with the old cap of 4 (67 ms) it lost half of its screen refreshes and the
+ * whole room ran at ~42 fps. Every published console core (gpSP 2.0.0+) accepts delays up to 8. */
+#define PTH_AUTO_DELAY_MAX 6
 #define UTR 8                  /* transcripts repeated per PTU1 datagram (at most) */
 #define UTMAX 512              /* a longer transcript goes by TCP only */
 
@@ -397,7 +401,7 @@ static int compute_adaptive_delay(struct pth_host *h, int ready_only, double *wo
   if (nsamp == 0) return 2;           /* no RTT sample yet: safe default until first re-measure */
   int d = (int)((mbudget + (GBA_FRAME_S * 1000.0) - 0.001) / (GBA_FRAME_S * 1000.0));
   if (d < 1) d = 1;
-  if (d > 4) d = 4;
+  if (d > PTH_AUTO_DELAY_MAX) d = PTH_AUTO_DELAY_MAX;
   return d;
 }
 
@@ -1923,7 +1927,7 @@ void pth_host_set_delay(struct pth_host *h, int d)
 {
   if (!h || h->started) return;
   if (d == 0) { h->delay_auto = 1; h->delay = 0; }
-  else if (d >= 1 && d <= 4) { h->delay_auto = 0; h->delay = d; }
+  else if (d >= 1 && d <= PTH_AUTO_DELAY_MAX) { h->delay_auto = 0; h->delay = d; }
 }
 
 int pth_host_thread_id(const struct pth_host *h)

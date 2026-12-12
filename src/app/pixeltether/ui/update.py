@@ -61,6 +61,8 @@ def poll_auto(app):
             log.info("automatic update check: installed %s, newest %s, build %s", d.get("current"),
                      d.get("latest"), d.get("build_id"))
             app.update_info = d
+            if isinstance(d.get("wifi_driver"), dict):     # v0.10.12: status with the newest driver catalog
+                app.wifi_driver = d["wifi_driver"]
             if d.get("update") and offer_key(d) not in app.update_declined and not app.update_offered:
                 app.pending_update = d
     d = getattr(app, "pending_update", None)

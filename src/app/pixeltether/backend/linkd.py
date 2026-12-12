@@ -524,6 +524,11 @@ class Daemon:
                 except Exception:
                     ptlog.log_exc("linkd wifi restore")
             protection_restore(self.log)
+            try:
+                import wifi_driver
+                wifi_driver.after_link(self.log)          # a downloaded Wi-Fi driver nobody holds: original back
+            except Exception:
+                ptlog.log_exc("linkd wifi driver")
             nc.remove_session()
             nc.set_rom_share(True)
             self.status.set(state=final[0], message=final[1], transport=None, role=None, iface=None,

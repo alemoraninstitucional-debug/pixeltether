@@ -1,0 +1,33 @@
+{
+  "name": "rtw88 for RTL8822BS (SDIO)",
+  "os": [
+    "darkos"
+  ],
+  "soc": [
+    "rk3566"
+  ],
+  "kernel": "5.10.226",
+  "vermagic": "5.10.226 SMP mod_unload aarch64",
+  "bus": "sdio",
+  "ids": [
+    "024c:b822"
+  ],
+  "replaces": [
+    "8822bs",
+    "88x2bs"
+  ],
+  "modules": [
+    "rtw_core",
+    "rtw_8822b",
+    "rtw_sdio",
+    "rtw_8822bs"
+  ],
+  "firmware_files": [
+    [
+      "rtw8822b_fw.firmware",
+      "rtw88/rtw8822b_fw.bin"
+    ]
+  ],
+  "status": "untested",
+  "source": "lwfinger/rtw88 + compat.h, see src/drivers/"
+}

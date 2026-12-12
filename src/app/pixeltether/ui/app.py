@@ -44,6 +44,7 @@ class App(object):
         self._wall = wall or time.time
         self.stack = [MainMenu()]
         self.board = None           # backend `board` (board.info()): R36S / RK3326 legacy-port facts
+        self.wifi_driver = None     # backend `wifi driver` status (v0.10.12): downloadable Wi-Fi driver for this console
         self._board_asked = False
         self.dialog = None
         self.quit = False
@@ -387,6 +388,11 @@ class App(object):
             if res.ok and isinstance(res.data, dict) and isinstance(res.data.get("board"), dict):
                 self.board = res.data["board"]
                 log.info("board: %s", ptlog.clip(self.board))
+            d = res.data.get("wifi_driver") if res.ok and isinstance(res.data, dict) else None
+            if isinstance(d, dict):     # v0.10.12: downloadable Wi-Fi driver for this console (the app decides)
+                self.wifi_driver = d
+                log.info("wifi driver: %s", ptlog.clip({k: d.get(k) for k in
+                                                        ("firmware", "soc", "kernel", "available", "active", "reason")}))
         self.worker.submit(["board"], cb, 15.0)
 
         def tidied(res):            # older PixelTether core copies (previous versions) go once per start

@@ -648,6 +648,10 @@ def _undo_one_raw(op):
                 c.ok("SET %s %s" % (op["key"], op["value"]))
         else:
             raise PTError("msg.restore_failed", "supplicant gone")
+    elif k == "wifi_driver":             # the bundled Wi-Fi driver was swapped in for a link (wifi_driver.py)
+        rc, out = broker.wifi_driver_swap(op["id"], "restore")
+        if rc:
+            raise PTError("msg.restore_failed", "wifi driver: " + out[-100:])
     elif k == "wpa_net":
         if os.path.exists(op["ctrl"]):
             with Ctrl(op["ctrl"]) as c:

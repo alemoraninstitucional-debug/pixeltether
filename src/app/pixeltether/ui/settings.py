@@ -94,6 +94,32 @@ class Settings:
         self.data["version"] = VERSION
         return save(self.data, self.path)
 
+    WIFI_DRIVERS = ("auto", "original")
+
+    @property
+    def wifi_driver(self):
+        """v0.10.12: "auto" uses the bundled Wi-Fi driver on consoles where it is known to help (RG353V dArkOS)
+        during a link; "original" never swaps. Read by the backend (wifi_driver.pref) from this same file."""
+        v = self.data.get("wifi_driver")
+        return v if v in self.WIFI_DRIVERS else "auto"
+
+    def set_wifi_driver(self, v):
+        if v not in self.WIFI_DRIVERS:
+            return False
+        self.data["wifi_driver"] = v
+        self.data["version"] = VERSION
+        return save(self.data, self.path)
+
+    @property
+    def wifi_driver_declined(self):
+        """Id of the downloadable Wi-Fi driver the user said no to (not offered again; Wi-Fi > Advanced still can)."""
+        return self.data.get("wifi_driver_declined")
+
+    def set_wifi_driver_declined(self, pid):
+        self.data["wifi_driver_declined"] = pid
+        self.data["version"] = VERSION
+        return save(self.data, self.path)
+
     LINK_MODES = ("normal", "low_latency", "turbo")
 
     @property

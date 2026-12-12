@@ -1,0 +1,44 @@
+{
+  "name": "rtw88 for RTL8822CU (USB)",
+  "os": [
+    "darkos"
+  ],
+  "soc": [
+    "rk3566"
+  ],
+  "kernel": "5.10.226",
+  "vermagic": "5.10.226 SMP mod_unload aarch64",
+  "bus": "usb",
+  "ids": [
+    "0bda:c812",
+    "0bda:c82c",
+    "0bda:c82e",
+    "0bda:d820",
+    "0bda:d82b",
+    "13b1:0043",
+    "2001:3329"
+  ],
+  "replaces": [
+    "88x2cu",
+    "8822cu",
+    "rtl88x2cu"
+  ],
+  "modules": [
+    "rtw_core",
+    "rtw_usb",
+    "rtw_8822c",
+    "rtw_8822cu"
+  ],
+  "firmware_files": [
+    [
+      "rtw8822c_fw.firmware",
+      "rtw88/rtw8822c_fw.bin"
+    ],
+    [
+      "rtw8822c_wow_fw.firmware",
+      "rtw88/rtw8822c_wow_fw.bin"
+    ]
+  ],
+  "status": "untested",
+  "source": "lwfinger/rtw88 + compat.h, see src/drivers/"
+}
