@@ -302,6 +302,24 @@ def scenes():
         app.push(S.CountryScreen(adv))
         app.screen.sel_id = "cc:MX"
 
+    DRV = {"firmware": "darkos", "soc": "rk3566", "kernel": "5.10.226",
+           "chips": {"sdio": ["024c:c821"], "usb": []}, "pref": "auto", "active": None, "reason": None,
+           "available": {"id": "darkos-rk3566-5.10.226-rtl8821cs", "name": "rtw88 for RTL8821CS (SDIO)",
+                         "status": "tested", "size": 604744, "downloaded": False, "chip": "024c:c821"}}
+
+    def wifi_driver(downloaded):                 # v0.10.12: Wi-Fi > Advanced, the driver the app picked
+        def setup(app):
+            adv = S.WifiAdvancedScreen()
+            adv.wc = {"mode": "auto", "manual": None, "learned": "SV"}
+            adv.drv = app.wifi_driver = dict(DRV, available=dict(DRV["available"], downloaded=downloaded))
+            app.push(adv)
+            app.screen.sel_id = "wifi-driver" if downloaded else "wifi-driver-dl"
+        return setup
+
+    def wifi_driver_offer(app):                  # v0.10.12: one yes / no when entering Wi-Fi
+        kb = DRV["available"]["size"] // 1024
+        app.ask(app.tr("driver.offer", kb=kb), lambda: None, yes_no=True)
+
     def tools_band(app):                         # v0.8.2 Wi-Fi band (Settings & status > Wi-Fi since v0.8.3)
         app.cores_check = {"needs_repair": False, "cores": {
             "gpsp": {"name": "gpSP", "bundled": "1.0.0", "installed": "1.0.0", "state": "ok", "builtin": True},
@@ -350,6 +368,9 @@ def scenes():
             ("link_mode_popup", link_mode("low_latency"), None, CONNECTED),
             ("link_mode_turbo", link_mode("turbo"), None, CONNECTED),
             ("tools_band", tools_band, None, None),
+            ("wifi_driver", wifi_driver(False), None, None),
+            ("wifi_driver_ready", wifi_driver(True), None, None),
+            ("wifi_driver_offer", wifi_driver_offer, None, None),
             ("tools_band_no5", tools_band, {"wifi band": {"reply": {"ok": False, "reason": "no_5ghz", "channels": [],
                                                                     "radio_5ghz": False}}}, None),
             ("tools_band_region", tools_band, {"wifi band": {"reply": {"ok": False, "reason": "region",

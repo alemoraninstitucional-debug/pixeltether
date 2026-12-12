@@ -318,6 +318,40 @@ class RoomWifiWatch:
             self.d.log("wifi watch: room address check failed: %s" % str(e)[:80])
 
 
+class RoomGoneWatch:
+    """Phone room: the phone closed the room (or its group is gone). Field 2026-12-12: after the room closed the
+    console still said "connected" until Settings > Disconnect. Every 5 s a ping to the phone (read-only); after
+    20 s without an answer and without the room's network, the link ends by itself (Wi-Fi restored)."""
+
+    PERIOD = 5.0
+    GONE_AFTER = 20.0
+
+    def __init__(self, daemon, peer_ip, iface):
+        self.d, self.peer_ip, self.iface = daemon, peer_ip, iface
+        self.next_at = 0.0
+        self.fail_since = None
+
+    def tick(self, now):
+        if now < self.next_at or not self.peer_ip:
+            return False
+        self.next_at = now + self.PERIOD
+        try:
+            ok = broker.ping_answers(self.peer_ip)
+        except Exception:
+            ok = False
+        if ok:
+            self.fail_since = None
+            return False
+        if self.fail_since is None:
+            self.fail_since = now
+            return False
+        if now - self.fail_since >= self.GONE_AFTER:
+            self.d.log("phone room: no answer from the phone for %.0f s: the room is closed, ending the link"
+                       % (now - self.fail_since))
+            return True
+        return False
+
+
 class Daemon:
     def __init__(self, req):
         self.req = req
@@ -512,6 +546,7 @@ class Daemon:
             final = ("error", "msg.internal")
         finally:
             self.shutdown_session()
+            self._wait_nm()
             undone, errors = self.journal.undo_all(self.log)
             for e in errors:
                 self.log("restore error: " + e)
@@ -908,6 +943,18 @@ class Daemon:
             self.session_id, self.key_hex = secrets.token_hex(8), secrets.token_hex(32)
         self.status.set(peer_kind="pixeltether", state="connecting", message="msg.connecting")
 
+    def _wait_nm(self, limit=None):
+        """Field 2026-12-12 (dArkOS): NetworkManager was restarting when the link ended, every nmcli step of the
+        restore failed and the console stayed off the home network. Wait for it (up to 20 s) when it is installed."""
+        used = any(o.get("op") == "nm_ap" or o.get("tool") == "nmcli" for o in self.journal.ops)
+        if not used or not nc.which("nmcli") or broker._test_mode():
+            return                                   # only when this link went through NetworkManager
+        end = time.monotonic() + (limit if limit is not None else _f("PT_NM_WAIT", 20.0))
+        while broker.nm_wifi_devices() is None and time.monotonic() < end:
+            time.sleep(1.0)
+        if broker.nm_wifi_devices() is None:
+            self.log("restore: NetworkManager did not answer within the wait; restoring anyway")
+
     def _is_phone_room(self, link=None):
         if self.peer_kind == "android_host":
             return True
@@ -982,10 +1029,14 @@ class Daemon:
         self._link_up_at = t0
         hint_clear = _f("PT_USB_HINT_CLEAR_S", 60.0)
         rwatch = RoomWifiWatch.for_link(self, link) if self._is_phone_room(link) else None
+        gone = RoomGoneWatch(self, link.get("peer_ip"), iface) if self._is_phone_room(link) else None
         while not self.stop:
             now = time.monotonic()
             if rwatch is not None:
                 rwatch.tick(now)
+            if gone is not None and gone.tick(now):
+                self.giveup = True
+                break
             if alive is not None:            # usb: the cable going away ends this round (hot-plug loop)
                 if alive():
                     down_since = None

@@ -19,7 +19,7 @@ import zlib
 FIXED_TIME = (2026, 1, 1, 0, 0, 0)
 HERE = os.path.dirname(os.path.abspath(__file__))
 MARKS = re.compile(rb"nintendo|game[ _-]?boy", re.I)
-VERSION = "0.10.13"
+VERSION = "0.10.14"
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "app", "pixeltether", "backend"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import components  # noqa: E402
@@ -191,14 +191,12 @@ def main():
                          % (m.group(1) if m else "?", VERSION))
     hpath = os.path.join(HERE, "..", "src", "gpsp", "libretro", "pt_version.h")
     hm = re.search(r'PT_APP_VERSION\s+"([^"]+)"', open(hpath).read()) if os.path.isfile(hpath) else None
-    if hm and _semver(hm.group(1)) != _semver(VERSION):
-        raise SystemExit("version mismatch: src/gpsp/libretro/pt_version.h PT_APP_VERSION=%s, packaging VERSION=%s"
-                         % (hm.group(1), VERSION))
+    if hm and _semver(hm.group(1)) > _semver(VERSION):           # a core is released only when it changes
+        raise SystemExit("core newer than the app: src/gpsp/libretro/pt_version.h PT_APP_VERSION=%s, packaging VERSION=%s" % (hm.group(1), VERSION))
     gpath = os.path.join(HERE, "..", "src", "gambatte", "libgambatte", "libretro", "pt_directlink.h")
     gm = re.search(r'PT_GB_APP_VERSION\s+"([^"]+)"', open(gpath).read()) if os.path.isfile(gpath) else None
-    if gm and _semver(gm.group(1)) != _semver(VERSION):
-        raise SystemExit("version mismatch: src/gambatte/.../pt_directlink.h PT_GB_APP_VERSION=%s, packaging VERSION=%s"
-                         % (gm.group(1), VERSION))
+    if gm and _semver(gm.group(1)) > _semver(VERSION):           # a core is released only when it changes
+        raise SystemExit("core newer than the app: src/gambatte/.../pt_directlink.h PT_GB_APP_VERSION=%s, packaging VERSION=%s" % (gm.group(1), VERSION))
 
     # each core's own version (v0.8.2): the header define, the string inside the built .so and the .info's
     # display_version must agree (a stale build is refused)

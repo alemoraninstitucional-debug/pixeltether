@@ -400,7 +400,9 @@ static int compute_adaptive_delay(struct pth_host *h, int ready_only, double *wo
       nsamp++;
       if (c->rtt_ms > mrtt) mrtt = c->rtt_ms;
       if (c->jitter_ms > mjit) mjit = c->jitter_ms;
-      double b = c->rtt_ms * 0.5 + 2.0 * c->jitter_ms + 2.0;
+      /* field 2026-12-12 (RG353V, rtw88): 2x jitter kept the room at the 6-frame cap while the console's data was
+       * only 23-33 ms late (p95 ~52 ms); 1.25x leaves margin for bursts and the wait-for-data step covers the rest */
+      double b = c->rtt_ms * 0.5 + 1.25 * c->jitter_ms + 2.0;
       if (b > mbudget) mbudget = b;
     }
   }

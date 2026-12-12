@@ -60,6 +60,12 @@ class WifiDriverTests(unittest.TestCase):
         open(os.path.join(self.sysroot, "sys/module/8821cs/initstate"), "w").close()
         fw = os.path.join(self.sysroot, "sys/module/firmware_class/parameters")
         os.makedirs(fw)
+        self.m80211 = os.path.join(self.sysroot, "sys/module/mac80211/parameters")
+        os.makedirs(self.m80211)
+        for k, v in (("beacon_loss_count", "7"), ("probe_wait_ms", "500"), ("max_probe_tries", "5"),
+                     ("max_nullfunc_tries", "2")):
+            with open(os.path.join(self.m80211, k), "w") as f:
+                f.write(v + "\n")
         with open(os.path.join(fw, "path"), "w") as f:
             f.write("\n")
         self.sdio = os.path.join(self.sysroot, "sys/bus/sdio/devices/mmc1:0001:1")
@@ -113,12 +119,15 @@ class WifiDriverTests(unittest.TestCase):
         self.assertEqual(self.fwpath(), os.path.join(self.fe.root, "fw"))
         self.assertEqual(open(os.path.join(self.fe.root, "fw", "rtw88", "rtw8821c_fw.bin"), "rb").read(), b"firmware")
         self.assertEqual(wifi_driver.active(), PID)
+        bl = lambda: open(os.path.join(self.m80211, "beacon_loss_count")).read().strip()
+        self.assertEqual(bl(), "30")                        # patience with the phone's short beacon gaps
         self.assertTrue(wifi_driver.load(os.getpid())["already"])
         r = wifi_driver.release(self.msgs.append)
         self.assertTrue(r["restored"])
         self.assertTrue(self.mod("8821cs"))
         self.assertFalse(any(self.mod(m) for m in MODS))
         self.assertEqual(self.fwpath(), "")
+        self.assertEqual(bl(), "7")                         # kernel defaults back
         self.assertIsNone(wifi_driver.marker())
 
     def test_bad_download_is_refused(self):

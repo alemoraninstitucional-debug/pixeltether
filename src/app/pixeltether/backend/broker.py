@@ -2746,6 +2746,29 @@ def wifi_driver_swap(pkg_id, action):
     def set_fwpath(value):
         _exec(["tee", fwparam], timeout=5, input=value)
 
+    # mac80211 (rtw88) gives up on the room after a few missed beacons (field: the phone's short off-channel gaps
+    # -> "beacon loss" -> a 5-7 s reconnect); more patience while the downloaded driver is loaded (runtime module
+    # parameters, put back on restore; a reboot resets them too)
+    m80211 = (os.environ.get("PT_SYS_ROOT", "") if _test_mode() else "") + "/sys/module/mac80211/parameters"
+    tolerant = {"beacon_loss_count": "30", "probe_wait_ms": "1500", "max_probe_tries": "10", "max_nullfunc_tries": "10"}
+
+    def m80211_read():
+        out = {}
+        for k in tolerant:
+            try:
+                with open(os.path.join(m80211, k)) as f:
+                    v = f.read().strip()
+                if re.fullmatch(r"\d{1,6}", v):
+                    out[k] = v
+            except OSError:
+                pass
+        return out
+
+    def m80211_write(vals):
+        for k, v in vals.items():
+            if k in tolerant and re.fullmatch(r"\d{1,6}", str(v)):
+                _exec(["tee", os.path.join(m80211, k)], timeout=5, input=str(v))
+
     def restore():
         ifaces_down()
         loaded = wifi_driver.loaded_modules()
@@ -2759,6 +2782,8 @@ def wifi_driver_swap(pkg_id, action):
                 rc = run(["modprobe", m], timeout=30) or rc
         if "fw" in k:
             set_fwpath(k["fw"] or "")
+        if isinstance(k.get("mac80211"), dict):
+            m80211_write(k["mac80211"])
         try:
             os.unlink(keep)
         except OSError:
@@ -2811,6 +2836,12 @@ def wifi_driver_swap(pkg_id, action):
             restore()
             ptlog.log("wifi_driver_swap load %s FAILED: %s" % (pkg_id, "; ".join(log)))
             return 1, "; ".join(log)
+    k = kept()
+    if "mac80211" not in k:
+        k["mac80211"] = m80211_read()
+        save_kept(k)
+    m80211_write(tolerant)
+    log.append("mac80211 patience %s" % ",".join("%s=%s" % kv for kv in sorted(tolerant.items())))
     ptlog.log("wifi_driver_swap load %s: %s" % (pkg_id, "; ".join(log)))
     return 0, "; ".join(log)
 

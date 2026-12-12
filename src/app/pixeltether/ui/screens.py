@@ -3262,8 +3262,10 @@ class WifiAdvancedScreen(Screen):
         chips = (d.get("chips") or {}).get("sdio", []) + (d.get("chips") or {}).get("usb", [])
         av = d.get("available") or {}
         rows.append(head(t("driver.sect")))
-        rows.append(kv(t("driver.console"), "%s · %s · %s" % (d.get("firmware") or "?", d.get("soc") or "?",
-                                                            d.get("kernel") or "?")))
+        fw = {"darkos": "dArkOS", "arkos": "ArkOS", "muos": "muOS", "rocknix": "ROCKNIX", "knulli": "Knulli",
+              "amberelec": "AmberELEC"}.get(d.get("firmware"), d.get("firmware") or "?")
+        rows.append(kv(t("driver.console"), "%s · %s · kernel %s" % (fw, (d.get("soc") or "?").upper(),
+                                                                    d.get("kernel") or "?")))
         if av:
             rows.append(kv(t("driver.found"), "%s (%s)" % (av.get("name"), av.get("chip"))))
             if av.get("downloaded"):

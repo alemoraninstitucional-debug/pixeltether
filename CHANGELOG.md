@@ -1,5 +1,18 @@
 # Changelog
 
+## android-v0.4.20 — 2026-12-12 (PixelTether Room for Android, pre-release, AI-generated, not run on a phone)
+
+server.c compute_adaptive_delay budget rtt/2 + 1.25 x jitter + 2 ms (was 2 x jitter). Same gpSP 2.3.13. Evidence:
+room suite, APK build.
+
+## v0.10.14 — 2026-12-12 (pre-release, AI-generated, being tested on real consoles)
+
+wifi_driver_swap: mac80211 beacon_loss_count 30 / probe_wait_ms 1500 / max_probe_tries 10 / max_nullfunc_tries 10
+while a downloaded driver is loaded (previous values kept and restored); field: CTRL-EVENT-BEACON-LOSS -> reason 4
+reconnects (5-7 s). linkd RoomGoneWatch: ping the phone every 5 s, 20 s without answer ends the link (giveup).
+net_wfd: one fresh scan + retry when a phone room refuses the key. linkd waits up to 20 s for NetworkManager before
+the restore when the link used it. Cores unchanged (no gpSP / Gambatte release). Evidence: PC suites, field logs.
+
 ## android-v0.4.19 — 2026-12-12 (PixelTether Room for Android, pre-release, AI-generated, not run on a phone)
 
 pt_host: pth_host_solo (query / pause / speed 1-4, no audio above 1 / retro_reset) and pth_host_solo_state

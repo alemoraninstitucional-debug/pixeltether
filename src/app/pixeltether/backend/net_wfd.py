@@ -682,6 +682,11 @@ def _join_wpa(ctx, iface, ssid, psk, phone=False):
 JOINERS = {"nmcli-ap": _join_nmcli, "connman-ap": _join_connman, "iwd-ap": _join_iwd, "hostapd": _join_wpa}
 
 
+def _auth_refused(e):
+    t = str(e).lower()
+    return "password" in t or "secrets" in t or "wps button" in t or "4-way" in t
+
+
 def _country_for_join(ctx, iface, ssid, wait=2.0):
     """Before joining a room: the country the room's own access point advertises, set first whenever the
     console's domain differs (world domain, or another country left by the user's home network or a hint). Field 2026-12-12, RG353V with rtw88 (a driver that follows the kernel's regulatory rules) on
@@ -731,6 +736,7 @@ def setup_connect(ctx, addr):
     if not backends:
         raise PTError("msg.p2p_unsupported", "no access-point backend")
     errors = []
+    auth_retry = False
     for mode, iface in backends:
         ctx.check()
         mark = len(ctx.journal.ops)
@@ -747,6 +753,17 @@ def setup_connect(ctx, addr):
             ctx.log("wifi-direct join via %s failed: %s" % (mode, e))
             errors.append("%s: %s" % (mode, e))
             ctx.journal.undo_since(mark)
+            if phone and _auth_refused(e) and not auth_retry:
+                # field: a phone room opened again under the same name was refused once ("a password is required")
+                # and worked only under another name; one fresh scan and one more try
+                auth_retry = True
+                ctx.log("wifi-direct: the room refused the key; fresh scan and one more try in 3 s")
+                time.sleep(0 if broker._test_mode() else 3)
+                try:
+                    _scan_ssids()
+                except Exception:
+                    pass
+                backends.insert(backends.index((mode, iface)) + 1, (mode, iface))
             continue
         if phone:
             return {"transport": "wifi-direct", "role": "guest", "iface": link_if, "local_ip": local_ip,
