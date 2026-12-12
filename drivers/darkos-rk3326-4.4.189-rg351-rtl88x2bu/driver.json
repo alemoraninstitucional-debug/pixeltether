@@ -56,9 +56,19 @@
   "dt_any": [
     "rk3326-rg351p",
     "rk3326-rg351v",
-    "rk3326-odroidgo3"
+    "rk3326-rg351mp",
+    "rk3326-odroidgo3",
+    "rk3326-r36s",
+    "rk3326-r36h",
+    "rk3326-r45h",
+    "rk3326-r46h",
+    "rk3326-r50h",
+    "rk3326-r50s"
   ],
   "kallsyms_absent": [
     "nl80211_testmode_do"
+  ],
+  "kallsyms_present": [
+    "cfg80211_wext_giwname"
   ]
 }

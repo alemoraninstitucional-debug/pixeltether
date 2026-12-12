@@ -48,7 +48,8 @@
     "7392:a822"
    ],
    "kallsyms_present": [
-    "nl80211_testmode_do"
+    "nl80211_testmode_do",
+    "cfg80211_wext_giwname"
    ],
    "kernel": "4.4.189~needs-app-0.10.13",
    "kernel_release": "4.4.189",
@@ -97,7 +98,8 @@
     "7392:a834"
    ],
    "kallsyms_present": [
-    "nl80211_testmode_do"
+    "nl80211_testmode_do",
+    "cfg80211_wext_giwname"
    ],
    "kernel": "4.4.189~needs-app-0.10.13",
    "kernel_release": "4.4.189",
@@ -146,7 +148,8 @@
     "7392:d811"
    ],
    "kallsyms_present": [
-    "nl80211_testmode_do"
+    "nl80211_testmode_do",
+    "cfg80211_wext_giwname"
    ],
    "kernel": "4.4.189~needs-app-0.10.13",
    "kernel_release": "4.4.189",
@@ -213,7 +216,8 @@
     "7392:f822"
    ],
    "kallsyms_present": [
-    "nl80211_testmode_do"
+    "nl80211_testmode_do",
+    "cfg80211_wext_giwname"
    ],
    "kernel": "4.4.189~needs-app-0.10.13",
    "kernel_release": "4.4.189",
@@ -240,7 +244,14 @@
    "dt_any": [
     "rk3326-rg351p",
     "rk3326-rg351v",
-    "rk3326-odroidgo3"
+    "rk3326-rg351mp",
+    "rk3326-odroidgo3",
+    "rk3326-r36s",
+    "rk3326-r36h",
+    "rk3326-r45h",
+    "rk3326-r46h",
+    "rk3326-r50h",
+    "rk3326-r50s"
    ],
    "files": {
     "8812au.ko": "5aa6f3a0f80f420b192d020294ed4cd840944c8a5d85b3ce50fcc64f2070e66f"
@@ -286,6 +297,9 @@
    "kallsyms_absent": [
     "nl80211_testmode_do"
    ],
+   "kallsyms_present": [
+    "cfg80211_wext_giwname"
+   ],
    "kernel": "4.4.189~needs-app-0.10.13",
    "kernel_release": "4.4.189",
    "modules": [
@@ -311,7 +325,14 @@
    "dt_any": [
     "rk3326-rg351p",
     "rk3326-rg351v",
-    "rk3326-odroidgo3"
+    "rk3326-rg351mp",
+    "rk3326-odroidgo3",
+    "rk3326-r36s",
+    "rk3326-r36h",
+    "rk3326-r45h",
+    "rk3326-r46h",
+    "rk3326-r50h",
+    "rk3326-r50s"
    ],
    "files": {
     "8814au.ko": "b3a1e6485b74b4fb0b7f4ae126932b19548db22aeb0cdaba2c63582c9643461f"
@@ -336,6 +357,9 @@
    ],
    "kallsyms_absent": [
     "nl80211_testmode_do"
+   ],
+   "kallsyms_present": [
+    "cfg80211_wext_giwname"
    ],
    "kernel": "4.4.189~needs-app-0.10.13",
    "kernel_release": "4.4.189",
@@ -362,7 +386,14 @@
    "dt_any": [
     "rk3326-rg351p",
     "rk3326-rg351v",
-    "rk3326-odroidgo3"
+    "rk3326-rg351mp",
+    "rk3326-odroidgo3",
+    "rk3326-r36s",
+    "rk3326-r36h",
+    "rk3326-r45h",
+    "rk3326-r46h",
+    "rk3326-r50h",
+    "rk3326-r50s"
    ],
    "files": {
     "8821cu.ko": "889896753cb753b5f1c92c2c26b222eda7b10b81bca4d5cad165a642a7843ab7"
@@ -387,6 +418,9 @@
    ],
    "kallsyms_absent": [
     "nl80211_testmode_do"
+   ],
+   "kallsyms_present": [
+    "cfg80211_wext_giwname"
    ],
    "kernel": "4.4.189~needs-app-0.10.13",
    "kernel_release": "4.4.189",
@@ -413,7 +447,14 @@
    "dt_any": [
     "rk3326-rg351p",
     "rk3326-rg351v",
-    "rk3326-odroidgo3"
+    "rk3326-rg351mp",
+    "rk3326-odroidgo3",
+    "rk3326-r36s",
+    "rk3326-r36h",
+    "rk3326-r45h",
+    "rk3326-r46h",
+    "rk3326-r50h",
+    "rk3326-r50s"
    ],
    "files": {
     "88x2bu.ko": "9e9b63c57fd3f8c3a3a94b3960000f486fa6c66fad85b3435daefe68b880c9f5"
@@ -456,6 +497,9 @@
    ],
    "kallsyms_absent": [
     "nl80211_testmode_do"
+   ],
+   "kallsyms_present": [
+    "cfg80211_wext_giwname"
    ],
    "kernel": "4.4.189~needs-app-0.10.13",
    "kernel_release": "4.4.189",

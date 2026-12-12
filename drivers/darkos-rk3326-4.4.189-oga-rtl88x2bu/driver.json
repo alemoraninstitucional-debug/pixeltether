@@ -57,6 +57,7 @@
     "rk3326-odroidgo2"
   ],
   "kallsyms_present": [
-    "nl80211_testmode_do"
+    "nl80211_testmode_do",
+    "cfg80211_wext_giwname"
   ]
 }
