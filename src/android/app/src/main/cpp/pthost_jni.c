@@ -297,7 +297,7 @@ JNIEXPORT jint JNICALL Java_io_pixeltether_room_NativeHost_start(JNIEnv *e, jcla
   hc.event = on_event;
   struct pth_host *nh = pth_host_new(&hc);
   if (!nh) { pth_lr_free(LR); LR = NULL; return -3; }
-  pth_host_set_delay(nh, delay > 0 ? delay : 2);
+  pth_host_set_delay(nh, delay >= 0 && delay <= 4 ? delay : 0);   /* 0 = adaptive (network budget), 1..4 fixed */
   pth_host_set_frame_cb(nh, on_nh_frame, NULL);
   for (int i = 0; i < PTH_MAX_PLAYERS; i++) __atomic_store_n(&frame_seq[i], 0u, __ATOMIC_RELEASE);
   /* field: "Open room" fell back at once the first time. The last room's "room closed" (pushed by its thread before

@@ -1,5 +1,27 @@
 # Changelog
 
+## android-v0.4.12 — 2026-12-11 (PixelTether Room for Android, pre-release, AI-generated, not run on a phone)
+
+server.c: phone = Player 1 (slot 0), consoles in arrival order (user's choice); seats kept across a pause (seat_sid/seat_name recorded at start_game; seat_for gives a returning console
+its old slot and reserves the others while rejoin). Field 3-GBA log: slots 0/1 swapped after a pause. Adaptive
+shared delay on the phone (NativeHost.start delay 0; JNI no longer maps 0 to 2). Game sockets: IP_TOS 0xB8,
+SO_PRIORITY 6, TCP_THIN_LINEAR_TIMEOUTS. PTU1 UDP side channel on the game port (PTH_CAP_UDP / PTH_UDP offer,
+HKDF per-connection key, HMAC tags, seq replay window; inputs x32 / transcripts x8 repeated, 20 ms idle resend; TCP
+copies kept; old peers TCP only). New room_udp test: UDP only, 30% loss both ways. Bundles gpSP 2.3.8 + twins 2.3.7..2.0.0. Evidence: room suite incl. new
+room_local seats check (old server.c: 0<->2 swapped), APK build.
+
+## gpsp-v2.3.8 — 2026-12-11 (core release for PixelTether 0.10.x, pre-release, AI-generated)
+
+pt_host client.c (phone room): PTU1 UDP side channel (PTH_CAP_UDP), IP_TOS 0xB8, SO_PRIORITY 6, TCP_THIN_LINEAR_TIMEOUTS.
+
+## gambatte-v1.3.9 — 2026-12-11 (core release for PixelTether 0.10.x, pre-release, AI-generated)
+
+Rebuilt for app 0.10.8 (PT_GB_APP_VERSION only).
+
+## v0.10.8 — 2026-12-11 (pre-release, AI-generated, being tested on real consoles)
+
+Bundles gpSP 2.3.8 (phone room packet priority), Gambatte 1.3.9. Evidence: PC suites.
+
 ## android-v0.4.11 — 2026-12-11 (PixelTether Room for Android, pre-release, AI-generated, not run on a phone)
 
 Bundles gpSP 2.3.7 + twins 2.3.6..2.0.0. Evidence: APK build.

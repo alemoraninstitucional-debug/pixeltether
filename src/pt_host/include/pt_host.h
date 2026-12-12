@@ -200,8 +200,8 @@ const struct pth_trusted_core *pth_trust_find(const struct pth_trusted_core *lis
  * that offers the same game uploads nothing; with a local player and no console game yet, the room's game is
  * the local one (pth_host_room_game). */
 int pth_host_add_local(struct pth_host *h, const struct pth_local_cfg *cfg);
-/* the phone's own player's slot right now (-1: none). It moves to the LAST cable end when a game starts (consoles
- * first, see start_game), so callers re-read it after PTH_EV_STARTED instead of keeping add_local's result. */
+/* the phone's own player's slot right now (-1: none). The phone is Player 1 (slot 0) and the consoles follow in
+ * arrival order (start_game); callers still re-read it after PTH_EV_STARTED instead of keeping add_local's result. */
 int pth_host_local_slot(struct pth_host *h);
 int pth_host_remove_local(struct pth_host *h);                  /* not while a game runs */
 /* explicit mode: input for emulated frame `frame` (frames 0..delay-1 are zero-filled by the host, so the first

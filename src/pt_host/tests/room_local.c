@@ -7,8 +7,8 @@
  *
  *   room_local <core.so> <rom.gba> <remote consoles 0..3> <frames> <cache dir> [--delay D]
  * With 0 consoles the phone plays alone (Start with nobody else in the room). The phone is always slot 0 (Player 1),
- * named in the roster from the moment it was added; in a game the consoles take the first cable ends and the phone
- * the last one (start_game), so the tests look the local slot up with pth_host_local_slot().
+ * named in the roster from the moment it was added; in a game it stays cable end 0 and the consoles follow in
+ * arrival order (start_game); the tests still look the local slot up with pth_host_local_slot().
  *
  * Prints RESULT room_local=PASS/FAIL. */
 #define _GNU_SOURCE
@@ -123,7 +123,7 @@ static const char *env_opt(void *ctx, const char *key)
   return getenv(k);
 }
 
-/* the phone's player is the last cable end once a game runs (server start_game) */
+/* the phone's player is Player 1 (cable end 0) and the consoles follow in arrival order (server start_game) */
 #define LSLOT(h) (pth_host_local_slot(h) < 0 ? 0 : pth_host_local_slot(h))
 #define RSLOT(h) (LSLOT(h) == 0 ? 1 : 0)              /* the first console's slot (spectator tap tests) */
 
@@ -891,12 +891,12 @@ int main(int argc, char **argv)
            s, c->played, c->stalls, c->hashes, (unsigned long long)recs, c->bad ? " BAD" : "");
   }
 
-  /* --boot: check siomulti EWRAM on all remote consoles (consoles = cable ends 0..n-1, the phone = end n) */
+  /* --boot: check siomulti EWRAM on all remote consoles (the phone = end 0, consoles = cable ends 1..n) */
   if (boot_mode && !refused_seen && n >= 1) {
     const unsigned total = n + 1;
     uint32_t xfers0 = 0, efr0 = 0;
     for (unsigned s = 0; s < n; s++) {
-      const unsigned slot = s;                       /* console s is cable end s; the phone is the last end */
+      const unsigned slot = s + 1;                   /* console s is cable end s+1; the phone is end 0 */
       const uint8_t *ram = (const uint8_t *)C[s].mem_data(RETRO_MEMORY_SYSTEM_RAM);
       if (!ram) { fprintf(stderr, "console %u: no EWRAM\n", s); bad = 1; continue; }
       const uint32_t child = rd32_le(ram, 0x00);
@@ -974,7 +974,7 @@ int main(int argc, char **argv)
 
   /* Every console has left (R2 above): the phone's own game must go on, alone (field: the phone lost its game
    * whenever the console left the room). */
-  if (!refused_seen && !bad && n >= 1) {
+  if (!refused_seen && !bad && n == 1) {   /* one console: a run of n >= 2 does the seats check below (glibc TLS per game) */
     int lf0 = -1, lf1 = -1;
     const double tl = now_s();
     while (now_s() - tl < 20) {
@@ -998,7 +998,7 @@ int main(int argc, char **argv)
 
   /* ...and a console that left can come back while the phone plays alone: R2 again, the room saves the phone's
    * game, takes the console in and both play on (field: "game already started" kept it out for good) */
-  if (!refused_seen && !bad && n >= 1) {
+  if (!refused_seen && !bad && n == 1) {   /* one console: a run of n >= 2 does the seats check below (glibc TLS per game) */
     struct core_console *c = &C[0];
     setenv("PT_PHONE_TEST", c->env_val, 1);           /* the same session, as linkd keeps serving it */
     c->buttons = 1u << RETRO_DEVICE_ID_JOYPAD_R2;
@@ -1032,7 +1032,7 @@ int main(int argc, char **argv)
 
   /* "Pause and wait for players" on the phone: the session pauses (the console is told the game ended), the
    * console joins again with R2, and Resume on the phone continues with both */
-  if (!refused_seen && !bad && n >= 1) {
+  if (!refused_seen && !bad && n == 1) {   /* one console: a run of n >= 2 does the seats check below (glibc TLS per game) */
     struct core_console *c = &C[0];
     pth_host_pause_for_players(H);
     double tp = now_s();
@@ -1073,6 +1073,86 @@ int main(int argc, char **argv)
       fprintf(stderr, "pause and wait for players did not work\n");
       bad = 1;
     }
+  }
+
+  /* Seats are kept across a pause (field, 3 GBAs: after a pause the consoles came back in the other order, swapped
+   * cable ends and every game believed it was another player). The first game seated the phone on slot 0 and
+   * Console1..N on slots 1..N; the phone pauses; the consoles come back in REVERSE order; each must get its old slot back,
+   * and the game continues with all of them. (One round only: on the PC every game loads N+1 cores with dlmopen
+   * and glibc runs out of static TLS after a few 4-player games.) */
+  if (!refused_seen && !bad && n >= 2) {
+    int slot_a[8], slot_b[8], ok_seats = 1;
+    for (unsigned s = 0; s < n; s++) slot_a[s] = (int)s + 1;      /* the phone is Player 1 */
+    for (int round = 1; round < 2 && !bad; round++) {
+      pth_host_pause_for_players(H);
+      double tp = now_s();
+      for (;;) {                                               /* every console sees the session end */
+        int any = 0;
+        for (unsigned s = 0; s < n; s++) { C[s].video_real = 0; C[s].run(); if (C[s].ff_inhibited) any = 1; }
+        if (!any || now_s() - tp > 10) break;
+        struct timespec ts = { 0, 2000000 };
+        nanosleep(&ts, NULL);
+      }
+      for (unsigned k = 0; k < n; k++) {                       /* round 0 in order, round 1 reversed */
+        unsigned s = round == 0 ? k : n - 1 - k;
+        setenv("PT_PHONE_TEST", C[s].env_val, 1);
+        C[s].buttons = 1u << RETRO_DEVICE_ID_JOYPAD_R2;
+        C[s].run();
+        C[s].buttons = 0;
+        unsetenv("PT_PHONE_TEST");
+        int ready = 0;
+        tp = now_s();
+        while (now_s() - tp < 30 && !ready) {                  /* ready before the next one presses R2 */
+          for (unsigned t = 0; t < n; t++) C[t].run();
+          struct pth_player_stats q[4];
+          const int m = pth_host_stats(H, q, 4);
+          for (int i = 0; i < m; i++) if (!strcmp(q[i].name, C[s].name) && q[i].state == 3) ready = 1;
+          struct timespec ts = { 0, 2000000 };
+          nanosleep(&ts, NULL);
+        }
+        if (!ready) { fprintf(stderr, "seats: %s not ready (round %d)\n", C[s].name, round); bad = 1; }
+      }
+      struct pth_player_stats q[4];
+      const int m = pth_host_stats(H, q, 4);
+      for (unsigned s = 0; s < n; s++) {
+        int sl = -1;
+        for (int i = 0; i < m; i++) if (!strcmp(q[i].name, C[s].name)) sl = q[i].slot;
+        slot_b[s] = sl;
+      }
+      pth_host_start_game(H);                                  /* Resume */
+      unsigned real = 0, rs[8] = { 0 };
+      tp = now_s();
+      while (now_s() - tp < 60 && real < 60) {
+        struct pth_player_stats qq[4];
+        const int mm = pth_host_stats(H, qq, 4);
+        int cur = 0;
+        for (int i = 0; i < mm; i++) if (qq[i].slot == LSLOT(H)) cur = (int)qq[i].frame;
+        drain_local(H, (unsigned)D, (uint32_t)cur + 4, NULL);
+        real = 1000000;
+        for (unsigned s = 0; s < n; s++) {
+          C[s].video_real = 0; C[s].run();
+          if (C[s].ff_inhibited && C[s].video_real) rs[s]++;
+          if (rs[s] < real) real = rs[s];                      /* the console that played the least */
+        }
+        struct timespec ts = { 0, 1000000 };
+        nanosleep(&ts, NULL);
+      }
+      if (real < 60) {
+        fprintf(stderr, "seats: round %d played %u frames together (", round, real);
+        for (unsigned s = 0; s < n; s++) fprintf(stderr, "%s%s %u ff=%d", s ? ", " : "", C[s].name, rs[s], C[s].ff_inhibited);
+        struct pth_player_stats qq[4];
+        const int mm = pth_host_stats(H, qq, 4);
+        for (int i = 0; i < mm; i++) fprintf(stderr, "; slot %d %s st %d frame %u", qq[i].slot, qq[i].name, qq[i].state, qq[i].frame);
+        fprintf(stderr, ")\n");
+        bad = 1;
+      }
+    }
+    for (unsigned s = 0; s < n && !bad; s++) {
+      fprintf(stderr, "seats: %s slot %d before the pause, %d after coming back in reverse order\n",
+              C[s].name, slot_a[s], slot_b[s]);
+      if (slot_a[s] != slot_b[s] || slot_a[s] < 0) ok_seats = 0;
+    }
+    if (!ok_seats) { fprintf(stderr, "seats were not kept across a pause\n"); bad = 1; }
   }
 
   printf("room_local: players=%u frames=%u delay=%d %.0f fps per console, server resyncs %u, refused %d%s%s\n",

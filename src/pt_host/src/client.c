@@ -17,6 +17,22 @@
 #include "pth_pair.h"
 #include "pth_proto.h"
 
+/* Game traffic on Wi-Fi: DSCP EF (IP_TOS 0xB8) + SO_PRIORITY 6 put the packets in the WMM voice queue (shortest
+ * contention, no wait for aggregation) on Linux/Android stations and group owners; the thin-stream options make TCP
+ * retransmit a lost packet after one RTO instead of backing off exponentially (Linux RTO_MIN is 200 ms: every loss
+ * was a visible freeze). Best effort: an option the kernel refuses changes nothing else. */
+#ifndef TCP_THIN_LINEAR_TIMEOUTS
+#define TCP_THIN_LINEAR_TIMEOUTS 16
+#endif
+static void tune_game_socket(int fd)
+{
+  int one = 1, tos = 0xB8, prio = 6;
+  setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+  setsockopt(fd, IPPROTO_IP, IP_TOS, &tos, sizeof(tos));
+  setsockopt(fd, SOL_SOCKET, SO_PRIORITY, &prio, sizeof(prio));
+  setsockopt(fd, IPPROTO_TCP, TCP_THIN_LINEAR_TIMEOUTS, &one, sizeof(one));
+}
+
 #define TRING 256
 #define PTH_CLIENT_MAX_IN       ((size_t)PTH_MAX_BODY * 2 + 65536)
 #define PTH_CLIENT_MAX_OUT      ((size_t)40u << 20)
@@ -42,6 +58,13 @@ struct pth_client {
   uint32_t in_next;            /* first frame whose input was not sent yet */
   int eof;
   int got_msg;                 /* the phone sent at least one message (it knows this pairing) */
+  /* PTU1 side channel (pth_proto.h) */
+  int ufd;
+  uint64_t utok, utx, urx;
+  uint8_t ukey[32];
+  uint16_t hist[64]; uint32_t hist_first, hist_upto;   /* inputs sent, repeated in every PTU_INPUT */
+  double u_hello_t, u_input_t;
+  uint32_t delay_at_seen;      /* newest PTH_DELAY boundary taken (TCP or UDP) */
 };
 
 static void fail(struct pth_client *c, const char *fmt, const char *a)
@@ -53,6 +76,9 @@ static void fail(struct pth_client *c, const char *fmt, const char *a)
 
 static int qsend(struct pth_client *c, uint8_t type, const void *b, size_t n)
 {
+#ifdef PTH_TEST_HOOKS
+  if (type == PTH_INPUT && c->ufd >= 0 && getenv("PTH_TEST_NO_TCP_INPUT")) return 0;   /* tests: inputs by UDP only */
+#endif
   if (c->fd < 0 || c->need_nonce || n > PTH_MAX_BODY) return -1;
   const size_t lim = c->phase == PTH_C_UPLOADING ? PTH_CLIENT_MAX_OUT : PTH_CLIENT_MAX_OUT_IDLE;
   if (c->out_n > lim || n + PTH_OVERHEAD > lim - c->out_n) return -1;
@@ -97,10 +123,10 @@ struct pth_client *pth_client_new(const struct pth_client_cfg *cfg)
   struct pth_client *c = calloc(1, sizeof(*c));
   if (!c) return NULL;
   c->c = *cfg;
+  c->ufd = -1;
   c->fd = socket(AF_INET, SOCK_STREAM, 0);
   if (c->fd < 0) { fail(c, "socket", NULL); return c; }
-  int one = 1;
-  setsockopt(c->fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+  tune_game_socket(c->fd);
   struct sockaddr_in a;
   memset(&a, 0, sizeof(a));
   a.sin_family = AF_INET;
@@ -118,7 +144,7 @@ struct pth_client *pth_client_new(const struct pth_client_cfg *cfg)
   pth_w_u16(&w, PTH_VERSION); pth_w_str(&w, cfg->name ? cfg->name : "console"); pth_w_str(&w, cfg->build_id ? cfg->build_id : "");
   pth_w_u32(&w, cfg->link_abi); pth_w_bytes(&w, sha, 32); pth_w_u32(&w, (uint32_t)csize);
   /* caps: the console follows pth_client_delay_at every frame (phone_room.c), so the server may change D mid-game */
-  pth_w_u8(&w, PTH_CAP_DYN_DELAY);
+  pth_w_u8(&w, PTH_CAP_DYN_DELAY | PTH_CAP_UDP);
   if (w.err) { fail(c, "bad hello%s", NULL); return c; }
   c->hello_len = w.n;
   uint8_t pre[12];
@@ -170,6 +196,108 @@ static int upload_mem(struct pth_client *c, uint8_t type, const uint8_t *d, size
 static int send_state(struct pth_client *c)
 {
   return upload_mem(c, PTH_STATE, c->c.state, c->c.state_size, 1);
+}
+
+/* a transcript from TCP or UDP: kept unless that ring entry already holds this frame or a newer one (the other
+ * transport's late copy must not overwrite it) */
+static void store_transcript(struct pth_client *c, uint32_t f, const uint8_t *d, size_t body_n)
+{
+  if (c->phase != PTH_C_PLAYING) return;
+  const unsigned k = f % TRING;
+  if (c->txf[k] != UINT32_MAX && c->txf[k] >= f) return;
+  if (body_n + 1 > c->txcap[k]) {
+    size_t cap = body_n + 64;
+    if (cap < 256) cap = 256;
+    uint8_t *p = realloc(c->tx[k], cap);
+    if (!p) return;
+    c->tx[k] = p;
+    c->txcap[k] = cap;
+  }
+  if (body_n) memcpy(c->tx[k], d, body_n);
+  c->txn[k] = body_n;
+  c->txf[k] = f;
+}
+
+#ifdef PTH_TEST_HOOKS
+static int udp_test_drop(void)                    /* tests: PTH_TEST_UDP_LOSS=<percent> drops datagrams on send */
+{
+  const char *e = getenv("PTH_TEST_UDP_LOSS");
+  return e && (rand() % 100) < atoi(e);
+}
+#else
+#define udp_test_drop() 0
+#endif
+
+static void udp_send(struct pth_client *c, uint8_t type, const void *body, size_t n)
+{
+  uint8_t out[PTU_MAX];
+  const size_t k = pth_udp_seal(c->ukey, 'c', c->utok, ++c->utx, type, body, n, out, sizeof(out));
+  if (k && !udp_test_drop()) send(c->ufd, out, k, MSG_DONTWAIT | MSG_NOSIGNAL);
+}
+
+/* PTU1: a UDP socket "connected" to the phone's game port; the phone learns our address from the first datagram */
+static void udp_open(struct pth_client *c, uint64_t tok, unsigned port)
+{
+  int fd = socket(AF_INET, SOCK_DGRAM, 0);
+  if (fd < 0) return;
+  int tos = 0xB8, prio = 6;
+  setsockopt(fd, IPPROTO_IP, IP_TOS, &tos, sizeof(tos));
+  setsockopt(fd, SOL_SOCKET, SO_PRIORITY, &prio, sizeof(prio));
+  struct sockaddr_in a;
+  memset(&a, 0, sizeof(a));
+  a.sin_family = AF_INET;
+  a.sin_port = htons((uint16_t)(port ? port : PTH_PORT));
+  a.sin_addr.s_addr = inet_addr(c->c.host);
+  if (connect(fd, (struct sockaddr *)&a, sizeof(a))) { close(fd); return; }
+  fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+  c->ufd = fd;
+  c->utok = tok; c->utx = 0; c->urx = 0;
+  pth_udp_key(c->ch.key, c->ukey);
+  for (int i = 0; i < 3; i++) udp_send(c, PTU_HELLO, NULL, 0);
+  c->u_hello_t = 0;
+}
+
+static void udp_send_inputs(struct pth_client *c)
+{
+  if (c->ufd < 0 || c->hist_upto <= c->hist_first) return;
+  uint32_t first = c->hist_upto - c->hist_first > 32 ? c->hist_upto - 32 : c->hist_first;
+  uint8_t b[8 + 64];
+  struct pth_w w = { b, 0, sizeof(b), 0 };
+  pth_w_u32(&w, first); pth_w_u8(&w, c->hist_upto - first);
+  for (uint32_t f = first; f < c->hist_upto; f++) pth_w_u16(&w, c->hist[f % 64]);
+  if (!w.err) udp_send(c, PTU_INPUT, b, w.n);
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  c->u_input_t = ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
+static void udp_rx(struct pth_client *c)
+{
+  for (int guard = 0; guard < 64; guard++) {
+    uint8_t buf[PTU_MAX + 1];
+    ssize_t k = recv(c->ufd, buf, sizeof(buf), MSG_DONTWAIT);
+    if (k <= 0) return;
+    uint64_t seq; uint8_t type; const uint8_t *body; size_t bl;
+    if (pth_udp_token(buf, (size_t)k) != c->utok) continue;
+    if (pth_udp_open(c->ukey, 'h', buf, (size_t)k, &seq, &type, &body, &bl) || seq <= c->urx) continue;
+    c->urx = seq;
+    if (type != PTU_TRANSCRIPT || c->phase != PTH_C_PLAYING) continue;
+    struct pth_r r = { body, bl, 0, 0 };
+    if (pth_r_u8(&r) & 1) {
+      uint32_t at = pth_r_u32(&r);
+      unsigned nd = pth_r_u8(&r);
+      if (!r.err && nd >= 1 && nd <= 8 && at >= c->delay_at_seen && !(c->pend_delay == 0 && nd == c->delay && at == c->delay_at_seen)) {
+        c->pend_delay_frame = at; c->pend_delay = nd; c->delay_at_seen = at;
+      }
+    }
+    unsigned cnt = pth_r_u8(&r);
+    for (unsigned i = 0; i < cnt && !r.err; i++) {
+      uint32_t f = pth_r_u32(&r);
+      unsigned len = pth_r_u16(&r);
+      const uint8_t *d = pth_r_bytes(&r, len);
+      if (!r.err) store_transcript(c, f, d, len);
+    }
+  }
 }
 
 static void on_msg(struct pth_client *c, uint8_t t, const uint8_t *b, size_t n)
@@ -225,32 +353,29 @@ static void on_msg(struct pth_client *c, uint8_t t, const uint8_t *b, size_t n)
     c->pend_delay = 0; c->pend_delay_frame = 0;
     c->phase = PTH_C_PLAYING;
     c->in_next = c->delay;                  /* frames 0..delay-1 have no buttons on both sides */
+    c->hist_first = c->hist_upto = c->delay;
+    c->delay_at_seen = 0;
     return;
   case PTH_DELAY: {
     uint32_t at = pth_r_u32(&r);
     unsigned nd = pth_r_u8(&r);
-    if (!r.err && nd >= 1 && nd <= 8) {
+    if (!r.err && nd >= 1 && nd <= 8 && at >= c->delay_at_seen) {
       c->pend_delay_frame = at;
       c->pend_delay = nd;
+      c->delay_at_seen = at;
     }
     return;
   }
   case PTH_TRANSCRIPT: {
     uint32_t f = pth_r_u32(&r);
     if (r.err) return;
-    const unsigned k = f % TRING;
-    const size_t body_n = n - 4;
-    if (body_n + 1 > c->txcap[k]) {
-      size_t cap = body_n + 64;
-      if (cap < 256) cap = 256;
-      uint8_t *p = realloc(c->tx[k], cap);
-      if (!p) return;
-      c->tx[k] = p;
-      c->txcap[k] = cap;
-    }
-    if (body_n) memcpy(c->tx[k], b + 4, body_n);
-    c->txn[k] = body_n;
-    c->txf[k] = f;
+    store_transcript(c, f, b + 4, n - 4);
+    return;
+  }
+  case PTH_UDP: {
+    uint64_t tok = pth_r_u64(&r);
+    unsigned port = pth_r_u16(&r);
+    if (!r.err && tok && c->ufd < 0) udp_open(c, tok, port);
     return;
   }
   case PTH_RESYNC: {
@@ -289,6 +414,16 @@ static void on_msg(struct pth_client *c, uint8_t t, const uint8_t *b, size_t n)
 int pth_client_poll(struct pth_client *c, int timeout_ms)
 {
   if (c->fd < 0) return c->phase;
+  if (c->ufd >= 0) {
+    udp_rx(c);
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    const double t = ts.tv_sec + ts.tv_nsec / 1e9;
+    /* our address for the phone: every 0.25 s until the game runs, then once a second (inputs carry it anyway) */
+    if (t - c->u_hello_t > (c->phase == PTH_C_PLAYING ? 1.0 : 0.25)) { c->u_hello_t = t; udp_send(c, PTU_HELLO, NULL, 0); }
+    /* waiting with no new input for 20 ms (the room waits on us, or our last datagram was lost): repeat it */
+    if (c->phase == PTH_C_PLAYING && c->u_input_t > 0 && t - c->u_input_t > 0.02) udp_send_inputs(c);
+  }
   if (c->in_cnt) {                                    /* inputs batched within one poll */
     uint8_t b[64];
     struct pth_w w = { b, 0, sizeof(b), 0 };
@@ -298,8 +433,10 @@ int pth_client_poll(struct pth_client *c, int timeout_ms)
     c->in_cnt = 0;
   }
   flush(c);
-  struct pollfd pf = { c->fd, POLLIN | (c->out_n ? POLLOUT : 0), 0 };
-  if (poll(&pf, 1, timeout_ms) <= 0) return c->phase;
+  struct pollfd pfs[2] = { { c->fd, POLLIN | (c->out_n ? POLLOUT : 0), 0 }, { c->ufd, POLLIN, 0 } };
+  if (poll(pfs, c->ufd >= 0 ? 2 : 1, timeout_ms) <= 0) return c->phase;
+  if (c->ufd >= 0 && (pfs[1].revents & POLLIN)) udp_rx(c);   /* a transcript by UDP wakes the waiting core too */
+  struct pollfd pf = pfs[0];
   if (pf.revents & POLLOUT) flush(c);
   if (!(pf.revents & (POLLIN | POLLHUP | POLLERR))) return c->phase;
   for (;;) {
@@ -414,7 +551,14 @@ void pth_client_input(struct pth_client *c, uint32_t frame, uint16_t buttons)
   if (!c->in_cnt) c->in_first = frame;
   c->in_buf[c->in_cnt++] = buttons;
   c->in_next = frame + 1;
-  pth_client_poll(c, 0);                            /* goes out at once */
+  if (frame == c->hist_upto) {                      /* PTU1 history: in order, no gaps (as the inputs themselves) */
+    c->hist[frame % 64] = buttons;
+    c->hist_upto = frame + 1;
+  } else if (frame > c->hist_upto || frame < c->hist_first) {
+    c->hist_first = frame; c->hist[frame % 64] = buttons; c->hist_upto = frame + 1;
+  }
+  udp_send_inputs(c);                               /* the last 32 frames: a lost datagram is filled by the next */
+  pth_client_poll(c, 0);                            /* goes out at once (TCP too: the fallback) */
 }
 
 void pth_client_hash(struct pth_client *c, uint32_t frame, uint64_t hash)
@@ -442,6 +586,8 @@ void pth_client_free(struct pth_client *c)
     if (!c->need_nonce) { qsend(c, PTH_BYE, NULL, 0); flush(c); }
     close(c->fd);
   }
+  if (c->ufd >= 0) close(c->ufd);
+  memset(c->ukey, 0, sizeof(c->ukey));
   for (int i = 0; i < TRING; i++) free(c->tx[i]);
   free(c->in); free(c->out); free(c->rs);
   memset(c->ch.key, 0, sizeof(c->ch.key));

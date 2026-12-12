@@ -57,9 +57,35 @@ enum pth_type {
   PTH_CORE_HAVE = 0x8D,
   PTH_STATE_HAVE = 0x8E, /* state received and usable */
   PTH_DELAY = 0x8F,      /* u32 at_frame | u8 new_delay (shared adaptive input delay update) */
+  PTH_UDP = 0x90,        /* u64 token | u16 port: this connection's PTU1 side channel (only after PTH_CAP_UDP) */
 };
 
 #define PTH_CAP_DYN_DELAY 0x01u
+#define PTH_CAP_UDP 0x02u      /* the console speaks PTU1 (UDP side channel for inputs / transcripts) */
+
+/* PTU1: per-frame traffic also goes over UDP, to the same address and port number as the TCP game port, so a lost
+ * Wi-Fi packet does not stall the game behind TCP's retransmission (head-of-line blocking; Linux RTO_MIN 200 ms).
+ * Every datagram repeats the last frames (inputs: up to 32; transcripts: up to 8 that fit), so the next datagram
+ * fills a loss; TCP keeps carrying the same messages as the fallback, and both receivers ignore what they have.
+ * Datagram: "PTU1" | u64 token | u64 seq | u8 type | body | tag[16]
+ *   tag = HMAC-SHA256(ukey, dir || "PTU1".. body)[:16], dir 'c' (console -> server) or 'h' (server -> console),
+ *   ukey = HKDF-SHA256(the connection's PTH2 subkey, info "PTU1 udp"); seq grows per direction and a receiver
+ *   takes only a seq above the highest it accepted (replays / late datagrams dropped). */
+#define PTU_MAX 1400
+#define PTU_OVERHEAD (4 + 8 + 8 + 1 + 16)
+enum ptu_type {
+  PTU_HELLO = 0x01,      /* console -> server, empty: here is my address (sent until the game starts, then 1/s) */
+  PTU_INPUT = 0x06,      /* console -> server: as PTH_INPUT (u32 first_frame | u8 n<=32 | n x u16) */
+  PTU_TRANSCRIPT = 0x86, /* server -> console: u8 flags (1: delay follows) [u32 at | u8 delay] | u8 count |
+                            count x (u32 frame | u16 len | bytes), newest first */
+};
+void pth_udp_key(const uint8_t conn_key[32], uint8_t ukey[32]);
+size_t pth_udp_seal(const uint8_t ukey[32], char dir, uint64_t token, uint64_t seq, uint8_t type,
+                    const void *body, size_t blen, uint8_t *out, size_t cap);
+/* 0 = authentic (fields set), -1 = not PTU1 / bad tag / bad size */
+int pth_udp_open(const uint8_t ukey[32], char dir, const uint8_t *buf, size_t n, uint64_t *seq, uint8_t *type,
+                 const uint8_t **body, size_t *blen);
+uint64_t pth_udp_token(const uint8_t *buf, size_t n);   /* the cleartext token, 0 when not a PTU1 datagram */
 
 enum pth_notice {
   PTH_N_ROM_DIFFERS = 1,       /* players run different games (version / region) */

@@ -169,7 +169,8 @@ class RoomService : Service(), WifiDirectRoom.Callback {
         val extra = TrustList.downloadedTwins(this, dir)
         val rc = NativeHost.start(dir.absolutePath, sys.absolutePath, name, TrustList.ABI, TrustList.current(this),
             (paths + extra.map { it.second }).joinToString("\n"), (ids + extra.map { it.first }).joinToString("\n"),
-            ownerIp, 4, if (RoomState.jit) 0 else 1, 2)
+            ownerIp, 4, if (RoomState.jit) 0 else 1, 0)   // 0 = adaptive shared delay (was fixed 2: field, a console
+                                                          // with 33 ms RTT/jitter waited on 75% of the frames)
         if (rc != 0) { close(getString(R.string.err_server, rc)); return }
         serverUp = true
         addLocalPlayer()
@@ -283,7 +284,7 @@ class RoomService : Service(), WifiDirectRoom.Callback {
     }
 
     private fun syncPlayers() {
-        if (RoomState.localSlot >= 0) {             // the server moves the phone's player to the last cable end
+        if (RoomState.localSlot >= 0) {             // the phone's player is Player 1; re-read after a start
             val ls = NativeHost.localSlot()
             if (ls >= 0) RoomState.localSlot = ls
         }

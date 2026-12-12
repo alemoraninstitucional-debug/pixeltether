@@ -23,12 +23,30 @@
 #include "pth_crypto.h"
 #include "pth_pair.h"
 
+/* Game traffic on Wi-Fi: DSCP EF (IP_TOS 0xB8) + SO_PRIORITY 6 put the packets in the WMM voice queue (shortest
+ * contention, no wait for aggregation) on Linux/Android stations and group owners; the thin-stream options make TCP
+ * retransmit a lost packet after one RTO instead of backing off exponentially (Linux RTO_MIN is 200 ms: every loss
+ * was a visible freeze). Best effort: an option the kernel refuses changes nothing else. */
+#ifndef TCP_THIN_LINEAR_TIMEOUTS
+#define TCP_THIN_LINEAR_TIMEOUTS 16
+#endif
+static void tune_game_socket(int fd)
+{
+  int one = 1, tos = 0xB8, prio = 6;
+  setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+  setsockopt(fd, IPPROTO_IP, IP_TOS, &tos, sizeof(tos));
+  setsockopt(fd, SOL_SOCKET, SO_PRIORITY, &prio, sizeof(prio));
+  setsockopt(fd, IPPROTO_TCP, TCP_THIN_LINEAR_TIMEOUTS, &one, sizeof(one));
+}
+
 #define MAXC 8                 /* connections (4 players + joiners being refused) */
 #define MAXP 8                 /* pairing peers */
 #define MAXK 32                /* paired sessions kept (reused by every connection of a console, LRU) */
 #define KEY_LIFE (12 * 3600.0) /* a pairing stays valid this long while the room is open */
 #define NDRAIN 8               /* refused connections being closed gently (see refuse()) */
 #define HRING 64
+#define UTR 8                  /* transcripts repeated per PTU1 datagram (at most) */
+#define UTMAX 512              /* a longer transcript goes by TCP only */
 
 typedef void (*cap_fn)(void *, size_t);
 typedef size_t (*capd_fn)(int *);
@@ -62,6 +80,14 @@ struct conn {
   uint8_t caps;
   double rtt_ms, jitter_ms, last_rtt_ms;
   int rtt_samples;
+  /* PTU1 side channel (pth_proto.h): offered after HELLO when the console has PTH_CAP_UDP; used once an authentic
+   * datagram came from the console (its address is the source of the last one) */
+  uint64_t utok, utx, urx;
+  uint8_t ukey[32];
+  int uok;
+  struct sockaddr_in uaddr;
+  uint32_t utf[UTR]; uint16_t utn[UTR]; uint8_t ut[UTR][UTMAX];   /* last transcripts, repeated in each datagram */
+  uint32_t ulast; double ulast_t;                                   /* newest transcript sent and when */
 };
 
 struct peer {
@@ -125,12 +151,18 @@ struct pth_host {
   pthread_cond_t acond;        /* CLOCK_MONOTONIC: wakes audio consumer on push_audio / wake */
   int awaiters, awake;         /* atomic */
   int ufd, lfd, stop, started, start_req, end_req;
+  int gfd;                     /* PTU1: UDP on the game port (-1: TCP only) */
   /* a console comes back while the phone plays alone: the phone's game was saved (lc.state) and the session paused;
    * the next start (as soon as the console is ready, or after REJOIN_WAIT) continues it with the console */
   int rejoin;                  /* 1: a console came back (continue as soon as it is ready); 2: the phone paused to
                                   wait for players (continue when the phone says so: pth_host_start_game) */
   double rejoin_t;
   int pause_req;
+  /* who sat where in the last game: a paused game continues with every console on its old cable end (field, 3 GBAs:
+   * after a pause the consoles came back in another order, swapped slots 0/1, and each game believed it was the
+   * other player: no link) */
+  char seat_sid[PTH_MAX_PLAYERS][17], seat_name[PTH_MAX_PLAYERS][32];
+  int seats_kept;
   pthread_mutex_t mu;
   struct conn cn[MAXC];
   struct peer pr[MAXP];
@@ -453,6 +485,83 @@ static void rec_open(struct pth_host *h)
   }
 }
 
+/* ---------------------------------------------------------------- PTU1 */
+#ifdef PTH_TEST_HOOKS
+static int udp_test_drop(void)                    /* tests: PTH_TEST_UDP_LOSS=<percent> drops datagrams on send */
+{
+  const char *e = getenv("PTH_TEST_UDP_LOSS");
+  return e && (rand() % 100) < atoi(e);
+}
+#else
+#define udp_test_drop() 0
+#endif
+
+static void udp_window(struct pth_host *h, struct conn *c, uint32_t f);
+static void udp_transcript(struct pth_host *h, struct conn *c, uint32_t f, const uint8_t *d, size_t len)
+{
+  if (h->gfd < 0 || !c->uok || len > UTMAX) return;
+  const unsigned k = f % UTR;
+  memcpy(c->ut[k], d, len); c->utn[k] = (uint16_t)len; c->utf[k] = f;
+  udp_window(h, c, f);
+}
+
+/* one datagram with the newest transcripts up to frame f; also re-sent while the game waits (a lost LAST datagram
+ * has no successor to repeat it, and the console would wait for TCP's retransmission) */
+static void udp_window(struct pth_host *h, struct conn *c, uint32_t f)
+{
+  uint8_t body[PTU_MAX], out[PTU_MAX];
+  struct pth_w w = { body, 0, PTU_MAX - PTU_OVERHEAD, 0 };
+  if (h->pend_delay) { pth_w_u8(&w, 1); pth_w_u32(&w, h->pend_delay_frame); pth_w_u8(&w, (unsigned)h->pend_delay); }
+  else pth_w_u8(&w, 0);
+  const size_t at_count = w.n;
+  pth_w_u8(&w, 0);
+  unsigned cnt = 0;
+  for (unsigned j = 0; j < UTR; j++) {            /* newest first, consecutive frames only, as many as fit */
+    const uint32_t g = f - j;
+    const unsigned kk = g % UTR;
+    if (c->utf[kk] != g || w.n + 6 + c->utn[kk] > w.cap) break;
+    pth_w_u32(&w, g); pth_w_u16(&w, c->utn[kk]); pth_w_bytes(&w, c->ut[kk], c->utn[kk]);
+    cnt++;
+    if (g == 0) break;
+  }
+  if (w.err || !cnt) return;
+  body[at_count] = (uint8_t)cnt;
+  const size_t n = pth_udp_seal(c->ukey, 'h', c->utok, ++c->utx, PTU_TRANSCRIPT, body, w.n, out, sizeof(out));
+  if (n && !udp_test_drop()) sendto(h->gfd, out, n, MSG_DONTWAIT, (struct sockaddr *)&c->uaddr, sizeof(c->uaddr));
+  c->ulast = f; c->ulast_t = now_s();
+}
+
+static void udp_rx(struct pth_host *h)
+{
+  for (int guard = 0; guard < 64; guard++) {
+    uint8_t buf[PTU_MAX + 1];
+    struct sockaddr_in a;
+    socklen_t al = sizeof(a);
+    ssize_t k = recvfrom(h->gfd, buf, sizeof(buf), MSG_DONTWAIT, (struct sockaddr *)&a, &al);
+    if (k <= 0) return;
+    const uint64_t tok = pth_udp_token(buf, (size_t)k);
+    if (!tok) continue;
+    struct conn *c = NULL;
+    for (int i = 0; i < MAXC; i++)
+      if (h->cn[i].st >= C_HELLO && h->cn[i].utok == tok) { c = &h->cn[i]; break; }
+    if (!c) continue;
+    uint64_t seq; uint8_t type; const uint8_t *body; size_t bl;
+    if (pth_udp_open(c->ukey, 'c', buf, (size_t)k, &seq, &type, &body, &bl) || seq <= c->urx) continue;
+    c->urx = seq;
+    c->uaddr = a;                                 /* replies go where the authentic datagrams come from */
+    if (!c->uok) { c->uok = 1; LOG(h, "%s: UDP side channel up (inputs and transcripts also over UDP)", c->name); }
+    if (type == PTU_INPUT && c->st == C_PLAY && h->L) {
+      struct pth_r r = { body, bl, 0, 0 };
+      uint32_t first = pth_r_u32(&r);
+      unsigned cnt = pth_r_u8(&r);
+      for (unsigned i = 0; i < cnt && i < 32 && !r.err; i++) {
+        unsigned btn = pth_r_u16(&r);
+        if (!r.err) lin(h, (unsigned)c->slot, first + i, btn);
+      }
+    }
+  }
+}
+
 static void on_frame(void *ctx, unsigned s, uint32_t f)
 {
   struct pth_host *h = ctx;
@@ -470,7 +579,11 @@ static void on_frame(void *ctx, unsigned s, uint32_t f)
   if (c && c->st == C_PLAY && !h->resync[s]) {
     uint8_t *b = h->cap[s];
     b[0] = (uint8_t)(f >> 24); b[1] = (uint8_t)(f >> 16); b[2] = (uint8_t)(f >> 8); b[3] = (uint8_t)f;
+#ifdef PTH_TEST_HOOKS
+    if (!(c->uok && getenv("PTH_TEST_NO_TCP_TRANSCRIPT")))   /* tests: only the UDP side channel carries them */
+#endif
     qsend(h, c, PTH_TRANSCRIPT, b, len + 4);
+    udp_transcript(h, c, f, b + 4, len);
     flush(c);
   }
   if (h->fn_cap[s]) h->fn_cap[s](h->cap[s] + 4, 65536);
@@ -643,15 +756,21 @@ static int open_local(struct pth_host *h, int k)
 static int start_game(struct pth_host *h)
 {
   int order[PTH_MAX_PLAYERS], n = 0;
-  /* the consoles first (in roster order), the phone's own player LAST: on the cable the first end is the
-   * multiplayer parent (player 1). A console joins with its game already running and often already waiting in
-   * the game's link screen as player 1, while the phone's game boots when the session starts. With the phone
-   * first, both games believed they were player 1 (field, Four Swords: "communication error"; the recording
-   * replayed with the ends swapped links). */
-  for (int s = 0; s < PTH_MAX_PLAYERS; s++)
+  /* cable ends in slot order: the phone's own player is Player 1 (it holds slot 0 from add_local) and the consoles
+   * follow in the order they arrived (their slots); without the phone, the consoles alone in arrival order.
+   * (The user's choice, 0.4.12. Earlier the phone went last because a console that joined while already waiting in
+   * the game's link screen as player 1 clashed with it, field Four Swords "communication error": consoles should
+   * press R2 before entering the game's multiplayer menu.) */
+  int local_placed = 0;
+  for (int s = 0; s < PTH_MAX_PLAYERS; s++) {
+    if (h->lc.on && h->lc.slot == s && !local_placed && n < PTH_MAX_PLAYERS) { order[n++] = -1; local_placed = 1; }
     for (int i = 0; i < MAXC; i++)
       if (h->cn[i].st == C_READY && h->cn[i].slot == s && n < PTH_MAX_PLAYERS) order[n++] = i;
-  if (h->lc.on && n < PTH_MAX_PLAYERS) order[n++] = -1;     /* -1: the local player */
+  }
+  if (h->lc.on && !local_placed && n < PTH_MAX_PLAYERS) {   /* -1: the local player; Player 1 if its slot was odd */
+    memmove(order + 1, order, (size_t)n * sizeof(order[0]));
+    order[0] = -1; n++;
+  }
   /* one player alone (the phone, or a single console) is a game with an unconnected cable: nothing is linked
    * and the console replays its own game (its core stays unlinked, as this instance does) */
   if (n < 1) {
@@ -676,6 +795,9 @@ static int start_game(struct pth_host *h)
         h->n, h->delay, h->delay_auto ? "auto" : "fixed", wrtt, wjit);
   }
   char err[256];
+  memset(h->seat_sid, 0, sizeof(h->seat_sid));
+  memset(h->seat_name, 0, sizeof(h->seat_name));
+  h->seats_kept = 1;
   for (int k = 0; k < n; k++) {
     if (order[k] < 0) { if (open_local(h, k)) goto fail; continue; }
     struct conn *c = &h->cn[order[k]];
@@ -691,6 +813,10 @@ static int start_game(struct pth_host *h)
     }
     h->slot_conn[k] = order[k];
     c->slot = k;
+    if (k < PTH_MAX_PLAYERS) {
+      snprintf(h->seat_sid[k], sizeof(h->seat_sid[k]), "%s", c->sid);
+      snprintf(h->seat_name[k], sizeof(h->seat_name[k]), "%s", c->name);
+    }
     h->inst[k] = h->c.be->open(h->c.be->ctx, (unsigned)k, slotlib, err, sizeof(err));
     if (!h->inst[k] || h->c.be->load(h->inst[k], c->rom_path)) { SFAIL(h, "start: slot %d: %s", k, err); goto fail; }
     ovr_fn ovr = (ovr_fn)X(h, (unsigned)k, "retro_gpsp_twin_session_overrides");
@@ -754,6 +880,7 @@ static int start_game(struct pth_host *h)
     qsend(h, c, PTH_START, b, w.n);
     flush(c);
     c->st = C_PLAY;
+    for (int j = 0; j < UTR; j++) c->utf[j] = UINT32_MAX;
   }
   roster(h);
   ev(h, PTH_EV_STARTED, -1, (int)h->n, NULL);
@@ -947,16 +1074,30 @@ static void drain_run(struct pth_host *h)
 
 static void hexsha(const uint8_t *s, char out[65]) { pth_hex_encode(s, 32, out); }
 
-static int free_slot(struct pth_host *h)
+static int slot_used(struct pth_host *h, int s)
+{
+  if (h->lc.on && h->lc.slot == s) return 1;
+  for (int i = 0; i < MAXC; i++) if (h->cn[i].st > C_HELLO && h->cn[i].slot == s) return 1;
+  return 0;
+}
+
+/* the slot of a console joining: while a paused game waits (rejoin) a console gets back its old seat and the other
+ * seats of that game stay reserved for their consoles; otherwise the first free one */
+static int seat_for(struct pth_host *h, const struct conn *c)
 {
   const int max = h->c.max_players >= 2 && h->c.max_players <= 4 ? h->c.max_players : 4;
-  for (int s = 0; s < max; s++) {
-    int used = h->lc.on && h->lc.slot == s;
-    for (int i = 0; i < MAXC; i++) if (h->cn[i].st > C_HELLO && h->cn[i].slot == s) used = 1;
-    if (!used) return s;
+  if (h->rejoin && h->seats_kept) {
+    for (int s = 0; s < max && s < PTH_MAX_PLAYERS; s++)
+      if ((h->seat_sid[s][0] && !strcmp(h->seat_sid[s], c->sid)) ||
+          (!h->seat_sid[s][0] && h->seat_name[s][0] && !strcmp(h->seat_name[s], c->name)))
+        if (!slot_used(h, s)) return s;
+    for (int s = 0; s < max && s < PTH_MAX_PLAYERS; s++)
+      if (!slot_used(h, s) && !h->seat_sid[s][0] && !h->seat_name[s][0]) return s;
   }
+  for (int s = 0; s < max; s++) if (!slot_used(h, s)) return s;
   return -1;
 }
+
 
 static void need_rom_or_state(struct pth_host *h, struct conn *c)
 {
@@ -1017,13 +1158,26 @@ static void on_msg(struct pth_host *h, struct conn *c, uint8_t t, const uint8_t 
     }
     if (h->lc.on && h->lc.link_abi != c->link_abi)
       return refuse(h, c, PTH_R_LINK_ABI, "link protocol differs from the other players' core");
-    c->slot = free_slot(h);
+    c->slot = seat_for(h, c);
     if (c->slot < 0) return refuse(h, c, PTH_R_FULL, "room full");
     uint8_t wb[64];
     struct pth_w w = { wb, 0, sizeof(wb), 0 };
     pth_w_u16(&w, PTH_VERSION); pth_w_u8(&w, (unsigned)c->slot); pth_w_u8(&w, (unsigned)(h->c.max_players ? h->c.max_players : 4));
     pth_w_str(&w, h->c.name ? h->c.name : "phone");
     qsend(h, c, PTH_WELCOME, wb, w.n);
+    if ((c->caps & PTH_CAP_UDP) && h->gfd >= 0) {     /* PTU1 side channel for this connection */
+      uint64_t tok = 0;
+      while (!tok) if (pth_random(&tok, sizeof(tok))) break;
+      if (tok) {
+        c->utok = tok; c->utx = 0; c->urx = 0; c->uok = 0;
+        for (int j = 0; j < UTR; j++) c->utf[j] = UINT32_MAX;
+        pth_udp_key(c->ch.key, c->ukey);
+        uint8_t ub[16];
+        struct pth_w uw = { ub, 0, sizeof(ub), 0 };
+        pth_w_u64(&uw, tok); pth_w_u16(&uw, (unsigned)(h->c.pth_port ? h->c.pth_port : PTH_PORT));
+        qsend(h, c, PTH_UDP, ub, uw.n);
+      }
+    }
     send_ping(h, c);   /* measure RTT early so adaptive D is known before START */
     /* the core: a cached / bundled trusted build, else the console's Android twin (if its hash is listed) */
     const char *bund = h->c.bundled_core ? h->c.bundled_core(h->c.ctx, c->build) : NULL;
@@ -1420,7 +1574,7 @@ struct pth_host *pth_host_new(const struct pth_host_cfg *cfg)
   h->c = *cfg;
   h->delay_auto = 1;
   h->delay = 0;
-  h->ufd = h->lfd = -1;
+  h->ufd = h->lfd = h->gfd = -1;
   pthread_mutex_init(&h->mu, NULL);
   pthread_mutex_init(&h->amu, NULL);
   {
@@ -1495,16 +1649,23 @@ int pth_host_run(struct pth_host *h)
   h->ufd = bind_sock(h, SOCK_DGRAM, h->c.pair_port ? h->c.pair_port : PTH_PAIR_PORT);
   h->lfd = bind_sock(h, SOCK_STREAM, h->c.pth_port ? h->c.pth_port : PTH_PORT);
   if (h->ufd < 0 || h->lfd < 0) { ev(h, PTH_EV_ERROR, -1, errno, "cannot open the room ports"); return -1; }
+  h->gfd = bind_sock(h, SOCK_DGRAM, h->c.pth_port ? h->c.pth_port : PTH_PORT);   /* PTU1; TCP only if it fails */
+  if (h->gfd >= 0) {
+    int tos = 0xB8, prio = 6;
+    setsockopt(h->gfd, IPPROTO_IP, IP_TOS, &tos, sizeof(tos));
+    setsockopt(h->gfd, SOL_SOCKET, SO_PRIORITY, &prio, sizeof(prio));
+  } else LOG(h, "UDP game port unavailable: inputs and transcripts go by TCP only");
   LOG(h, "room open: pairing udp %d, game tcp %d", h->c.pair_port ? h->c.pair_port : PTH_PAIR_PORT,
       h->c.pth_port ? h->c.pth_port : PTH_PORT);
   double last_ping = now_s(), last_lcheck = last_ping;
   while (!__atomic_load_n(&h->stop, __ATOMIC_ACQUIRE)) {
-    struct pollfd pf[2 + MAXC];
-    int map[2 + MAXC], np = 0;
+    struct pollfd pf[3 + MAXC];
+    int map[3 + MAXC], np = 0;
     pthread_mutex_lock(&h->mu);
     const int started = h->started;
     pf[np].fd = h->ufd; pf[np].events = POLLIN; map[np++] = -1;
     pf[np].fd = h->lfd; pf[np].events = POLLIN; map[np++] = -2;
+    pf[np].fd = h->gfd; pf[np].events = POLLIN; map[np++] = -3;
     for (int i = 0; i < MAXC; i++)
       if (h->cn[i].st != C_FREE) { pf[np].fd = h->cn[i].fd; pf[np].events = POLLIN | (h->cn[i].out_n ? POLLOUT : 0); map[np++] = i; }
     pthread_mutex_unlock(&h->mu);
@@ -1513,6 +1674,7 @@ int pth_host_run(struct pth_host *h)
     for (int k = 0; k < np; k++) {
       if (!pf[k].revents) continue;
       if (map[k] == -1) pair_rx(h);
+      else if (map[k] == -3) udp_rx(h);
       else if (map[k] == -2) {
         if (pf[k].revents & (POLLERR | POLLHUP | POLLNVAL)) { listener_check(h, 1); continue; }
         int fd = accept(h->lfd, NULL, NULL);
@@ -1534,7 +1696,7 @@ int pth_host_run(struct pth_host *h)
           if (slot < 0) close(fd);
           else {
             int one = 1, ka = 15, ki = 5, kc = 3;
-            setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+            tune_game_socket(fd);
             setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof(one));       /* a console that vanished frees its slot */
             setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &ka, sizeof(ka));
             setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &ki, sizeof(ki));
@@ -1579,6 +1741,9 @@ int pth_host_run(struct pth_host *h)
         else drop_conn(h, c, "timeout");
         continue;
       }
+      if (c->uok && c->st == C_PLAY && h->gfd >= 0 && c->ulast_t > 0 && t - c->ulast_t > 0.02 &&
+          c->utf[c->ulast % UTR] == c->ulast)
+        udp_window(h, c, c->ulast);                 /* nothing new for 20 ms: repeat the newest window */
       if (t - last_ping > 1.0 && c->st > C_HELLO) {
         send_ping(h, c);
       }
@@ -1638,7 +1803,8 @@ int pth_host_run(struct pth_host *h)
   end_game(h, PTH_E_HOST);
   for (int i = 0; i < MAXC; i++) if (h->cn[i].st != C_FREE) drop_conn(h, &h->cn[i], "room closed");
   close(h->ufd); if (h->lfd >= 0) close(h->lfd);
-  h->ufd = h->lfd = -1;
+  if (h->gfd >= 0) close(h->gfd);
+  h->ufd = h->lfd = h->gfd = -1;
   for (int i = 0; i < NDRAIN; i++) if (h->drain[i].fd >= 0) { close(h->drain[i].fd); h->drain[i].fd = -1; }
   pthread_mutex_unlock(&h->mu);
   return 0;

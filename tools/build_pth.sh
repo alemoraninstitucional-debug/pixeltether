@@ -9,7 +9,7 @@ cp $V/src/gpsp/libretro/pt_sha256.h $P/include/pt_sha256.h
 cp $V/src/gpsp/libretro/libretro-common/include/libretro.h $P/include/libretro.h 2>/dev/null || \
   cp /opt/pt-buster/work/src/gpsp/libretro/libretro-common/include/libretro.h $P/include/libretro.h
 CC=gcc; [ $arch = arm64 ] && CC=aarch64-linux-gnu-gcc
-CF="-O2 -g -Wall -Wextra -Wno-unused-parameter -std=gnu11 -I$P/include -I$P/adapters/libretro -fPIC"
+CF="-O2 -g -Wall -Wextra -Wno-unused-parameter -std=gnu11 -I$P/include -I$P/adapters/libretro -fPIC -DPTH_TEST_HOOKS"   # test hooks: PC test builds only
 SRCS="$P/src/crypto.c $P/src/pair.c $P/src/proto.c $P/src/coro.c $P/src/coro_switch.S $P/src/linked.c"
 [ -f $P/src/server.c ] && SRCS="$SRCS $P/src/server.c $P/src/trust.c $P/src/client.c"
 SRCS="$SRCS $P/adapters/libretro/pth_libretro.c $P/adapters/libretro/pt_frontend.c $P/adapters/libretro/pt_netlink.c"

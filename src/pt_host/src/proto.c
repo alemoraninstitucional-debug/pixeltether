@@ -115,3 +115,48 @@ int pth_r_str(struct pth_r *r, char *out, size_t cap)
 bad:
   r->err = 1; out[0] = 0; return -1;
 }
+
+/* ---------------------------------------------------------------- PTU1 (UDP side channel) */
+void pth_udp_key(const uint8_t conn_key[32], uint8_t ukey[32])
+{
+  static const uint8_t zero[32];                  /* RFC 5869 default salt: HashLen zero bytes */
+  pth_hkdf_sha256(conn_key, 32, zero, sizeof(zero), (const uint8_t *)"PTU1 udp", 8, ukey, 32);
+}
+
+static void put64(uint8_t *p, uint64_t v) { for (int i = 0; i < 8; i++) p[i] = (uint8_t)(v >> (56 - 8 * i)); }
+static uint64_t get64(const uint8_t *p) { uint64_t v = 0; for (int i = 0; i < 8; i++) v = v << 8 | p[i]; return v; }
+
+size_t pth_udp_seal(const uint8_t ukey[32], char dir, uint64_t token, uint64_t seq, uint8_t type,
+                    const void *body, size_t blen, uint8_t *out, size_t cap)
+{
+  if (blen + PTU_OVERHEAD > cap || blen + PTU_OVERHEAD > PTU_MAX) return 0;
+  memcpy(out, "PTU1", 4);
+  put64(out + 4, token);
+  put64(out + 12, seq);
+  out[20] = type;
+  if (blen) memmove(out + 21, body, blen);
+  uint8_t tag[32];
+  pth_hmac_sha256_3(ukey, 32, &dir, 1, out, 21 + blen, NULL, 0, tag);
+  memcpy(out + 21 + blen, tag, 16);
+  return 21 + blen + 16;
+}
+
+uint64_t pth_udp_token(const uint8_t *buf, size_t n)
+{
+  if (n < PTU_OVERHEAD || n > PTU_MAX || memcmp(buf, "PTU1", 4)) return 0;
+  return get64(buf + 4);
+}
+
+int pth_udp_open(const uint8_t ukey[32], char dir, const uint8_t *buf, size_t n, uint64_t *seq, uint8_t *type,
+                 const uint8_t **body, size_t *blen)
+{
+  if (!pth_udp_token(buf, n)) return -1;
+  uint8_t tag[32];
+  pth_hmac_sha256_3(ukey, 32, &dir, 1, buf, n - 16, NULL, 0, tag);
+  if (!pth_ct_equal(tag, buf + n - 16, 16)) return -1;
+  *seq = get64(buf + 12);
+  *type = buf[20];
+  *body = buf + 21;
+  *blen = n - PTU_OVERHEAD;
+  return 0;
+}
