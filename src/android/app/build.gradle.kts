@@ -23,8 +23,8 @@ android {
         applicationId = "io.pixeltether.room"
         minSdk = 29
         targetSdk = 34
-        versionCode = 17
-        versionName = "0.4.10"
+        versionCode = 18
+        versionName = "0.4.11"
         ndk { abiFilters += listOf("arm64-v8a") }
         externalNativeBuild { cmake { arguments += listOf("-DANDROID_STL=none") } }
     }

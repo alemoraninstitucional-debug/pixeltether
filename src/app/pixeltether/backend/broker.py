@@ -961,7 +961,9 @@ def read_safe(path):
     """False for an attribute whose read handler acts (ACTION_ON_READ): callers must not open it."""
     return os.path.basename(os.path.realpath(path)) not in ACTION_ON_READ and \
         os.path.basename(path) not in ACTION_ON_READ
-PAUSABLE_PROCS = ("usb_gadgetd",)
+PAUSABLE_PROCS = ("usb_gadgetd", "muos_keepalive")
+# processes found by their script path (a shell script's comm is "sh" or a truncated name): name -> exact path
+PAUSABLE_SCRIPTS = {"muos_keepalive": "/opt/muos/script/web/keepalive.sh"}
 UDC_NAME_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
 
 
@@ -1138,9 +1140,17 @@ def find_procs(name):
         entries = os.listdir(proc_dir())
     except OSError:
         return pids
+    script = PAUSABLE_SCRIPTS.get(name)
+    if script and _test_mode() and os.environ.get("PT_MUOS_ROOT"):
+        script = os.environ["PT_MUOS_ROOT"] + script
     for n in entries:
         if n.isdigit():
             try:
+                if script:                      # an argument of the command line is exactly that script
+                    with open(os.path.join(proc_dir(), n, "cmdline"), "rb") as f:
+                        if script.encode() in f.read().split(b"\0"):
+                            pids.append(int(n))
+                    continue
                 with open(os.path.join(proc_dir(), n, "comm")) as f:
                     if f.read().strip() == name:
                         pids.append(int(n))
@@ -1150,7 +1160,8 @@ def find_procs(name):
 
 
 def proc_signal(pid, name, sig):
-    """SIGSTOP / SIGCONT to a process named usb_gadgetd (muOS gadget daemon): pause, never kill."""
+    """SIGSTOP / SIGCONT to a pausable muOS process (usb_gadgetd, the gadget daemon; muos_keepalive, the network
+    keepalive script): pause, never kill."""
     v_int(pid, 2, 4194304, "pid")
     if sig not in ("STOP", "CONT") or pid not in find_procs(name):
         raise BrokerError("msg.bad_args", "process signal")

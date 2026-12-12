@@ -1,5 +1,24 @@
 # Changelog
 
+## android-v0.4.11 — 2026-12-11 (PixelTether Room for Android, pre-release, AI-generated, not run on a phone)
+
+Bundles gpSP 2.3.7 + twins 2.3.6..2.0.0. Evidence: APK build.
+
+## gpsp-v2.3.7 — 2026-12-11 (core release for PixelTether 0.10.x, pre-release, AI-generated)
+
+Rebuilt for app 0.10.7 (PT_APP_VERSION only).
+
+## gambatte-v1.3.8 — 2026-12-11 (core release for PixelTether 0.10.x, pre-release, AI-generated)
+
+Rebuilt for app 0.10.7 (PT_GB_APP_VERSION only).
+
+## v0.10.7 — 2026-12-11 (pre-release, AI-generated, being tested on real consoles)
+
+net_hotspot.pause_muos_keepalive (setup_guest, muOS only): SIGSTOP /opt/muos/script/web/keepalive.sh (found by exact
+cmdline path; broker PAUSABLE_SCRIPTS), journaled proc_cont resumes it. Field 0.10.6 log: supplicant socket gone
+64 s after joining the phone room (keepalive: 3 x 20 s checks, then S02network.sh connect). Bundles gpSP 2.3.7,
+Gambatte 1.3.8. Evidence: PC suites (test_muos_keepalive).
+
 ## android-v0.4.10 — 2026-12-11 (PixelTether Room for Android, pre-release, AI-generated, not run on a phone)
 
 WifiDirectRoom health check is log-only (0.4.7's re-create dropped the consoles: field log shows it 30 s after

@@ -325,6 +325,20 @@ def _own_station(ctx):
     return path
 
 
+def pause_muos_keepalive(ctx):
+    """muOS 2606 runs a network keepalive (script/web/keepalive.sh, started when its Wi-Fi connects): every 20 s it
+    checks the link and after 3 failed checks reconnects the user's saved profile, restarting wpa_supplicant. Field,
+    RG34XXSP: 64 s after joining a phone room the supplicant was replaced and the console was back off the room,
+    every game. While PixelTether's Wi-Fi link is up the keepalive is paused (SIGSTOP, never killed, no muOS file
+    touched); the journal resumes it (SIGCONT) when the link ends, also after a crash (next start undoes the journal)."""
+    if not broker.muos_net_present():
+        return
+    for pid in broker.find_procs("muos_keepalive"):
+        ctx.journal.add("proc_cont", pid=pid, name="muos_keepalive")
+        rc, out = broker.proc_signal(pid, "muos_keepalive", "STOP")
+        ctx.log("muOS network keepalive (pid %d) paused while linked%s" % (pid, "" if rc == 0 else ": " + out[:60]))
+
+
 def setup_guest(ctx, ssid, pw, assign=True):
     _check(ssid, pw)
     ctrl = nc.find_sta_ctrl() or _own_station(ctx)
@@ -355,6 +369,7 @@ def setup_guest(ctx, ssid, pw, assign=True):
             if time.monotonic() > end:
                 raise PTError("msg.peer_not_found", "could not join " + ssid)
             ctx.sleep(0.5)
+    pause_muos_keepalive(ctx)
     if not assign:
         return {"transport": "hotspot", "role": "guest", "iface": iface, "local_ip": None,
                 "peer_ip": None, "peer_name": ssid, "extra": {"ssid": ssid}}
