@@ -284,16 +284,17 @@ class SessionServiceTests(Base):
         p = self.start_connected(env, iface="wlan0")
         st = self.status(env)
         self.assertEqual((st["profile"], st["qos"]), ("low_latency", True))   # Optimized: default for Wi-Fi
-        self.assertEqual(self.fe.power_save(), "on")                      # Optimized never touches it
+        self.assertEqual(self.fe.power_save(), "off")                     # every Wi-Fi link: power saving off
         self.assertEqual(rpc(env, "profile.get"), {"profile": "low_latency", "pref": "low_latency",
                                                    "session_active": False})
         r = rpc(env, "profile.set", {"profile": "normal"})
-        self.assertEqual((r["profile"], r["applied"], r["failed"]), ("normal", [], []))
-        self.assertEqual(self.fe.power_save(), "on")
+        self.assertEqual((r["profile"], r["applied"], r["failed"]), ("normal", ["power_save"], []))
+        self.assertEqual(self.fe.power_save(), "off")
         self.assertTrue(wait_for(lambda: self.status(env)["profile"] == "normal", 3))
         self.assertFalse(self.status(env)["qos"])
         r = rpc(env, "profile.set", {"profile": "turbo"})
         self.assertIn("power_save", r["applied"])
+        self.assertIn("keepalive", r["applied"])
         self.assertTrue(r["experimental"])
         self.assertEqual(self.fe.power_save(), "off")
         # refused while a game session is active
@@ -312,7 +313,7 @@ class SessionServiceTests(Base):
         r = rpc(env, "profile.set", {"profile": "turbo"})
         self.assertEqual((r["applied"], r["failed"]), (["keepalive"], ["power_save"]))
         r = rpc(env, "profile.set", {"profile": "auto"})                 # legacy name: Optimized
-        self.assertEqual((r["profile"], r["failed"]), ("low_latency", []))
+        self.assertEqual((r["profile"], r["failed"]), ("low_latency", ["power_save"]))   # every mode tries it now
         self.assertEqual(rpc(env, "profile.get")["pref"], "low_latency")
 
     def test_diag_through_rpc_with_progress_and_cancel(self):

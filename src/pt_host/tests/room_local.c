@@ -289,11 +289,29 @@ static void sleep_ms(int ms)
   nanosleep(&ts, NULL);
 }
 
+static int vsync_mode;                            /* --vsync: consoles run like a real frontend (one retro_run per
+                                                     60 Hz screen refresh; a frame without its data is a lost refresh) */
 static void *console_thread_main(void *arg)
 {
   struct core_console *c = (struct core_console *)arg;
   uint32_t rng = 0x12345678u ^ ((c->idx + 1) * 0x9E3779B9u);
+  double next_vs = now_s();
   while (!c->done && now_s() - c->t0 < 300) {
+    if (vsync_mode) {                               /* wait for the next refresh, whatever the last frame did */
+      next_vs += 1.0 / 60.0;
+      double w = next_vs - now_s();
+      if (w > 0) { struct timespec ts = { 0, (long)(w * 1e9) }; nanosleep(&ts, NULL); } else next_vs = now_s();
+      c->buttons = pad(c->idx + 1, c->played + (uint32_t)c->delay_D, (uint32_t)c->delay_D);
+      c->video_real = 0;
+      c->run();
+      if (!c->ff_inhibited) { c->exited_early = 1; fprintf(stderr, "console %u: ended early (%s)\n", c->idx, c->last_msg); c->bad = 1; c->done = 1; break; }
+      if (c->video_real) {
+        if (c->tplay == 0.0) c->tplay = now_s();
+        c->played++;
+        if (c->played >= c->target_frames) { c->done = 1; break; }
+      } else if (c->tplay != 0.0) c->stalls++;
+      continue;
+    }
     if (c->slow_ms > 0) {
       int extra = 0;
       if (c->jitter_ms > 0) {
@@ -542,6 +560,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[i], "--delay") && i + 1 < argc) D = atoi(argv[++i]);
     else if (!strcmp(argv[i], "--corrupt") && i + 1 < argc) corrupt_at = atoi(argv[++i]);
     else if (!strcmp(argv[i], "--paced")) paced = 1;
+    else if (!strcmp(argv[i], "--vsync")) { paced = 1; vsync_mode = 1; }
     else if (!strcmp(argv[i], "--boot")) boot_mode = 1;
     else if (!strcmp(argv[i], "--slow") && i + 1 < argc) {
       const char *a = argv[++i];
@@ -726,7 +745,7 @@ int main(int argc, char **argv)
   int64_t max_local_lag = 0;
   for (unsigned s = 0; s < n; s++) if (C[s].done) done++;
 
-  if (slow_ms > 0) {
+  if (slow_ms > 0 || vsync_mode) {
     pthread_t cth[MAX_CON];
     int spawned[MAX_CON] = { 0 };
     for (unsigned s = 0; s < n; s++) {

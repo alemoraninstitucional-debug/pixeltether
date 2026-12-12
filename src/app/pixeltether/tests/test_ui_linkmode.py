@@ -67,7 +67,7 @@ class LinkModePopup(Base):
         self.assertIn("battery", " ".join(r.text for r in app.screen.rows(app)))
         self.press(app, A)
         self.assertEqual(app.dialog.kind, "confirm")
-        self.assertIn("power saving off", app.dialog.text)
+        self.assertIn("keeps the Wi-Fi radio busy", app.dialog.text)
         self.press(app, B)                                 # No: still in the popup, nothing applied
         self.assertIsInstance(app.screen, LinkModeScreen)
         self.assertEqual(self.profile_sets(), [])

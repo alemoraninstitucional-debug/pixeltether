@@ -1,10 +1,13 @@
 """Wi-Fi connection modes (v0.8.2): normal | low_latency ("Optimized", the default) | turbo.
 
-  normal       no change at all.
-  low_latency  "Optimized": QoS marking + background scans suspended (bgscan). Wi-Fi power saving is NOT
-               touched (the user asked for it to stay on unless Turbo is chosen).
-  turbo        Optimized + Wi-Fi power saving off (broker op, verified, journaled, restored on disconnect or
-               crash recovery) + 0.5 s keepalive. Uses more battery.
+  normal       Wi-Fi power saving off during a Wi-Fi link (see below), nothing else.
+  low_latency  "Optimized": power saving off + QoS marking + background scans suspended (bgscan).
+  turbo        Optimized + 0.5 s keepalive (the radio kept busy). Uses more battery.
+Wi-Fi power saving is turned off for EVERY Wi-Fi link (v0.10.9, the user's choice "every change that makes it
+smoother, on every console"): field, RG353V / RG34XXSP (rtl8821cs) in a phone room with power saving on, the room's
+data came in bursts about every 100 ms (the radio sleeps between beacons), the console lost half of its screen
+refreshes waiting and the game ran at ~41 fps instead of 60; a PC model with 100 ms bursts gave 25 fps. Broker op,
+verified, journaled, restored on disconnect or crash recovery. USB links never touch Wi-Fi.
   auto         kept only so an old stored preference still parses: it means low_latency (canonical()).
 The UI offers the choice in a popup right after a Wi-Fi link (never for USB) and in Status.
 
@@ -86,12 +89,13 @@ def apply(journal, iface, transport, profile):
     errors = journal.undo_kinds(JOURNAL_KINDS)
     res = {"profile": profile, "applied": [], "unsupported": [], "failed": ["restore:" + e for e in errors],
            "qos": False, "experimental": profile == "turbo", "probe_interval": None}
-    if profile == "normal":
+    wifi = transport in WIFI_TRANSPORTS
+    if profile == "normal" and not wifi:
         return res
     if not iface or not nc.iface_exists(iface):
-        res["unsupported"] += (["power_save"] if profile == "turbo" else []) + ["bgscan"]
+        res["unsupported"] += (["power_save"] if wifi else []) + (["bgscan"] if profile != "normal" else [])
     else:
-        if profile == "turbo":           # only Turbo turns Wi-Fi power saving off
+        if wifi:                         # every Wi-Fi link: power saving off (see the module doc)
             try:
                 r = broker.apply_optimizations(iface, {"power_save": "off"})
             except broker.BrokerError:
@@ -102,8 +106,11 @@ def apply(journal, iface, transport, profile):
                 res["applied"].append(a["name"])
             res["unsupported"] += r["unsupported"]
             res["failed"] += r["failed"]
-        b = _bgscan(journal, iface, transport)
-        res[b].append("bgscan")
+        if profile != "normal":
+            b = _bgscan(journal, iface, transport)
+            res[b].append("bgscan")
+    if profile == "normal":
+        return res
     res["qos"] = transport not in (None, "usb")
     if profile == "turbo":
         res["probe_interval"] = TURBO_PROBE_INTERVAL

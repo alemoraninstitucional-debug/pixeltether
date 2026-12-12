@@ -35,6 +35,7 @@
 
 #define PR_PAD_RING       256u
 #define PR_LOCAL_PAUSE_MS 400
+#define PR_TX_WAIT_MS 8          /* longest wait inside retro_run for a frame's data before giving the refresh up */
 
 /* Core exports implemented in libretro.c / input.c */
 bool retro_gpsp_twin_session_overrides(int builtin_bios, int interpreter);
@@ -91,10 +92,23 @@ static struct {
 
   /* Session stats */
   unsigned stalls;
+  unsigned waited;             /* frames whose data came during the short wait (a refresh saved) */
   unsigned hashes;
   unsigned resyncs;
   unsigned feed_errors;
+
+  /* timing diagnostics, one log line per 600 frames: how late the late data was (ms from the refresh that missed
+   * it until it arrived), how many later frames were already there when it came (bursts), and how many frames
+   * were waiting ahead on an ordinary frame (buffer depth). Steady lateness = the delay is shorter than the
+   * network round trip; big bursts after a wait = the Wi-Fi delivers in clumps. */
+  int64_t stall_since;
+  uint16_t late_ms[256]; unsigned nlate;
+  unsigned burst_sum, burst_max, nburst;
+  unsigned depth_sum, depth_n, depth_zero;
+  unsigned win_stalls, win_waited;
 } pr;
+
+static void pr_timing_window(void);
 
 static int64_t pr_now_ms(void)
 {
@@ -241,10 +255,12 @@ static void phone_room_end(const char *reason, const char *err_msg, bool notify)
     snprintf(msg, sizeof(msg), "%s", err_msg);
 
   if (pr.active || pr.cl || pr.started) {
-    replica_log_line("phone room: ended (%s)%s%s frames=%u stalls=%u hashes=%u resyncs=%u feed_err=%u",
+    replica_log_line("phone room: ended (%s)%s%s frames=%u stalls=%u waited=%u hashes=%u resyncs=%u feed_err=%u",
                      reason ? reason : "-", msg[0] ? ": " : "", msg,
-                     pr.frame, pr.stalls, pr.hashes, pr.resyncs, pr.feed_errors);
+                     pr.frame, pr.stalls, pr.waited, pr.hashes, pr.resyncs, pr.feed_errors);
   }
+  if (pr.started && pr.cl && (pr.depth_n || pr.nlate))
+    pr_timing_window();                     /* the last, partial window */
   if (pr.started) {
     retro_gpsp_twin_set_pad_hook(NULL);
     retro_pt_link_detach();
@@ -349,6 +365,10 @@ static bool pr_begin_client(void)
   pr.last_msg_ms = 0;
   pr.frame = 0;
   pr.stalls = 0;
+  pr.waited = 0;
+  pr.stall_since = 0;
+  pr.nlate = 0; pr.burst_sum = pr.burst_max = pr.nburst = 0; pr.depth_sum = pr.depth_n = pr.depth_zero = 0;
+  pr.win_stalls = pr.win_waited = 0;
   pr.hashes = 0;
   pr.resyncs = 0;
   pr.feed_errors = 0;
@@ -548,6 +568,32 @@ bool phone_room_toggle(void)
   return true;
 }
 
+static unsigned pr_ahead(uint32_t f)
+{
+  const uint8_t *d; size_t n; unsigned k = 0;
+  while (k < 16 && pth_client_transcript(pr.cl, f + 1 + k, &d, &n)) k++;
+  return k;
+}
+
+static int cmp_u16(const void *a, const void *b) { return (int)*(const uint16_t *)a - (int)*(const uint16_t *)b; }
+
+static void pr_timing_window(void)
+{
+  unsigned p50 = 0, p95 = 0, mx = 0;
+  if (pr.nlate) {
+    qsort(pr.late_ms, pr.nlate, sizeof(pr.late_ms[0]), cmp_u16);
+    p50 = pr.late_ms[pr.nlate / 2]; p95 = pr.late_ms[(pr.nlate * 95) / 100]; mx = pr.late_ms[pr.nlate - 1];
+  }
+  replica_log_line("phone room timing: frames %u-%u delay %u: refreshes lost %u, saved by waiting %u; late data %u x "
+                   "(p50 %u ms, p95 %u ms, max %u ms); after a wait %.1f more frames were already there (max %u); "
+                   "frames ahead on time avg %.1f, none ahead %u",
+                   pr.frame + 1 > 600 ? pr.frame + 1 - 600 : 0, pr.frame, pr.delay, pr.win_stalls, pr.win_waited,
+                   pr.nlate, p50, p95, mx, pr.nburst ? (double)pr.burst_sum / pr.nburst : 0.0, pr.burst_max,
+                   pr.depth_n ? (double)pr.depth_sum / pr.depth_n : 0.0, pr.depth_zero);
+  pr.nlate = 0; pr.burst_sum = pr.burst_max = pr.nburst = 0; pr.depth_sum = pr.depth_n = pr.depth_zero = 0;
+  pr.win_stalls = pr.win_waited = 0;
+}
+
 int phone_room_run_frame_begin(void)
 {
   int ph;
@@ -650,9 +696,35 @@ int phone_room_run_frame_begin(void)
     return PHONE_STEP_NORMAL;
 
   if (!pth_client_transcript(pr.cl, pr.frame, &tx, &tn)) {
-    pr.stalls++;
-    pr.last_run_ms = pr_now_ms();
-    return PHONE_STEP_STALL;
+    if (!pr.stall_since) pr.stall_since = pr_now_ms();
+    /* The data of this frame is often only a few ms late (Wi-Fi): waiting for it here (poll wakes on the UDP or
+     * TCP packet) costs those ms, while giving up costs the whole screen refresh (16.7 ms) and the game slows
+     * down. The wait stays well inside the refresh: emulating a frame takes 2-5 ms on these consoles. */
+    const int64_t w0 = pr_now_ms();
+    int got = 0;
+    while (pr_now_ms() - w0 < PR_TX_WAIT_MS) {
+      ph = pth_client_poll(pr.cl, 1);
+      if (ph != PTH_C_PLAYING) break;
+      if (pth_client_transcript(pr.cl, pr.frame, &tx, &tn)) { got = 1; break; }
+    }
+    if (!got) {
+      pr.stalls++;
+      pr.win_stalls++;
+      pr.last_run_ms = pr_now_ms();
+      return PHONE_STEP_STALL;
+    }
+    pr.waited++;
+    pr.win_waited++;
+  }
+  if (pr.stall_since) {                     /* this frame's data was late: by how much, and did more come with it */
+    const int64_t late = pr_now_ms() - pr.stall_since;
+    if (pr.nlate < 256) pr.late_ms[pr.nlate++] = (uint16_t)(late > 65535 ? 65535 : late);
+    const unsigned b = pr_ahead(pr.frame);
+    pr.burst_sum += b; pr.nburst++; if (b > pr.burst_max) pr.burst_max = b;
+    pr.stall_since = 0;
+  } else {
+    const unsigned a = pr_ahead(pr.frame);
+    pr.depth_sum += a; pr.depth_n++; if (!a) pr.depth_zero++;
   }
 
   if (retro_pt_link_feed(tx, tn) != 0) {
@@ -697,6 +769,8 @@ void phone_room_run_frame_end(void)
     }
   }
 
+  if ((pr.frame + 1) % 600 == 0)
+    pr_timing_window();
   pr.frame++;
   pr.last_run_ms = pr_now_ms();
 }

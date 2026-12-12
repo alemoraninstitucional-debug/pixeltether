@@ -161,7 +161,8 @@ class NetworkOptimization(ScreenCase):
     def test_turbo_warns_and_needs_confirmation(self):
         app = self.make_app()
         self.open(app, "optimize")
-        self.assertIn("Turbo turns Wi-Fi power saving off: more battery use.", self.texts(app))
+        self.assertIn("During a Wi-Fi link, Wi-Fi power saving is always off (smoother) and comes back when you leave. "
+                      "Turbo also keeps the radio busy: more battery use.", self.texts(app))
         self.press(app, DOWN, DOWN, A)
         self.assertEqual(app.dialog.kind, "confirm")
         self.assertIn("battery drains faster", app.dialog.text)

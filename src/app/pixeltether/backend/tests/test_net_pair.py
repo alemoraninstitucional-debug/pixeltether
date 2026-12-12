@@ -165,18 +165,33 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(net_profile.canonical("auto"), "low_latency")
         self.fe.set_power_save("on")
         r = net_profile.apply(self.j, "wlan0", "wifi-direct", "auto")
-        self.assertEqual((r["profile"], self.fe.power_save()), ("low_latency", "on"))
+        self.assertEqual((r["profile"], self.fe.power_save()), ("low_latency", "off"))
         self.assertNotIn("auto", net_profile.VISIBLE)
 
-    def test_optimized_never_touches_power_save(self):
+    def test_every_wifi_mode_turns_power_save_off_and_restores(self):
+        # v0.10.9: power saving made a phone room's data come in ~100 ms bursts (41 fps instead of 60)
+        for prof in ("normal", "low_latency", "turbo"):
+            self.fe.set_power_save("on")
+            r = net_profile.apply(self.j, "wlan0", "wifi-direct", prof)
+            self.assertEqual(self.fe.power_save(), "off", prof)
+            self.assertIn("power_save", r["applied"], prof)
+            self.assertEqual(self.j.undo_kinds(net_profile.JOURNAL_KINDS), [])
+            self.assertEqual(self.fe.power_save(), "on", prof)  # previous value back (disconnect)
+
+    def test_optimized_extras(self):
         self.fe.set_power_save("on")
         r = net_profile.apply(self.j, "wlan0", "wifi-direct", "low_latency")
-        self.assertEqual(self.fe.power_save(), "on")
-        self.assertNotIn("power_save", r["applied"] + r["unsupported"] + r["failed"])
         self.assertIn("bgscan", r["unsupported"])          # not a station-LAN session
         self.assertTrue(r["qos"])
         self.assertFalse(r["experimental"])
         self.assertIsNone(r["probe_interval"])
+
+    def test_usb_never_touches_wifi(self):
+        self.fe.set_power_save("on")
+        for prof in ("normal", "low_latency", "turbo"):
+            r = net_profile.apply(self.j, "wlan0", "usb", prof)
+            self.assertEqual(self.fe.power_save(), "on", prof)
+            self.assertNotIn("power_save", r["applied"] + r["unsupported"] + r["failed"])
         self.assertEqual(self.j.ops, [])
 
     def test_turbo_sets_power_save_off_and_restores(self):
@@ -201,8 +216,9 @@ class ProfileTests(unittest.TestCase):
         self.fe.set_power_save("on")
         net_profile.apply(self.j, "wlan0", "wifi-direct", "turbo")
         r = net_profile.apply(self.j, "wlan0", "wifi-direct", "normal")
-        self.assertEqual((self.fe.power_save(), r["applied"], r["qos"]), ("on", [], False))
-        self.assertEqual(self.j.ops, [])
+        self.assertEqual((self.fe.power_save(), r["applied"], r["qos"]), ("off", ["power_save"], False))
+        self.assertEqual(self.j.undo_kinds(net_profile.JOURNAL_KINDS), [])
+        self.assertEqual(self.fe.power_save(), "on")
 
     def test_unverifiable_setting_is_failed_not_applied(self):
         self.fe.set_power_save("on")
@@ -222,7 +238,7 @@ class ProfileTests(unittest.TestCase):
     def test_usb_has_no_wifi_settings_and_no_qos(self):
         r = net_profile.apply(self.j, "usb0", "usb", "turbo")
         self.assertEqual((r["applied"], r["qos"]), (["keepalive"], False))
-        self.assertIn("power_save", r["unsupported"])
+        self.assertNotIn("power_save", r["applied"] + r["unsupported"] + r["failed"])   # USB never touches Wi-Fi
 
     def test_turbo_is_labelled_experimental(self):
         self.fe.set_power_save("on")

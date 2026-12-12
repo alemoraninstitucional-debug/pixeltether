@@ -1,5 +1,28 @@
 # Changelog
 
+## android-v0.4.13 — 2026-12-12 (PixelTether Room for Android, pre-release, AI-generated, not run on a phone)
+
+Bundles gpSP 2.3.9 + twins 2.3.8..2.0.0. Evidence: APK build.
+
+## gpsp-v2.3.9 — 2026-12-12 (core release for PixelTether 0.10.x, pre-release, AI-generated)
+
+phone_room.c: a missing transcript is waited for up to PR_TX_WAIT_MS (8) with pth_client_poll(1) before
+PHONE_STEP_STALL; log adds waited= and a "phone room timing" line per 600 frames. room_local --vsync (frontend-like 60 Hz consoles) + netem: 52 -> 57 fps (D=2,
+15+-15 ms), 60 fps at D=3.
+
+## gambatte-v1.3.10 — 2026-12-12 (core release for PixelTether 0.10.x, pre-release, AI-generated)
+
+Rebuilt for app 0.10.9 (PT_GB_APP_VERSION only).
+
+## v0.10.9 — 2026-12-12 (pre-release, AI-generated, being tested on real consoles)
+
+net_profile: power_save off on every Wi-Fi link in every profile (journaled, restored); USB never touches Wi-Fi.
+broker._nm_add_once: station connections get 802-11-wireless.powersave 2. sysreport: Wi-Fi driver
+power/aggregation module parameters + iw get power_save (read-only). Turbo field test (power_save off) still slow:
+not the whole cause. Field: rtl8821cs consoles at ~41 fps
+in a phone room with power saving on; PC model with 100 ms bursts: 25 fps. Bundles gpSP 2.3.9, Gambatte 1.3.10.
+Evidence: PC suites.
+
 ## android-v0.4.12 — 2026-12-11 (PixelTether Room for Android, pre-release, AI-generated, not run on a phone)
 
 server.c: phone = Player 1 (slot 0), consoles in arrival order (user's choice); seats kept across a pause (seat_sid/seat_name recorded at start_game; seat_for gives a returning console

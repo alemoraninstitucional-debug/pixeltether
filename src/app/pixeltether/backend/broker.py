@@ -1403,6 +1403,10 @@ def _nm_add_once(iface, ssid, psk, cidr, ap, fixed, channel5=None, phone=False):
         bssid = nm_bssid_of(iface, ssid)
         if bssid:
             argv += ["802-11-wireless.bssid", bssid]
+        # NetworkManager applies its own Wi-Fi power saving per connection (default: on) and may switch it back on
+        # after PixelTether's `iw ... power_save off`: this temporary connection asks for it off (2 = disable).
+        # Field: with power saving on, a phone room's data came in ~100 ms bursts and the game ran at ~41 fps.
+        argv += ["802-11-wireless.powersave", "2"]
     if ap:
         if channel5:
             fixed_args = ["802-11-wireless.band", "a", "802-11-wireless.channel", str(channel5)]

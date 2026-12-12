@@ -469,6 +469,29 @@ def wifi_ifaces():
     return out
 
 
+PM_PARAM_RE = re.compile(r"(?i)(power|_ps|ps_|lps|ips|sleep|pm_|_pm|wow|aggr|ampdu|amsdu|usb_rxagg|sdio|rx_agg|tx_agg)")
+
+
+def driver_power_params():
+    """Read-only: the Wi-Fi driver module's parameters that decide its own power saving / packet aggregation
+    (Realtek out-of-tree drivers keep a private power management, rtw_power_mgnt / rtw_lps_level / rtw_ips_mode,
+    that `iw ... power_save off` may not reach; field: rtl8821cs consoles got their data in bursts with power
+    saving reported off). Values only, nothing is written."""
+    out = []
+    seen = set()
+    for w in wifi_ifaces():
+        mod_link = _sys("/class/net/%s/device/driver/module" % w["iface"])
+        mod = os.path.basename(os.path.realpath(mod_link)) if os.path.exists(mod_link) else None
+        if not mod or mod in seen:
+            continue
+        seen.add(mod)
+        pdir = _sys("/module/%s/parameters" % mod)
+        names = sorted(n for n in _ls(pdir) if PM_PARAM_RE.search(n))[:40]
+        out.append("module %s (%s): %s" % (mod, w["iface"], " ".join("%s=%s" % (n, (_rd(os.path.join(pdir, n), 40) or "?"))
+                                                                     for n in names) or "(no power/aggregation parameters)"))
+    return out
+
+
 def stacks():
     procs = _procs()
     out = []
@@ -584,6 +607,12 @@ def sec_wifi(state):
     L = []
     for w in wifi_ifaces():
         L.append("iface %s driver=%s ids=%s modalias=%s phy=%s" % (w["iface"], w["driver"], w["ids"], w["modalias"], w["phy"]))
+    L.append("-- driver power / aggregation parameters (read-only)")
+    L += driver_power_params() or ["(none)"]
+    for w in wifi_ifaces():
+        ps = [x for x in _run(["iw", "dev", w["iface"], "get", "power_save"], 2) if x.strip()]
+        if ps:
+            L.append("%s: %s" % (w["iface"], ps[0].strip()))
     iwl = _run(["iw", "list"], 4000)
     L.append("-- iw list (filtered)")
     L += filter_iw_list(iwl) or ["(iw missing or no wiphy)"]
