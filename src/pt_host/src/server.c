@@ -647,6 +647,17 @@ static void end_game(struct pth_host *h, unsigned reason)
 {
   if (!h->started) return;
   rec_close(h);
+  {                                  /* a game with repeated resyncs: keep its recording apart (the next game's would
+                                      * overwrite link.rec), so it can be shared and replayed on a PC */
+    unsigned rs = 0;
+    for (unsigned s = 0; s < h->n; s++) rs += h->resyncs[s];
+    if (rs >= 3) {
+      char a[600], b[600];
+      snprintf(a, sizeof(a), "%s/link.rec", h->c.cache_dir);
+      snprintf(b, sizeof(b), "%s/link-resync.rec", h->c.cache_dir);
+      if (!copy_file(a, b)) LOG(h, "%u resyncs in this game: its recording was kept as link-resync.rec", rs);
+    }
+  }
   LOG(h, "phone emulation: %u room frames, step avg %.2f ms max %.2f ms, %u frames over 16.7 ms",
       h->step_n, h->step_n ? h->step_ms_sum / h->step_n : 0.0, h->step_ms_max, h->slow_steps);
   for (unsigned s = 0; s < h->n; s++) {

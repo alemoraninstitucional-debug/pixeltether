@@ -51,11 +51,13 @@ echo "iw $*" >> "$FAKE_LOG"
 case "$*" in
   *"survey dump"*) [ -f "$FAKE_SURVEY" ] && cat "$FAKE_SURVEY"; exit 0;;
   *"get power_save"*)
-    [ -f "$FAKE_PS" ] || { echo "command failed: Operation not supported (-95)"; exit 161; }
-    echo "Power save: $(cat "$FAKE_PS")"; exit 0;;
+    PSF="$FAKE_PS"; [ "$2" != "wlan0" ] && PSF="$FAKE_PS.$2"     # per interface (wlan0 keeps the old file)
+    [ -f "$PSF" ] || { echo "command failed: Operation not supported (-95)"; exit 161; }
+    echo "Power save: $(cat "$PSF")"; exit 0;;
   *"set power_save"*)
-    [ -f "$FAKE_PS" ] || exit 161
-    [ -n "$FAKE_PS_STUCK" ] || echo "$5" > "$FAKE_PS"; exit 0;;
+    PSF="$FAKE_PS"; [ "$2" != "wlan0" ] && PSF="$FAKE_PS.$2"
+    [ -f "$PSF" ] || exit 161
+    [ -n "$FAKE_PS_STUCK" ] || echo "$5" > "$PSF"; exit 0;;
   *" link")
     [ -f "$FAKE_LINK" ] && cat "$FAKE_LINK" || echo "Not connected."; exit 0;;
   *"interface add"*)

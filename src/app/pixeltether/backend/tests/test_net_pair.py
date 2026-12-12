@@ -186,6 +186,25 @@ class ProfileTests(unittest.TestCase):
         self.assertFalse(r["experimental"])
         self.assertIsNone(r["probe_interval"])
 
+    def test_power_save_off_on_every_interface_of_the_radio(self):
+        # field: RG353V kept p2p0 (same rtl8821cs radio) with power saving on next to wlan0 off
+        phy = os.path.join(self.fe.root, "phy0")
+        os.makedirs(phy, exist_ok=True)
+        for n in ("wlan0", "p2p0"):
+            os.makedirs(os.path.join(self.fe.sysfs, n), exist_ok=True)
+            os.symlink(phy, os.path.join(self.fe.sysfs, n, "phy80211"))
+        os.makedirs(os.path.join(self.fe.sysfs, "eth0"), exist_ok=True)       # not a radio: untouched
+        ps = self.fe.vars["FAKE_PS"]
+        self.fe.set_power_save("on")
+        with open(ps + ".p2p0", "w") as fh:
+            fh.write("on")
+        self.assertEqual(net_profile.same_radio_ifaces("wlan0"), ["p2p0"])
+        r = net_profile.apply(self.j, "wlan0", "wifi-direct", "low_latency")
+        self.assertIn("power_save", r["applied"])
+        self.assertEqual((self.fe.power_save(), open(ps + ".p2p0").read().strip()), ("off", "off"))
+        self.assertEqual(self.j.undo_kinds(net_profile.JOURNAL_KINDS), [])
+        self.assertEqual((self.fe.power_save(), open(ps + ".p2p0").read().strip()), ("on", "on"))
+
     def test_usb_never_touches_wifi(self):
         self.fe.set_power_save("on")
         for prof in ("normal", "low_latency", "turbo"):

@@ -482,6 +482,15 @@ def driver_power_params():
     for w in wifi_ifaces():
         mod_link = _sys("/class/net/%s/device/driver/module" % w["iface"])
         mod = os.path.basename(os.path.realpath(mod_link)) if os.path.exists(mod_link) else None
+        if not mod and w["driver"] not in ("-", ""):
+            # built into the kernel: no driver/module link, but /sys/module/<name>/parameters still exists, the
+            # name often without the "rtl" prefix (rtl8821cs -> 8821cs)
+            drv = w["driver"]
+            short = drv[3:] if drv.startswith("rtl") else drv
+            for cand in (drv, short, drv.replace("-", "_"), short.replace("-", "_")):
+                if os.path.isdir(_sys("/module/%s/parameters" % cand)):
+                    mod = cand
+                    break
         if not mod or mod in seen:
             continue
         seen.add(mod)

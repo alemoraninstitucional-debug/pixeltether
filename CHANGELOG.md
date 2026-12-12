@@ -1,5 +1,24 @@
 # Changelog
 
+## android-v0.4.16 — 2026-12-12 (PixelTether Room for Android, pre-release, AI-generated, not run on a phone)
+
+Room log shared as a file (cache/share, FileProvider); server keeps link-resync.rec for a game with >= 3 resyncs and
+"share recording" sends both. Bundles gpSP 2.3.11 + twins 2.3.10..2.0.0. Evidence: room suite, APK build.
+
+## gpsp-v2.3.11 — 2026-12-12 (core release for PixelTether 0.10.x, pre-release, AI-generated)
+
+Rebuilt for app 0.10.11 (PT_APP_VERSION only).
+
+## gambatte-v1.3.12 — 2026-12-12 (core release for PixelTether 0.10.x, pre-release, AI-generated)
+
+Rebuilt for app 0.10.11 (PT_GB_APP_VERSION only).
+
+## v0.10.11 — 2026-12-12 (pre-release, AI-generated, being tested on real consoles)
+
+net_profile: power_save off (journaled) also on every interface of the same phy80211 (RG353V: p2p0 kept power saving
+on; 79 ms rtt / 75 ms jitter vs 16 ms on an RG34XXSP with the same rtl8821cs). sysreport: built-in driver module
+parameters (/sys/module/<driver without rtl>). Bundles gpSP 2.3.11, Gambatte 1.3.12. Evidence: PC suites.
+
 ## android-v0.4.15 — 2026-12-12 (PixelTether Room for Android, pre-release, AI-generated, not run on a phone)
 
 Bundles gpSP 2.3.10 (3-4 player Multi-Play timing) + twins 2.3.9..2.0.0; includes 0.4.14. Evidence: APK build.

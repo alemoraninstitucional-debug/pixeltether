@@ -29,6 +29,8 @@ Candidate settings
 Channel: non-DFS 5 GHz is preferred at P2P group creation only (net_p2p.preferred_frequency);
 NEVER changed mid-session. Encryption and the regulatory domain are not reachable from here.
 """
+import os
+
 import broker
 import net_common as nc
 
@@ -80,6 +82,42 @@ def _bgscan(journal, iface, transport):
         return "failed"
 
 
+def same_radio_ifaces(iface):
+    """Other network interfaces on the same Wi-Fi radio (same phy80211 in sysfs), e.g. a Realtek driver's p2p0 next to
+    wlan0. Read-only."""
+    base = nc.sysfs_net()
+    try:
+        mine = os.path.realpath(os.path.join(base, iface, "phy80211"))
+        if not os.path.exists(os.path.join(base, iface, "phy80211")):
+            return []
+        names = sorted(os.listdir(base))
+    except OSError:
+        return []
+    out = []
+    for n in names:
+        if n == iface:
+            continue
+        ph = os.path.join(base, n, "phy80211")
+        if os.path.exists(ph) and os.path.realpath(ph) == mine:
+            out.append(n)
+    return out
+
+
+def _power_save_off(journal, iface, res, main):
+    try:
+        r = broker.apply_optimizations(iface, {"power_save": "off"})
+    except broker.BrokerError:
+        r = {"applied": [], "unsupported": ["power_save"], "failed": []}
+    for a in r["applied"]:
+        if a.get("changed"):
+            journal.add("wifi_opt", iface=iface, prev={a["name"]: a["prev"]})
+        if main:
+            res["applied"].append(a["name"])
+    if main:
+        res["unsupported"] += r["unsupported"]
+        res["failed"] += r["failed"]
+
+
 def apply(journal, iface, transport, profile):
     """Apply `profile` on the session interface. Returns the ptctl result dict (see module doc).
     The previous profile's changes are restored first, so switching is clean."""
@@ -96,16 +134,12 @@ def apply(journal, iface, transport, profile):
         res["unsupported"] += (["power_save"] if wifi else []) + (["bgscan"] if profile != "normal" else [])
     else:
         if wifi:                         # every Wi-Fi link: power saving off (see the module doc)
-            try:
-                r = broker.apply_optimizations(iface, {"power_save": "off"})
-            except broker.BrokerError:
-                r = {"applied": [], "unsupported": ["power_save"], "failed": []}
-            for a in r["applied"]:
-                if a.get("changed"):
-                    journal.add("wifi_opt", iface=iface, prev={a["name"]: a["prev"]})
-                res["applied"].append(a["name"])
-            res["unsupported"] += r["unsupported"]
-            res["failed"] += r["failed"]
+            _power_save_off(journal, iface, res, True)
+            # ...on every interface of the same radio too: field, RG353V (rtl8821cs) kept p2p0 with power saving on
+            # next to wlan0 off, and still had 79 ms round trips with 75 ms jitter where an RG34XXSP with the same
+            # chip had 16 ms; Realtek drivers keep one power state per chip
+            for other in same_radio_ifaces(iface):
+                _power_save_off(journal, other, res, False)
         if profile != "normal":
             b = _bgscan(journal, iface, transport)
             res[b].append("bgscan")
