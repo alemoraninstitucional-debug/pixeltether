@@ -1,5 +1,39 @@
 # Changelog
 
+## android-v0.4.10 — 2026-12-11 (PixelTether Room for Android, pre-release, AI-generated, not run on a phone)
+
+WifiDirectRoom health check is log-only (0.4.7's re-create dropped the consoles: field log shows it 30 s after
+opening with the group fine). Bundles gpSP 2.3.6 + twins 2.3.5..2.0.0. Evidence: APK build.
+
+## gpsp-v2.3.6 — 2026-12-11 (core release for PixelTether 0.10.x, pre-release, AI-generated)
+
+Rebuilt for app 0.10.6 (PT_APP_VERSION only).
+
+## gambatte-v1.3.7 — 2026-12-11 (core release for PixelTether 0.10.x, pre-release, AI-generated)
+
+Rebuilt for app 0.10.6 (PT_GB_APP_VERSION only).
+
+## v0.10.6 — 2026-12-11 (pre-release, AI-generated, being tested on real consoles)
+
+linkd.RoomWifiWatch: phone room joined through the station supplicant (muOS): STATUS every 2 s; off the room ->
+log state/SSID/id, SELECT_NETWORK the journaled room network (every 4 s while off), re-add the room address.
+Field: RG34XXSP on muOS 2606 left the room ~55 s after joining, every game. Bundles gpSP 2.3.6, Gambatte 1.3.7.
+Evidence: PC suites (test_room_wifi_watch).
+
+## android-v0.4.9 — 2026-12-11 (PixelTether Room for Android, pre-release, AI-generated, not run on a phone)
+
+Field fix: Open room fell back the first time. pthost_jni start clears the event queue (the last room's
+"6|-1|-1|room closed" closed the new room on its first poll); RoomService.onRoomUp ignores a call after close;
+WifiDirectRoom.queryInfo stops when closed. Bundles gpSP 2.3.5. Evidence: APK build (not reproducible in the emulator: no Wi-Fi Direct).
+
+## android-v0.4.8 — 2026-12-11 (PixelTether Room for Android, pre-release, AI-generated, not run on a phone)
+
+Field fix: consoles paired but got "cannot reach the phone (Connection refused)". server.c: listener_check every
+second and on poll/accept errors (SO_ACCEPTCONN): a game-port listener killed by the system (netd SOCK_DESTROY when
+the Wi-Fi Direct group's address goes away) is reopened. WifiDirectRoom health check: 3 misses + requestConnectionInfo
+says not formed before re-creating. New test room_relisten (old server.c: port never back; new: back < 1 s).
+Bundles gpSP 2.3.5. Evidence: PC room suite, APK build.
+
 ## android-v0.4.7 — 2026-12-11 (PixelTether Room for Android, pre-release, AI-generated, not run on a phone)
 
 Main screen as pages (Play solo / Multiplayer -> Create, Find, Link with a console), dark theme, pixel tiles,

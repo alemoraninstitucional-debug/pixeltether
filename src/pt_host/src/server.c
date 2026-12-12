@@ -1459,6 +1459,33 @@ static int bind_sock(struct pth_host *h, int type, int port)
   return fd;
 }
 
+/*
+ * Field (0.4.7, "cannot reach the phone (Connection refused)"): pairing (UDP) still answered but the game port refused
+ * every console. When the Wi-Fi Direct group's address goes away (group dropped or re-created), Android's netd
+ * destroys the TCP sockets bound to it (SOCK_DESTROY), listening ones included; UDP sockets stay. The listener is then
+ * in CLOSE state for good. Checked every second (and on any poll error): a socket that no longer listens is reopened
+ * on the same address and port, retrying while the address is not back yet.
+ */
+static void listener_check(struct pth_host *h, int broken)
+{
+  const int port = h->c.pth_port ? h->c.pth_port : PTH_PORT;
+  if (h->lfd >= 0 && !broken) {
+    int on = 0;
+    socklen_t ol = sizeof(on);
+    if (getsockopt(h->lfd, SOL_SOCKET, SO_ACCEPTCONN, &on, &ol) == 0 && on) return;
+    broken = 1;
+  }
+  if (h->lfd >= 0 && broken) {
+    close(h->lfd);
+    h->lfd = -1;
+    ev(h, PTH_EV_LOG, -1, 0, "game port %d stopped listening (the phone's Wi-Fi reset it): reopening", port);
+  }
+  if (h->lfd < 0) {
+    h->lfd = bind_sock(h, SOCK_STREAM, port);
+    if (h->lfd >= 0) ev(h, PTH_EV_LOG, -1, 0, "game port %d open again", port);
+  }
+}
+
 int pth_host_run(struct pth_host *h)
 {
 #ifdef __ANDROID__
@@ -1470,7 +1497,7 @@ int pth_host_run(struct pth_host *h)
   if (h->ufd < 0 || h->lfd < 0) { ev(h, PTH_EV_ERROR, -1, errno, "cannot open the room ports"); return -1; }
   LOG(h, "room open: pairing udp %d, game tcp %d", h->c.pair_port ? h->c.pair_port : PTH_PAIR_PORT,
       h->c.pth_port ? h->c.pth_port : PTH_PORT);
-  double last_ping = now_s();
+  double last_ping = now_s(), last_lcheck = last_ping;
   while (!__atomic_load_n(&h->stop, __ATOMIC_ACQUIRE)) {
     struct pollfd pf[2 + MAXC];
     int map[2 + MAXC], np = 0;
@@ -1487,7 +1514,10 @@ int pth_host_run(struct pth_host *h)
       if (!pf[k].revents) continue;
       if (map[k] == -1) pair_rx(h);
       else if (map[k] == -2) {
+        if (pf[k].revents & (POLLERR | POLLHUP | POLLNVAL)) { listener_check(h, 1); continue; }
         int fd = accept(h->lfd, NULL, NULL);
+        if (fd < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR && errno != ECONNABORTED &&
+            errno != EMFILE && errno != ENFILE && errno != ENOBUFS && errno != ENOMEM) { listener_check(h, 1); continue; }
         if (fd >= 0) {
           int slot = -1;
           for (int i = 0; i < MAXC; i++) if (h->cn[i].st == C_FREE) { slot = i; break; }
@@ -1535,6 +1565,7 @@ int pth_host_run(struct pth_host *h)
     }
     advance(h);
     const double t = now_s();
+    if (t - last_lcheck >= 1.0) { last_lcheck = t; listener_check(h, 0); }
     for (int i = 0; i < MAXC; i++) {
       struct conn *c = &h->cn[i];
       if (c->st == C_FREE) continue;
@@ -1606,7 +1637,7 @@ int pth_host_run(struct pth_host *h)
   pthread_mutex_lock(&h->mu);
   end_game(h, PTH_E_HOST);
   for (int i = 0; i < MAXC; i++) if (h->cn[i].st != C_FREE) drop_conn(h, &h->cn[i], "room closed");
-  close(h->ufd); close(h->lfd);
+  close(h->ufd); if (h->lfd >= 0) close(h->lfd);
   h->ufd = h->lfd = -1;
   for (int i = 0; i < NDRAIN; i++) if (h->drain[i].fd >= 0) { close(h->drain[i].fd); h->drain[i].fd = -1; }
   pthread_mutex_unlock(&h->mu);

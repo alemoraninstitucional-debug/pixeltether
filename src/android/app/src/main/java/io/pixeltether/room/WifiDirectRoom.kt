@@ -134,6 +134,7 @@ class WifiDirectRoom(private val ctx: Context, private val cb: Callback, private
 
     private fun queryInfo(ch: WifiP2pManager.Channel, attempt: Int) {
         p2p!!.requestConnectionInfo(ch) { info ->
+            if (closed) return@requestConnectionInfo
             val ip = info?.groupOwnerAddress?.hostAddress
             if (info != null && info.groupFormed && info.isGroupOwner && ip != null) {
                 if (!upOnce) {
@@ -151,9 +152,8 @@ class WifiDirectRoom(private val ctx: Context, private val cb: Callback, private
 
     /**
      * Every 15 s: is our group still up? Field: after the room was open a long time, consoles took very long to
-     * find it. Some phones quietly drop or idle an owner group without clients; a group gone for two checks in a
-     * row is re-created with the same name and password (the consoles find and join it as before). Frequency and
-     * client count go to the room log when they change.
+     * find it. Diagnostics only (0.4.9): frequency and client count go to the room log when they change, and a group
+     * the phone stopped reporting is noted. 0.4.7 re-created the group here, which dropped the consoles in it.
      */
     @SuppressLint("MissingPermission")
     private val health: Runnable = object : Runnable {
@@ -165,11 +165,10 @@ class WifiDirectRoom(private val ctx: Context, private val cb: Callback, private
                     if (closed) return@requestGroupInfo
                     if (g == null || !g.isGroupOwner) {
                         healthMisses++
-                        if (healthMisses >= 2) {
-                            healthMisses = 0
-                            cb.onRoomNote("wifi direct group gone, re-creating ${ssid}")
-                            groupConfig?.let { create(ch, it, 0) }
-                        }
+                        // log only: re-creating the group (0.4.7) dropped every console in it (field: "wifi direct
+                        // group gone, re-creating" 30 s after opening, while the group was fine). The group is never
+                        // touched while the room is open: the check only writes to the room log.
+                        if (healthMisses == 3) cb.onRoomNote("wifi direct group info missing for 45 s (left as is)")
                     } else {
                         healthMisses = 0
                         val f = if (android.os.Build.VERSION.SDK_INT >= 29) g.frequency else 0

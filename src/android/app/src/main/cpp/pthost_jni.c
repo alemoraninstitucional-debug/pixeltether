@@ -300,6 +300,11 @@ JNIEXPORT jint JNICALL Java_io_pixeltether_room_NativeHost_start(JNIEnv *e, jcla
   pth_host_set_delay(nh, delay > 0 ? delay : 2);
   pth_host_set_frame_cb(nh, on_nh_frame, NULL);
   for (int i = 0; i < PTH_MAX_PLAYERS; i++) __atomic_store_n(&frame_seq[i], 0u, __ATOMIC_RELEASE);
+  /* field: "Open room" fell back at once the first time. The last room's "room closed" (pushed by its thread before
+   * stop() returned) was still queued: the new room's first poll read it and closed the new room. Start clean. */
+  pthread_mutex_lock(&qmu);
+  while (qh != qt) { free(q[qh]); q[qh] = NULL; qh = (qh + 1) % QCAP; }
+  pthread_mutex_unlock(&qmu);
   pthread_mutex_lock(&hmu);
   H = nh;
   running = 1;

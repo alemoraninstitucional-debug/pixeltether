@@ -142,6 +142,7 @@ class RoomService : Service(), WifiDirectRoom.Callback {
     }
 
     override fun onRoomUp(ssid: String, ownerIp: String) {
+        if (!running || room == null) return          // a late group callback after the room was closed
         if (consoleMode) {
             val nlDir = File(filesDir, "netlink").apply { mkdirs() }
             val err = NetLink.open(ownerIp, null, "host", name, nlDir.absolutePath, true, null)

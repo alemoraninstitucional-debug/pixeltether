@@ -11,6 +11,7 @@ runc() { rm -rf $T/cache; mkdir -p $T/cache; (cd $T && timeout 300 $B/room_core 
 runl() { rm -rf $T/cache; mkdir -p $T/cache; (cd $T && timeout 300 $B/room_local $CORE $T/siomulti16.gba "$@" 2> $T/last_local.err | tail -4); }
 sess() { rm -rf $T/sess; mkdir -p $T/sess; timeout 280 $B/room_sess $T/sess 2> $T/last_sess.err | tail -3; }
 sec() { rm -rf $T/sec; mkdir -p $T/sec; timeout 120 $B/room_sec $T/sec 2> $T/last_sec.err | tail -12; }
+relisten() { timeout 60 $B/room_relisten 2> $T/last_relisten.err | tail -1; }
 join() { (cd $T && timeout 120 $B/room_join $CORE $T/siomulti16.gba 2> $T/last_join.err | tail -1); }
 netlink() {
   rm -rf $T/nl; mkdir -p $T/nl
@@ -46,7 +47,9 @@ case "${1:-all}" in
     echo "== room_sess: pairing reuse, refusals with reasons, 32 MiB upload, different games, slot 0, no solo console"; sess
     echo "== room_sec: security review regression suite (findings 1-9)"; sec
     echo "== room_netlink: @pixeltether-link + real cores + PTC7 pairing vs net_pair.py/linkd.py"; netlink
-    echo "== room_join: a phone joins another phone's game room (NetLink guest + in-app gpSP)"; join ;;
+    echo "== room_join: a phone joins another phone's game room (NetLink guest + in-app gpSP)"; join
+    echo "== room_relisten: the game port comes back after the system kills its listener"; relisten ;;
+  relisten) relisten ;;
   netlink) netlink ;;
   join) join ;;
   sess) sess ;;

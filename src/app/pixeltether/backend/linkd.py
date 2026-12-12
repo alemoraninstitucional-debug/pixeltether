@@ -230,6 +230,94 @@ def pair_required():
     return not (allow_test() and os.environ.get("PT_NO_PAIR") == "1")
 
 
+class RoomWifiWatch:
+    """Phone room joined through the station supplicant (muOS): field, RG34XXSP on muOS 2606: about 55 s after
+    joining, every game, the console left the phone's Wi-Fi ("console left (timeout)" in the room log) and only
+    came back when the PixelTether app was opened again; linkd noticed nothing (a phone room answers no heartbeat).
+    Every 2 s this reads the supplicant STATUS (read-only). When the console is no longer on the room it logs what
+    the supplicant says (state, SSID, network id: a disconnect, or another program choosing another network),
+    selects the room's network again (the network PixelTether added and journaled) and puts the room address
+    back if it was removed, so the game can continue within the room's 10 s silence limit."""
+
+    PERIOD = 2.0
+    RESELECT_EVERY = 4.0
+
+    def __init__(self, daemon, ctrl, nid, ssid, iface, local_ip):
+        self.d, self.ctrl, self.nid, self.ssid = daemon, ctrl, nid, ssid
+        self.iface, self.local_ip = iface, local_ip
+        self.next_at = 0.0
+        self.lost_at = None
+        self.last_select = 0.0
+        self.last_note = None
+        self.losses = 0
+
+    @classmethod
+    def for_link(cls, daemon, link):
+        extra = link.get("extra") or {}
+        if extra.get("mode") != "hostapd" or not extra.get("ssid"):
+            return None
+        for op in reversed(daemon.journal.ops):
+            if op.get("op") == "wpa_net" and op.get("ctrl") and isinstance(op.get("id"), int):
+                return cls(daemon, op["ctrl"], op["id"], extra["ssid"], link.get("iface"), link.get("local_ip"))
+        return None
+
+    def _status(self):
+        try:
+            with nc.Ctrl(self.ctrl, timeout=1) as c:
+                out = c.cmd("STATUS")
+        except Exception as e:
+            return {"error": "%s: %s" % (type(e).__name__, str(e)[:80])}
+        st = {}
+        for line in out.splitlines():
+            k, sep, v = line.partition("=")
+            if sep:
+                st[k.strip()] = v.strip()
+        return st
+
+    def tick(self, now):
+        if now < self.next_at:
+            return
+        self.next_at = now + self.PERIOD
+        st = self._status()
+        on_room = st.get("wpa_state") == "COMPLETED" and st.get("ssid") == self.ssid
+        if on_room:
+            if self.lost_at is not None:
+                self.d.log("wifi watch: back on the phone room after %.1f s" % (now - self.lost_at))
+                self.lost_at = None
+                self.last_note = None
+            self._ensure_ip()
+            return
+        note = "wpa_state=%s ssid=%s id=%s%s" % (st.get("wpa_state", "?"), st.get("ssid", "-"), st.get("id", "-"),
+                                                  (" " + st["error"]) if "error" in st else "")
+        if self.lost_at is None:
+            self.lost_at = now
+            self.losses += 1
+            self.d.log("wifi watch: the console left the phone room (%s), loss %d" % (note, self.losses))
+            self.last_note = note
+        elif note != self.last_note:
+            self.d.log("wifi watch: still off the phone room (%s)" % note)
+            self.last_note = note
+        if "error" not in st and now - self.last_select >= self.RESELECT_EVERY:
+            self.last_select = now
+            try:
+                with nc.Ctrl(self.ctrl, timeout=1) as c:
+                    r = c.cmd("SELECT_NETWORK %d" % self.nid)
+                self.d.log("wifi watch: selected the phone room network again (%s)" % r[:20])
+            except Exception as e:
+                self.d.log("wifi watch: could not select the phone room network: %s" % str(e)[:80])
+
+    def _ensure_ip(self):
+        if not self.iface or not self.local_ip:
+            return
+        try:
+            if self.local_ip in broker.iface_ipv4s(self.iface):
+                return
+            rc, out = broker.set_ip(self.iface, "%s/%d" % (self.local_ip, contract.PREFIX_LEN))
+            self.d.log("wifi watch: room address %s was gone from %s, added again (rc %s)" % (self.local_ip, self.iface, rc))
+        except Exception as e:
+            self.d.log("wifi watch: room address check failed: %s" % str(e)[:80])
+
+
 class Daemon:
     def __init__(self, req):
         self.req = req
@@ -888,8 +976,11 @@ class Daemon:
         down_since = None
         self._link_up_at = t0
         hint_clear = _f("PT_USB_HINT_CLEAR_S", 60.0)
+        rwatch = RoomWifiWatch.for_link(self, link) if self._is_phone_room(link) else None
         while not self.stop:
             now = time.monotonic()
+            if rwatch is not None:
+                rwatch.tick(now)
             if alive is not None:            # usb: the cable going away ends this round (hot-plug loop)
                 if alive():
                     down_since = None
