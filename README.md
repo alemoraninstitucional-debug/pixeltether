@@ -12,9 +12,9 @@
 
 <p align="center"><b><a href="#english">English</a></b> · <b><a href="#español">Español</a></b></p>
 
-> **Status / Estado: v0.9.1 pre-release, AI-generated, now being tested on real consoles (field reports: RG353V dArkOS, Miyoo Flip Knulli, RG35XX-H muOS). / pre-release v0.9.1, generado con IA, en pruebas en consolas reales (informes de campo: RG353V dArkOS, Miyoo Flip Knulli, RG35XX-H muOS).**
-> Everything was verified on PC builds, ARM builds under QEMU emulation, loopback networking and simulated firmware; phone rooms (Android) are PC-tested and not yet confirmed on a phone.
-> Todo se verificó con compilaciones de PC, compilaciones ARM bajo emulación QEMU, red local simulada y firmwares simulados; las salas del celular (Android) se probaron en PC y aún no están confirmadas en un celular.
+> **Status / Estado: v0.10.13 pre-release, AI-generated, being tested on real consoles and phones (field reports: RG353V dArkOS, RG34XXSP muOS, Miyoo Flip Knulli, RG35XX-H muOS, Android phones as room servers). / pre-release v0.10.13, generado con IA, en pruebas en consolas y celulares reales (informes de campo: RG353V dArkOS, RG34XXSP muOS, Miyoo Flip Knulli, RG35XX-H muOS, celulares Android como servidor de sala).**
+> Builds are also verified on PC, ARM under QEMU, loopback networking and simulated firmware. Features marked *untested* have not run on that console model yet.
+> Las compilaciones también se verifican en PC, ARM bajo QEMU, red local simulada y firmwares simulados. Lo marcado como *sin probar* aún no corrió en ese modelo de consola.
 
 ---
 
@@ -65,10 +65,20 @@ More details: [Cable usage](#cable-usage) · [KNOWN-ISSUES](docs/KNOWN-ISSUES.md
 
 <a id="whats-new"></a>
 ### What's new
-- **Console app v0.9.1:** after *Diagnostics*, if the console has internet, the app offers a **QR code** that opens a pre-filled post in the **Diagnósticos** GitHub Discussions (anonymized summary; the full file stays on the console); clearer phone-room timeout message (check that *PixelTether Room* is open and not paused by battery saving); bundles gpSP 2.0.1.
-- **Core releases (gpSP 2.2.0, Gambatte 1.3.0, NES/SNES/Neo Geo 1.1.0):** installed via *Settings & status > Check for update*. When installed as their own file, gpSP and Gambatte call themselves **gpSP PixelTether** and **Gambatte PixelTether** (separate options and per-core save folders; saves are copied from the old folder, never moved; replaced stock files keep the stock name). **R2** is the link button in every core and **L2** held = fast forward when not linked. gpSP 2.2.0 also carries its Android build for phone rooms.
-- **PixelTether Room `android-v0.2.3` (Android):** phone rooms for 2 to 4 players in GBA — play on the phone as Player 1 (on-screen controls or gamepad) or host for consoles, different games allowed, start alone, background players video/audio off by default, in-game menu without pausing, battery keep-alive, and *Update official cores* downloads Android builds from core releases. *PC-tested, not yet confirmed on a phone.*
-- **v0.9.0 / v0.8.5 / v0.8.4 / v0.8.3:** console support for phone rooms (v0.9.0); ArkOS / dArkOS automatic registration of link cores in EmulationStation (v0.8.5); 2.4 GHz rooms and Wi-Fi room stability fixes (v0.8.4); *Settings & status* and the **Wi-Fi** manager with on-screen keyboard (v0.8.3).
+- **Console app v0.10.13 — better Wi-Fi drivers, picked by the app.** The app recognises the firmware, processor,
+  exact kernel build and Wi-Fi chip (built-in or USB), offers the matching improved driver once (one yes / no) and
+  loads it **in memory only while you are in Wi-Fi** (and the game started from there). Nothing is installed in the
+  system; a reboot always brings the console's own driver back. See **[Better Wi-Fi drivers](#better-wi-fi-drivers)**.
+- **Phone rooms are field-tested now:** 3 GBAs in *Four Swords* work; the phone is always Player 1 and consoles take 2,
+  3, 4 in the order they arrive (seats kept across a pause); inputs and frames also travel over UDP (no TCP stalls);
+  the shared delay adapts (up to 6 frames on a slow console's Wi-Fi); a console joining while the phone pauses gets a
+  popup on the phone; the room log and link recordings can be shared from the phone.
+- **Rooms that keep the right Wi-Fi rules:** before joining a room the console takes the country the room advertises,
+  so a driver that follows the kernel's regulatory rules is never dropped a minute later (field: a freeze every 61 s).
+- **PixelTether Room 0.4.19 (Android):** when the phone is the last player in the room: fast-forward icon, Pause,
+  Save / Load state and Reset in the menu; fast forward and save / load state can be set on gamepad keys.
+- Full history: [CHANGELOG.md](CHANGELOG.md) · what we learned about link-cable timing over Wi-Fi:
+  [docs/LINK-CABLE-FINDINGS.md](docs/LINK-CABLE-FINDINGS.md).
 
 ### What is PixelTether?
 Remember linking handhelds with a link cable to trade, battle or play co-op? **PixelTether brings
@@ -80,11 +90,11 @@ It has these parts:
 
 | Part | What it does |
 |---|---|
-| **PixelTether app** (PortMaster / muOS, v0.9.1) | A simple menu (English or Spanish) that connects consoles (or joins a phone room), shows latency and signal, manages Wi-Fi, installs and updates link cores, and checks RetroArch settings. |
-| **gpSP PixelTether core** (GBA, 2.1.0) | *Two local GBAs* link mode (cable or Wireless Adapter): each console runs **both** GBAs (yours, plus a hidden copy of your friend's) in perfect sync, with the fast recompiler (DRC) on. Also joins 2–4 player GBA **phone rooms** (gpSP 2.x). |
-| **Gambatte PixelTether core** (GB/GBC, 1.3.0) | *Direct Link Auto*: the classic serial link plus GBC infrared over an authenticated connection. |
+| **PixelTether app** (PortMaster / muOS, v0.10.13) | A simple menu (English or Spanish) that connects consoles (or joins a phone room), shows latency and signal, manages Wi-Fi, installs and updates link cores, and checks RetroArch settings. |
+| **gpSP PixelTether core** (GBA, 2.3.13) | *Two local GBAs* link mode (cable or Wireless Adapter): each console runs **both** GBAs (yours, plus a hidden copy of your friend's) in perfect sync, with the fast recompiler (DRC) on. Also joins 2–4 player GBA **phone rooms** (gpSP 2.x). |
+| **Gambatte PixelTether core** (GB/GBC, 1.3.14) | *Direct Link Auto*: the classic serial link plus GBC infrared over an authenticated connection. |
 | **NES / SNES / Neo Geo link cores** (1.1.0) | Installed through *Check for update*: 2-player lockstep link wrapping the stock FCEUmm, Snes9x or FBNeo core (keeps the guest's own `.srm` save untouched during the link). |
-| **PixelTether Room** (Android, `android-v0.2.3`) | Optional Android 10+ (arm64) app that opens a Wi-Fi Direct room and runs the GBA link server for 2 to 4 players (with the phone optionally playing as Player 1). *PC-tested, not yet confirmed on a phone.* |
+| **PixelTether Room** (Android, `android-v0.4.19`) | Optional Android 10+ (arm64) app that opens a Wi-Fi Direct room and runs the GBA link server for 2 to 4 players (with the phone optionally playing as Player 1). *PC-tested, not yet confirmed on a phone.* |
 
 ### Meet Pixelthe
 
@@ -115,21 +125,21 @@ on firmwares such as muOS, ArkOS, dArkOS, ROCKNIX, Knulli, AmberELEC and others 
 silhouettes; device names are only used to describe the shape. PixelTether is not affiliated with any maker.
 
 ### Download
-Get the files from **[Releases](../../releases)** (console app **v0.9.1**):
+Get the files from **[Releases](../../releases)** (console app **v0.10.13**):
 
 | File | For |
 |---|---|
-| `pixeltether.zip` | PortMaster app (most firmwares). Includes gpSP (2.0.1) and Gambatte cores. |
-| `PixelTether-v0.9.1.muxapp` | muOS app. Includes gpSP (2.0.1) and Gambatte cores. |
-| `PixelTether-v0.9.1-gpSP-core.zip` | the gpSP link core alone (aarch64 + armhf), for manual install |
-| `PixelTether-v0.9.1-Gambatte-core.zip` | the Gambatte link core alone (aarch64 + armhf), for manual install |
-| `PixelTether-v0.9.1-Source.zip` | source code snapshot |
+| `pixeltether.zip` | PortMaster app (most firmwares). Includes gpSP (2.3.13) and Gambatte (1.3.14) cores. |
+| `PixelTether-v0.10.13.muxapp` | muOS app. Includes gpSP (2.3.13) and Gambatte (1.3.14) cores. |
+| `PixelTether-v0.10.13-gpSP-core.zip` | the gpSP link core alone (aarch64 + armhf), for manual install |
+| `PixelTether-v0.10.13-Gambatte-core.zip` | the Gambatte link core alone (aarch64 + armhf), for manual install |
+| `PixelTether-v0.10.13-Source.zip` | source code snapshot |
 
 **Separate core and Android releases** (also in **[Releases](../../releases)**):
-- **Cores** (installed automatically by *Settings & status > Check for update*): **gpSP 2.2.0** (`gpsp-v2.2.0`),
-  **Gambatte 1.3.0** (`gambatte-v1.3.0`), and the **NES / SNES / Neo Geo link cores 1.1.0** (`nes-v1.1.0`, `snes-v1.1.0`,
+- **Cores** (installed automatically by *Settings & status > Check for update*): **gpSP 2.3.13** (`gpsp-v2.3.13`),
+  **Gambatte 1.3.14** (`gambatte-v1.3.14`), and the **NES / SNES / Neo Geo link cores 1.1.0** (`nes-v1.1.0`, `snes-v1.1.0`,
   `neogeo-v1.1.0`).
-- **Phone rooms (Android):** `PixelTether-Room-android-v0.2.3.apk` (release `android-v0.2.3`, Android 10+, arm64,
+- **Phone rooms (Android):** `PixelTether-Room-android-v0.4.19.apk` (release `android-v0.4.19`, Android 10+, arm64,
   release-signed, self-updating).
 
 Checksums are listed in the release notes.
@@ -157,7 +167,7 @@ The app finds the firmware by itself and installs the link cores where that firm
 
 | Firmware | Install the app | Where the link cores go | Status |
 |---|---|---|---|
-| **muOS** | Copy `PixelTether-v0.9.1.muxapp` to the SD card (`ARCHIVE` folder), then *Applications > Archive Manager* and install it. | `/opt/muos/share/core`, plus a muOS core manifest so the core appears in the core list | field report (RG35XX-H) |
+| **muOS** | Copy `PixelTether-v0.10.13.muxapp` to the SD card (`ARCHIVE` folder), then *Applications > Archive Manager* and install it. | `/opt/muos/share/core`, plus a muOS core manifest so the core appears in the core list | field report (RG35XX-H) |
 | **ArkOS** | PortMaster: copy `pixeltether.zip` to `/roms/ports/PortMaster/autoinstall/` (or `/roms2/...` on two-card setups) and open PortMaster; or unzip it into `/roms/ports/`. | `/home/ark/.config/retroarch/cores` (`retroarch32` on 32-bit setups), plus added to EmulationStation's core list (default unchanged; restart EmulationStation to pick `snes_pixeltether`, `nes_pixeltether`, etc.) | untested |
 | **dArkOS** | as ArkOS | as ArkOS (picks the matching `/roms/snes` block when two `snes` systems exist) | field report (RG353V) |
 | **ROCKNIX** | PortMaster: `pixeltether.zip` to `/storage/roms/ports/PortMaster/autoinstall/`, or unzip into `/storage/roms/ports/`. | `/storage/cores` (RetroArch loads them through the `/tmp/cores` overlay) | untested |
@@ -586,51 +596,67 @@ cores lack the extra checks).
 <a id="phone-rooms-android"></a>
 ### Phone rooms (Android)
 
-> **Honest evidence note:** *PixelTether Room* (`android-v0.2.3`) and phone-room mode in gpSP 2.x have been **PC-tested
-> only** (x86_64 with the real gpSP core and link server: 2 and 4 players, solo start, different games, mixed versions,
-> resync, untrusted core refusal, plus arm64 replay under QEMU). **Nothing in phone rooms is confirmed on a physical
-> phone yet** — Wi-Fi Direct behavior, real-world speed and battery use are still unverified. **GBA only for now**
-> (GB/GBC, NES, SNES and Neo Geo are planned for later).
+With **PixelTether Room** (`android-v0.4.19`, Android 10+, arm64), an Android phone opens a Wi-Fi Direct room and runs
+the GBA link for **2 to 4 players** — hosting consoles only, or playing itself as **Player 1**. **GBA only for now**
+(GB/GBC, NES, SNES and Neo Geo are planned). *Field-tested with an RG34XXSP (muOS) and an RG353V (dArkOS) in 2- and
+3-player games; other consoles and phones may behave differently.*
 
-With **PixelTether Room** (`android-v0.2.3`, Android 10+, arm64), an Android phone opens a Wi-Fi Direct room and acts as
-the GBA link server for **2 to 4 players** — either hosting for consoles alone, or joining the game itself as **Player 1**.
+- **Install:** download `PixelTether-Room-android-v0.4.19.apk` from **[Releases](../../releases)** and open it (Android
+  asks once to allow installs). It is release-signed and updates itself (checks `android-v*` releases, verifies SHA-256
+  and the signing key, Android confirms).
+- **Open a room:** room name, band (2.4 / 5 GHz), connection quality (Normal / Optimized / Turbo), and whether the
+  background players' video and audio stay off (default). The phone's normal Wi-Fi stays on.
+- **Phone as Player 1 (optional):** pick your GBA ROM (and save). On-screen controls or a gamepad (per-gamepad mapping,
+  Nintendo / Xbox presets).
+- **Consoles join:** on each console (PixelTether v0.10.x), *Wi-Fi > Search rooms*, pick the **Android server**
+  (`DIRECT-PT-<name>`), confirm the pairing code, open a GBA game with **gpSP PixelTether** and press **R2**. Seats: the
+  phone is **Player 1**, consoles get **2, 3, 4 in arrival order** (without the phone: arrival order), and keep them
+  after a pause. Each console uploads its game and state; the phone runs the linked GBAs and each console draws its own
+  game and sends only its buttons. Different games per player are allowed (a notice is shown).
+- **Smooth over Wi-Fi:** inputs and frame data travel over TCP **and** a UDP side channel (whichever arrives first);
+  the shared input delay adapts to the slowest console (1 to 6 frames); Turbo keeps every radio awake.
+- **Pause and wait for players:** from the in-game menu; a console that finds the room while paused shows a
+  *join?* popup on the phone (while playing: a short notice).
+- **Alone in the room (0.4.19):** when every console has left (or you play alone), a **fast-forward** icon (×4, no
+  sound) appears, and the menu offers **Pause**, **Save state**, **Load state** and **Reset game**. Fast forward and
+  save / load state can be set on gamepad keys (*Settings > Controls > Shortcuts*). When a console is in the game again
+  these are hidden and the speed is back to normal.
+- **Diagnostics:** *Settings > Share room log* sends the log as a file; *Share recording* sends the last link recording
+  (and the one of a game with many resyncs).
+- **Trusted cores only:** the phone runs official gpSP builds (0.4.19 bundles 2.3.13 and every earlier 2.x so older
+  consoles still join); *Update official cores* fetches newer ones from core releases.
+- **Battery:** a foreground service keeps the room alive; on the first room the app offers to turn off battery
+  optimisation (with tips for Xiaomi, Samsung, Huawei).
 
-- **Install the APK:** download `PixelTether-Room-android-v0.2.3.apk` from **[Releases](../../releases)** onto the phone
-  and open it (Android asks once to allow installs from your browser or file manager). The APK is **release-signed**
-  with the PixelTether release key, so later versions install right over it. **Self-update:** the app checks `android-v*`
-  releases (at most every 6 h, or *Check for update*), verifies SHA-256 and the signing key, and asks Android to confirm.
-- **Open a room:** enter a room name and choose the main-screen options (remembered):
-  - **Band:** 2.4 GHz or 5 GHz (5 GHz only if the phone supports it; keeps the phone's normal Wi-Fi on when supported).
-  - **Connection quality:** Normal / Optimized / Turbo (Turbo turns power saving off and keeps CPU/Wi-Fi awake).
-  - **Turn off video and audio of the background players** (ON by default): when ON and the phone is not playing, only
-    the server and player status screen run (no video taps, no audio); when OFF and not playing, the other games appear
-    in a spectator grid (video only, never remote audio).
-  - A capability check warns if the phone may be too weak to host multiple GBAs (and recommends pairing only one console).
-- **Phone as Player 1 (optional):** enable *Play on this phone*, pick your GBA ROM (and optionally its `.sav`/`.srm`
-  save) on the main screen. When it plays, **the phone is always Player 1** from the moment the room opens, with only
-  its own screen and audio. Play with **on-screen controls** or a **native gamepad** (auto-switches when a gamepad
-  connects or disconnects; per-gamepad button mapping with Nintendo / Xbox presets; every screen works with touch and
-  gamepad).
-- **In-game menu that does not pause:** open it with the corner button, Select+Start, or the gamepad's Mode button to
-  change live **core options** (link-unsafe options are locked), configure controls, check connection status, or end the
-  game without pausing emulation.
-- **Consoles join:** on each console (PixelTether v0.9.0+ / v0.9.1), open *Wi-Fi > Search rooms*. The phone appears as
-  **Android server** (`DIRECT-PT-<name>`). Join it — the console takes a fixed `192.168.49.100–249` address with **no
-  gateway and no DNS** (leaving the console's own internet and emulators untouched) — and accept the console on the
-  phone.
-- **Play (2 to 4 players, different games, start alone):** on each console, open a GBA game with **gpSP PixelTether 2.x**
-  (2.0.0 / 2.0.1 / 2.1.0) and press **R2**. Each console uploads its own game and save state to the phone (progress shown
-  in % on screen) and waits. You can link **2 to 4 players**, **start alone** (only the phone, a single console with the phone as server — consoles on gpSP 2.2.0 —, or phone + any consoles),
-  and play **different games per player** (a notice is shown). Tap **Start** on the phone: the phone runs the linked
-  GBAs while each console draws its own game and sends only its buttons (~2 frames of input delay). Press **R2** again
-  to leave on that console and keep playing from there. The phone never sends a GBA game to a console.
-- **Update official cores:** *PixelTether Room* only runs trusted official gpSP builds (`android-v0.2.3` bundles gpSP
-  2.1.0, 2.0.1 and 2.0.0). Tap *Update official cores* to download and verify Android builds listed in newer official
-  core releases, so you do not need a new APK when consoles update gpSP.
-- **Battery saving advice:** while a room is open, *PixelTether Room* runs as a foreground service with WakeLock and
-  WifiLock. On the first room it offers to turn off Android battery optimization and shows tips for OEMs (Xiaomi/MIUI
-  *Autostart / No restrictions*, Samsung *Never sleeping apps*, Huawei *App launch*). If a console reports that the phone
-  did not answer, make sure *PixelTether Room* is still open and not paused by battery saving.
+### Better Wi-Fi drivers
+
+Some consoles' stock Wi-Fi drivers add 40-90 ms of lag in bursts (field: RG353V on dArkOS, Realtek 8821cs vendor
+driver: the room lost half of its screen refreshes). PixelTether can use a better driver **only while you are in
+Wi-Fi**:
+
+<p align="center">
+  <img src="docs/screenshots/v0113/640x480_en_wifi_driver_offer.png" width="300" alt="Offer: an improved Wi-Fi driver for this console, download it?">
+  <img src="docs/screenshots/v0113/640x480_en_wifi_driver_ready.png" width="300" alt="Wi-Fi advanced: this console, the improved driver, use it in Wi-Fi">
+</p>
+
+- **The app decides, you only say yes once:** it reads the firmware, processor, exact kernel build (version, build
+  options, distinguishing kernel symbols, console model) and the Wi-Fi chip (SDIO / USB ids), and picks the one
+  matching package from the repository's [`drivers/`](drivers) folder — or nothing. The list is read again at every
+  update check, so drivers added later reach installed apps without a new version.
+- **In memory only:** entering Wi-Fi loads it (the original module is unloaded), leaving Wi-Fi or ending the link puts
+  the console's own driver back; a game started from Wi-Fi keeps it until the link ends; after a crash the next app
+  start restores the original; a reboot always does. The download stays in the app's folder.
+- **Checked every time:** each file's SHA-256 is pinned in the list; any mismatch or failure keeps / restores the
+  original driver.
+- **Available now:** dArkOS **RK3566** (RG353 series, RG503…; kernel 5.10.226): **rtw88** for RTL8821CS (*tested on an
+  RG353V*), RTL8723BS/CS/DS, RTL8822BS/CS and USB RTL8821CU/8811CU ("AC600"), RTL8822BU/CU, RTL8812AU, RTL8821AU,
+  RTL8814AU, RTL8723DU. dArkOS **RK3326** (R36S and its variants, RG351, RGB10…; kernel 4.4.189, two kernel builds told
+  apart): Realtek USB drivers for RTL8821CU/8811CU, RTL8822BU/8812BU, RTL8812AU/8821AU, RTL8814AU, built with power
+  saving and USB packet grouping off. Everything except the RG353V driver is **untested** (the app says so before the
+  download).
+- **Switch it off:** *Settings & status > Wi-Fi > Advanced > Use it in Wi-Fi: Original*, or delete the download there.
+- Sources, licences (GPL-2.0 / BSD-3-Clause) and build recipes: [`src/drivers/`](src/drivers),
+  [`tools/build_realtek_vendor.sh`](tools/build_realtek_vendor.sh); firmware files from linux-firmware.
 
 ### Rules of use
 - Both consoles must run the **same PixelTether version** and the same core.
@@ -781,10 +807,24 @@ Más detalles: [Uso del cable](#uso-del-cable) · [KNOWN-ISSUES](docs/KNOWN-ISSU
 
 <a id="novedades"></a>
 ### Novedades
-- **App de consola v0.9.1:** después de *Diagnóstico*, si la consola tiene internet, la app ofrece un **código QR** que abre una publicación ya rellenada en las discusiones **Diagnósticos** de GitHub (resumen anónimo; el archivo completo queda en la consola); mensaje más claro si el celular no responde en una sala del celular (revisar que *PixelTether Room* siga abierta y sin ahorro de batería); incluye gpSP 2.0.1.
-- **Releases de cores (gpSP 2.2.0, Gambatte 1.3.0, NES/SNES/Neo Geo 1.1.0):** se instalan con *Configuración y estado > Buscar actualización*. Instalados como archivo propio, gpSP y Gambatte se llaman **gpSP PixelTether** y **Gambatte PixelTether** (opciones y carpetas de saves por core aparte; los saves se copian de la carpeta antigua, nunca se mueven; los archivos del sistema reemplazados conservan su nombre original). **R2** es el botón de enlace en todos los cores y **L2** mantenido = avance rápido cuando no hay enlace. gpSP 2.2.0 incluye también su compilación para Android para salas del celular.
-- **PixelTether Room `android-v0.2.3` (Android):** salas del celular de 2 a 4 jugadores en GBA — juega en el celular como Jugador 1 (controles en pantalla o control físico) o úsalo como anfitrión para consolas, permite juegos distintos por jugador, empezar solo, video/audio de jugadores en segundo plano apagados por defecto, menú en el juego sin pausar, protección contra ahorro de batería y *Update official cores* descarga las compilaciones Android desde los releases de cores. *Probado en PC, aún sin confirmar en un celular.*
-- **v0.9.0 / v0.8.5 / v0.8.4 / v0.8.3:** soporte de consolas para salas del celular (v0.9.0); registro automático de los cores de enlace en EmulationStation en ArkOS / dArkOS (v0.8.5); salas en 2,4 GHz y correcciones de estabilidad Wi-Fi (v0.8.4); *Configuración y estado* y sección **Wi-Fi** con teclado en pantalla (v0.8.3).
+- **App de consola v0.10.13 — mejores drivers Wi-Fi, elegidos por la app.** La app reconoce el sistema, el procesador,
+  la compilación exacta del kernel y el chip Wi-Fi (interno o USB), ofrece una sola vez el driver mejorado que
+  corresponde (un sí / no) y lo carga **solo en memoria mientras estás en Wi-Fi** (y en la partida iniciada desde ahí).
+  No se instala nada en el sistema; al reiniciar siempre vuelve el driver propio de la consola. Ver
+  **[Mejores drivers Wi-Fi](#mejores-drivers-wi-fi)**.
+- **Las salas del celular ya se probaron en el campo:** 3 GBA en *Four Swords* funcionan; el celular siempre es el
+  Jugador 1 y las consolas toman el 2, 3 y 4 por orden de llegada (los puestos se mantienen tras una pausa); los
+  controles y fotogramas también viajan por UDP (sin trabas de TCP); el retraso compartido se adapta (hasta 6 frames si
+  el Wi-Fi de una consola es lento); si una consola llega mientras el celular está en pausa, aparece un aviso en el
+  celular; el registro de la sala y las grabaciones del enlace se pueden compartir desde el celular.
+- **Salas con las reglas Wi-Fi correctas:** antes de unirse a una sala, la consola toma el país que anuncia la sala,
+  así un driver que obedece las reglas regulatorias del kernel no se desconecta un minuto después (en pruebas reales:
+  una pausa cada 61 s).
+- **PixelTether Room 0.4.19 (Android):** cuando el celular es el último jugador de la sala: ícono de avance rápido, y
+  en el menú Pausar, Guardar / Cargar estado y Reiniciar; el avance rápido y guardar / cargar estado se pueden asignar a
+  teclas del control.
+- Historial completo: [CHANGELOG.md](CHANGELOG.md) · lo que aprendimos sobre el cable link por Wi-Fi:
+  [docs/LINK-CABLE-FINDINGS.md](docs/LINK-CABLE-FINDINGS.md) (en inglés).
 
 ### ¿Qué es PixelTether?
 ¿Recuerdas conectar portátiles con un cable link para intercambiar, combatir o jugar en cooperativo?
@@ -797,11 +837,11 @@ Tiene estas partes:
 
 | Parte | Qué hace |
 |---|---|
-| **App PixelTether** (PortMaster / muOS, v0.9.1) | Un menú sencillo (inglés o español) que conecta consolas (o se une a una sala del celular), muestra latencia y señal, gestiona el Wi-Fi, instala y actualiza los cores de enlace y revisa los ajustes de RetroArch. |
-| **Core gpSP PixelTether** (GBA, 2.1.0) | Modo *Two local GBAs* (cable o Wireless Adapter): cada consola ejecuta **las dos** GBA (la tuya y una copia oculta de la de tu amigo) perfectamente sincronizadas, con el recompilador rápido (DRC) activo. También se une a **salas del celular** de 2 a 4 jugadores en GBA (gpSP 2.x). |
-| **Core Gambatte PixelTether** (GB/GBC, 1.3.0) | *Direct Link Auto*: el enlace serie clásico más el infrarrojo de GBC sobre una conexión autenticada. |
+| **App PixelTether** (PortMaster / muOS, v0.10.13) | Un menú sencillo (inglés o español) que conecta consolas (o se une a una sala del celular), muestra latencia y señal, gestiona el Wi-Fi, instala y actualiza los cores de enlace y revisa los ajustes de RetroArch. |
+| **Core gpSP PixelTether** (GBA, 2.3.13) | Modo *Two local GBAs* (cable o Wireless Adapter): cada consola ejecuta **las dos** GBA (la tuya y una copia oculta de la de tu amigo) perfectamente sincronizadas, con el recompilador rápido (DRC) activo. También se une a **salas del celular** de 2 a 4 jugadores en GBA (gpSP 2.x). |
+| **Core Gambatte PixelTether** (GB/GBC, 1.3.14) | *Direct Link Auto*: el enlace serie clásico más el infrarrojo de GBC sobre una conexión autenticada. |
 | **Cores de enlace NES / SNES / Neo Geo** (1.1.0) | Se instalan desde *Buscar actualización*: enlace lockstep de 2 jugadores sobre el core original FCEUmm, Snes9x o FBNeo (mantiene intacto el `.srm` propio del invitado durante el enlace). |
-| **PixelTether Room** (Android, `android-v0.2.3`) | App opcional de Android 10+ (arm64) que abre una sala Wi-Fi Direct y corre el servidor de enlace de GBA para 2 a 4 jugadores (con el celular jugando opcionalmente como Jugador 1). *Probado en PC, aún sin confirmar en un celular.* |
+| **PixelTether Room** (Android, `android-v0.4.19`) | App opcional de Android 10+ (arm64) que abre una sala Wi-Fi Direct y corre el servidor de enlace de GBA para 2 a 4 jugadores (con el celular jugando opcionalmente como Jugador 1). *Probado en PC, aún sin confirmar en un celular.* |
 
 ### Conoce a Pixelthe
 
@@ -832,21 +872,21 @@ firmwares como muOS, ArkOS, dArkOS, ROCKNIX, Knulli, AmberELEC y otros con PortM
 siluetas genéricas; los nombres de dispositivos solo describen la forma. PixelTether no está afiliado a ningún fabricante.
 
 ### Descarga
-Los archivos están en **[Releases](../../releases)** (app de consola **v0.9.1**):
+Los archivos están en **[Releases](../../releases)** (app de consola **v0.10.13**):
 
 | Archivo | Para |
 |---|---|
-| `pixeltether.zip` | app para PortMaster (la mayoría de firmwares). Incluye gpSP (2.0.1) y Gambatte. |
-| `PixelTether-v0.9.1.muxapp` | app para muOS. Incluye gpSP (2.0.1) y Gambatte. |
-| `PixelTether-v0.9.1-gpSP-core.zip` | solo el core de enlace gpSP (aarch64 + armhf), para instalar a mano |
-| `PixelTether-v0.9.1-Gambatte-core.zip` | solo el core de enlace Gambatte (aarch64 + armhf), para instalar a mano |
-| `PixelTether-v0.9.1-Source.zip` | copia del código fuente |
+| `pixeltether.zip` | app para PortMaster (la mayoría de firmwares). Incluye gpSP (2.3.13) y Gambatte (1.3.14). |
+| `PixelTether-v0.10.13.muxapp` | app para muOS. Incluye gpSP (2.3.13) y Gambatte (1.3.14). |
+| `PixelTether-v0.10.13-gpSP-core.zip` | solo el core de enlace gpSP (aarch64 + armhf), para instalar a mano |
+| `PixelTether-v0.10.13-Gambatte-core.zip` | solo el core de enlace Gambatte (aarch64 + armhf), para instalar a mano |
+| `PixelTether-v0.10.13-Source.zip` | copia del código fuente |
 
 **Releases aparte de cores y Android** (también en **[Releases](../../releases)**):
-- **Cores** (se instalan solos con *Configuración y estado > Buscar actualización*): **gpSP 2.2.0** (`gpsp-v2.2.0`),
-  **Gambatte 1.3.0** (`gambatte-v1.3.0`) y los **cores de enlace de NES / SNES / Neo Geo 1.1.0** (`nes-v1.1.0`,
+- **Cores** (se instalan solos con *Configuración y estado > Buscar actualización*): **gpSP 2.3.13** (`gpsp-v2.3.13`),
+  **Gambatte 1.3.14** (`gambatte-v1.3.14`) y los **cores de enlace de NES / SNES / Neo Geo 1.1.0** (`nes-v1.1.0`,
   `snes-v1.1.0`, `neogeo-v1.1.0`).
-- **Salas del celular (Android):** `PixelTether-Room-android-v0.2.3.apk` (release `android-v0.2.3`, Android 10+, arm64,
+- **Salas del celular (Android):** `PixelTether-Room-android-v0.4.19.apk` (release `android-v0.4.19`, Android 10+, arm64,
   firmada con la llave de publicación y con actualización propia).
 
 Las sumas de verificación están en las notas de la versión.
@@ -875,7 +915,7 @@ La app detecta sola el firmware e instala los cores de enlace donde los carga el
 
 | Firmware | Instalar la app | Dónde van los cores de enlace | Estado |
 |---|---|---|---|
-| **muOS** | Copia `PixelTether-v0.9.1.muxapp` a la SD (carpeta `ARCHIVE`) y después *Aplicaciones > Archive Manager* para instalarlo. | `/opt/muos/share/core`, más un manifiesto de cores de muOS para que el core salga en la lista | informe de campo (RG35XX-H) |
+| **muOS** | Copia `PixelTether-v0.10.13.muxapp` a la SD (carpeta `ARCHIVE`) y después *Aplicaciones > Archive Manager* para instalarlo. | `/opt/muos/share/core`, más un manifiesto de cores de muOS para que el core salga en la lista | informe de campo (RG35XX-H) |
 | **ArkOS** | PortMaster: copia `pixeltether.zip` a `/roms/ports/PortMaster/autoinstall/` (o `/roms2/...` con dos tarjetas) y abre PortMaster; o descomprímelo en `/roms/ports/`. | `/home/ark/.config/retroarch/cores` (`retroarch32` en sistemas de 32 bits), y además se añaden a la lista de cores de EmulationStation (sin cambiar tu core por defecto; reinicia EmulationStation para elegir `snes_pixeltether`, `nes_pixeltether`, etc.) | sin probar |
 | **dArkOS** | como ArkOS | como ArkOS (elige el bloque `/roms/snes` que corresponde cuando hay dos sistemas llamados `snes`) | informe de campo (RG353V) |
 | **ROCKNIX** | PortMaster: `pixeltether.zip` a `/storage/roms/ports/PortMaster/autoinstall/`, o descomprímelo en `/storage/roms/ports/`. | `/storage/cores` (RetroArch los carga por la superposición `/tmp/cores`) | sin probar |
@@ -1321,59 +1361,74 @@ las comprobaciones nuevas).
 <a id="salas-del-celular-android"></a>
 ### Salas del celular (Android)
 
-> **Nota honesta de evidencia:** *PixelTether Room* (`android-v0.2.3`) y el modo sala del celular en gpSP 2.x se han
-> **probado solo en PC** (x86_64 con el core gpSP y el servidor de enlace reales: 2 y 4 jugadores, inicio solo, juegos
-> distintos, versiones mezcladas, resincronización y rechazo de cores no confiables, más reproducción arm64 bajo QEMU).
-> **Nada de las salas del celular está confirmado todavía en un celular físico**: el comportamiento real de Wi-Fi Direct,
-> la velocidad y el consumo de batería siguen sin verificar. **Solo GBA por ahora** (GB/GBC, NES, SNES y Neo Geo llegarán
-> más adelante).
+Con **PixelTether Room** (`android-v0.4.19`, Android 10+, arm64), un celular Android abre una sala Wi-Fi Direct y
+corre el enlace de GBA para **2 a 4 jugadores** — solo como servidor de las consolas, o jugando él mismo como
+**Jugador 1**. **Por ahora solo GBA** (GB/GBC, NES, SNES y Neo Geo están planeados). *Probado en el campo con una
+RG34XXSP (muOS) y una RG353V (dArkOS) en partidas de 2 y 3 jugadores; otras consolas y celulares pueden comportarse
+distinto.*
 
-Con **PixelTether Room** (`android-v0.2.3`, Android 10+, arm64), un celular Android abre una sala Wi-Fi Direct y actúa
-como servidor de enlace de GBA para **2 a 4 jugadores** — ya sea solo como anfitrión para consolas o jugando también
-desde el celular como **Jugador 1**.
+- **Instalar:** descarga `PixelTether-Room-android-v0.4.19.apk` desde **[Releases](../../releases)** y ábrela (Android
+  pide una vez permitir instalaciones). Está firmada y se actualiza sola (revisa los releases `android-v*`, verifica el
+  SHA-256 y la firma, Android confirma).
+- **Abrir una sala:** nombre de la sala, banda (2.4 / 5 GHz), calidad de conexión (Normal / Optimizada / Turbo), y si
+  el video y audio de los jugadores en segundo plano quedan apagados (por defecto). El Wi-Fi normal del celular sigue
+  encendido.
+- **Celular como Jugador 1 (opcional):** elige tu ROM de GBA (y su partida guardada). Controles en pantalla o un
+  control físico (asignación por control, presets Nintendo / Xbox).
+- **Cómo se unen las consolas:** en cada consola (PixelTether v0.10.x), *Wi-Fi > Buscar salas*, elige el **servidor
+  Android** (`DIRECT-PT-<nombre>`), confirma el código, abre un juego de GBA con **gpSP PixelTether** y pulsa **R2**.
+  Puestos: el celular es el **Jugador 1** y las consolas toman el **2, 3 y 4 por orden de llegada** (sin el celular,
+  por orden de llegada), y los conservan tras una pausa. Cada consola sube su juego y estado; el celular corre las GBA
+  enlazadas y cada consola dibuja su propio juego y solo envía sus botones. Se permiten juegos distintos por jugador
+  (se muestra un aviso).
+- **Fluido por Wi-Fi:** los controles y los datos de cada frame viajan por TCP **y** por un canal UDP (lo que llegue
+  primero); el retraso compartido se adapta a la consola más lenta (1 a 6 frames); Turbo mantiene despiertas todas las
+  radios.
+- **Pausar y esperar jugadores:** desde el menú del juego; si una consola encuentra la sala en pausa, aparece en el
+  celular un aviso para dejarla entrar (mientras juegas: una notificación breve).
+- **Solo en la sala (0.4.19):** cuando todas las consolas se fueron (o juegas solo) aparece un ícono de **avance
+  rápido** (×4, sin sonido), y el menú ofrece **Pausar**, **Guardar estado**, **Cargar estado** y **Reiniciar juego**. El
+  avance rápido y guardar / cargar estado se pueden asignar a teclas del control (*Ajustes > Controles > Atajos*). Cuando
+  vuelve a haber una consola en la partida se ocultan y la velocidad vuelve a la normal.
+- **Diagnóstico:** *Ajustes > Compartir registro de la sala* envía el registro como archivo; *Compartir grabación*
+  envía la última grabación del enlace (y la de una partida con muchas resincronizaciones).
+- **Solo cores confiables:** el celular ejecuta compilaciones oficiales de gpSP (la 0.4.19 incluye la 2.3.13 y todas
+  las 2.x anteriores, así las consolas con versiones viejas también entran); *Actualizar cores oficiales* trae las
+  nuevas desde los releases de cores.
+- **Batería:** un servicio en primer plano mantiene viva la sala; en la primera sala la app ofrece quitar la
+  optimización de batería (con consejos para Xiaomi, Samsung, Huawei).
 
-- **Instalar la APK:** descarga `PixelTether-Room-android-v0.2.3.apk` desde **[Releases](../../releases)** en el celular
-  y ábrela (Android pide una vez permitir instalaciones desde tu navegador o gestor de archivos). La APK está **firmada
-  con la llave de publicación** de PixelTether, así que las versiones siguientes se instalan encima. **Autoactualización:**
-  la app revisa las versiones `android-v*` (como mucho cada 6 h, o *Check for update*), verifica el SHA-256 y la llave
-  de firma, y Android te pide confirmar.
-- **Abrir una sala:** escribe un nombre de sala y elige las opciones en la pantalla principal (se recuerdan):
-  - **Banda:** 2,4 GHz o 5 GHz (5 GHz solo si el celular la soporta; mantiene el Wi-Fi normal del celular si el equipo
-    lo permite).
-  - **Calidad de conexión:** Normal / Optimizada / Turbo (Turbo desactiva el ahorro de energía y mantiene CPU y Wi-Fi
-    despiertos).
-  - **Desactivar video y audio de los jugadores en segundo plano** (activada por defecto): activada y sin jugar en el
-    celular, corre solo el servidor y la pantalla de estado (sin capturas de video ni audio); desactivada y sin jugar,
-    muestra las otras partidas en cuadrícula de espectador (solo video, nunca el audio remoto).
-  - Una comprobación de capacidad avisa si el celular puede quedarse corto para alojar varias GBA (entonces recomienda
-    emparejar solo una consola).
-- **El celular como Jugador 1 (opcional):** activa *Jugar en este celular* y elige tu ROM de GBA (y si quieres su
-  archivo `.sav`/`.srm`) en la pantalla principal. Cuando juega, **el celular es siempre el Jugador 1** desde que se
-  abre la sala, con solo su propia pantalla y su propio audio. Juega con **controles en pantalla** o un **control físico**
-  (cambia solo al conectar o desconectar un control; mapeo por control con distribuciones Nintendo o Xbox; todas las
-  pantallas funcionan con táctil y con control).
-- **Menú en el juego que no pausa:** se abre con el botón de la esquina, Select+Start o el botón Mode del control para
-  cambiar en vivo **opciones del core** (las que podrían romper el enlace están bloqueadas), configurar controles, ver
-  el estado de la conexión o terminar la partida sin pausar la emulación.
-- **Cómo se unen las consolas:** en cada consola (PixelTether v0.9.0+ / v0.9.1), abre *Wi-Fi > Buscar salas*. El celular
-  aparece como **Servidor Android** (`DIRECT-PT-<nombre>`). Únete — la consola toma una dirección fija
-  `192.168.49.100–249` **sin puerta de enlace ni DNS** (sin tocar su internet ni los emuladores) — y acepta la consola
-  en el celular.
-- **Jugar (2 a 4 jugadores, juegos distintos, empezar solo):** en cada consola abre un juego de GBA con **gpSP PixelTether
-  2.x** (2.0.0 / 2.0.1 / 2.1.0) y pulsa **R2**. Cada consola sube su propio juego y su estado al celular (el progreso se
-  ve en % en pantalla) y espera. Permite **2 a 4 jugadores**, **empezar solo** (solo el celular, una sola consola con el
-  celular como servidor —consolas con gpSP 2.2.0—, o celular más las consolas que haya) y usar **juegos distintos por jugador** (se muestra un aviso). Toca **Start** en el celular: el
-  celular corre las GBA enlazadas mientras cada consola dibuja su propio juego y solo envía sus botones (unos 2 cuadros
-  de retraso de entrada). Pulsa **R2** otra vez para salir en esa consola y seguir jugando desde ahí. El celular nunca
-  envía un juego de GBA a una consola.
-- **Update official cores:** *PixelTether Room* solo ejecuta compilaciones oficiales confiables de gpSP (`android-v0.2.3`
-  incluye gpSP 2.2.0, 2.0.1 y 2.0.0). Toca *Update official cores* para descargar y verificar las compilaciones Android
-  publicadas en nuevos releases oficiales de cores, sin necesitar una APK nueva cada vez que actualices gpSP en consola.
-- **Consejos sobre ahorro de batería:** mientras la sala está abierta, *PixelTether Room* corre como servicio en primer
-  plano con WakeLock y WifiLock. En la primera sala ofrece desactivar la optimización de batería de Android y muestra
-  consejos para cada fabricante (Xiaomi/MIUI *Inicio automático / Sin restricciones*, Samsung *Aplicaciones nunca en
-  suspensión*, Huawei *Inicio de aplicaciones*). Si una consola indica que el celular no respondió, revisa que
-  *PixelTether Room* siga abierta y no haya sido pausada por el ahorro de batería.
+### Mejores drivers Wi-Fi
+
+El driver Wi-Fi de fábrica de algunas consolas agrega 40-90 ms de atraso en ráfagas (en pruebas reales: RG353V con
+dArkOS, driver Realtek 8821cs: la sala perdía la mitad de sus refrescos de pantalla). PixelTether puede usar un driver
+mejor **solo mientras estás en Wi-Fi**:
+
+<p align="center">
+  <img src="docs/screenshots/v0113/640x480_es_wifi_driver_offer.png" width="300" alt="Aviso: hay un driver Wi-Fi mejorado para esta consola, ¿descargarlo?">
+  <img src="docs/screenshots/v0113/640x480_es_wifi_driver_ready.png" width="300" alt="Wi-Fi avanzado: esta consola, el driver mejorado, usarlo en Wi-Fi">
+</p>
+
+- **La app decide, tú solo dices que sí una vez:** lee el sistema, el procesador, la compilación exacta del kernel
+  (versión, opciones de compilación, símbolos que distinguen kernels, modelo de consola) y el chip Wi-Fi (IDs SDIO /
+  USB), y elige el único paquete que corresponde de la carpeta [`drivers/`](drivers) del repositorio — o ninguno. La
+  lista se vuelve a leer en cada búsqueda de actualizaciones, así los drivers que se agreguen después llegan sin una
+  versión nueva de la app.
+- **Solo en memoria:** al entrar a Wi-Fi se carga (se descarga el módulo original), al salir de Wi-Fi o terminar el
+  enlace vuelve el driver propio de la consola; una partida iniciada desde Wi-Fi lo conserva hasta que termina el
+  enlace; tras un cuelgue, el siguiente inicio de la app devuelve el original; al reiniciar, siempre. La descarga queda
+  en la carpeta de la app.
+- **Comprobado cada vez:** el SHA-256 de cada archivo está fijado en la lista; ante cualquier diferencia o fallo se
+  mantiene / vuelve el driver original.
+- **Disponibles ahora:** dArkOS **RK3566** (serie RG353, RG503…; kernel 5.10.226): **rtw88** para RTL8821CS (*probado en
+  una RG353V*), RTL8723BS/CS/DS, RTL8822BS/CS y USB RTL8821CU/8811CU ("AC600"), RTL8822BU/CU, RTL8812AU, RTL8821AU,
+  RTL8814AU, RTL8723DU. dArkOS **RK3326** (R36S y sus variantes, RG351, RGB10…; kernel 4.4.189, dos compilaciones
+  distintas que la app distingue): drivers USB de Realtek para RTL8821CU/8811CU, RTL8822BU/8812BU, RTL8812AU/8821AU,
+  RTL8814AU, compilados sin ahorro de energía ni agrupación de paquetes USB. Todo salvo el driver de la RG353V está
+  **sin probar** (la app lo avisa antes de descargar).
+- **Desactivarlo:** *Configuración y estado > Wi-Fi > Avanzado > Usarlo en Wi-Fi: Original*, o borra ahí la descarga.
+- Código, licencias (GPL-2.0 / BSD-3-Clause) y recetas de compilación: [`src/drivers/`](src/drivers),
+  [`tools/build_realtek_vendor.sh`](tools/build_realtek_vendor.sh); firmware de linux-firmware.
 
 ### Reglas de uso
 - Las dos consolas deben tener **la misma versión de PixelTether** y el mismo core.
