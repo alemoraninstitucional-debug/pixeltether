@@ -1,0 +1,55 @@
+{
+  "name": "Realtek RTL8821CU/8811CU low-latency (USB)",
+  "os": [
+    "arkos"
+  ],
+  "soc": [
+    "rk3326"
+  ],
+  "kernel": "4.4.189",
+  "vermagic": "4.4.189 SMP mod_unload aarch64",
+  "bus": "usb",
+  "ids": [
+    "0bda:2006",
+    "0bda:8731",
+    "0bda:8811",
+    "0bda:b820",
+    "0bda:b82b",
+    "0bda:c80c",
+    "0bda:c811",
+    "0bda:c820",
+    "0bda:c821",
+    "0bda:c82a",
+    "0bda:c82b",
+    "2001:331d",
+    "7392:c811",
+    "7392:d811"
+  ],
+  "replaces": [
+    "8821cu"
+  ],
+  "modules": [
+    "8821cu"
+  ],
+  "firmware_files": [],
+  "status": "untested",
+  "needs_app": "0.10.13",
+  "source": "morrownr/8821cu-20210916, power saving off, USB RX aggregation off (tools/build_realtek_vendor.sh)",
+  "dt_any": [
+    "rk3326-rg351p",
+    "rk3326-rg351v",
+    "rk3326-rg351mp",
+    "rk3326-odroidgo3",
+    "rk3326-r36s",
+    "rk3326-r36h",
+    "rk3326-r45h",
+    "rk3326-r46h",
+    "rk3326-r50h",
+    "rk3326-r50s"
+  ],
+  "kallsyms_present": [
+    "nl80211_testmode_do",
+    "cfg80211_wext_giwname",
+    "trace_event_raw_init"
+  ]
+}

@@ -1,7 +1,8 @@
 {
   "name": "Realtek RTL8812AU/8821AU low-latency (USB)",
   "os": [
-    "darkos"
+    "darkos",
+    "arkos"
   ],
   "soc": [
     "rk3326"
@@ -57,9 +58,5 @@
   "source": "morrownr/8812au-20210820, power saving off, USB RX aggregation off (tools/build_realtek_vendor.sh)",
   "dt_any": [
     "rk3326-odroidgo2"
-  ],
-  "kallsyms_present": [
-    "nl80211_testmode_do",
-    "cfg80211_wext_giwname"
   ]
 }

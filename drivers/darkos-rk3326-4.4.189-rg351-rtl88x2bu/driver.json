@@ -64,11 +64,5 @@
     "rk3326-r46h",
     "rk3326-r50h",
     "rk3326-r50s"
-  ],
-  "kallsyms_absent": [
-    "nl80211_testmode_do"
-  ],
-  "kallsyms_present": [
-    "cfg80211_wext_giwname"
   ]
 }
