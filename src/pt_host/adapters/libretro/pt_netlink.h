@@ -12,6 +12,7 @@
 #ifndef PT_NETLINK_H
 #define PT_NETLINK_H
 #include <stddef.h>
+#include <stdint.h>
 
 struct pt_nl;
 
@@ -33,6 +34,24 @@ struct pt_nl_cfg {
 
 /* NULL + err on failure (no listener could be created, the address cannot be bound...) */
 struct pt_nl *pt_nl_open(const struct pt_nl_cfg *c, char *err, size_t errlen);
+
+/* Static link-info server (no UDP sockets, no PTC7 pairing or PT1 probes): serves a pre-established
+ * in-process session on @pixeltether-link (and optional <sock_dir>/link.sock) so the phone's own
+ * lockstep cores can join the phone's own room over 127.0.0.1 using the same path as console links. */
+struct pt_nl_static_cfg {
+  const char *peer_ip;        /* e.g. "127.0.0.1" */
+  int server_port;            /* room TCP port (0 = 47775) */
+  const char *role;           /* NULL = "guest" */
+  const char *peer_kind;      /* NULL = "android_host" */
+  const char *peer_name;      /* room name (optional) */
+  const char *local_name;     /* phone player name reported to cores (optional) */
+  const uint8_t *sid;         /* 8-byte session id */
+  const uint8_t *key;         /* 32-byte session key */
+  const char *sock_dir;       /* directory of fallback link.sock (optional) */
+  int abstract;               /* serve @pixeltether-link */
+  void (*log)(const char *line);
+};
+struct pt_nl *pt_nl_open_static(const struct pt_nl_static_cfg *c, char *err, size_t errlen);
 void pt_nl_close(struct pt_nl *n);
 
 /* the user pressed Confirm / Reject on the 4-digit code; 0 = done */

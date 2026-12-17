@@ -14,9 +14,11 @@
     <string name="status_closed">La sala está cerrada</string>
     <string name="status_opening">Abriendo la sala…</string>
     <string name="status_open">Sala \"%1$s\" abierta</string>
-    <string name="status_playing">Jugando: %1$d consolas</string>
+    <string name="status_open_sys">Sala \"%1$s\" (%2$s) abierta</string>
+    <string name="status_playing">Jugando: %1$d jugadores</string>
     <string name="status_ended">Partida terminada. La sala sigue abierta.</string>
     <string name="hint_console">En cada consola: Buscar salas → Celular: %1$s</string>
+    <string name="hint_console_local_ls">En cada consola: Buscar salas → Celular: %1$s (%2$s).\nAbre tu juego y pulsa Enlazar (R2) para entrar como Jugador 1.</string>
     <string name="empty_slot">libre</string>
     <string name="player_row">Jugador %1$d: %2$s %3$s</string>
     <string name="st_joined">(conectado)</string>
@@ -82,11 +84,16 @@
     <string name="q_hint">Normal: menos batería. Optimizada: Wi-Fi a pleno rendimiento. Turbo: mínima latencia, mantiene CPU y Wi-Fi despiertos, gasta más batería.</string>
     <string name="bg_off">Desactivar video y audio de los jugadores en segundo plano</string>
     <string name="play_local">Jugar en este celular</string>
+    <string name="opts_system">Sistema de la sala</string>
+    <string name="room_cap_note">%1$s · hasta %2$d jugadores</string>
     <string name="sys_gba">Game Boy Advance</string>
     <string name="sys_gb">Game Boy / Color (próximamente)</string>
-    <string name="sys_nes">NES (próximamente)</string>
-    <string name="sys_snes">SNES (próximamente)</string>
-    <string name="sys_neo">Neo Geo (próximamente)</string>
+    <string name="sys_nes">NES</string>
+    <string name="sys_snes">SNES</string>
+    <string name="sys_neo">Neo Geo</string>
+    <string name="sys_neo_missing">Neo Geo (instala el core en Jugar solo)</string>
+    <string name="sys_psx">PlayStation 1 (próximamente)</string>
+    <string name="sys_n64">Nintendo 64 (próximamente)</string>
     <string name="pick_folder">Carpeta de PixelTether (guardados y ROMs)</string>
     <string name="folder_none">Sin carpeta: los guardados quedan dentro de la app. Elige una (por ejemplo Documentos/PixelTether) para ver, copiar y respaldar tus guardados.</string>
     <string name="folder_set">Carpeta: %1$s. Los guardados van a su carpeta saves/ como &lt;nombre de la ROM&gt;.srm (el mismo nombre que en las consolas); puedes poner tus ROMs en roms/.</string>
@@ -213,6 +220,10 @@
     <string name="play_loading">Preparando el juego…</string>
     <string name="play_open_failed">El juego no pudo arrancar (%1$s).</string>
     <string name="play_room_open">Cierra primero la sala: la sala y Jugar comparten los mismos cores.</string>
+    <string name="play_room_wrong_sys">Tu sala abierta es para %1$s.</string>
+    <string name="play_open_game">Abrir juego</string>
+    <string name="play_own_room_banner">Tu sala \"%1$s\" (%2$s) — elige un juego y pulsa Enlazar (R2) dentro del juego.</string>
+    <string name="play_joined_banner">Unido a la sala \"%1$s\" — elige un juego del sistema de la sala y pulsa Enlazar (R2) dentro del juego.</string>
     <string name="name_gb">Game Boy / Game Boy Color</string>
     <string name="name_nes">NES</string>
     <string name="name_snes">SNES</string>
@@ -257,6 +268,7 @@
     <string name="err_netlink">No se pudo iniciar el enlace de consola (%1$s).</string>
     <string name="play_linked_banner">Enlazado con %1$s — elige un juego y pulsa Enlazar (R2) dentro del juego.</string>
     <string name="emu_link">Enlazar</string>
+    <string name="emu_room_start">Empezar (%1$d)</string>
     <string name="menu_link_toggle">Enlazar / Desenlazar (R2)</string>
     <string name="console_rtt_ms">%1$.0f ms</string>
     <string name="warn_solo_old_gpsp">Esta consola necesita gpSP 2.2.0 o más nuevo para jugar sola: actualiza sus núcleos (Configuración y estado &gt; Buscar actualización).</string>
@@ -321,8 +333,7 @@
     <string name="search_join_soon">Unirse a la sala de otro celular desde este celular es el siguiente paso que estamos construyendo. Por ahora, únete con una consola.</string>
     <string name="search_throttled">Android solo permite unas pocas búsquedas cada 2 minutos: se muestran los últimos resultados.</string>
     <string name="save_at_folder">Guardado: saves/%1$s en la carpeta de PixelTether (se lee y se escribe ahí en cada partida)</string>
-    <string name="join_explain">Tu celular se conecta al Wi-Fi de ese celular (Android te lo pregunta una vez) y su dueño te acepta. Si tiene una sala de juego, abre el mismo juego de GBA; si está en enlace con consola, abre el mismo juego que el otro celular (GBA, GB, NES, SNES o Neo Geo). Luego pulsa Enlace dentro del juego.</string>
-    <string name="join_console_room">Esta es la sala de una consola: las consolas se unen desde PixelTether en la consola. Los celulares se unen a salas de celular (DIRECT-PT).</string>
+    <string name="join_explain">Tu celular se conecta al Wi-Fi de ese celular (Android te lo pregunta una vez) y su dueño te acepta. Abre el mismo juego del sistema de la sala (GBA, NES, SNES o Neo Geo; o GB/GBC en un enlace con consola) y luego pulsa Enlace dentro del juego.</string>
     <string name="join_close_own_room">Cierra primero tu propia sala: este celular no puede ser sala y unirse a otra a la vez.</string>
     <string name="join_step_wifi">Conectando al Wi-Fi de %1$s…</string>
     <string name="join_step_pair">Esperando que %1$s te acepte en su celular…</string>
@@ -364,4 +375,14 @@
     <string name="hk_save">Guardar estado</string>
     <string name="hk_load">Cargar estado</string>
     <string name="hk_key_taken">Esa tecla es un botón del GBA: elige otra para el atajo</string>
+    <string name="search_need_location">Buscar sala lee la lista de redes Wi-Fi cercanas, y Android solo lo permite con el permiso de ubicación precisa. Se usa solo para listar salas, nunca para ubicarte. Permítelo y pulsa Buscar de nuevo.</string>
+    <string name="search_location_off">Android oculta las redes Wi-Fi cercanas mientras la Ubicación está apagada. Activa la Ubicación, vuelve y pulsa Buscar de nuevo.</string>
+    <string name="search_open_location">Abrir ajustes de Ubicación</string>
+    <string name="search_wifi_off">El Wi-Fi está apagado: enciéndelo para buscar salas.</string>
+    <string name="tile_settings_sub">Controles, batería y registros</string>
+    <string name="tile_cores_sub">Descargar núcleos verificados</string>
+    <string name="tile_update_sub">Buscar una versión más nueva</string>
+    <string name="tile_licenses_sub">Avisos de código abierto</string>
+    <string name="tile_exit_sub">Cerrar la app limpiamente</string>
+    <string name="join_explain_console">Tu celular se une a la sala Wi-Fi de esa consola (Android te lo pregunta una vez) igual que lo haría otra consola, y la consola acepta el enlace. Luego abre el mismo juego que la consola en Jugar en este celular (GBA, GB/GBC, NES, SNES o Neo Geo) y pulsa Enlace dentro del juego.</string>
 </resources>

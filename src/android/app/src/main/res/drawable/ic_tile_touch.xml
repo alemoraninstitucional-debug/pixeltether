@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- On-screen controls: pixel phone with touch buttons -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="56dp" android:height="56dp" android:viewportWidth="16" android:viewportHeight="16">
+    <path android:fillColor="#FF43D1C0" android:pathData="M1,3h14v10h-14z" />
+    <path android:fillColor="#FF1C1A33" android:pathData="M2,4h12v8h-12z" />
+    <path android:fillColor="#FF9EE2D8" android:pathData="M5,5h6v6h-6z" />
+    <path android:fillColor="#FF9D8CF0" android:pathData="M3,6h1v3h-1z M2,7h3v1h-3z" />
+    <path android:fillColor="#FFFFCF5A" android:pathData="M12,6h1v1h-1z M11,8h1v1h-1z" />
+</vector>

@@ -17,10 +17,13 @@ import android.system.Os
  *     user once; the app never switches the phone's normal Wi-Fi or mobile data off),
  *  2. run the console-side link agent (NetLink, role guest): PTC7 pairing on UDP 47771 (the other phone's owner
  *     accepts), heartbeats, and @pixeltether-link for the in-app cores,
- *  3. the cores read the session there like on a console: a GBA room (the pairing says the other phone hosts a
- *     game room) is announced as peer_kind "android_host", so gpSP's Link (R2) joins the room; a console
- *     link (the other phone in "Link with a console") is a normal two-console link for GBA, GB, NES, SNES and
- *     Neo Geo alike.
+ *  3. the cores read the session there like on a console: a phone game room (the pairing says the other phone
+ *     hosts a game room) is announced as peer_kind "android_host", so gpSP and the NES/SNES/Neo Geo lock cores
+ *     join the room with Link (R2); a console link (the other phone in "Link with a console") is a normal
+ *     two-console link for GBA, GB, NES, SNES and Neo Geo alike.
+ * A console's own room ("PixelTether-<name>", the console is the access point at 192.168.77.1 and hands this phone
+ * the guest address 192.168.77.2 by DHCP, backend/net_dhcp.py) is joined exactly the same way: same derived Wi-Fi
+ * password, same PTC7 pairing, and the cores see a normal two-console link (peer_kind "console").
  * leave() undoes all of it.
  */
 object RoomJoin {
@@ -32,7 +35,7 @@ object RoomJoin {
 
     @Volatile var joinedRoom: String? = null
         private set
-    /** true while the other phone hosts a GBA game room (not a console link) */
+    /** true while the other phone hosts a game room (GBA or lockstep, not a console link) */
     @Volatile var gameRoom = false
         private set
     val isJoined get() = joinedRoom != null
@@ -40,7 +43,10 @@ object RoomJoin {
     private val main = Handler(Looper.getMainLooper())
     @Volatile private var attempt = 0
 
-    fun roomName(ssid: String) = ssid.removePrefix("DIRECT-PT-")
+    /** "DIRECT-PT-<name>" (a phone) or "PixelTether-<name>-<mac tail>" (a console's own room) -> <name> */
+    fun roomName(ssid: String) =
+        if (ssid.startsWith("PixelTether-")) ssid.removePrefix("PixelTether-").replace(Regex("-[0-9a-f]{4}$"), "")
+        else ssid.removePrefix("DIRECT-PT-")
 
     fun join(ctx: Context, ssid: String, myName: String, l: Listener) {
         val app = ctx.applicationContext
@@ -114,7 +120,7 @@ object RoomJoin {
     fun leave(ctx: Context) {
         attempt++
         val cm = ctx.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        if (!RoomState.isConsoleActive) try { NetLink.close() } catch (_: Exception) {}
+        if (!RoomState.isConsoleActive && !RoomState.isLocalLockstep) try { NetLink.close() } catch (_: Exception) {}
         try { cm.bindProcessToNetwork(null) } catch (_: Exception) {}
         callback?.let { try { cm.unregisterNetworkCallback(it) } catch (_: Exception) {} }
         callback = null

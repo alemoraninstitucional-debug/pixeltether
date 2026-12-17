@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Update official cores: pixel microchip with teal core -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="56dp" android:height="56dp" android:viewportWidth="16" android:viewportHeight="16">
+    <path android:fillColor="#FFFFCF5A" android:pathData="M5,1h1v2h-1z M7,1h2v2h-2z M10,1h1v2h-1z M5,13h1v2h-1z M7,13h2v2h-2z M10,13h1v2h-1z M1,5h2v1h-2z M1,7h2v2h-2z M1,10h2v1h-2z M13,5h2v1h-2z M13,7h2v2h-2z M13,10h2v1h-2z" />
+    <path android:fillColor="#FF9D8CF0" android:pathData="M3,3h10v10h-10z" />
+    <path android:fillColor="#FF1C1A33" android:pathData="M4,4h8v8h-8z" />
+    <path android:fillColor="#FF43D1C0" android:pathData="M5,5h6v6h-6z" />
+    <path android:fillColor="#FF9EE2D8" android:pathData="M6,6h4v4h-4z" />
+    <path android:fillColor="#FFFFFFFF" android:pathData="M6,6h1v1h-1z" />
+</vector>

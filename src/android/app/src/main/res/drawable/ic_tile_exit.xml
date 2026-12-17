@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Exit: pixel doorway with arrow pointing out -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="56dp" android:height="56dp" android:viewportWidth="16" android:viewportHeight="16">
+    <path android:fillColor="#FF9D8CF0" android:pathData="M2,1h7v2h-7z M2,13h7v2h-7z M2,1h2v14h-2z" />
+    <path android:fillColor="#FF1C1A33" android:pathData="M4,3h5v10h-5z" />
+    <path android:fillColor="#FFFF6B8A" android:pathData="M6,7h6v2h-6z M10,5h1v6h-1z M11,6h1v4h-1z M12,7h1v2h-1z" />
+    <path android:fillColor="#FFFFCF5A" android:pathData="M13,7h1v2h-1z" />
+</vector>

@@ -28,10 +28,21 @@ object RoomPrefs {
     fun perfOverlay(c: Context) = p(c).getBoolean("perfOverlay", false)
     fun setPerfOverlay(c: Context, v: Boolean) = p(c).edit().putBoolean("perfOverlay", v).apply()
 
-    fun romUri(c: Context): Uri? = p(c).getString("romUri", null)?.let { Uri.parse(it) }
-    fun romName(c: Context) = p(c).getString("romName", "") ?: ""
-    fun setRom(c: Context, uri: Uri?, name: String) = p(c).edit().putString("romUri", uri?.toString())
-        .putString("romName", name).apply()
+    fun roomSys(c: Context): Sys =
+        Sys.of(p(c).getString("roomSys", Sys.GBA.id))?.takeIf { it.supportsRoom } ?: Sys.GBA
+    fun setRoomSys(c: Context, s: Sys) = p(c).edit().putString("roomSys", s.id).apply()
+
+    fun romUri(c: Context, s: Sys): Uri? =
+        p(c).getString(if (s == Sys.GBA) "romUri" else "romUri:${s.id}", null)?.let { Uri.parse(it) }
+    fun romName(c: Context, s: Sys): String =
+        p(c).getString(if (s == Sys.GBA) "romName" else "romName:${s.id}", "") ?: ""
+    fun setRom(c: Context, s: Sys, uri: Uri?, name: String) = p(c).edit()
+        .putString(if (s == Sys.GBA) "romUri" else "romUri:${s.id}", uri?.toString())
+        .putString(if (s == Sys.GBA) "romName" else "romName:${s.id}", name).apply()
+
+    fun romUri(c: Context): Uri? = romUri(c, Sys.GBA)
+    fun romName(c: Context) = romName(c, Sys.GBA)
+    fun setRom(c: Context, uri: Uri?, name: String) = setRom(c, Sys.GBA, uri, name)
     fun saveUri(c: Context): Uri? = p(c).getString("saveUri", null)?.let { Uri.parse(it) }
     fun saveName(c: Context) = p(c).getString("saveName", "") ?: ""
     fun setSave(c: Context, uri: Uri?, name: String) = p(c).edit().putString("saveUri", uri?.toString())

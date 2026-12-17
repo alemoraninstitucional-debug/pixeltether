@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Pause: two pixel pause bars -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="56dp" android:height="56dp" android:viewportWidth="16" android:viewportHeight="16">
+    <path android:fillColor="#FFFFCF5A" android:pathData="M3,2h4v12h-4z M9,2h4v12h-4z" />
+    <path android:fillColor="#FFFFFFFF" android:pathData="M4,3h1v10h-1z M10,3h1v10h-1z" />
+</vector>

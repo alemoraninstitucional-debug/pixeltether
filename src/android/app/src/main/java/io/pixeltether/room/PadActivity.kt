@@ -3,6 +3,8 @@ package io.pixeltether.room
 import android.content.DialogInterface
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewGroup
+import android.widget.ScrollView
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 
@@ -38,5 +40,42 @@ fun AlertDialog.Builder.showPad(): AlertDialog {
     }
     d.show()
     Focus.watch(d.window!!.decorView)
+    return d
+}
+
+/** One tile in a gamepad-friendly dialog grid shown with [AlertDialog.Builder.showGrid]. */
+data class GridItem(val iconRes: Int, val title: String, val onClick: () -> Unit)
+
+/**
+ * Shows a dialog containing a compact [TileGrid] (32dp icon, title only, 120dp min cell) instead of a plain list.
+ * Clicking any tile dismisses the dialog and runs its handler; B closes it and the first tile receives focus.
+ */
+fun AlertDialog.Builder.showGrid(items: List<GridItem>): AlertDialog {
+    val ctx = context
+    val dp = ctx.resources.displayMetrics.density
+    val pad = (16 * dp).toInt()
+    val grid = TileGrid(ctx).apply {
+        minCellDp = 120
+        setPadding(pad, (12 * dp).toInt(), pad, pad)
+    }
+    var dialog: AlertDialog? = null
+    var first: View? = null
+    for (item in items) {
+        val tile = Tiles.makeCompact(ctx, item.iconRes, item.title) {
+            dialog?.dismiss()
+            item.onClick()
+        }
+        if (first == null) first = tile
+        grid.addView(tile)
+    }
+    val scroll = ScrollView(ctx).apply {
+        isFillViewport = true
+        addView(grid, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+    }
+    setView(scroll)
+    val d = showPad()
+    dialog = d
+    first?.requestFocus()
+    first?.post { if (d.isShowing) first.requestFocus() }
     return d
 }

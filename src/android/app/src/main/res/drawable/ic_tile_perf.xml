@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Performance / stats: pixel bar chart -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="56dp" android:height="56dp" android:viewportWidth="16" android:viewportHeight="16">
+    <path android:fillColor="#FF9D8CF0" android:pathData="M2,9h3v5h-3z" />
+    <path android:fillColor="#FF43D1C0" android:pathData="M6,5h4v9h-4z" />
+    <path android:fillColor="#FFFFCF5A" android:pathData="M11,2h3v12h-3z" />
+    <path android:fillColor="#FFC9C3E8" android:pathData="M1,14h14v1h-14z" />
+</vector>

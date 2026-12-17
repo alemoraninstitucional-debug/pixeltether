@@ -39,6 +39,7 @@ struct pend { uint8_t d[PROBE_LEN]; double t; int used; };
 struct pt_nl {
   char local[48], peer[48], role[8], name[28], transport[24], dir[480], path[540], peer_kind[16];
   int port, abstract, auto_confirm, dynamic_peer, have_peer, just_latched, has_abstract;
+  int server_port, static_mode;
   unsigned served;
   uint32_t local_addr;
   void (*log)(const char *);
@@ -108,6 +109,10 @@ static size_t doc_info(struct pt_nl *n, char *out, size_t cap)
       "\"peer_kind\": \"%s\"",
       (int)getpid(), ST_NAME[n->state], reason, n->message ? n->message : "msg.connecting", n->role, n->transport,
       n->local, pip, pn, n->peer_kind);
+  if (k > 0 && (size_t)k < cap && n->server_port > 0)
+    k += snprintf(out + k, cap - (size_t)k, ", \"server_port\": %d", n->server_port);
+  if (k > 0 && (size_t)k < cap && n->static_mode && n->name[0])
+    k += snprintf(out + k, cap - (size_t)k, ", \"local_name\": \"%s\"", n->name);
   if (k > 0 && (size_t)k < cap && n->state == ST_CONNECTED && n->paired)
     k += snprintf(out + k, cap - (size_t)k, ", \"session_id\": \"%s\", \"session_key\": \"%s\"", n->sid, n->keyhex);
   if (k > 0 && (size_t)k + 3 < cap) k += snprintf(out + k, cap - (size_t)k, "}\n");
@@ -357,6 +362,7 @@ int pt_nl_confirm(struct pt_nl *n)
   uint8_t out[2][PTH_PAIR_DGRAM];
   int r;
   pthread_mutex_lock(&n->mu);
+  if (n->static_mode) { pthread_mutex_unlock(&n->mu); return -1; }
   r = pth_pair_confirm(&n->pair);
   if (!r) {
     size_t k = pth_pair_tick(&n->pair, out);
@@ -371,6 +377,7 @@ int pt_nl_reject(struct pt_nl *n)
 {
   uint8_t out[PTH_PAIR_DGRAM];
   pthread_mutex_lock(&n->mu);
+  if (n->static_mode) { pthread_mutex_unlock(&n->mu); return 0; }
   size_t r = pth_pair_reject(&n->pair, out);
   for (int i = 0; i < 3 && r; i++) send_pair(n, out, r);
   n->pair.error = PTH_ERR_REJECTED;
@@ -444,7 +451,6 @@ static int listen_path(struct pt_nl *n, char *err, size_t el)
   }
   chmod(n->path, 0600);
   n->lis[n->nlis++] = fd;
-  n->has_abstract = 1;
   return 0;
 }
 
@@ -534,6 +540,78 @@ struct pt_nl *pt_nl_open(const struct pt_nl_cfg *c, char *err, size_t el)
   if (pthread_create(&n->net_thr, NULL, net_main, n)) { if (err && el) snprintf(err, el, "thread"); goto fail; }
   n->net_up = 1;
   nl_log(n, "link agent up: %s %s -> %s, link.sock %s%s", n->role, n->local, n->peer[0] ? n->peer : "(waiting)",
+         n->path[0] ? n->path : "-", n->has_abstract ? " + @" ABSTRACT_NAME : "");
+  return n;
+fail:
+  pt_nl_close(n);
+  return NULL;
+}
+
+static void copy_jstr(char *dst, size_t cap, const char *src)
+{
+  if (!cap) return;
+  dst[0] = 0;
+  if (!src) return;
+  size_t o = 0;
+  for (const unsigned char *p = (const unsigned char *)src; *p && o + 1 < cap; p++) {
+    if (*p < 0x20 || *p == 0x7F || *p == '"' || *p == '\\') dst[o++] = ' ';
+    else dst[o++] = (char)*p;
+  }
+  dst[o] = 0;
+}
+
+struct pt_nl *pt_nl_open_static(const struct pt_nl_static_cfg *c, char *err, size_t el)
+{
+  struct pt_nl *n;
+  struct sockaddr_in pa;
+  if (err && el) err[0] = 0;
+  if (!c || !c->peer_ip || !c->peer_ip[0] || !c->sid || !c->key) {
+    if (err && el) snprintf(err, el, "bad arguments");
+    return NULL;
+  }
+  int zsid = 1, zkey = 1;
+  for (int i = 0; i < 8; i++) if (c->sid[i]) { zsid = 0; break; }
+  for (int i = 0; i < 32; i++) if (c->key[i]) { zkey = 0; break; }
+  if (zsid || zkey) {
+    if (err && el) snprintf(err, el, "zero session key");
+    return NULL;
+  }
+  if (inet_pton(AF_INET, c->peer_ip, &pa.sin_addr) != 1) {
+    if (err && el) snprintf(err, el, "bad peer address");
+    return NULL;
+  }
+  n = calloc(1, sizeof(*n));
+  if (!n) { if (err && el) snprintf(err, el, "out of memory"); return NULL; }
+  pthread_mutex_init(&n->mu, NULL);
+  n->sock = n->psock = n->wake[0] = n->wake[1] = -1;
+  n->static_mode = 1;
+  n->rtt = -1;
+  snprintf(n->local, sizeof(n->local), "127.0.0.1");
+  snprintf(n->peer, sizeof(n->peer), "%s", c->peer_ip);
+  snprintf(n->role, sizeof(n->role), "%s", c->role && *c->role ? c->role : "guest");
+  snprintf(n->transport, sizeof(n->transport), "wifi-direct");
+  snprintf(n->peer_kind, sizeof(n->peer_kind), "%s", c->peer_kind && *c->peer_kind ? c->peer_kind : "android_host");
+  copy_jstr(n->peer_name, sizeof(n->peer_name), c->peer_name);
+  copy_jstr(n->name, sizeof(n->name), c->local_name);
+  if (c->sock_dir) snprintf(n->dir, sizeof(n->dir), "%s", c->sock_dir);
+  n->server_port = c->server_port > 0 ? c->server_port : 47775;
+  n->abstract = c->abstract;
+  n->log = c->log;
+  n->have_peer = 1;
+  n->paired = 1;
+  n->ever_linked = 1;
+  n->state = ST_CONNECTED;
+  n->message = "msg.connected";
+  pth_hex_encode(c->sid, 8, n->sid);
+  pth_hex_encode(c->key, 32, n->keyhex);
+  if (pipe(n->wake)) { if (err && el) snprintf(err, el, "pipe: %s", strerror(errno)); goto fail; }
+  if (listen_path(n, err, el) && !n->abstract) goto fail;
+  if (n->abstract) listen_abstract(n);
+  if (!n->nlis) { if (err && el && !err[0]) snprintf(err, el, "no link.sock listener"); goto fail; }
+  if (err && el) err[0] = 0;
+  if (pthread_create(&n->srv_thr, NULL, srv_main, n)) { if (err && el) snprintf(err, el, "thread"); goto fail; }
+  n->srv_up = 1;
+  nl_log(n, "static link info up: %s -> %s:%d (%s), link.sock %s%s", n->role, n->peer, n->server_port, n->peer_kind,
          n->path[0] ? n->path : "-", n->has_abstract ? " + @" ABSTRACT_NAME : "");
   return n;
 fail:

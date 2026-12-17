@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <item name="focus_marker" type="id" />
+    <item name="tile_icon_view" type="id" />
+    <item name="tile_title_view" type="id" />
+    <item name="tile_sub_view" type="id" />
 </resources>

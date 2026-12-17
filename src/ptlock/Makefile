@@ -1,19 +1,25 @@
 # PixelTether lockstep link cores: make [CC=...] [OUT=dir]  ->  $(OUT)/{nes,snes,neogeo}_pixeltether_libretro.so
 CC ?= gcc
 OUT ?= .
+PTH_DIR ?= ../pt_host
 CFLAGS ?= -O2
-CFLAGS += -fPIC -Wall -Wno-unused-function -std=gnu99 -fvisibility=hidden
+CFLAGS += -fPIC -Wall -Wno-unused-function -std=gnu99 -fvisibility=hidden -I. -I$(PTH_DIR)/include
 LDFLAGS += -shared -Wl,--version-script=link.T -Wl,-z,defs
 LIBS = -ldl -lpthread
 
+PTH_SRCS = $(PTH_DIR)/src/client.c $(PTH_DIR)/src/proto.c $(PTH_DIR)/src/crypto.c \
+           $(PTH_DIR)/src/pair.c $(PTH_DIR)/src/trust.c
+DEPS = ptlock.c ptlock_cfg.h pt_linkinfo.h $(PTH_SRCS) \
+       $(PTH_DIR)/include/pth_client.h $(PTH_DIR)/include/pth_proto.h $(PTH_DIR)/include/pth_crypto.h
+
 all: $(OUT)/nes_pixeltether_libretro.so $(OUT)/snes_pixeltether_libretro.so $(OUT)/neogeo_pixeltether_libretro.so
 
-$(OUT)/nes_pixeltether_libretro.so: ptlock.c ptlock_cfg.h
-	$(CC) $(CFLAGS) -DPTL_SYS_NES -o $@ ptlock.c $(LDFLAGS) $(LIBS)
-$(OUT)/snes_pixeltether_libretro.so: ptlock.c ptlock_cfg.h
-	$(CC) $(CFLAGS) -DPTL_SYS_SNES -o $@ ptlock.c $(LDFLAGS) $(LIBS)
-$(OUT)/neogeo_pixeltether_libretro.so: ptlock.c ptlock_cfg.h
-	$(CC) $(CFLAGS) -DPTL_SYS_NEOGEO -o $@ ptlock.c $(LDFLAGS) $(LIBS)
+$(OUT)/nes_pixeltether_libretro.so: $(DEPS)
+	$(CC) $(CFLAGS) -DPTL_SYS_NES -o $@ ptlock.c $(PTH_SRCS) $(LDFLAGS) $(LIBS)
+$(OUT)/snes_pixeltether_libretro.so: $(DEPS)
+	$(CC) $(CFLAGS) -DPTL_SYS_SNES -o $@ ptlock.c $(PTH_SRCS) $(LDFLAGS) $(LIBS)
+$(OUT)/neogeo_pixeltether_libretro.so: $(DEPS)
+	$(CC) $(CFLAGS) -DPTL_SYS_NEOGEO -o $@ ptlock.c $(PTH_SRCS) $(LDFLAGS) $(LIBS)
 
 clean:
 	rm -f $(OUT)/*_pixeltether_libretro.so

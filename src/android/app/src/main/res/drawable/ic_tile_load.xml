@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Load state: pixel folder with upload arrow -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="56dp" android:height="56dp" android:viewportWidth="16" android:viewportHeight="16">
+    <path android:fillColor="#FFFFCF5A" android:pathData="M1,3h5v2h-5z M1,5h14v9h-14z" />
+    <path android:fillColor="#FF1C1A33" android:pathData="M2,6h12v7h-12z" />
+    <path android:fillColor="#FF43D1C0" android:pathData="M7,7h2v1h-2z M6,8h4v1h-4z M5,9h6v1h-6z M7,10h2v2h-2z" />
+</vector>

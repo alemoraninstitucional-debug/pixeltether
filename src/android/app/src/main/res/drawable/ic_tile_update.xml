@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Check for update: pixel download arrow over tray -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="56dp" android:height="56dp" android:viewportWidth="16" android:viewportHeight="16">
+    <path android:fillColor="#FF43D1C0" android:pathData="M7,2h2v5h-2z M4,7h8v1h-8z M5,8h6v1h-6z M6,9h4v1h-4z M7,10h2v1h-2z" />
+    <path android:fillColor="#FF9EE2D8" android:pathData="M7,2h1v5h-1z M6,8h2v1h-2z" />
+    <path android:fillColor="#FF9D8CF0" android:pathData="M2,11h2v3h-2z M12,11h2v3h-2z M2,13h12v2h-12z" />
+    <path android:fillColor="#FFFFCF5A" android:pathData="M13,2h1v1h-1z M2,3h1v1h-1z" />
+</vector>

@@ -49,9 +49,13 @@ static void tune_game_socket(int fd)
 /* Highest shared delay (frames). 6 = 100 ms: field, an RG353V (rtl8821cs over SDIO) got its data up to 80-90 ms late
  * in bursts whatever its power settings; with the old cap of 4 (67 ms) it lost half of its screen refreshes and the
  * whole room ran at ~42 fps. Every published console core (gpSP 2.0.0+) accepts delays up to 8. */
-#define PTH_AUTO_DELAY_MAX 6
+#define PTH_AUTO_DELAY_MAX 4   /* 0.4.21: back to 4 (field 2026-12-12: 6 kept an RG353V room at 100 ms while its data was <=55 ms late at p95) */
 #define UTR 8                  /* transcripts repeated per PTU1 datagram (at most) */
 #define UTMAX 512              /* a longer transcript goes by TCP only */
+#define ULS_WIN 16             /* merged lockstep frames repeated per PTU_LS_INPUTS datagram */
+#define PTH_LS_RING 256        /* per-slot lockstep input ring (frames) */
+#define PTH_LS_RESYNC_COOLDOWN 300u   /* minimum frames between resyncs per slot */
+#define PTH_LS_MAX_RESYNCS 3u  /* repeated desync failures -> PTH_E_DESYNC */
 
 typedef void (*cap_fn)(void *, size_t);
 typedef size_t (*capd_fn)(int *);
@@ -64,7 +68,8 @@ typedef _Bool (*ld_fn)(const void *, size_t);
 typedef size_t (*ls_fn)(void *, size_t);
 typedef unsigned (*abi_fn)(void);
 
-enum { C_FREE = 0, C_PRE, C_HELLO, C_CORE, C_ROM, C_STATE, C_READY, C_PLAY, C_GONE };
+enum { C_FREE = 0, C_PRE, C_HELLO, C_LS_WAIT, C_CORE, C_ROM, C_STATE, C_READY, C_PLAY, C_GONE };
+enum { LS_RS_IDLE = 0, LS_RS_WAIT_STATE = 1, LS_RS_WAIT_ACK = 2 };
 
 struct conn {
   int fd, st, slot;
@@ -75,6 +80,9 @@ struct conn {
   char sid[17];                /* pairing session of this connection */
   int quiet;                   /* the reason was already reported (refusal) */
   int proto_v2;                /* 1: PTH2 (per-connection server nonce + HKDF subkey); 0: legacy PTH1 */
+  uint32_t peer_addr;          /* peer IPv4 address (network byte order) captured at accept() */
+  int local_only;              /* 1: authenticated with pth_host_local_key (127.0.0.1 only) */
+  int gfd_lo;                  /* 1: PTU1 datagrams arrived on loopback socket h->gfd_lo */
   uint32_t link_abi;
   uint8_t core_sha[32]; uint32_t core_size;
   char core_path[512];
@@ -93,6 +101,14 @@ struct conn {
   struct sockaddr_in uaddr;
   uint32_t utf[UTR]; uint16_t utn[UTR]; uint8_t ut[UTR][UTMAX];   /* last transcripts, repeated in each datagram */
   uint32_t ulast; double ulast_t;                                   /* newest transcript sent and when */
+  /* lockstep identity & PTU1 merged-input window */
+  char ls_sys[16];
+  char ls_core[160];
+  uint8_t ls_bios_sha[32];
+  uint8_t ls_pad_bytes;
+  uint8_t ls_abi_id;
+  uint32_t ulsf[ULS_WIN];
+  uint8_t uls[ULS_WIN][PTH_MAX_PLAYERS * PTH_LS_MAX_PAD];
 };
 
 struct peer {
@@ -147,6 +163,33 @@ struct vframe {
   pthread_mutex_t cons_mu;     /* consumer-only lock; producer never blocks on this */
 };
 
+struct lockstep {
+  /* room identity established by the first seated player */
+  int ident_set;
+  char core_ident[160];
+  uint8_t rom_sha[32];
+  uint8_t bios_sha[32];
+  uint8_t pad_bytes;
+  /* start handshake: P1 uploads core options + state, slots 1..N-1 ack, then PTH_START */
+  int starting;
+  double start_t;
+  uint8_t *opts; uint32_t opts_total, opts_got; int opts_done;
+  uint8_t *st;   uint32_t st_total, st_got, st_frame; int st_done;
+  unsigned ack_need_mask, ack_got_mask;
+  /* running star relay */
+  unsigned active_mask;
+  uint32_t goal;
+  uint8_t in_pad[PTH_MAX_PLAYERS][PTH_LS_RING][PTH_LS_MAX_PAD];
+  uint32_t in_frame[PTH_MAX_PLAYERS][PTH_LS_RING];
+  uint32_t in_upto[PTH_MAX_PLAYERS];
+  /* hash comparison & coordinated resync */
+  int resync_phase;
+  uint32_t resync_frame;
+  unsigned resync_mask, resync_ack_mask;
+  double resync_t;
+  uint32_t last_resync_frame[PTH_MAX_PLAYERS];
+};
+
 struct pth_host {
   FILE *rec;                    /* link recording of the current game (<cache_dir>/link.rec), see rec_open() */
   uint32_t rec_bytes;
@@ -162,6 +205,8 @@ struct pth_host {
   int awaiters, awake;         /* atomic */
   int ufd, lfd, stop, started, start_req, end_req;
   int gfd;                     /* PTU1: UDP on the game port (-1: TCP only) */
+  int lfd_lo, gfd_lo;          /* lockstep loopback TCP/UDP on 127.0.0.1 when bind_ip is a Wi-Fi Direct address */
+  int closed;                  /* 1 once pth_host_run has exited */
   /* a console comes back while the phone plays alone: the phone's game was saved (lc.state) and the session paused;
    * the next start (as soon as the console is ready, or after REJOIN_WAIT) continues it with the console */
   int rejoin;                  /* 1: a console came back (continue as soon as it is ready); 2: the phone paused to
@@ -180,7 +225,7 @@ struct pth_host {
   struct conn cn[MAXC];
   struct peer pr[MAXP];
   int next_ask_id;
-  struct { char sid[17]; uint8_t key[32]; char name[25]; int used, pth2_only, legacy_used; double t; } keys[MAXK];
+  struct { char sid[17]; uint8_t key[32]; char name[25]; int used, pth2_only, legacy_used, local_only; double t; } keys[MAXK];
   struct { int fd; double until; } drain[NDRAIN];
   /* game */
   unsigned n;                              /* players in the running game */
@@ -213,6 +258,8 @@ struct pth_host {
   int delay_up_streak, delay_dn_streak;
   uint32_t last_stall_sum;
   int thread_tid;
+  char sys_id[16];
+  struct lockstep ls;
 };
 
 static uint64_t now_us(void)
@@ -310,7 +357,7 @@ static void roster(struct pth_host *h)
     struct conn *c = &h->cn[i];
     if (c->st <= C_HELLO || c->slot < 0) continue;
     pth_w_u8(&w, (unsigned)c->slot);
-    pth_w_u8(&w, c->st == C_PLAY ? 4 : c->st == C_READY ? 3 : c->st == C_GONE ? 5 : 2);
+    pth_w_u8(&w, c->st == C_PLAY ? 4 : c->st == C_READY ? 3 : c->st == C_GONE ? 5 : c->st == C_LS_WAIT ? 1 : 2);
     pth_w_str(&w, c->name);
   }
   for (int i = 0; i < MAXC; i++) if (h->cn[i].st > C_HELLO) qsend(h, &h->cn[i], PTH_ROSTER, b, w.n);
@@ -386,6 +433,24 @@ static const char *slot_name(const struct pth_host *h, unsigned s)
   return "player";
 }
 
+/* Effective room player cap: min(cfg.max_players, per-system table) for lockstep; unchanged 2..4 for GBA. */
+static int room_max_players(const struct pth_host *h)
+{
+  if (h->c.kind == PTH_KIND_LOCKSTEP) {
+    int cap = pth_sys_max_players(h->sys_id, NULL);
+    if (h->c.max_players > 0 && h->c.max_players < cap) return h->c.max_players;
+    return cap;
+  }
+  return h->c.max_players >= 2 && h->c.max_players <= 4 ? h->c.max_players : 4;
+}
+
+static double room_frame_s(const struct pth_host *h)
+{
+  if (h->c.kind == PTH_KIND_LOCKSTEP)
+    return (h->c.fps > 1.0 && h->c.fps <= 240.0) ? (1.0 / h->c.fps) : (1.0 / 60.0);
+  return GBA_FRAME_S;
+}
+
 /* Compute smallest shared D (1..4) avoiding stalls from worst RTT/2 + 2*jitter across active consoles. */
 static int compute_adaptive_delay(struct pth_host *h, int ready_only, double *worst_rtt, double *worst_jit)
 {
@@ -410,7 +475,8 @@ static int compute_adaptive_delay(struct pth_host *h, int ready_only, double *wo
   if (worst_jit) *worst_jit = mjit;
   if (ncon == 0) return 1;            /* phone solo: 1 frame minimum */
   if (nsamp == 0) return 2;           /* no RTT sample yet: safe default until first re-measure */
-  int d = (int)((mbudget + (GBA_FRAME_S * 1000.0) - 0.001) / (GBA_FRAME_S * 1000.0));
+  const double fms = room_frame_s(h) * 1000.0;
+  int d = (int)((mbudget + fms - 0.001) / fms);
   if (d < 1) d = 1;
   if (d > PTH_AUTO_DELAY_MAX) d = PTH_AUTO_DELAY_MAX;
   return d;
@@ -512,9 +578,56 @@ static int udp_test_drop(void)                    /* tests: PTH_TEST_UDP_LOSS=<p
 #endif
 
 static void udp_window(struct pth_host *h, struct conn *c, uint32_t f);
+static void ls_store_input(struct pth_host *h, unsigned s, uint32_t f, const uint8_t *pad, unsigned pb);
+
+static int conn_gfd(const struct pth_host *h, const struct conn *c)
+{
+  return c->gfd_lo ? h->gfd_lo : h->gfd;
+}
+
+static void udp_ls_window(struct pth_host *h, struct conn *c, uint32_t f)
+{
+  const int gfd = conn_gfd(h, c);
+  if (gfd < 0 || !c->uok) return;
+  const unsigned pb = h->ls.pad_bytes;
+  const size_t elen = (size_t)h->n * pb;
+  uint8_t body[PTU_MAX], out[PTU_MAX];
+  struct pth_w w = { body, 0, PTU_MAX - PTU_OVERHEAD, 0 };
+  if (h->pend_delay) { pth_w_u8(&w, 1); pth_w_u32(&w, h->pend_delay_frame); pth_w_u8(&w, (unsigned)h->pend_delay); }
+  else pth_w_u8(&w, 0);
+  pth_w_u8(&w, h->n);
+  pth_w_u8(&w, pb);
+  const size_t at_count = w.n;
+  pth_w_u8(&w, 0);
+  unsigned cnt = 0;
+  for (unsigned j = 0; j < ULS_WIN; j++) {
+    const uint32_t g = f - j;
+    const unsigned kk = g % ULS_WIN;
+    if (c->ulsf[kk] != g || w.n + 4 + elen > w.cap) break;
+    pth_w_u32(&w, g);
+    pth_w_bytes(&w, c->uls[kk], elen);
+    cnt++;
+    if (g == 0) break;
+  }
+  if (w.err || !cnt) return;
+  body[at_count] = (uint8_t)cnt;
+  const size_t n = pth_udp_seal(c->ukey, 'h', c->utok, ++c->utx, PTU_LS_INPUTS, body, w.n, out, sizeof(out));
+  if (n && !udp_test_drop()) sendto(gfd, out, n, MSG_DONTWAIT, (struct sockaddr *)&c->uaddr, sizeof(c->uaddr));
+  c->ulast = f; c->ulast_t = now_s();
+}
+
+static void udp_ls_inputs(struct pth_host *h, struct conn *c, uint32_t f, const uint8_t *merged, size_t mlen)
+{
+  if (mlen > sizeof(c->uls[0])) return;
+  const unsigned k = f % ULS_WIN;
+  memcpy(c->uls[k], merged, mlen);
+  c->ulsf[k] = f;
+  if (conn_gfd(h, c) >= 0 && c->uok) udp_ls_window(h, c, f);
+}
+
 static void udp_transcript(struct pth_host *h, struct conn *c, uint32_t f, const uint8_t *d, size_t len)
 {
-  if (h->gfd < 0 || !c->uok || len > UTMAX) return;
+  if (conn_gfd(h, c) < 0 || !c->uok || len > UTMAX) return;
   const unsigned k = f % UTR;
   memcpy(c->ut[k], d, len); c->utn[k] = (uint16_t)len; c->utf[k] = f;
   udp_window(h, c, f);
@@ -524,6 +637,8 @@ static void udp_transcript(struct pth_host *h, struct conn *c, uint32_t f, const
  * has no successor to repeat it, and the console would wait for TCP's retransmission) */
 static void udp_window(struct pth_host *h, struct conn *c, uint32_t f)
 {
+  const int gfd = conn_gfd(h, c);
+  if (gfd < 0 || !c->uok) return;
   uint8_t body[PTU_MAX], out[PTU_MAX];
   struct pth_w w = { body, 0, PTU_MAX - PTU_OVERHEAD, 0 };
   if (h->pend_delay) { pth_w_u8(&w, 1); pth_w_u32(&w, h->pend_delay_frame); pth_w_u8(&w, (unsigned)h->pend_delay); }
@@ -542,17 +657,18 @@ static void udp_window(struct pth_host *h, struct conn *c, uint32_t f)
   if (w.err || !cnt) return;
   body[at_count] = (uint8_t)cnt;
   const size_t n = pth_udp_seal(c->ukey, 'h', c->utok, ++c->utx, PTU_TRANSCRIPT, body, w.n, out, sizeof(out));
-  if (n && !udp_test_drop()) sendto(h->gfd, out, n, MSG_DONTWAIT, (struct sockaddr *)&c->uaddr, sizeof(c->uaddr));
+  if (n && !udp_test_drop()) sendto(gfd, out, n, MSG_DONTWAIT, (struct sockaddr *)&c->uaddr, sizeof(c->uaddr));
   c->ulast = f; c->ulast_t = now_s();
 }
 
-static void udp_rx(struct pth_host *h)
+static void udp_rx(struct pth_host *h, int fd, int is_lo)
 {
+  if (fd < 0) return;
   for (int guard = 0; guard < 64; guard++) {
     uint8_t buf[PTU_MAX + 1];
     struct sockaddr_in a;
     socklen_t al = sizeof(a);
-    ssize_t k = recvfrom(h->gfd, buf, sizeof(buf), MSG_DONTWAIT, (struct sockaddr *)&a, &al);
+    ssize_t k = recvfrom(fd, buf, sizeof(buf), MSG_DONTWAIT, (struct sockaddr *)&a, &al);
     if (k <= 0) return;
     const uint64_t tok = pth_udp_token(buf, (size_t)k);
     if (!tok) continue;
@@ -560,10 +676,12 @@ static void udp_rx(struct pth_host *h)
     for (int i = 0; i < MAXC; i++)
       if (h->cn[i].st >= C_HELLO && h->cn[i].utok == tok) { c = &h->cn[i]; break; }
     if (!c) continue;
+    if (c->local_only && a.sin_addr.s_addr != htonl(INADDR_LOOPBACK)) continue;
     uint64_t seq; uint8_t type; const uint8_t *body; size_t bl;
     if (pth_udp_open(c->ukey, 'c', buf, (size_t)k, &seq, &type, &body, &bl) || seq <= c->urx) continue;
     c->urx = seq;
     c->uaddr = a;                                 /* replies go where the authentic datagrams come from */
+    c->gfd_lo = is_lo;
     if (!c->uok) { c->uok = 1; LOG(h, "%s: UDP side channel up (inputs and transcripts also over UDP)", c->name); }
     if (type == PTU_INPUT && c->st == C_PLAY && h->L) {
       struct pth_r r = { body, bl, 0, 0 };
@@ -572,6 +690,17 @@ static void udp_rx(struct pth_host *h)
       for (unsigned i = 0; i < cnt && i < 32 && !r.err; i++) {
         unsigned btn = pth_r_u16(&r);
         if (!r.err) lin(h, (unsigned)c->slot, first + i, btn);
+      }
+    } else if (type == PTU_LS_INPUT && c->st == C_PLAY && h->c.kind == PTH_KIND_LOCKSTEP && h->started) {
+      struct pth_r r = { body, bl, 0, 0 };
+      uint32_t first = pth_r_u32(&r);
+      unsigned cnt = pth_r_u8(&r);
+      unsigned pb = pth_r_u8(&r);
+      if (!r.err && pb == h->ls.pad_bytes && cnt <= 32) {
+        for (unsigned i = 0; i < cnt && !r.err; i++) {
+          const uint8_t *pd = pth_r_bytes(&r, pb);
+          if (!r.err) ls_store_input(h, (unsigned)c->slot, first + i, pd, pb);
+        }
       }
     }
   }
@@ -658,8 +787,42 @@ static int copy_file(const char *from, const char *to)
   return rename(tmp, to);
 }
 
+static void ls_reset_xfer(struct pth_host *h)
+{
+  free(h->ls.opts); h->ls.opts = NULL;
+  h->ls.opts_total = h->ls.opts_got = 0; h->ls.opts_done = 0;
+  free(h->ls.st); h->ls.st = NULL;
+  h->ls.st_total = h->ls.st_got = h->ls.st_frame = 0; h->ls.st_done = 0;
+}
+
 static void end_game(struct pth_host *h, unsigned reason)
 {
+  if (h->c.kind == PTH_KIND_LOCKSTEP) {
+    if (h->ls.starting) { h->ls.starting = 0; ls_reset_xfer(h); }
+    if (!h->started) return;
+    for (unsigned s = 0; s < h->n; s++) {
+      const struct conn *c = h->slot_conn[s] >= 0 ? &h->cn[h->slot_conn[s]] : NULL;
+      LOG(h, "lockstep slot %u (%s) summary: frames=%u stalls=%u stall_ms=%.1f rtt=%.1f ms jitter=%.1f ms resyncs=%u D=%d",
+          s, slot_name(h, s), h->frames[s], h->stalls[s], h->stall_ms[s],
+          c ? c->rtt_ms : 0.0, c ? c->jitter_ms : 0.0, h->resyncs[s], h->delay);
+    }
+    for (int i = 0; i < MAXC; i++) {
+      struct conn *c = &h->cn[i];
+      if (c->st == C_PLAY) {
+        uint8_t b[2] = { (uint8_t)(reason >> 8), (uint8_t)reason };
+        qsend(h, c, PTH_END, b, 2);
+        flush(c);
+        c->st = C_READY;
+      }
+    }
+    ls_reset_xfer(h);
+    h->ls.resync_phase = LS_RS_IDLE;
+    h->ls.resync_mask = 0;
+    h->ls.resync_ack_mask = 0;
+    h->started = 0;
+    ev(h, PTH_EV_ENDED, -1, (int)reason, NULL);
+    return;
+  }
   if (!h->started) return;
   rec_close(h);
   {                                  /* a game with repeated resyncs: keep its recording apart (the next game's would
@@ -708,6 +871,307 @@ static void end_game(struct pth_host *h, unsigned reason)
   if (!h->c.keep_content) {                 /* games are deleted unless "keep for next time" */
     for (int i = 0; i < MAXC; i++) if (h->cn[i].rom_path[0]) { unlink(h->cn[i].rom_path); h->cn[i].rom_path[0] = 0; }
   }
+}
+
+/* ---------------------------------------------------------------- lockstep star relay (PTH_KIND_LOCKSTEP) */
+static void ls_send_opts(struct pth_host *h, struct conn *c)
+{
+  if (h->ls.opts_total == 0) {
+    uint8_t b[8] = { 0 };
+    qsend(h, c, PTH_LS_OPTS, b, sizeof(b));
+    return;
+  }
+  uint8_t *b = malloc(PTH_CHUNK + 8);
+  if (!b) return;
+  for (uint32_t off = 0; off < h->ls.opts_total; off += PTH_CHUNK) {
+    uint32_t k = h->ls.opts_total - off < PTH_CHUNK ? h->ls.opts_total - off : PTH_CHUNK;
+    struct pth_w w = { b, 0, PTH_CHUNK + 8, 0 };
+    pth_w_u32(&w, h->ls.opts_total);
+    pth_w_u32(&w, off);
+    pth_w_bytes(&w, h->ls.opts + off, k);
+    qsend(h, c, PTH_LS_OPTS, b, w.n);
+  }
+  free(b);
+}
+
+static void ls_send_state(struct pth_host *h, struct conn *c, uint32_t frame)
+{
+  if (!h->ls.st || !h->ls.st_total) return;
+  uint8_t *b = malloc(PTH_CHUNK + 12);
+  if (!b) return;
+  for (uint32_t off = 0; off < h->ls.st_total; off += PTH_CHUNK) {
+    uint32_t k = h->ls.st_total - off < PTH_CHUNK ? h->ls.st_total - off : PTH_CHUNK;
+    struct pth_w w = { b, 0, PTH_CHUNK + 12, 0 };
+    pth_w_u32(&w, frame);
+    pth_w_u32(&w, h->ls.st_total);
+    pth_w_u32(&w, off);
+    pth_w_bytes(&w, h->ls.st + off, k);
+    qsend(h, c, PTH_LS_STATE, b, w.n);
+  }
+  free(b);
+}
+
+static void ls_store_input(struct pth_host *h, unsigned s, uint32_t f, const uint8_t *pad, unsigned pb)
+{
+  if (!h->started || h->c.kind != PTH_KIND_LOCKSTEP) return;
+  if (s >= h->n || !(h->ls.active_mask & (1u << s)) || pb != h->ls.pad_bytes) return;
+  if (f < h->ls.goal || f >= h->ls.goal + PTH_LS_RING - 16) return;
+  const unsigned k = f % PTH_LS_RING;
+  if (h->ls.in_frame[s][k] == f) return;            /* keep first accepted input for (slot, frame) */
+  memcpy(h->ls.in_pad[s][k], pad, pb);
+  h->ls.in_frame[s][k] = f;
+  while (h->ls.in_upto[s] < h->ls.goal + PTH_LS_RING - 16 &&
+         h->ls.in_frame[s][h->ls.in_upto[s] % PTH_LS_RING] == h->ls.in_upto[s])
+    h->ls.in_upto[s]++;
+}
+
+static void ls_advance(struct pth_host *h)
+{
+  if (!h->started || h->c.kind != PTH_KIND_LOCKSTEP) return;
+  for (int guard = 0; guard < 16; guard++) {
+    const uint32_t g = h->ls.goal;
+    /* During a coordinated resync at resync_frame, broadcast up through resync_frame so P1 finishes
+     * resync_frame and serializes its state, then hold frame resync_frame + 1 until every diverging slot acks. */
+    if (h->ls.resync_phase != LS_RS_IDLE && g > h->ls.resync_frame) return;
+    if (h->pend_delay && g >= h->pend_delay_frame) {
+      int old_d = h->delay;
+      h->delay = h->pend_delay;
+      h->pend_delay = 0;
+      LOG(h, "adaptive shared delay switched %d -> %d at frame %u", old_d, h->delay, g);
+    }
+    int all = 1;
+    const double now = now_s();
+    for (unsigned s = 0; s < h->n; s++) {
+      if (!(h->ls.active_mask & (1u << s))) continue;
+      if (h->ls.in_frame[s][g % PTH_LS_RING] != g) {
+        all = 0;
+        if (h->stall_t0[s] == 0.0) {
+          h->stall_t0[s] = now;
+        } else {
+          double dur = now - h->stall_t0[s];
+          if (dur >= 0.25 && now - h->stall_notice_t[s] >= 1.5) {
+            const char *who = slot_name(h, s);
+            h->stall_notice_t[s] = now;
+            ev(h, PTH_EV_NOTICE, (int)s, PTH_N_WAITING, "%s", who);
+            for (int i = 0; i < MAXC; i++)
+              if (h->cn[i].st == C_PLAY && h->cn[i].slot != (int)s)
+                send_str(h, &h->cn[i], PTH_NOTICE, PTH_N_WAITING, who);
+          }
+        }
+      } else if (h->stall_t0[s] != 0.0) {
+        double dur_ms = (now - h->stall_t0[s]) * 1000.0;
+        if (dur_ms >= 2.0) { h->stalls[s]++; h->stall_ms[s] += dur_ms; }
+        h->stall_t0[s] = 0.0;
+      }
+    }
+    if (!all) return;
+    const unsigned pb = h->ls.pad_bytes;
+    uint8_t merged[PTH_MAX_PLAYERS * PTH_LS_MAX_PAD];
+    memset(merged, 0, (size_t)h->n * pb);
+    for (unsigned s = 0; s < h->n; s++) {
+      if (h->ls.active_mask & (1u << s)) {
+        memcpy(merged + (size_t)s * pb, h->ls.in_pad[s][g % PTH_LS_RING], pb);
+        h->frames[s] = g + 1;
+      }
+    }
+    uint8_t tb[6 + PTH_MAX_PLAYERS * PTH_LS_MAX_PAD];
+    struct pth_w tw = { tb, 0, sizeof(tb), 0 };
+    pth_w_u32(&tw, g);
+    pth_w_u8(&tw, h->n);
+    pth_w_u8(&tw, pb);
+    pth_w_bytes(&tw, merged, (size_t)h->n * pb);
+    for (unsigned s = 0; s < h->n; s++) {
+      if (!(h->ls.active_mask & (1u << s)) || h->slot_conn[s] < 0) continue;
+      struct conn *c = &h->cn[h->slot_conn[s]];
+      if (c->st != C_PLAY) continue;
+#ifdef PTH_TEST_HOOKS
+      if (!(c->uok && getenv("PTH_TEST_NO_TCP_TRANSCRIPT")))
+#endif
+      qsend(h, c, PTH_LS_INPUTS, tb, tw.n);
+      udp_ls_inputs(h, c, g, merged, (size_t)h->n * pb);
+      flush(c);
+    }
+    h->ls.goal = g + 1;
+  }
+}
+
+static void ls_finish_start(struct pth_host *h)
+{
+  h->ls.starting = 0;
+  h->ls.resync_phase = LS_RS_IDLE;
+  h->ls.resync_mask = 0;
+  h->ls.resync_ack_mask = 0;
+  ls_reset_xfer(h);
+  h->ls.goal = 0;
+  for (unsigned s = 0; s < h->n; s++) {
+    memset(h->ls.in_frame[s], 0xFF, sizeof(h->ls.in_frame[s]));
+    memset(h->ls.in_pad[s], 0, sizeof(h->ls.in_pad[s]));
+    for (int f = 0; f < h->delay; f++) h->ls.in_frame[s][(unsigned)f % PTH_LS_RING] = (uint32_t)f;
+    h->ls.in_upto[s] = (uint32_t)h->delay;
+    h->frames[s] = 0;
+    h->resync[s] = 0;
+    h->resyncs[s] = 0;
+    h->stall_t0[s] = 0.0;
+    h->stall_notice_t[s] = 0.0;
+    h->stalls[s] = 0;
+    h->stall_ms[s] = 0.0;
+    h->ls.last_resync_frame[s] = UINT32_MAX;
+    memset(h->hf[s], 0xFF, sizeof(h->hf[s]));
+  }
+  h->started = 1;
+  const unsigned K = (unsigned)(h->c.hash_every > 0 ? h->c.hash_every : 60);
+  const unsigned fps_x100 = (unsigned)(100.0 / room_frame_s(h) + 0.5);
+  for (unsigned s = 0; s < h->n; s++) {
+    if (!(h->ls.active_mask & (1u << s)) || h->slot_conn[s] < 0) continue;
+    struct conn *c = &h->cn[h->slot_conn[s]];
+    uint8_t b[12];
+    struct pth_w w = { b, 0, sizeof(b), 0 };
+    pth_w_u8(&w, h->n);
+    pth_w_u8(&w, s);
+    pth_w_u8(&w, (unsigned)h->delay);
+    pth_w_u16(&w, K);
+    pth_w_u8(&w, h->ls.active_mask);
+    pth_w_u8(&w, h->ls.pad_bytes);
+    pth_w_u16(&w, fps_x100);
+    qsend(h, c, PTH_START, b, w.n);
+    flush(c);
+    c->st = C_PLAY;
+    for (int j = 0; j < ULS_WIN; j++) c->ulsf[j] = UINT32_MAX;
+    c->ulast_t = 0.0;
+  }
+  roster(h);
+  ev(h, PTH_EV_STARTED, -1, (int)h->n, NULL);
+  ls_advance(h);
+}
+
+static void ls_start_forward(struct pth_host *h)
+{
+  if (!h->ls.starting || !h->ls.opts_done || !h->ls.st_done) return;
+  if (h->ls.ack_need_mask == 0) {
+    ls_finish_start(h);
+    return;
+  }
+  for (unsigned s = 1; s < h->n; s++) {
+    if (!(h->ls.ack_need_mask & (1u << s)) || h->slot_conn[s] < 0) continue;
+    struct conn *c = &h->cn[h->slot_conn[s]];
+    ls_send_opts(h, c);
+    ls_send_state(h, c, 0);
+    flush(c);
+  }
+  ls_reset_xfer(h);
+}
+
+static int ls_start_game(struct pth_host *h)
+{
+  int order[PTH_MAX_PLAYERS], n = 0;
+  const int max = room_max_players(h);
+  for (int s = 0; s < max && s < PTH_MAX_PLAYERS; s++) {
+    for (int i = 0; i < MAXC; i++)
+      if (h->cn[i].st == C_READY && h->cn[i].slot == s && n < max) order[n++] = i;
+  }
+  if (n < 1) {
+    SFAIL(h, "start: no player is ready");
+    return -1;
+  }
+  h->n = (unsigned)n;
+  {
+    double wrtt = 0.0, wjit = 0.0;
+    if (h->delay_auto || h->delay <= 0)
+      h->delay = compute_adaptive_delay(h, 1, &wrtt, &wjit);
+    h->pend_delay = 0;
+    h->pend_delay_frame = 0;
+    h->delay_up_streak = 0;
+    h->delay_dn_streak = 0;
+    h->last_stall_sum = 0;
+    LOG(h, "lockstep start: sys=%s players=%u delay=%d (%s, worst_rtt=%.1f ms jitter=%.1f ms)",
+        h->sys_id, h->n, h->delay, h->delay_auto ? "auto" : "fixed", wrtt, wjit);
+  }
+  for (int k = 0; k < PTH_MAX_PLAYERS; k++) h->slot_conn[k] = -1;
+  for (int k = 0; k < n; k++) {
+    h->slot_conn[k] = order[k];
+    h->cn[order[k]].slot = k;
+  }
+  h->ls.starting = 1;
+  h->ls.start_t = now_s();
+  h->ls.active_mask = (1u << h->n) - 1;
+  h->ls.ack_need_mask = h->ls.active_mask & ~1u;
+  h->ls.ack_got_mask = 0;
+  ls_reset_xfer(h);
+  struct conn *c0 = &h->cn[order[0]];
+  uint8_t rb[5];
+  struct pth_w rw = { rb, 0, sizeof(rb), 0 };
+  pth_w_u32(&rw, 0);
+  pth_w_u8(&rw, PTH_LS_REQ_START);
+  qsend(h, c0, PTH_LS_STATE_REQ, rb, rw.n);
+  flush(c0);
+  return 0;
+}
+
+static void ls_finish_resync(struct pth_host *h)
+{
+  for (unsigned s = 0; s < h->n; s++) {
+    if (h->ls.resync_mask & (1u << s)) {
+      h->resyncs[s]++;
+      h->ls.last_resync_frame[s] = h->ls.resync_frame;
+      if (h->slot_conn[s] >= 0) {
+        struct conn *cs = &h->cn[h->slot_conn[s]];
+        send_str(h, cs, PTH_NOTICE, PTH_N_RESYNC, "resynchronized");
+        flush(cs);
+        ev(h, PTH_EV_RESYNC, (int)s, (int)h->ls.resync_frame, "%s resynchronized at frame %u",
+           cs->name, h->ls.resync_frame);
+      }
+    }
+    h->stall_t0[s] = 0.0;
+  }
+  h->ls.resync_phase = LS_RS_IDLE;
+  h->ls.resync_mask = 0;
+  h->ls.resync_ack_mask = 0;
+  ls_advance(h);
+}
+
+static void ls_check_hash(struct pth_host *h, unsigned j, uint32_t f, unsigned k)
+{
+  if (!h->started || j == 0 || j >= h->n || !(h->ls.active_mask & (1u << j))) return;
+  if (h->hf[0][k] != f || h->hf[j][k] != f) return;
+  if (h->hh[j][k] == h->hh[0][k]) return;
+  if (h->ls.last_resync_frame[j] != UINT32_MAX && f <= h->ls.last_resync_frame[j]) return;
+  if (h->resyncs[j] >= PTH_LS_MAX_RESYNCS) {
+    LOG(h, "slot %u (%s): persistent desync at frame %u after %u resyncs: ending game",
+        j, slot_name(h, j), f, h->resyncs[j]);
+    end_game(h, PTH_E_DESYNC);
+    return;
+  }
+  if (h->ls.resync_phase != LS_RS_IDLE) {
+    if (h->ls.resync_phase == LS_RS_WAIT_STATE && f < h->ls.resync_frame)
+      h->ls.resync_mask |= (1u << j);
+    return;
+  }
+  if (h->ls.last_resync_frame[j] != UINT32_MAX &&
+      f < h->ls.last_resync_frame[j] + PTH_LS_RESYNC_COOLDOWN) {
+    LOG(h, "slot %u (%s): hash mismatch at frame %u (resync cooldown until %u)",
+        j, slot_name(h, j), f, h->ls.last_resync_frame[j] + PTH_LS_RESYNC_COOLDOWN);
+    return;
+  }
+  if (h->slot_conn[0] < 0 || h->cn[h->slot_conn[0]].st != C_PLAY) {
+    end_game(h, PTH_E_DESYNC);
+    return;
+  }
+  const uint32_t target = h->ls.goal + 8;
+  h->ls.resync_phase = LS_RS_WAIT_STATE;
+  h->ls.resync_frame = target;
+  h->ls.resync_mask = (1u << j);
+  h->ls.resync_ack_mask = 0;
+  h->ls.resync_t = now_s();
+  ls_reset_xfer(h);
+  struct conn *c0 = &h->cn[h->slot_conn[0]];
+  uint8_t rb[5];
+  struct pth_w rw = { rb, 0, sizeof(rb), 0 };
+  pth_w_u32(&rw, target);
+  pth_w_u8(&rw, PTH_LS_REQ_RESYNC);
+  qsend(h, c0, PTH_LS_STATE_REQ, rb, rw.n);
+  flush(c0);
+  LOG(h, "slot %u (%s): hash mismatch at frame %u (%016llx != %016llx): resync at frame %u",
+      j, slot_name(h, j), f, (unsigned long long)h->hh[j][k], (unsigned long long)h->hh[0][k], target);
 }
 
 /* the local game in the content cache under its sha256 (a console offering the same game uploads nothing) */
@@ -781,6 +1245,7 @@ static int open_local(struct pth_host *h, int k)
 
 static int start_game(struct pth_host *h)
 {
+  if (h->c.kind == PTH_KIND_LOCKSTEP) return ls_start_game(h);
   int order[PTH_MAX_PLAYERS], n = 0;
   /* cable ends in slot order: the phone's own player is Player 1 (it holds slot 0 from add_local) and the consoles
    * follow in the order they arrived (their slots); without the phone, the consoles alone in arrival order.
@@ -1006,6 +1471,7 @@ static int solo_state_io(struct pth_host *h, int save, const char *path)
 
 static void advance(struct pth_host *h)
 {
+  if (h->c.kind == PTH_KIND_LOCKSTEP) { ls_advance(h); return; }
   if (!h->started || !h->L) return;
   for (int guard = 0; guard < 8; guard++) {
     const uint32_t g = pth_linked_goal(h->L);
@@ -1119,9 +1585,58 @@ static void rejoin_check(struct pth_host *h, int force)
 static void drop_conn(struct pth_host *h, struct conn *c, const char *why)
 {
   if (c->st == C_FREE) return;
+  const int was_st = c->st, was_slot = c->slot;
+  char was_name[32];
+  snprintf(was_name, sizeof(was_name), "%s", c->name);
   LOG(h, "console %s left (%s)", c->name[0] ? c->name : "?", why);
   if (!c->quiet && c->st > C_HELLO && c->st < C_READY && strcmp(why, "bye") && strcmp(why, "room closed") && strncmp(why, "replaced", 8))
     ev(h, PTH_EV_ERROR, c->slot, 0, "%s: connection lost before the game (%s)", c->name[0] ? c->name : "console", why);
+  if (h->c.kind == PTH_KIND_LOCKSTEP) {
+    if (h->started && was_st == C_PLAY && was_slot >= 0 && was_slot < (int)h->n) {
+      h->slot_conn[was_slot] = -1;
+      h->ls.active_mask &= ~(1u << (unsigned)was_slot);
+      h->ls.resync_mask &= ~(1u << (unsigned)was_slot);
+      h->ls.resync_ack_mask &= ~(1u << (unsigned)was_slot);
+      for (int i = 0; i < MAXC; i++)
+        if (&h->cn[i] != c && h->cn[i].st == C_PLAY)
+          send_str(h, &h->cn[i], PTH_NOTICE, PTH_N_PLAYER_LEFT, was_name);
+    } else if (h->ls.starting && was_slot >= 0 && was_slot < (int)h->n) {
+      h->slot_conn[was_slot] = -1;
+      h->ls.active_mask &= ~(1u << (unsigned)was_slot);
+      h->ls.ack_need_mask &= ~(1u << (unsigned)was_slot);
+      h->ls.ack_got_mask &= ~(1u << (unsigned)was_slot);
+    }
+    if (c->fd >= 0) close(c->fd);
+    if (c->up) { fclose(c->up); unlink(c->up_path); }
+    free(c->in); free(c->out); free(c->state);
+    memset(c, 0, sizeof(*c));
+    c->fd = -1; c->slot = -1;
+    if (h->started && was_st == C_PLAY && was_slot >= 0 && was_slot < (int)h->n) {
+      if (was_slot == 0) {
+        end_game(h, PTH_E_HOST);
+      } else {
+        if (h->ls.resync_phase == LS_RS_WAIT_ACK &&
+            (h->ls.resync_ack_mask & h->ls.resync_mask) == h->ls.resync_mask)
+          ls_finish_resync(h);
+        ls_advance(h);
+      }
+    } else if (h->ls.starting && was_slot >= 0 && was_slot < (int)h->n) {
+      if (was_slot == 0) {
+        h->ls.starting = 0;
+        ls_reset_xfer(h);
+        SFAIL(h, "start aborted: Player 1 left");
+      } else if (h->ls.opts_done && h->ls.st_done &&
+                 (h->ls.ack_got_mask & h->ls.ack_need_mask) == h->ls.ack_need_mask) {
+        ls_finish_start(h);
+      }
+    } else if (!h->started && !h->ls.starting) {
+      int seated = 0;
+      for (int i = 0; i < MAXC; i++) if (h->cn[i].st > C_HELLO && h->cn[i].slot >= 0) seated++;
+      if (seated == 0) h->ls.ident_set = 0;
+    }
+    roster(h);
+    return;
+  }
   if (h->started && c->st == C_PLAY && c->slot >= 0 && h->L) {
     pth_linked_drop(h->L, (unsigned)c->slot);      /* the others see an unplugged cable (0xFFFF) */
     h->slot_conn[c->slot] = -1;
@@ -1192,7 +1707,7 @@ static int slot_used(struct pth_host *h, int s)
  * seats of that game stay reserved for their consoles; otherwise the first free one */
 static int seat_for(struct pth_host *h, const struct conn *c)
 {
-  const int max = h->c.max_players >= 2 && h->c.max_players <= 4 ? h->c.max_players : 4;
+  const int max = room_max_players(h);
   if (h->rejoin && h->seats_kept) {
     for (int s = 0; s < max && s < PTH_MAX_PLAYERS; s++)
       if ((h->seat_sid[s][0] && !strcmp(h->seat_sid[s], c->sid)) ||
@@ -1227,13 +1742,27 @@ static void on_msg(struct pth_host *h, struct conn *c, uint8_t t, const uint8_t 
     const uint8_t *sha = pth_r_bytes(&r, 32);
     c->core_size = pth_r_u32(&r);
     c->caps = (r.i < r.n) ? (uint8_t)pth_r_u8(&r) : 0;
+    if (c->caps & (PTH_CAP_LOCKSTEP | PTH_CAP_SERIAL)) {
+      pth_r_str(&r, c->ls_sys, sizeof(c->ls_sys));
+      pth_r_str(&r, c->ls_core, sizeof(c->ls_core));
+      const uint8_t *rsha = pth_r_bytes(&r, 32);
+      const uint8_t *bsha = pth_r_bytes(&r, 32);
+      c->ls_pad_bytes = (uint8_t)pth_r_u8(&r);
+      c->ls_abi_id = (r.i < r.n) ? (uint8_t)pth_r_u8(&r) : 0;
+      if (!r.err) {
+        memcpy(c->rom_sha, rsha, 32);
+        memcpy(c->ls_bios_sha, bsha, 32);
+      }
+    }
     if (r.err || ver != PTH_VERSION) return refuse(h, c, PTH_R_VERSION, "protocol version");
     int ki = -1;
     const double tn = now_s();
     for (int i = 0; i < MAXK; i++)
       if (h->keys[i].used && !strcmp(h->keys[i].sid, c->sid)) { ki = i; break; }
-    if (ki < 0 || tn - h->keys[ki].t > KEY_LIFE)
+    if (ki < 0 || (!h->keys[ki].local_only && tn - h->keys[ki].t > KEY_LIFE))
       return refuse(h, c, PTH_R_VERSION, "pairing expired");
+    if (h->keys[ki].local_only && c->peer_addr != htonl(INADDR_LOOPBACK))
+      return refuse(h, c, PTH_R_VERSION, "local key refused");
     if (!c->proto_v2) {
       if (h->keys[ki].pth2_only || h->keys[ki].legacy_used)
         return refuse(h, c, PTH_R_VERSION, "legacy session cannot be reused; pair again or update core");
@@ -1242,6 +1771,91 @@ static void on_msg(struct pth_host *h, struct conn *c, uint8_t t, const uint8_t 
       h->keys[ki].pth2_only = 1;
     }
     h->keys[ki].t = tn;
+    if (h->c.kind == PTH_KIND_LOCKSTEP) {
+      const char *slabel = NULL;
+      const int eff_max = room_max_players(h);
+      pth_sys_max_players(h->sys_id, &slabel);
+      if (name[0]) snprintf(c->name, sizeof(c->name), "%s", name);
+      if (!(c->caps & PTH_CAP_LOCKSTEP)) {
+        char msg[128];
+        snprintf(msg, sizeof(msg), "wrong system: this room is for %s", slabel);
+        return refuse(h, c, PTH_R_SYSTEM, msg);
+      }
+      if (h->sys_id[0] && strcmp(c->ls_sys, h->sys_id) != 0) {
+        char msg[128];
+        snprintf(msg, sizeof(msg), "wrong system: this room is for %s", slabel);
+        return refuse(h, c, PTH_R_SYSTEM, msg);
+      }
+      if (c->ls_pad_bytes != 2 && c->ls_pad_bytes != 6 && c->ls_pad_bytes != 10)
+        return refuse(h, c, PTH_R_VERSION, "unsupported controller pad size");
+      if (h->started || h->ls.starting) {
+        int seated = 0, same_sid = 0;
+        for (int i = 0; i < MAXC; i++) {
+          if (&h->cn[i] != c && h->cn[i].st > C_HELLO && h->cn[i].slot >= 0) {
+            seated++;
+            if (!strcmp(h->cn[i].sid, c->sid)) same_sid = 1;
+          }
+        }
+        if (!same_sid && seated >= eff_max) {
+          char msg[128];
+          snprintf(msg, sizeof(msg), "room full: %s supports up to %d players", slabel, eff_max);
+          return refuse(h, c, PTH_R_FULL, msg);
+        }
+        return refuse(h, c, PTH_R_STARTED, "game already started");
+      }
+      for (int i = 0; i < MAXC; i++)
+        if (&h->cn[i] != c && h->cn[i].st >= C_HELLO && !strcmp(h->cn[i].sid, c->sid))
+          drop_conn(h, &h->cn[i], "replaced by a new connection of the same console");
+      int slot = seat_for(h, c);
+      if (slot < 0) {
+        char msg[128];
+        snprintf(msg, sizeof(msg), "room full: %s supports up to %d players", slabel, eff_max);
+        return refuse(h, c, PTH_R_FULL, msg);
+      }
+      if (h->ls.ident_set) {
+        if (strcmp(c->ls_core, h->ls.core_ident) != 0)
+          return refuse(h, c, PTH_R_CORE_MISMATCH, "core mismatch: all players need the same emulator core and version");
+        if (memcmp(c->rom_sha, h->ls.rom_sha, 32) != 0)
+          return refuse(h, c, PTH_R_ROM_MISMATCH, "ROM mismatch: all players must use the exact same ROM file");
+        if (memcmp(c->ls_bios_sha, h->ls.bios_sha, 32) != 0)
+          return refuse(h, c, PTH_R_BIOS_MISMATCH, "BIOS mismatch: all players must use the exact same BIOS");
+        if (c->ls_pad_bytes != h->ls.pad_bytes)
+          return refuse(h, c, PTH_R_CORE_MISMATCH, "controller pad size differs from Player 1");
+      } else {
+        h->ls.ident_set = 1;
+        snprintf(h->ls.core_ident, sizeof(h->ls.core_ident), "%s", c->ls_core);
+        memcpy(h->ls.rom_sha, c->rom_sha, 32);
+        memcpy(h->ls.bios_sha, c->ls_bios_sha, 32);
+        h->ls.pad_bytes = c->ls_pad_bytes;
+        if (!h->sys_id[0]) snprintf(h->sys_id, sizeof(h->sys_id), "%s", c->ls_sys);
+      }
+      snprintf(c->build, sizeof(c->build), "%.*s", (int)sizeof(c->build) - 1, c->ls_core);
+      c->slot = slot;
+      uint8_t wb[64];
+      struct pth_w w = { wb, 0, sizeof(wb), 0 };
+      pth_w_u16(&w, PTH_VERSION); pth_w_u8(&w, (unsigned)c->slot); pth_w_u8(&w, (unsigned)eff_max);
+      pth_w_str(&w, h->c.name ? h->c.name : "phone");
+      qsend(h, c, PTH_WELCOME, wb, w.n);
+      if ((c->caps & PTH_CAP_UDP) && (h->gfd >= 0 || h->gfd_lo >= 0)) {
+        uint64_t tok = 0;
+        while (!tok) if (pth_random(&tok, sizeof(tok))) break;
+        if (tok) {
+          c->utok = tok; c->utx = 0; c->urx = 0; c->uok = 0;
+          for (int j = 0; j < ULS_WIN; j++) c->ulsf[j] = UINT32_MAX;
+          pth_udp_key(c->ch.key, c->ukey);
+          uint8_t ub[16];
+          struct pth_w uw = { ub, 0, sizeof(ub), 0 };
+          pth_w_u64(&uw, tok); pth_w_u16(&uw, (unsigned)(h->c.pth_port ? h->c.pth_port : PTH_PORT));
+          qsend(h, c, PTH_UDP, ub, uw.n);
+        }
+      }
+      send_ping(h, c);
+      c->st = C_LS_WAIT;
+      roster(h);
+      return;
+    }
+    if (c->caps & (PTH_CAP_LOCKSTEP | PTH_CAP_SERIAL))
+      return refuse(h, c, PTH_R_SYSTEM, "wrong system: this room is for GBA");
     if (h->started) {
       int others = 0;
       for (int i = 0; i < MAXC; i++) if (&h->cn[i] != c && h->cn[i].st == C_PLAY) others++;
@@ -1315,6 +1929,7 @@ static void on_msg(struct pth_host *h, struct conn *c, uint8_t t, const uint8_t 
   }
   case PTH_CORE_CHUNK:
   case PTH_ROM_CHUNK: {
+    if (h->c.kind == PTH_KIND_LOCKSTEP) return refuse(h, c, PTH_R_VERSION, "no ROM/core transfer in lockstep rooms");
     const int kind = t == PTH_CORE_CHUNK ? 1 : 2;
     if (!c->up || c->up_kind != kind || (kind == 1 ? c->st != C_CORE : c->st != C_ROM))
       return refuse(h, c, PTH_R_BAD_ROM, "unexpected upload");
@@ -1361,6 +1976,7 @@ static void on_msg(struct pth_host *h, struct conn *c, uint8_t t, const uint8_t 
     return;
   }
   case PTH_ROM_OFFER: {
+    if (h->c.kind == PTH_KIND_LOCKSTEP) return refuse(h, c, PTH_R_VERSION, "no ROM transfer in lockstep rooms");
     if (c->st != C_ROM) return refuse(h, c, PTH_R_BAD_ROM, "unexpected game offer");
     const uint8_t *sha = pth_r_bytes(&r, 32);
     uint32_t size = pth_r_u32(&r);
@@ -1401,6 +2017,7 @@ static void on_msg(struct pth_host *h, struct conn *c, uint8_t t, const uint8_t 
     return;
   }
   case PTH_STATE: {
+    if (h->c.kind == PTH_KIND_LOCKSTEP) return refuse(h, c, PTH_R_BAD_STATE, "unexpected GBA state in lockstep room");
     if (c->st != C_STATE) return refuse(h, c, PTH_R_BAD_STATE, "unexpected state");
     uint32_t total = pth_r_u32(&r), off = pth_r_u32(&r);
     size_t k = n - 8;
@@ -1418,6 +2035,17 @@ static void on_msg(struct pth_host *h, struct conn *c, uint8_t t, const uint8_t 
     return;
   }
   case PTH_READY:
+    if (h->c.kind == PTH_KIND_LOCKSTEP) {
+      if (c->st != C_LS_WAIT) return refuse(h, c, PTH_R_BAD_STATE, "not ready");
+      c->st = C_READY;
+      send_ping(h, c);
+      roster(h);
+      int ready = 0;
+      for (int i = 0; i < MAXC; i++) if (h->cn[i].st == C_READY) ready++;
+      if (h->c.auto_accept && h->c.max_players && !h->started && !h->ls.starting && ready >= room_max_players(h))
+        __atomic_store_n(&h->start_req, 1, __ATOMIC_RELEASE);
+      return;
+    }
     if (c->st != C_STATE || !c->state || c->state_got != c->state_size) return refuse(h, c, PTH_R_BAD_STATE, "not ready");
     c->st = C_READY;
     roster(h);
@@ -1439,12 +2067,137 @@ static void on_msg(struct pth_host *h, struct conn *c, uint8_t t, const uint8_t 
     }
     return;
   }
+  case PTH_LS_OPTS_UP: {
+    if (h->c.kind != PTH_KIND_LOCKSTEP || !h->ls.starting || h->ls.opts_done) return;
+    if (c->slot != 0 || h->slot_conn[0] != (int)(c - h->cn)) return;
+    uint32_t total = pth_r_u32(&r), off = pth_r_u32(&r);
+    size_t k = n >= 8 ? n - 8 : 0;
+    if (r.err || total > PTH_LS_MAX_OPTS) return refuse(h, c, PTH_R_BAD_STATE, "bad lockstep options");
+    if (total == 0) {
+      if (off != 0 || k != 0) return refuse(h, c, PTH_R_BAD_STATE, "bad lockstep options");
+      h->ls.opts_total = 0; h->ls.opts_got = 0; h->ls.opts_done = 1;
+      ls_start_forward(h);
+      return;
+    }
+    if (!k || off != h->ls.opts_got || (uint64_t)off + k > total)
+      return refuse(h, c, PTH_R_BAD_STATE, "bad lockstep options chunk");
+    if (off == 0) {
+      free(h->ls.opts);
+      h->ls.opts = malloc(total);
+      if (!h->ls.opts) return refuse(h, c, PTH_R_BAD_STATE, "memory");
+      h->ls.opts_total = total; h->ls.opts_got = 0;
+    } else if (!h->ls.opts || total != h->ls.opts_total) {
+      return refuse(h, c, PTH_R_BAD_STATE, "lockstep options size changed");
+    }
+    memcpy(h->ls.opts + off, b + 8, k);
+    h->ls.opts_got += (uint32_t)k;
+    if (h->ls.opts_got == h->ls.opts_total) {
+      h->ls.opts_done = 1;
+      ls_start_forward(h);
+    }
+    return;
+  }
+  case PTH_LS_STATE_UP: {
+    if (h->c.kind != PTH_KIND_LOCKSTEP || c->slot != 0 || h->slot_conn[0] != (int)(c - h->cn)) return;
+    uint32_t frame = pth_r_u32(&r), total = pth_r_u32(&r), off = pth_r_u32(&r);
+    size_t k = n >= 12 ? n - 12 : 0;
+    const int for_start = h->ls.starting && !h->ls.st_done && frame == 0;
+    const int for_resync = h->started && h->ls.resync_phase == LS_RS_WAIT_STATE && frame == h->ls.resync_frame;
+    if (!for_start && !for_resync) return;
+    if (r.err || !total || !k || total > PTH_LS_MAX_STATE || off != h->ls.st_got || (uint64_t)off + k > total) {
+      if (for_start) { h->ls.starting = 0; ls_reset_xfer(h); refuse(h, c, PTH_R_BAD_STATE, "bad lockstep state"); }
+      else { ls_reset_xfer(h); end_game(h, PTH_E_DESYNC); }
+      return;
+    }
+    if (off == 0) {
+      free(h->ls.st);
+      h->ls.st = malloc(total);
+      if (!h->ls.st) {
+        if (for_start) { h->ls.starting = 0; ls_reset_xfer(h); }
+        else { ls_reset_xfer(h); end_game(h, PTH_E_ERROR); }
+        return;
+      }
+      h->ls.st_total = total; h->ls.st_got = 0; h->ls.st_frame = frame;
+    } else if (!h->ls.st || total != h->ls.st_total || frame != h->ls.st_frame) {
+      if (for_start) { h->ls.starting = 0; ls_reset_xfer(h); refuse(h, c, PTH_R_BAD_STATE, "lockstep state size changed"); }
+      else { ls_reset_xfer(h); end_game(h, PTH_E_DESYNC); }
+      return;
+    }
+    memcpy(h->ls.st + off, b + 12, k);
+    h->ls.st_got += (uint32_t)k;
+    if (h->ls.st_got == h->ls.st_total) {
+      h->ls.st_done = 1;
+      if (for_start) {
+        ls_start_forward(h);
+      } else {
+        if (h->ls.resync_mask == 0) {
+          ls_reset_xfer(h);
+          ls_finish_resync(h);
+        } else {
+          for (unsigned s = 1; s < h->n; s++) {
+            if (!(h->ls.resync_mask & (1u << s)) || h->slot_conn[s] < 0) continue;
+            struct conn *cs = &h->cn[h->slot_conn[s]];
+            ls_send_state(h, cs, h->ls.resync_frame);
+            flush(cs);
+          }
+          ls_reset_xfer(h);
+          h->ls.resync_phase = LS_RS_WAIT_ACK;
+          h->ls.resync_ack_mask = 0;
+          h->ls.resync_t = now_s();
+        }
+      }
+    }
+    return;
+  }
+  case PTH_LS_STATE_ACK: {
+    if (h->c.kind != PTH_KIND_LOCKSTEP || c->slot < 1 || c->slot >= (int)h->n) return;
+    uint32_t frame = pth_r_u32(&r);
+    if (r.err) return;
+    const unsigned bit = 1u << (unsigned)c->slot;
+    if (h->ls.starting && frame == 0 && (h->ls.ack_need_mask & bit)) {
+      h->ls.ack_got_mask |= bit;
+      if ((h->ls.ack_got_mask & h->ls.ack_need_mask) == h->ls.ack_need_mask)
+        ls_finish_start(h);
+    } else if (h->started && h->ls.resync_phase == LS_RS_WAIT_ACK && frame == h->ls.resync_frame &&
+               (h->ls.resync_mask & bit)) {
+      h->ls.resync_ack_mask |= bit;
+      if ((h->ls.resync_ack_mask & h->ls.resync_mask) == h->ls.resync_mask)
+        ls_finish_resync(h);
+    }
+    return;
+  }
+  case PTH_LS_INPUT: {
+    if (h->c.kind != PTH_KIND_LOCKSTEP || c->st != C_PLAY || !h->started) return;
+    uint32_t first = pth_r_u32(&r);
+    unsigned cnt = pth_r_u8(&r);
+    unsigned pb = pth_r_u8(&r);
+    if (r.err || pb != h->ls.pad_bytes || cnt > 32) return;
+    for (unsigned i = 0; i < cnt && !r.err; i++) {
+      const uint8_t *pd = pth_r_bytes(&r, pb);
+      if (!r.err) ls_store_input(h, (unsigned)c->slot, first + i, pd, pb);
+    }
+    return;
+  }
   case PTH_HASH: {
     if (c->st != C_PLAY) return;
     uint32_t f = pth_r_u32(&r);
     uint64_t hv = pth_r_u64(&r);
     const unsigned K = (unsigned)(h->c.hash_every > 0 ? h->c.hash_every : 60);
     if (r.err || c->slot < 0 || c->slot >= (int)h->n) return;
+    if (h->c.kind == PTH_KIND_LOCKSTEP) {
+      if (!h->started || f == UINT32_MAX || f >= h->ls.goal || (f + 1) % K != 0) return;
+      const unsigned s = (unsigned)c->slot;
+      const unsigned k = ((f + 1) / K) % HRING;
+      if (h->hf[s][k] == f) return;                /* duplicate hash for this slot/frame */
+      h->hh[s][k] = hv;
+      h->hf[s][k] = f;
+      if (s == 0) {
+        for (unsigned j = 1; j < h->n && h->started; j++) ls_check_hash(h, j, f, k);
+      } else {
+        ls_check_hash(h, s, f, k);
+      }
+      return;
+    }
     if (f == UINT32_MAX || f >= h->frames[c->slot] || (f + 1) % K != 0) return;
     const unsigned k = ((f + 1) / K) % HRING;
     if (h->hf[c->slot][k] == f && h->hh[c->slot][k] != hv && !h->resync[c->slot]) {
@@ -1509,13 +2262,18 @@ static void on_readable(struct pth_host *h, struct conn *c)
     int found = -1;
     const double tn = now_s();
     for (int i = 0; i < MAXK; i++)
-      if (h->keys[i].used && tn - h->keys[i].t > KEY_LIFE) h->keys[i].used = 0;
+      if (h->keys[i].used && !h->keys[i].local_only && tn - h->keys[i].t > KEY_LIFE) h->keys[i].used = 0;
     for (int i = 0; i < MAXK; i++) if (h->keys[i].used && !strcmp(h->keys[i].sid, sid)) found = i;
     if (found < 0) {
       /* nothing sealed can be said without the key: the phone shows why */
       ev(h, PTH_EV_ERROR, -1, 0, "a console tried to join without a valid pairing: pair it again from its app");
       c->quiet = 1;
       return drop_conn(h, c, "unknown session (not paired)");
+    }
+    if (h->keys[found].local_only && c->peer_addr != htonl(INADDR_LOOPBACK)) {
+      LOG(h, "refused local key from non-loopback address");
+      c->quiet = 1;
+      return drop_conn(h, c, "local key refused (non-loopback)");
     }
     if (is_v1 && h->keys[found].pth2_only) {
       c->quiet = 1;
@@ -1524,6 +2282,7 @@ static void on_readable(struct pth_host *h, struct conn *c)
     snprintf(c->sid, sizeof(c->sid), "%s", sid);
     snprintf(c->name, sizeof(c->name), "%s", h->keys[found].name);
     c->proto_v2 = is_v2;
+    c->local_only = h->keys[found].local_only;
     if (is_v2) {
       uint8_t nonce[16], subkey[32], chal[20];
       if (pth_random(nonce, sizeof(nonce))) return drop_conn(h, c, "no random source");
@@ -1643,18 +2402,21 @@ static void pair_tick(struct pth_host *h)
       p->stored = 1;
       int j = -1, old = -1;                       /* the same session, else a free entry, else the least recently used */
       for (int k = 0; k < MAXK; k++) {
-        if (h->keys[k].used && !strcmp(h->keys[k].sid, p->p.sid)) { j = k; break; }
+        if (h->keys[k].used && !h->keys[k].local_only && !strcmp(h->keys[k].sid, p->p.sid)) { j = k; break; }
         if (!h->keys[k].used) { if (j < 0) j = k; }
-        else if (old < 0 || h->keys[k].t < h->keys[old].t) old = k;
+        else if (!h->keys[k].local_only && (old < 0 || h->keys[k].t < h->keys[old].t)) old = k;
       }
       if (j < 0) j = old;
-      h->keys[j].used = 1;
-      h->keys[j].pth2_only = 0;
-      h->keys[j].legacy_used = 0;
-      h->keys[j].t = t;
-      snprintf(h->keys[j].sid, sizeof(h->keys[j].sid), "%s", p->p.sid);
-      memcpy(h->keys[j].key, p->p.key, 32);
-      snprintf(h->keys[j].name, sizeof(h->keys[j].name), "%s", p->p.peer_name[0] ? p->p.peer_name : "console");
+      if (j >= 0) {
+        h->keys[j].used = 1;
+        h->keys[j].pth2_only = 0;
+        h->keys[j].legacy_used = 0;
+        h->keys[j].local_only = 0;
+        h->keys[j].t = t;
+        snprintf(h->keys[j].sid, sizeof(h->keys[j].sid), "%s", p->p.sid);
+        memcpy(h->keys[j].key, p->p.key, 32);
+        snprintf(h->keys[j].name, sizeof(h->keys[j].name), "%s", p->p.peer_name[0] ? p->p.peer_name : "console");
+      }
       ev(h, PTH_EV_LOG, -1, 0, "paired with %s", p->p.peer_name[0] ? p->p.peer_name : "?");
       uint8_t out[2][PTH_PAIR_DGRAM];
       size_t m = pth_pair_tick(&p->p, out);
@@ -1679,9 +2441,11 @@ struct pth_host *pth_host_new(const struct pth_host_cfg *cfg)
   struct pth_host *h = calloc(1, sizeof(*h));
   if (!h) return NULL;
   h->c = *cfg;
+  if (cfg->sys_id && *cfg->sys_id) snprintf(h->sys_id, sizeof(h->sys_id), "%s", cfg->sys_id);
+  else if (cfg->kind == PTH_KIND_LINKED) snprintf(h->sys_id, sizeof(h->sys_id), "gba");
   h->delay_auto = 1;
   h->delay = 0;
-  h->ufd = h->lfd = h->gfd = -1;
+  h->ufd = h->lfd = h->gfd = h->lfd_lo = h->gfd_lo = -1;
   pthread_mutex_init(&h->mu, NULL);
   pthread_mutex_init(&h->st_mu, NULL);
   pthread_cond_init(&h->st_cond, NULL);
@@ -1700,13 +2464,15 @@ struct pth_host *pth_host_new(const struct pth_host_cfg *cfg)
     h->vf[i].prod = 0; h->vf[i].cons = 1; h->vf[i].mail = (2u << 1) | 0u;
     pthread_mutex_init(&h->vf[i].cons_mu, NULL);
   }
-  char d[600];
-  const char *sub[] = { "", "/content", "/cores", "/slots" };
-  for (int i = 0; i < 4; i++) { snprintf(d, sizeof(d), "%s%s", cfg->cache_dir, sub[i]); mkdir(d, 0700); }
+  if (cfg->cache_dir && *cfg->cache_dir) {
+    char d[600];
+    const char *sub[] = { "", "/content", "/cores", "/slots" };
+    for (int i = 0; i < 4; i++) { snprintf(d, sizeof(d), "%s%s", cfg->cache_dir, sub[i]); mkdir(d, 0700); }
+  }
   return h;
 }
 
-static int bind_sock(struct pth_host *h, int type, int port)
+static int bind_sock_ip(const char *ip, int type, int port)
 {
   int fd = socket(AF_INET, type, 0);
   if (fd < 0) return -1;
@@ -1716,10 +2482,15 @@ static int bind_sock(struct pth_host *h, int type, int port)
   memset(&a, 0, sizeof(a));
   a.sin_family = AF_INET;
   a.sin_port = htons((uint16_t)port);
-  a.sin_addr.s_addr = h->c.bind_ip ? inet_addr(h->c.bind_ip) : htonl(INADDR_ANY);
+  a.sin_addr.s_addr = (ip && *ip) ? inet_addr(ip) : htonl(INADDR_ANY);
   if (bind(fd, (struct sockaddr *)&a, sizeof(a)) || (type == SOCK_STREAM && listen(fd, 8))) { close(fd); return -1; }
   fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
   return fd;
+}
+
+static int bind_sock(struct pth_host *h, int type, int port)
+{
+  return bind_sock_ip(h->c.bind_ip, type, port);
 }
 
 /*
@@ -1749,32 +2520,94 @@ static void listener_check(struct pth_host *h, int broken)
   }
 }
 
+static void accept_conn(struct pth_host *h, int lfd, int is_lo)
+{
+  struct sockaddr_in pa;
+  socklen_t pal = sizeof(pa);
+  int fd = accept(lfd, (struct sockaddr *)&pa, &pal);
+  if (fd < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR && errno != ECONNABORTED &&
+      errno != EMFILE && errno != ENFILE && errno != ENOBUFS && errno != ENOMEM) {
+    if (!is_lo) listener_check(h, 1);
+    return;
+  }
+  if (fd < 0) return;
+  int slot = -1;
+  for (int i = 0; i < MAXC; i++) if (h->cn[i].st == C_FREE) { slot = i; break; }
+  if (slot < 0) {
+    /* evict oldest unauthenticated connection (C_PRE / C_HELLO) if table is full */
+    double oldest = 0;
+    for (int i = 0; i < MAXC; i++) {
+      if ((h->cn[i].st == C_PRE || h->cn[i].st == C_HELLO) && (slot < 0 || h->cn[i].last_rx < oldest)) {
+        slot = i; oldest = h->cn[i].last_rx;
+      }
+    }
+    if (slot >= 0) drop_conn(h, &h->cn[slot], "evicted unauthenticated");
+  }
+  if (slot < 0) { close(fd); return; }
+  int one = 1, ka = 15, ki = 5, kc = 3;
+  tune_game_socket(fd);
+  setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof(one));       /* a console that vanished frees its slot */
+  setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &ka, sizeof(ka));
+  setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &ki, sizeof(ki));
+  setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &kc, sizeof(kc));
+  fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+  struct conn *c = &h->cn[slot];
+  memset(c, 0, sizeof(*c));
+  c->fd = fd; c->st = C_PRE; c->slot = -1; c->last_rx = now_s();
+  c->peer_addr = (pal >= sizeof(pa) && pa.sin_family == AF_INET) ? pa.sin_addr.s_addr : 0;
+}
+
 int pth_host_run(struct pth_host *h)
 {
 #ifdef __ANDROID__
   setpriority(PRIO_PROCESS, 0, -8); /* THREAD_PRIORITY_URGENT_DISPLAY */
 #endif
   __atomic_store_n(&h->thread_tid, (int)syscall(SYS_gettid), __ATOMIC_RELEASE);
-  h->ufd = bind_sock(h, SOCK_DGRAM, h->c.pair_port ? h->c.pair_port : PTH_PAIR_PORT);
-  h->lfd = bind_sock(h, SOCK_STREAM, h->c.pth_port ? h->c.pth_port : PTH_PORT);
-  if (h->ufd < 0 || h->lfd < 0) { ev(h, PTH_EV_ERROR, -1, errno, "cannot open the room ports"); return -1; }
-  h->gfd = bind_sock(h, SOCK_DGRAM, h->c.pth_port ? h->c.pth_port : PTH_PORT);   /* PTU1; TCP only if it fails */
+  const int pport = h->c.pair_port ? h->c.pair_port : PTH_PAIR_PORT;
+  const int gport = h->c.pth_port ? h->c.pth_port : PTH_PORT;
+  h->ufd = bind_sock(h, SOCK_DGRAM, pport);
+  h->lfd = bind_sock(h, SOCK_STREAM, gport);
+  if (h->ufd < 0 || h->lfd < 0) {
+    if (h->ufd >= 0) close(h->ufd);
+    if (h->lfd >= 0) close(h->lfd);
+    h->ufd = h->lfd = -1;
+    pthread_mutex_lock(&h->mu);
+    h->closed = 1;
+    pthread_mutex_unlock(&h->mu);
+    ev(h, PTH_EV_ERROR, -1, errno, "cannot open the room ports");
+    return -1;
+  }
+  h->gfd = bind_sock(h, SOCK_DGRAM, gport);   /* PTU1; TCP only if it fails */
   if (h->gfd >= 0) {
     int tos = 0xB8, prio = 6;
     setsockopt(h->gfd, IPPROTO_IP, IP_TOS, &tos, sizeof(tos));
     setsockopt(h->gfd, SOL_SOCKET, SO_PRIORITY, &prio, sizeof(prio));
   } else LOG(h, "UDP game port unavailable: inputs and transcripts go by TCP only");
-  LOG(h, "room open: pairing udp %d, game tcp %d", h->c.pair_port ? h->c.pair_port : PTH_PAIR_PORT,
-      h->c.pth_port ? h->c.pth_port : PTH_PORT);
+  /* Lockstep room bound to a non-loopback address (e.g. Android Wi-Fi Direct 192.168.49.1): also listen on
+   * 127.0.0.1 so the phone's own lockstep core can join its room locally without exposing the room on LAN/WAN. */
+  if (h->c.kind == PTH_KIND_LOCKSTEP && h->c.bind_ip && h->c.bind_ip[0] &&
+      inet_addr(h->c.bind_ip) != htonl(INADDR_LOOPBACK)) {
+    h->lfd_lo = bind_sock_ip("127.0.0.1", SOCK_STREAM, gport);
+    h->gfd_lo = bind_sock_ip("127.0.0.1", SOCK_DGRAM, gport);
+    if (h->gfd_lo >= 0) {
+      int tos = 0xB8, prio = 6;
+      setsockopt(h->gfd_lo, IPPROTO_IP, IP_TOS, &tos, sizeof(tos));
+      setsockopt(h->gfd_lo, SOL_SOCKET, SO_PRIORITY, &prio, sizeof(prio));
+    }
+    if (h->lfd_lo < 0) LOG(h, "loopback game port 127.0.0.1:%d unavailable", gport);
+  }
+  LOG(h, "room open: pairing udp %d, game tcp %d", pport, gport);
   double last_ping = now_s(), last_lcheck = last_ping;
   while (!__atomic_load_n(&h->stop, __ATOMIC_ACQUIRE)) {
-    struct pollfd pf[3 + MAXC];
-    int map[3 + MAXC], np = 0;
+    struct pollfd pf[5 + MAXC];
+    int map[5 + MAXC], np = 0;
     pthread_mutex_lock(&h->mu);
-    const int started = h->started;
+    const int started = h->started || h->ls.starting;
     pf[np].fd = h->ufd; pf[np].events = POLLIN; map[np++] = -1;
     pf[np].fd = h->lfd; pf[np].events = POLLIN; map[np++] = -2;
     pf[np].fd = h->gfd; pf[np].events = POLLIN; map[np++] = -3;
+    if (h->lfd_lo >= 0) { pf[np].fd = h->lfd_lo; pf[np].events = POLLIN; map[np++] = -4; }
+    if (h->gfd_lo >= 0) { pf[np].fd = h->gfd_lo; pf[np].events = POLLIN; map[np++] = -5; }
     for (int i = 0; i < MAXC; i++)
       if (h->cn[i].st != C_FREE) { pf[np].fd = h->cn[i].fd; pf[np].events = POLLIN | (h->cn[i].out_n ? POLLOUT : 0); map[np++] = i; }
     pthread_mutex_unlock(&h->mu);
@@ -1783,39 +2616,18 @@ int pth_host_run(struct pth_host *h)
     for (int k = 0; k < np; k++) {
       if (!pf[k].revents) continue;
       if (map[k] == -1) pair_rx(h);
-      else if (map[k] == -3) udp_rx(h);
+      else if (map[k] == -3) udp_rx(h, h->gfd, 0);
+      else if (map[k] == -5) udp_rx(h, h->gfd_lo, 1);
       else if (map[k] == -2) {
         if (pf[k].revents & (POLLERR | POLLHUP | POLLNVAL)) { listener_check(h, 1); continue; }
-        int fd = accept(h->lfd, NULL, NULL);
-        if (fd < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR && errno != ECONNABORTED &&
-            errno != EMFILE && errno != ENFILE && errno != ENOBUFS && errno != ENOMEM) { listener_check(h, 1); continue; }
-        if (fd >= 0) {
-          int slot = -1;
-          for (int i = 0; i < MAXC; i++) if (h->cn[i].st == C_FREE) { slot = i; break; }
-          if (slot < 0) {
-            /* evict oldest unauthenticated connection (C_PRE / C_HELLO) if table is full */
-            double oldest = 0;
-            for (int i = 0; i < MAXC; i++) {
-              if ((h->cn[i].st == C_PRE || h->cn[i].st == C_HELLO) && (slot < 0 || h->cn[i].last_rx < oldest)) {
-                slot = i; oldest = h->cn[i].last_rx;
-              }
-            }
-            if (slot >= 0) drop_conn(h, &h->cn[slot], "evicted unauthenticated");
-          }
-          if (slot < 0) close(fd);
-          else {
-            int one = 1, ka = 15, ki = 5, kc = 3;
-            tune_game_socket(fd);
-            setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof(one));       /* a console that vanished frees its slot */
-            setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &ka, sizeof(ka));
-            setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &ki, sizeof(ki));
-            setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &kc, sizeof(kc));
-            fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
-            struct conn *c = &h->cn[slot];
-            memset(c, 0, sizeof(*c));
-            c->fd = fd; c->st = C_PRE; c->slot = -1; c->last_rx = now_s();
-          }
+        accept_conn(h, h->lfd, 0);
+      } else if (map[k] == -4) {
+        if (pf[k].revents & (POLLERR | POLLHUP | POLLNVAL)) {
+          close(h->lfd_lo);
+          h->lfd_lo = bind_sock_ip("127.0.0.1", SOCK_STREAM, gport);
+          continue;
         }
+        accept_conn(h, h->lfd_lo, 1);
       } else {
         struct conn *c = &h->cn[map[k]];
         if (c->st == C_FREE || c->fd != pf[k].fd) continue;
@@ -1825,7 +2637,7 @@ int pth_host_run(struct pth_host *h)
     pair_tick(h);
     drain_run(h);
     rejoin_check(h, 0);
-    if (__atomic_exchange_n(&h->start_req, 0, __ATOMIC_ACQ_REL) && !h->started) start_game(h);
+    if (__atomic_exchange_n(&h->start_req, 0, __ATOMIC_ACQ_REL) && !h->started && !h->ls.starting) start_game(h);
     if (__atomic_exchange_n(&h->pause_req, 0, __ATOMIC_ACQ_REL) && h->started && h->lc.live) rejoin_pause(h, "phone", 1);
     if (__atomic_exchange_n(&h->end_req, 0, __ATOMIC_ACQ_REL)) {
       if (!h->started && h->rejoin) {             /* ended while paused: the phone's game ends here */
@@ -1836,6 +2648,17 @@ int pth_host_run(struct pth_host *h)
     }
     advance(h);
     const double t = now_s();
+    if (h->c.kind == PTH_KIND_LOCKSTEP) {
+      if (h->ls.starting && t - h->ls.start_t > 30.0) {
+        h->ls.starting = 0;
+        ls_reset_xfer(h);
+        SFAIL(h, "lockstep start timed out waiting for options/state/ack");
+      }
+      if (h->started && h->ls.resync_phase != LS_RS_IDLE && t - h->ls.resync_t > 30.0) {
+        LOG(h, "lockstep resync timed out at frame %u", h->ls.resync_frame);
+        end_game(h, PTH_E_DESYNC);
+      }
+    }
     if (t - last_lcheck >= 1.0) { last_lcheck = t; listener_check(h, 0); }
     for (int i = 0; i < MAXC; i++) {
       struct conn *c = &h->cn[i];
@@ -1850,9 +2673,13 @@ int pth_host_run(struct pth_host *h)
         else drop_conn(h, c, "timeout");
         continue;
       }
-      if (c->uok && c->st == C_PLAY && h->gfd >= 0 && c->ulast_t > 0 && t - c->ulast_t > 0.02 &&
-          c->utf[c->ulast % UTR] == c->ulast)
-        udp_window(h, c, c->ulast);                 /* nothing new for 20 ms: repeat the newest window */
+      if (c->uok && c->st == C_PLAY && conn_gfd(h, c) >= 0 && c->ulast_t > 0 && t - c->ulast_t > 0.02) {
+        if (h->c.kind == PTH_KIND_LOCKSTEP) {
+          if (c->ulsf[c->ulast % ULS_WIN] == c->ulast) udp_ls_window(h, c, c->ulast);
+        } else if (c->utf[c->ulast % UTR] == c->ulast) {
+          udp_window(h, c, c->ulast);                 /* nothing new for 20 ms: repeat the newest window */
+        }
+      }
       if (t - last_ping > 1.0 && c->st > C_HELLO) {
         send_ping(h, c);
       }
@@ -1860,7 +2687,8 @@ int pth_host_run(struct pth_host *h)
     }
     if (t - last_ping > 1.0) {
       last_ping = t;
-      if (h->started && h->delay_auto && !h->pend_delay && h->L) {
+      if (h->started && h->delay_auto && !h->pend_delay &&
+          (h->c.kind == PTH_KIND_LOCKSTEP ? (h->ls.resync_phase == LS_RS_IDLE) : (h->L != NULL))) {
         int all_dyn = 1, any_con = 0;
         for (int i = 0; i < MAXC; i++) {
           if (h->cn[i].st == C_PLAY) {
@@ -1889,7 +2717,7 @@ int pth_host_run(struct pth_host *h)
           }
           if ((want_d > h->delay && h->delay_up_streak >= 2) ||
               (want_d < h->delay && h->delay_dn_streak >= 6)) {
-            uint32_t at = pth_linked_goal(h->L) + 16;
+            uint32_t at = (h->c.kind == PTH_KIND_LOCKSTEP ? h->ls.goal : pth_linked_goal(h->L)) + 16;
             uint8_t db[5];
             struct pth_w dw = { db, 0, sizeof(db), 0 };
             pth_w_u32(&dw, at);
@@ -1913,7 +2741,10 @@ int pth_host_run(struct pth_host *h)
   for (int i = 0; i < MAXC; i++) if (h->cn[i].st != C_FREE) drop_conn(h, &h->cn[i], "room closed");
   close(h->ufd); if (h->lfd >= 0) close(h->lfd);
   if (h->gfd >= 0) close(h->gfd);
-  h->ufd = h->lfd = h->gfd = -1;
+  if (h->lfd_lo >= 0) close(h->lfd_lo);
+  if (h->gfd_lo >= 0) close(h->gfd_lo);
+  h->ufd = h->lfd = h->gfd = h->lfd_lo = h->gfd_lo = -1;
+  h->closed = 1;
   for (int i = 0; i < NDRAIN; i++) if (h->drain[i].fd >= 0) { close(h->drain[i].fd); h->drain[i].fd = -1; }
   pthread_mutex_unlock(&h->mu);
   return 0;
@@ -1968,6 +2799,39 @@ int pth_host_answer(struct pth_host *h, int ask_id, int accept)
   }
   pthread_mutex_unlock(&h->mu);
   return rc;
+}
+
+int pth_host_local_key(struct pth_host *h, const uint8_t sid[8], const uint8_t key[32])
+{
+  if (!h || !sid || !key) return -1;
+  int zsid = 1, zkey = 1;
+  for (int i = 0; i < 8; i++) if (sid[i]) { zsid = 0; break; }
+  for (int i = 0; i < 32; i++) if (key[i]) { zkey = 0; break; }
+  if (zsid || zkey) return -1;
+  char sidhex[17];
+  pth_hex_encode(sid, 8, sidhex);
+  pthread_mutex_lock(&h->mu);
+  if (__atomic_load_n(&h->stop, __ATOMIC_ACQUIRE) || h->closed) {
+    pthread_mutex_unlock(&h->mu);
+    return -1;
+  }
+  int j = -1, old = -1;
+  for (int k = 0; k < MAXK; k++) {
+    if (h->keys[k].used && h->keys[k].local_only && !strcmp(h->keys[k].sid, sidhex)) { j = k; break; }
+    if (!h->keys[k].used) { if (j < 0) j = k; }
+    else if (!h->keys[k].local_only && (old < 0 || h->keys[k].t < h->keys[old].t)) old = k;
+  }
+  if (j < 0) j = old >= 0 ? old : 0;
+  h->keys[j].used = 1;
+  h->keys[j].pth2_only = 1;
+  h->keys[j].legacy_used = 0;
+  h->keys[j].local_only = 1;
+  h->keys[j].t = now_s();
+  snprintf(h->keys[j].sid, sizeof(h->keys[j].sid), "%s", sidhex);
+  memcpy(h->keys[j].key, key, 32);
+  snprintf(h->keys[j].name, sizeof(h->keys[j].name), "%s", (h->c.name && h->c.name[0]) ? h->c.name : "Phone");
+  pthread_mutex_unlock(&h->mu);
+  return 0;
 }
 
 int pth_host_start_game(struct pth_host *h) { __atomic_store_n(&h->start_req, 1, __ATOMIC_RELEASE); return 0; }
@@ -2026,7 +2890,7 @@ int pth_host_stats(struct pth_host *h, struct pth_player_stats *out, int max)
     if (h->started && c->slot < (int)h->n) {
       s->frame = h->frames[c->slot];
       s->resyncs = h->resyncs[c->slot];
-      s->lead = h->L ? pth_linked_goal(h->L) : 0;
+      s->lead = h->c.kind == PTH_KIND_LOCKSTEP ? h->ls.goal : (h->L ? pth_linked_goal(h->L) : 0);
       s->stalls = h->stalls[c->slot];
       s->stall_ms = h->stall_ms[c->slot];
     }
@@ -2043,7 +2907,7 @@ int pth_host_stats(struct pth_host *h, struct pth_player_stats *out, int max)
     snprintf(s->build, sizeof(s->build), "%s", h->lc.build);
     if (h->lc.live) {
       s->frame = h->frames[h->lc.slot];
-      s->lead = h->L ? pth_linked_goal(h->L) : 0;
+      s->lead = h->c.kind == PTH_KIND_LOCKSTEP ? h->ls.goal : (h->L ? pth_linked_goal(h->L) : 0);
       s->stalls = h->stalls[h->lc.slot];
       s->stall_ms = h->stall_ms[h->lc.slot];
     }
@@ -2055,7 +2919,7 @@ int pth_host_stats(struct pth_host *h, struct pth_player_stats *out, int max)
 
 void pth_host_set_delay(struct pth_host *h, int d)
 {
-  if (!h || h->started) return;
+  if (!h || h->started || h->ls.starting) return;
   if (d == 0) { h->delay_auto = 1; h->delay = 0; }
   else if (d >= 1 && d <= PTH_AUTO_DELAY_MAX) { h->delay_auto = 0; h->delay = d; }
 }
@@ -2093,7 +2957,9 @@ int pth_host_local_slot(struct pth_host *h)
 
 int pth_host_add_local(struct pth_host *h, const struct pth_local_cfg *cfg)
 {
-  if (!h || !cfg || !cfg->rom) return -1;
+  if (!h) return -1;
+  if (h->c.kind != PTH_KIND_LINKED) return -6;        /* Phase 1 lockstep rooms are relay-only */
+  if (!cfg || !cfg->rom) return -1;
   if (cfg->rom_size < 0xC0 || cfg->rom_size > PTH_MAX_ROM || pth_gba_header_ok(cfg->rom, cfg->rom_size))
     return -5;                                        /* not a GBA game (size 0xC0..32 MiB, header check) */
   if (cfg->state && (!cfg->state_size || cfg->state_size > PTH_MAX_STATE)) return -1;
@@ -2204,9 +3070,13 @@ int pth_host_room_game(struct pth_host *h, uint8_t sha[32])
 {
   pthread_mutex_lock(&h->mu);
   int rc = -1;
-  if (h->lc.on) { memcpy(sha, h->lc.rom_sha, 32); rc = 0; }
-  for (int i = 0; i < MAXC && rc; i++)
-    if (h->cn[i].rom_path[0]) { memcpy(sha, h->cn[i].rom_sha, 32); rc = 0; }
+  if (h->c.kind == PTH_KIND_LOCKSTEP) {
+    if (h->ls.ident_set) { memcpy(sha, h->ls.rom_sha, 32); rc = 0; }
+  } else {
+    if (h->lc.on) { memcpy(sha, h->lc.rom_sha, 32); rc = 0; }
+    for (int i = 0; i < MAXC && rc; i++)
+      if (h->cn[i].rom_path[0]) { memcpy(sha, h->cn[i].rom_sha, 32); rc = 0; }
+  }
   pthread_mutex_unlock(&h->mu);
   return rc;
 }
@@ -2431,7 +3301,9 @@ out:
 void pth_host_free(struct pth_host *h)
 {
   if (!h) return;
+  memset(h->keys, 0, sizeof(h->keys));
   local_clear(h);
+  ls_reset_xfer(h);
   for (int i = 0; i < PTH_MAX_PLAYERS; i++) {
     for (int k = 0; k < 3; k++) free(h->vf[i].slot[k].buf);
     pthread_mutex_destroy(&h->vf[i].cons_mu);

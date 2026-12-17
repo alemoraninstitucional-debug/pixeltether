@@ -27,6 +27,9 @@
 #define PTH_MAX_ROM (32u << 20)
 #define PTH_MAX_CORE (16u << 20)
 #define PTH_MAX_STATE (2u << 20)
+#define PTH_LS_MAX_STATE (24u << 20)
+#define PTH_LS_MAX_OPTS (64u << 10)
+#define PTH_LS_MAX_PAD 10u
 #define PTH_CHUNK 65536
 
 enum pth_type {
@@ -41,6 +44,10 @@ enum pth_type {
   PTH_CORE_CHUNK = 0x08, /* u32 offset | data (only after CORE_NEED) */
   PTH_BYE = 0x09,
   PTH_PONG = 0x0A,       /* u64 t (echo of PING) */
+  PTH_LS_OPTS_UP = 0x0B,  /* u32 total | u32 offset | bytes (lockstep P1 core options "key=value\n", <=64 KiB) */
+  PTH_LS_STATE_UP = 0x0C, /* u32 frame | u32 total | u32 offset | bytes (lockstep P1 state; 0=start, >0=resync) */
+  PTH_LS_INPUT = 0x0D,    /* u32 first_frame | u8 n | u8 pad_bytes | n * pad_bytes (lockstep TCP fallback) */
+  PTH_LS_STATE_ACK = 0x0E,/* u32 frame (lockstep client finished unserialize; ready for frame / frame+1) */
   /* server -> console */
   PTH_WELCOME = 0x81,    /* u16 ver | u8 slot | u8 max_players | str server name */
   PTH_ROM_NEED = 0x82,   /* u32 offset (resume point) */
@@ -58,10 +65,18 @@ enum pth_type {
   PTH_STATE_HAVE = 0x8E, /* state received and usable */
   PTH_DELAY = 0x8F,      /* u32 at_frame | u8 new_delay (shared adaptive input delay update) */
   PTH_UDP = 0x90,        /* u64 token | u16 port: this connection's PTU1 side channel (only after PTH_CAP_UDP) */
+  PTH_LS_OPTS = 0x91,    /* u32 total | u32 offset | bytes (P1's core options forwarded to slots 1..N-1) */
+  PTH_LS_STATE = 0x92,   /* u32 frame | u32 total | u32 offset | bytes (P1's state forwarded to slots 1..N-1) */
+  PTH_LS_INPUTS = 0x93,  /* u32 frame | u8 nplayers | u8 pad_bytes | nplayers * pad_bytes (merged pads, TCP) */
+  PTH_LS_STATE_REQ = 0x94,/* u32 at_frame | u8 reason (0=start, 1=resync; sent to P1 / slot 0 only) */
 };
 
 #define PTH_CAP_DYN_DELAY 0x01u
 #define PTH_CAP_UDP 0x02u      /* the console speaks PTU1 (UDP side channel for inputs / transcripts) */
+#define PTH_CAP_LOCKSTEP 0x04u /* the console speaks lockstep rooms (PTH_LS_* / PTU_LS_*) */
+#define PTH_CAP_SERIAL 0x08u   /* reserved: GB/GBC serial relay */
+
+enum pth_ls_req_reason { PTH_LS_REQ_START = 0, PTH_LS_REQ_RESYNC = 1 };
 
 /* PTU1: per-frame traffic also goes over UDP, to the same address and port number as the TCP game port, so a lost
  * Wi-Fi packet does not stall the game behind TCP's retransmission (head-of-line blocking; Linux RTO_MIN 200 ms).
@@ -76,8 +91,11 @@ enum pth_type {
 enum ptu_type {
   PTU_HELLO = 0x01,      /* console -> server, empty: here is my address (sent until the game starts, then 1/s) */
   PTU_INPUT = 0x06,      /* console -> server: as PTH_INPUT (u32 first_frame | u8 n<=32 | n x u16) */
+  PTU_LS_INPUT = 0x0D,   /* console -> server: u32 first_frame | u8 n<=32 | u8 pad_bytes | n * pad_bytes */
   PTU_TRANSCRIPT = 0x86, /* server -> console: u8 flags (1: delay follows) [u32 at | u8 delay] | u8 count |
                             count x (u32 frame | u16 len | bytes), newest first */
+  PTU_LS_INPUTS = 0x93,  /* server -> console: u8 flags (1: delay follows) [u32 at | u8 delay] | u8 nplayers |
+                            u8 pad_bytes | u8 count | count x (u32 frame | nplayers * pad_bytes), newest first */
 };
 void pth_udp_key(const uint8_t conn_key[32], uint8_t ukey[32]);
 size_t pth_udp_seal(const uint8_t ukey[32], char dir, uint64_t token, uint64_t seq, uint8_t type,
@@ -95,7 +113,8 @@ enum pth_notice {
   PTH_N_WAITING = 5,           /* text = name of slower player everyone is waiting for */
 };
 enum pth_refuse { PTH_R_FULL = 1, PTH_R_VERSION = 2, PTH_R_BAD_ROM = 3, PTH_R_TOO_BIG = 4, PTH_R_STARTED = 5,
-                  PTH_R_CORE = 6, PTH_R_LINK_ABI = 7, PTH_R_BAD_STATE = 8, PTH_R_DECLINED = 9, PTH_R_TIMEOUT = 10 };
+                  PTH_R_CORE = 6, PTH_R_LINK_ABI = 7, PTH_R_BAD_STATE = 8, PTH_R_DECLINED = 9, PTH_R_TIMEOUT = 10,
+                  PTH_R_SYSTEM = 11, PTH_R_CORE_MISMATCH = 12, PTH_R_ROM_MISMATCH = 13, PTH_R_BIOS_MISMATCH = 14 };
 enum pth_end { PTH_E_HOST = 1, PTH_E_ERROR = 2, PTH_E_DESYNC = 3 };
 
 struct pth_chan {
@@ -131,5 +150,9 @@ int pth_r_str(struct pth_r *r, char *out, size_t cap);   /* printable ASCII + 2/
 /* GBA cartridge header check: size, fixed byte 0x96 at 0xB2, header complement checksum at 0xBD (no logo bytes are
  * embedded). 0 = looks like a GBA game. */
 int pth_gba_header_ok(const uint8_t *rom, size_t size);
+
+/* Per-system player cap table (design §3.1: gba 4, gb 2, nes 2, snes 2, neogeo 2, psx 2, n64 4; unknown -> 2).
+ * When label != NULL, stores a human-readable system name (e.g. "NES", "N64"). */
+int pth_sys_max_players(const char *sys_id, const char **label);
 
 #endif

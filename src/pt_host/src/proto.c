@@ -160,3 +160,26 @@ int pth_udp_open(const uint8_t ukey[32], char dir, const uint8_t *buf, size_t n,
   *blen = n - PTU_OVERHEAD;
   return 0;
 }
+
+int pth_sys_max_players(const char *sys_id, const char **label)
+{
+  static const struct { const char *id, *label; int cap; } T[] = {
+    { "gba",    "GBA",     4 },
+    { "gb",     "GB",      2 },
+    { "nes",    "NES",     2 },
+    { "snes",   "SNES",    2 },
+    { "neogeo", "Neo Geo", 2 },
+    { "psx",    "PS1",     2 },
+    { "n64",    "N64",     4 },
+  };
+  if (sys_id) {
+    for (size_t i = 0; i < sizeof(T) / sizeof(T[0]); i++) {
+      if (!strcmp(sys_id, T[i].id)) {
+        if (label) *label = T[i].label;
+        return T[i].cap;
+      }
+    }
+  }
+  if (label) *label = (sys_id && *sys_id) ? sys_id : "this system";
+  return 2;
+}

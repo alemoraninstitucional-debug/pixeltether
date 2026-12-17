@@ -1,5 +1,43 @@
 # Changelog
 
+## android-v0.4.23 — 2026-12-17 (PixelTether Room for Android, pre-release, AI-generated, not run on a phone)
+
+Multi-system rooms (pt_host PTH_KIND_LOCKSTEP): CREATE ROOM system picker (GBA / NES / SNES / Neo Geo; GB/GBC, PS1,
+N64 coming soon), per-system caps, phone plays in its own lockstep room as a loopback player (pth_host_local_key,
+127.0.0.1 only, static @pixeltether-link), Search room joins console rooms (PixelTether-*). Evidence: room suite
+(room_lockstep incl. localkey), lock suite (lock_room), APK build, emulator screenshots of the room page.
+
+## v0.10.15 — 2026-12-17 (pre-release, AI-generated, tested on PC)
+
+net_dhcp: one-lease DHCP (guest address only, room interface only) while a console hosts its own AP room, so a phone
+can join it like a console; linkd starts / stops it around the hosted session. Lockstep cores 1.3.0. gpSP / Gambatte
+unchanged. Evidence: backend suite (1211 + test_net_dhcp), veth + udhcpc end-to-end lease.
+
+## nes-v1.3.0 — 2026-12-17 (core release for PixelTether 0.10.x, pre-release, AI-generated, not run on hardware)
+
+ptlock room mode (peer_kind android_host -> pth_client lockstep room, N players) chosen automatically; peer mode wire
+unchanged; options applied before the host state. Evidence: PC (t_lock incl. lock_room, arm64 peer under qemu).
+
+## snes-v1.3.0 — 2026-12-17 (core release for PixelTether 0.10.x, pre-release, AI-generated, not run on hardware)
+
+Same ptlock 1.3.0 as nes-v1.3.0. Evidence: PC (t_lock).
+
+## neogeo-v1.3.0 — 2026-12-17 (core release for PixelTether 0.10.x, pre-release, AI-generated, not run on hardware)
+
+Same ptlock 1.3.0 as nes-v1.3.0 (no free Neo Geo test content: BIOS notice checked only). Evidence: PC build.
+
+## android-v0.4.22 — 2026-12-17 (PixelTether Room for Android, pre-release, AI-generated, not run on a phone)
+
+TileGrid (columns from width) for home, multiplayer, play, settings and the in-game menus; Search room asks
+ACCESS_FINE_LOCATION (getScanResults needs it on 13+), Location / Wi-Fi off messages, 8 s scan timeout; Link with a
+console tile hidden. Same gpSP 2.3.13, room server unchanged. Evidence: APK build (lint clean), Android emulator
+screenshots 1080x2400, 2400x1080, 1024x768, 768x1024 and D-pad navigation.
+
+## android-v0.4.21 — 2026-12-12 (PixelTether Room for Android, pre-release, AI-generated, not run on a phone)
+
+server.c PTH_AUTO_DELAY_MAX 4 (was 6 since 0.4.17): the phone measured rtt 108 / jitter 69 ms for an RG353V whose
+transcripts were 23-33 ms late (p95 ~55 ms). Same gpSP 2.3.13. Evidence: room suite, APK build.
+
 ## android-v0.4.20 — 2026-12-12 (PixelTether Room for Android, pre-release, AI-generated, not run on a phone)
 
 server.c compute_adaptive_delay budget rtt/2 + 1.25 x jitter + 2 ms (was 2 x jitter). Same gpSP 2.3.13. Evidence:

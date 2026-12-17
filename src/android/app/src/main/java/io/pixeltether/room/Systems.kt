@@ -12,12 +12,23 @@ data class PadBtn(val bit: Int, val label: String, val slot: Int)
  * SHA-256 written at build time (assets/play_cores.txt) before it is loaded. Neo Geo (FBNeo + lock core) is downloaded
  * on demand from the official neogeo core release, verified against its pt-trust block, and stored in filesDir/cores/neogeo.
  */
-enum class Sys(val id: String, val nameRes: Int, val exts: List<String>, val extra: List<String>) {
-    GBA("gba", R.string.sys_gba, listOf("gba"), emptyList()),
-    GB("gb", R.string.name_gb, listOf("gb", "gbc"), emptyList()),
-    NES("nes", R.string.name_nes, listOf("nes", "fds", "unf", "unif"), listOf("libfceumm_libretro.so")),
-    SNES("snes", R.string.name_snes, listOf("smc", "sfc", "swc", "fig", "bs", "st"), listOf("libsnes9x_libretro.so")),
-    NEOGEO("neogeo", R.string.name_neo, listOf("zip", "neo"), listOf("libfbneo_libretro.so"));
+enum class Sys(
+    val id: String,
+    val nameRes: Int,
+    val exts: List<String>,
+    val extra: List<String>,
+    val maxPlayers: Int,
+    val fps: Double
+) {
+    GBA("gba", R.string.sys_gba, listOf("gba"), emptyList(), 4, 16777216.0 / 280896.0),
+    GB("gb", R.string.name_gb, listOf("gb", "gbc"), emptyList(), 2, 59.7275),
+    NES("nes", R.string.name_nes, listOf("nes", "fds", "unf", "unif"), listOf("libfceumm_libretro.so"), 2, 60.0988),
+    SNES("snes", R.string.name_snes, listOf("smc", "sfc", "swc", "fig", "bs", "st"), listOf("libsnes9x_libretro.so"), 2, 60.0988),
+    NEOGEO("neogeo", R.string.name_neo, listOf("zip", "neo"), listOf("libfbneo_libretro.so"), 2, 59.1856);
+
+    /** true for star lockstep rooms (NES, SNES, Neo Geo); GBA uses gpSP twins and GB/GBC is not a room kind yet */
+    val isLockstep: Boolean get() = this == NES || this == SNES || this == NEOGEO
+    val supportsRoom: Boolean get() = this == GBA || isLockstep
 
     /** the lib*.so of the core (relative to nativeLibraryDir) */
     fun coreLib(ctx: Context): String = when (this) {

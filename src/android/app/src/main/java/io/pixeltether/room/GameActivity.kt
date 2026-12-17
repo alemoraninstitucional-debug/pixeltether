@@ -133,9 +133,9 @@ class GameActivity : AppCompatActivity(), InputManager.InputDeviceListener {
                 RoomPrefs.setDrcWarned(this)
                 showOsd(getString(R.string.drc_unavailable_notice), 5000)
             }
-        } else if (bgOff) {
-            // nothing is rendered: the stats view only
-            surface.visibility = View.GONE; pad.visibility = View.GONE
+        } else if (bgOff || RoomState.isLockstep) {
+            // nothing is rendered (bgOff or lockstep relay with 0 emulators on phone): the stats view only
+            surface.visibility = View.GONE; pad.visibility = View.GONE; statusBtn.visibility = View.GONE
             statsScroll.visibility = View.VISIBLE; showStats = true
         } else {
             pad.visibility = View.GONE
@@ -305,7 +305,7 @@ class GameActivity : AppCompatActivity(), InputManager.InputDeviceListener {
         val playing = ps.filter { it.state in 3..4 }.map { it.slot }.sorted()
         val want: List<Int> = when {
             local >= 0 -> if (showOthers && !bgOff) (listOf(local) + playing.filter { it != local }) else listOf(local)
-            !bgOff && !showStats -> playing
+            !bgOff && !showStats && !RoomState.isLockstep -> playing
             else -> emptyList()
         }
         val tapSet = want.toSet()
@@ -429,24 +429,25 @@ class GameActivity : AppCompatActivity(), InputManager.InputDeviceListener {
     private fun openMenu() {
         if (menuDialog?.isShowing == true || padEditor?.isOpen == true || isFinishing) return
         padInput.clear(); pad.release(); touchMask = 0; sendInput()
-        val items = ArrayList<Pair<String, () -> Unit>>()
+        val items = ArrayList<GridItem>()
         if (local >= 0) {
-            items += getString(R.string.menu_core) to { coreOptions() }
-            items += getString(R.string.menu_controls) to {
+            items += GridItem(R.drawable.ic_tile_cores, getString(R.string.menu_core)) { coreOptions() }
+            items += GridItem(R.drawable.ic_tile_gamepad, getString(R.string.menu_controls)) {
                 startActivity(Intent(this, SettingsActivity::class.java).putExtra(PadEditorActivity.EXTRA_SYS, Sys.GBA.id))
             }
-            items += getString(R.string.edit_onscreen_controls) to { openPadEditor() }
-            if (!bgOff) items += getString(if (showOthers) R.string.menu_hide_others else R.string.menu_show_others) to {
+            items += GridItem(R.drawable.ic_tile_touch, getString(R.string.edit_onscreen_controls)) { openPadEditor() }
+            if (!bgOff) items += GridItem(R.drawable.ic_tile_multi, getString(if (showOthers) R.string.menu_hide_others else R.string.menu_show_others)) {
                 showOthers = !showOthers; tick()
             }
         }
         if (soloOk) {                                         // alone in the room: emulator controls
-            items += getString(if (soloPaused) R.string.menu_solo_resume else R.string.menu_solo_pause) to {
+            items += GridItem(if (soloPaused) R.drawable.ic_tile_play else R.drawable.ic_tile_pause,
+                getString(if (soloPaused) R.string.menu_solo_resume else R.string.menu_solo_pause)) {
                 setSoloPause(!soloPaused)
             }
-            items += getString(R.string.menu_state_save) to { soloState(true) }
-            items += getString(R.string.menu_state_load) to { soloState(false) }
-            items += getString(R.string.menu_reset) to {
+            items += GridItem(R.drawable.ic_tile_save, getString(R.string.menu_state_save)) { soloState(true) }
+            items += GridItem(R.drawable.ic_tile_load, getString(R.string.menu_state_load)) { soloState(false) }
+            items += GridItem(R.drawable.ic_tile_reset, getString(R.string.menu_reset)) {
                 MaterialAlertDialogBuilder(this).setMessage(R.string.reset_confirm)
                     .setPositiveButton(R.string.menu_reset) { _, _ ->
                         if (NativeHost.solo(NativeHost.SOLO_RESET, 0) == 0) showOsd(getString(R.string.reset_done), 1500)
@@ -454,15 +455,14 @@ class GameActivity : AppCompatActivity(), InputManager.InputDeviceListener {
                     }.setNegativeButton(android.R.string.cancel, null).showPad()
             }
         }
-        items += getString(if (perfOverlayOn) R.string.menu_perf_hide else R.string.menu_perf_show) to { togglePerfOverlay() }
-        items += getString(R.string.conn_status) to { connStatus() }
-        if (local >= 0 && !RoomState.paused) items += getString(R.string.menu_pause_wait) to {
+        items += GridItem(R.drawable.ic_tile_perf, getString(if (perfOverlayOn) R.string.menu_perf_hide else R.string.menu_perf_show)) { togglePerfOverlay() }
+        items += GridItem(R.drawable.ic_tile_search, getString(R.string.conn_status)) { connStatus() }
+        if (local >= 0 && !RoomState.paused) items += GridItem(R.drawable.ic_tile_pause, getString(R.string.menu_pause_wait)) {
             RoomService.send(this, RoomService.ACTION_PAUSE)
         }
-        items += getString(R.string.menu_end) to { confirmEnd() }
-        items += getString(R.string.menu_resume) to {}
-        menuDialog = MaterialAlertDialogBuilder(this).setTitle(R.string.menu)
-            .setItems(items.map { it.first }.toTypedArray()) { _, i -> items[i].second() }.showPad()
+        items += GridItem(R.drawable.ic_tile_exit, getString(R.string.menu_end)) { confirmEnd() }
+        items += GridItem(R.drawable.ic_tile_play, getString(R.string.menu_resume)) {}
+        menuDialog = MaterialAlertDialogBuilder(this).setTitle(R.string.menu).showGrid(items)
     }
 
     /**

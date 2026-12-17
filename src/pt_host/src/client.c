@@ -44,12 +44,14 @@ struct pth_client {
   struct pth_chan ch;
   uint8_t *in; size_t in_n, in_cap;
   uint8_t *out; size_t out_n, out_cap;
-  uint8_t hello_body[400]; size_t hello_len;
+  uint8_t hello_body[512]; size_t hello_len;
   uint8_t need_nonce, core_sent, core_have, rom_sent, state_sent;
   char err[200];
+  unsigned refuse_code;
+  int welcome_slot;
   int pct;
   size_t up_total;
-  unsigned players, slot, delay, hash_every;
+  unsigned players, slot, delay, hash_every, active_mask;
   uint8_t *tx[TRING]; size_t txn[TRING], txcap[TRING]; uint32_t txf[TRING];
   unsigned pend_delay; uint32_t pend_delay_frame;
   uint8_t *rs; uint32_t rs_total, rs_got, rs_frame; int rs_ready;
@@ -65,6 +67,16 @@ struct pth_client {
   uint16_t hist[64]; uint32_t hist_first, hist_upto;   /* inputs sent, repeated in every PTU_INPUT */
   double u_hello_t, u_input_t;
   uint32_t delay_at_seen;      /* newest PTH_DELAY boundary taken (TCP or UDP) */
+  /* lockstep mode (cfg.lockstep != 0) */
+  int ls_mode;
+  uint8_t ls_pad_bytes;
+  uint16_t ls_fps_x100;
+  uint32_t ls_req_frame; unsigned ls_req_reason; int ls_req_pending;
+  char *ls_opts; uint32_t ls_opts_total, ls_opts_got; int ls_opts_ready;
+  uint8_t *ls_st; uint32_t ls_st_total, ls_st_got, ls_st_frame; int ls_st_ready;
+  uint8_t ls_m[TRING][4 * PTH_LS_MAX_PAD]; uint32_t ls_mf[TRING];
+  uint32_t ls_in_first; uint8_t ls_in_buf[16][PTH_LS_MAX_PAD]; unsigned ls_in_cnt;
+  uint8_t ls_hist[64][PTH_LS_MAX_PAD];
 };
 
 static void fail(struct pth_client *c, const char *fmt, const char *a)
@@ -77,10 +89,11 @@ static void fail(struct pth_client *c, const char *fmt, const char *a)
 static int qsend(struct pth_client *c, uint8_t type, const void *b, size_t n)
 {
 #ifdef PTH_TEST_HOOKS
-  if (type == PTH_INPUT && c->ufd >= 0 && getenv("PTH_TEST_NO_TCP_INPUT")) return 0;   /* tests: inputs by UDP only */
+  if ((type == PTH_INPUT || type == PTH_LS_INPUT) && c->ufd >= 0 && getenv("PTH_TEST_NO_TCP_INPUT")) return 0;   /* tests: inputs by UDP only */
 #endif
   if (c->fd < 0 || c->need_nonce || n > PTH_MAX_BODY) return -1;
-  const size_t lim = c->phase == PTH_C_UPLOADING ? PTH_CLIENT_MAX_OUT : PTH_CLIENT_MAX_OUT_IDLE;
+  const size_t lim = (c->phase == PTH_C_UPLOADING || (c->ls_mode && type == PTH_LS_STATE_UP))
+                     ? PTH_CLIENT_MAX_OUT : PTH_CLIENT_MAX_OUT_IDLE;
   if (c->out_n > lim || n + PTH_OVERHEAD > lim - c->out_n) return -1;
   size_t need = c->out_n + n + PTH_OVERHEAD;
   if (need > c->out_cap) {
@@ -124,6 +137,10 @@ struct pth_client *pth_client_new(const struct pth_client_cfg *cfg)
   if (!c) return NULL;
   c->c = *cfg;
   c->ufd = -1;
+  c->welcome_slot = -1;
+  c->ls_mode = cfg->lockstep != 0;
+  c->ls_pad_bytes = cfg->pad_bytes ? cfg->pad_bytes : 2;
+  for (int i = 0; i < TRING; i++) { c->txf[i] = UINT32_MAX; c->ls_mf[i] = UINT32_MAX; }
   c->fd = socket(AF_INET, SOCK_STREAM, 0);
   if (c->fd < 0) { fail(c, "socket", NULL); return c; }
   tune_game_socket(c->fd);
@@ -144,7 +161,27 @@ struct pth_client *pth_client_new(const struct pth_client_cfg *cfg)
   pth_w_u16(&w, PTH_VERSION); pth_w_str(&w, cfg->name ? cfg->name : "console"); pth_w_str(&w, cfg->build_id ? cfg->build_id : "");
   pth_w_u32(&w, cfg->link_abi); pth_w_bytes(&w, sha, 32); pth_w_u32(&w, (uint32_t)csize);
   /* caps: the console follows pth_client_delay_at every frame (phone_room.c), so the server may change D mid-game */
-  pth_w_u8(&w, PTH_CAP_DYN_DELAY | PTH_CAP_UDP);
+  if (c->ls_mode) {
+    uint8_t abi = cfg->abi_id;
+    if (!abi) {
+#if defined(__aarch64__)
+      abi = 1;
+#elif defined(__arm__)
+      abi = 2;
+#elif defined(__x86_64__)
+      abi = 3;
+#endif
+    }
+    pth_w_u8(&w, PTH_CAP_DYN_DELAY | PTH_CAP_UDP | PTH_CAP_LOCKSTEP);
+    pth_w_str(&w, cfg->sys_id ? cfg->sys_id : "");
+    pth_w_str(&w, cfg->core_ident ? cfg->core_ident : "");
+    pth_w_bytes(&w, cfg->rom_sha, 32);
+    pth_w_bytes(&w, cfg->bios_sha, 32);
+    pth_w_u8(&w, c->ls_pad_bytes);
+    pth_w_u8(&w, abi);
+  } else {
+    pth_w_u8(&w, PTH_CAP_DYN_DELAY | PTH_CAP_UDP);
+  }
   if (w.err) { fail(c, "bad hello%s", NULL); return c; }
   c->hello_len = w.n;
   uint8_t pre[12];
@@ -218,6 +255,15 @@ static void store_transcript(struct pth_client *c, uint32_t f, const uint8_t *d,
   c->txf[k] = f;
 }
 
+static void store_ls_inputs(struct pth_client *c, uint32_t f, unsigned np, unsigned pb, const uint8_t *d)
+{
+  if (c->phase != PTH_C_PLAYING || np != c->players || pb != c->ls_pad_bytes) return;
+  const unsigned k = f % TRING;
+  if (c->ls_mf[k] != UINT32_MAX && c->ls_mf[k] >= f) return;
+  memcpy(c->ls_m[k], d, (size_t)np * pb);
+  c->ls_mf[k] = f;
+}
+
 #ifdef PTH_TEST_HOOKS
 static int udp_test_drop(void)                    /* tests: PTH_TEST_UDP_LOSS=<percent> drops datagrams on send */
 {
@@ -271,6 +317,23 @@ static void udp_send_inputs(struct pth_client *c)
   c->u_input_t = ts.tv_sec + ts.tv_nsec / 1e9;
 }
 
+static void udp_send_ls_inputs(struct pth_client *c)
+{
+  if (c->ufd < 0 || c->hist_upto <= c->hist_first || !c->ls_pad_bytes) return;
+  uint32_t first = c->hist_upto - c->hist_first > 32 ? c->hist_upto - 32 : c->hist_first;
+  uint8_t b[6 + 32 * PTH_LS_MAX_PAD];
+  struct pth_w w = { b, 0, sizeof(b), 0 };
+  pth_w_u32(&w, first);
+  pth_w_u8(&w, (unsigned)(c->hist_upto - first));
+  pth_w_u8(&w, c->ls_pad_bytes);
+  for (uint32_t f = first; f < c->hist_upto; f++)
+    pth_w_bytes(&w, c->ls_hist[f % 64], c->ls_pad_bytes);
+  if (!w.err) udp_send(c, PTU_LS_INPUT, b, w.n);
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  c->u_input_t = ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
 static void udp_rx(struct pth_client *c)
 {
   for (int guard = 0; guard < 64; guard++) {
@@ -281,21 +344,42 @@ static void udp_rx(struct pth_client *c)
     if (pth_udp_token(buf, (size_t)k) != c->utok) continue;
     if (pth_udp_open(c->ukey, 'h', buf, (size_t)k, &seq, &type, &body, &bl) || seq <= c->urx) continue;
     c->urx = seq;
-    if (type != PTU_TRANSCRIPT || c->phase != PTH_C_PLAYING) continue;
-    struct pth_r r = { body, bl, 0, 0 };
-    if (pth_r_u8(&r) & 1) {
-      uint32_t at = pth_r_u32(&r);
-      unsigned nd = pth_r_u8(&r);
-      if (!r.err && nd >= 1 && nd <= 8 && at >= c->delay_at_seen && !(c->pend_delay == 0 && nd == c->delay && at == c->delay_at_seen)) {
-        c->pend_delay_frame = at; c->pend_delay = nd; c->delay_at_seen = at;
+    if (c->phase != PTH_C_PLAYING) continue;
+    if (type == PTU_TRANSCRIPT && !c->ls_mode) {
+      struct pth_r r = { body, bl, 0, 0 };
+      if (pth_r_u8(&r) & 1) {
+        uint32_t at = pth_r_u32(&r);
+        unsigned nd = pth_r_u8(&r);
+        if (!r.err && nd >= 1 && nd <= 8 && at >= c->delay_at_seen && !(c->pend_delay == 0 && nd == c->delay && at == c->delay_at_seen)) {
+          c->pend_delay_frame = at; c->pend_delay = nd; c->delay_at_seen = at;
+        }
       }
-    }
-    unsigned cnt = pth_r_u8(&r);
-    for (unsigned i = 0; i < cnt && !r.err; i++) {
-      uint32_t f = pth_r_u32(&r);
-      unsigned len = pth_r_u16(&r);
-      const uint8_t *d = pth_r_bytes(&r, len);
-      if (!r.err) store_transcript(c, f, d, len);
+      unsigned cnt = pth_r_u8(&r);
+      for (unsigned i = 0; i < cnt && !r.err; i++) {
+        uint32_t f = pth_r_u32(&r);
+        unsigned len = pth_r_u16(&r);
+        const uint8_t *d = pth_r_bytes(&r, len);
+        if (!r.err) store_transcript(c, f, d, len);
+      }
+    } else if (type == PTU_LS_INPUTS && c->ls_mode) {
+      struct pth_r r = { body, bl, 0, 0 };
+      if (pth_r_u8(&r) & 1) {
+        uint32_t at = pth_r_u32(&r);
+        unsigned nd = pth_r_u8(&r);
+        if (!r.err && nd >= 1 && nd <= 8 && at >= c->delay_at_seen && !(c->pend_delay == 0 && nd == c->delay && at == c->delay_at_seen)) {
+          c->pend_delay_frame = at; c->pend_delay = nd; c->delay_at_seen = at;
+        }
+      }
+      unsigned np = pth_r_u8(&r);
+      unsigned pb = pth_r_u8(&r);
+      unsigned cnt = pth_r_u8(&r);
+      if (!r.err && np <= 4 && pb <= PTH_LS_MAX_PAD) {
+        for (unsigned i = 0; i < cnt && !r.err; i++) {
+          uint32_t f = pth_r_u32(&r);
+          const uint8_t *d = pth_r_bytes(&r, (size_t)np * pb);
+          if (!r.err) store_ls_inputs(c, f, np, pb, d);
+        }
+      }
     }
   }
 }
@@ -304,12 +388,25 @@ static void on_msg(struct pth_client *c, uint8_t t, const uint8_t *b, size_t n)
 {
   struct pth_r r = { b, n, 0, 0 };
   switch (t) {
-  case PTH_WELCOME:
+  case PTH_WELCOME: {
     if (c->phase != PTH_C_CONNECTING) return;
+    unsigned ver = pth_r_u16(&r);
+    unsigned slot = pth_r_u8(&r);
+    unsigned maxp = pth_r_u8(&r);
+    (void)ver; (void)maxp;
+    if (!r.err) c->welcome_slot = (int)slot;
+    if (c->ls_mode) {
+      if (qsend(c, PTH_READY, NULL, 0)) { fail(c, "output overflow%s", NULL); return; }
+      c->pct = 100;
+      c->up_total = 0;
+      c->phase = PTH_C_READY;
+      return;
+    }
     c->phase = PTH_C_UPLOADING;
     c->pct = 0;
     c->up_total = 0;
     return;
+  }
   case PTH_CORE_NEED:
     if (c->phase != PTH_C_UPLOADING || c->core_sent || c->core_have) return;
     c->core_sent = 1;
@@ -348,9 +445,18 @@ static void on_msg(struct pth_client *c, uint8_t t, const uint8_t *b, size_t n)
     return;
   case PTH_START:
     c->players = pth_r_u8(&r); c->slot = pth_r_u8(&r); c->delay = pth_r_u8(&r); c->hash_every = pth_r_u16(&r);
+    c->active_mask = (r.i < r.n) ? pth_r_u8(&r) : ((1u << c->players) - 1);
+    if (c->ls_mode && r.i < r.n) {
+      c->ls_pad_bytes = (uint8_t)pth_r_u8(&r);
+      c->ls_fps_x100 = (uint16_t)pth_r_u16(&r);
+    }
     if (r.err || c->players < 1 || c->players > 4 || c->delay < 1 || c->delay > 8) { fail(c, "bad start%s", NULL); return; }
-    for (int i = 0; i < TRING; i++) { c->txn[i] = 0; c->txf[i] = UINT32_MAX; }
+    if (c->ls_mode && c->ls_pad_bytes != 2 && c->ls_pad_bytes != 6 && c->ls_pad_bytes != 10) {
+      fail(c, "bad start pad_bytes%s", NULL); return;
+    }
+    for (int i = 0; i < TRING; i++) { c->txn[i] = 0; c->txf[i] = UINT32_MAX; c->ls_mf[i] = UINT32_MAX; }
     c->pend_delay = 0; c->pend_delay_frame = 0;
+    c->ls_in_cnt = 0;
     c->phase = PTH_C_PLAYING;
     c->in_next = c->delay;                  /* frames 0..delay-1 have no buttons on both sides */
     c->hist_first = c->hist_upto = c->delay;
@@ -392,9 +498,73 @@ static void on_msg(struct pth_client *c, uint8_t t, const uint8_t *b, size_t n)
     c->notice = pth_r_u16(&r);
     pth_r_str(&r, c->ntext, sizeof(c->ntext));
     return;
+  case PTH_LS_STATE_REQ: {
+    if (!c->ls_mode) return;
+    uint32_t at = pth_r_u32(&r);
+    unsigned reason = pth_r_u8(&r);
+    if (r.err) return;
+    c->ls_req_frame = at;
+    c->ls_req_reason = reason;
+    c->ls_req_pending = 1;
+    return;
+  }
+  case PTH_LS_OPTS: {
+    if (!c->ls_mode) return;
+    uint32_t total = pth_r_u32(&r), off = pth_r_u32(&r);
+    size_t k = n >= 8 ? n - 8 : 0;
+    if (r.err || total > PTH_LS_MAX_OPTS) return;
+    if (total == 0) {
+      if (off != 0 || k != 0) return;
+      free(c->ls_opts);
+      c->ls_opts = calloc(1, 1);
+      c->ls_opts_total = 0; c->ls_opts_got = 0; c->ls_opts_ready = 1;
+      return;
+    }
+    if (!k || (uint64_t)off + k > total) return;
+    if (off == 0) {
+      free(c->ls_opts);
+      c->ls_opts = malloc(total + 1);
+      if (!c->ls_opts) return;
+      c->ls_opts_total = total; c->ls_opts_got = 0; c->ls_opts_ready = 0;
+    }
+    if (!c->ls_opts || off != c->ls_opts_got || total != c->ls_opts_total) return;
+    memcpy(c->ls_opts + off, b + 8, k);
+    c->ls_opts_got += (uint32_t)k;
+    if (c->ls_opts_got == c->ls_opts_total) {
+      c->ls_opts[c->ls_opts_total] = 0;
+      c->ls_opts_ready = 1;
+    }
+    return;
+  }
+  case PTH_LS_STATE: {
+    if (!c->ls_mode) return;
+    uint32_t f = pth_r_u32(&r), total = pth_r_u32(&r), off = pth_r_u32(&r);
+    size_t k = n >= 12 ? n - 12 : 0;
+    if (r.err || !total || !k || total > PTH_LS_MAX_STATE || (uint64_t)off + k > total) return;
+    if (off == 0) {
+      free(c->ls_st);
+      c->ls_st = malloc(total);
+      if (!c->ls_st) return;
+      c->ls_st_total = total; c->ls_st_got = 0; c->ls_st_frame = f; c->ls_st_ready = 0;
+    }
+    if (!c->ls_st || f != c->ls_st_frame || off != c->ls_st_got || total != c->ls_st_total) return;
+    memcpy(c->ls_st + off, b + 12, k);
+    c->ls_st_got += (uint32_t)k;
+    if (c->ls_st_got == c->ls_st_total) c->ls_st_ready = 1;
+    return;
+  }
+  case PTH_LS_INPUTS: {
+    if (!c->ls_mode) return;
+    uint32_t f = pth_r_u32(&r);
+    unsigned np = pth_r_u8(&r);
+    unsigned pb = pth_r_u8(&r);
+    const uint8_t *d = pth_r_bytes(&r, (size_t)np * pb);
+    if (!r.err && np <= 4 && pb <= PTH_LS_MAX_PAD) store_ls_inputs(c, f, np, pb, d);
+    return;
+  }
   case PTH_REFUSE: {
     char text[200];
-    pth_r_u16(&r);
+    c->refuse_code = pth_r_u16(&r);
     pth_r_str(&r, text, sizeof(text));
     fail(c, "refused: %s", text);
     return;
@@ -422,7 +592,10 @@ int pth_client_poll(struct pth_client *c, int timeout_ms)
     /* our address for the phone: every 0.25 s until the game runs, then once a second (inputs carry it anyway) */
     if (t - c->u_hello_t > (c->phase == PTH_C_PLAYING ? 1.0 : 0.25)) { c->u_hello_t = t; udp_send(c, PTU_HELLO, NULL, 0); }
     /* waiting with no new input for 20 ms (the room waits on us, or our last datagram was lost): repeat it */
-    if (c->phase == PTH_C_PLAYING && c->u_input_t > 0 && t - c->u_input_t > 0.02) udp_send_inputs(c);
+    if (c->phase == PTH_C_PLAYING && c->u_input_t > 0 && t - c->u_input_t > 0.02) {
+      if (c->ls_mode) udp_send_ls_inputs(c);
+      else udp_send_inputs(c);
+    }
   }
   if (c->in_cnt) {                                    /* inputs batched within one poll */
     uint8_t b[64];
@@ -431,6 +604,16 @@ int pth_client_poll(struct pth_client *c, int timeout_ms)
     for (unsigned i = 0; i < c->in_cnt; i++) pth_w_u16(&w, c->in_buf[i]);
     if (qsend(c, PTH_INPUT, b, w.n)) { fail(c, "output overflow%s", NULL); return c->phase; }
     c->in_cnt = 0;
+  }
+  if (c->ls_in_cnt) {
+    uint8_t b[6 + 16 * PTH_LS_MAX_PAD];
+    struct pth_w w = { b, 0, sizeof(b), 0 };
+    pth_w_u32(&w, c->ls_in_first);
+    pth_w_u8(&w, c->ls_in_cnt);
+    pth_w_u8(&w, c->ls_pad_bytes);
+    for (unsigned i = 0; i < c->ls_in_cnt; i++) pth_w_bytes(&w, c->ls_in_buf[i], c->ls_pad_bytes);
+    if (qsend(c, PTH_LS_INPUT, b, w.n)) { fail(c, "output overflow%s", NULL); return c->phase; }
+    c->ls_in_cnt = 0;
   }
   flush(c);
   struct pollfd pfs[2] = { { c->fd, POLLIN | (c->out_n ? POLLOUT : 0), 0 }, { c->ufd, POLLIN, 0 } };
@@ -499,6 +682,11 @@ int pth_client_poll(struct pth_client *c, int timeout_ms)
 
 int pth_client_phase(const struct pth_client *c) { return c->phase; }
 const char *pth_client_error(const struct pth_client *c) { return c->err; }
+unsigned pth_client_refuse_code(const struct pth_client *c) { return c->refuse_code; }
+int pth_client_slot(const struct pth_client *c)
+{
+  return (c->phase == PTH_C_PLAYING || c->phase == PTH_C_ENDED) ? (int)c->slot : c->welcome_slot;
+}
 int pth_client_upload_percent(const struct pth_client *c) { return c->pct; }
 
 int pth_client_start_info(const struct pth_client *c, unsigned *players, unsigned *slot, unsigned *delay, unsigned *hash_every)
@@ -579,6 +767,130 @@ unsigned pth_client_notice(struct pth_client *c, char *text, size_t cap)
   return n;
 }
 
+int pth_client_ls_start_info(const struct pth_client *c, unsigned *pad_bytes, unsigned *fps_x100,
+                             unsigned *active_mask)
+{
+  if (!c->ls_mode || (c->phase != PTH_C_PLAYING && c->phase != PTH_C_ENDED)) return -1;
+  if (pad_bytes) *pad_bytes = c->ls_pad_bytes;
+  if (fps_x100) *fps_x100 = c->ls_fps_x100;
+  if (active_mask) *active_mask = c->active_mask;
+  return 0;
+}
+
+int pth_client_ls_state_req(struct pth_client *c, uint32_t *at_frame, unsigned *reason)
+{
+  if (!c->ls_mode || !c->ls_req_pending) return 0;
+  c->ls_req_pending = 0;
+  if (at_frame) *at_frame = c->ls_req_frame;
+  if (reason) *reason = c->ls_req_reason;
+  return 1;
+}
+
+int pth_client_ls_upload_opts(struct pth_client *c, const void *opts, size_t len)
+{
+  if (!c->ls_mode || len > PTH_LS_MAX_OPTS || (len && !opts)) return -1;
+  if (len == 0) {
+    uint8_t b[8] = { 0 };
+    if (qsend(c, PTH_LS_OPTS_UP, b, sizeof(b))) return -1;
+    flush(c);
+    return 0;
+  }
+  int rc = upload_mem(c, PTH_LS_OPTS_UP, (const uint8_t *)opts, len, 1);
+  if (!rc) flush(c);
+  return rc;
+}
+
+int pth_client_ls_upload_state(struct pth_client *c, uint32_t frame, const void *state, size_t len)
+{
+  if (!c->ls_mode || !state || !len || len > PTH_LS_MAX_STATE) return -1;
+  uint8_t *b = malloc(PTH_CHUNK + 12);
+  if (!b) return -1;
+  int rc = 0;
+  const uint8_t *d = (const uint8_t *)state;
+  for (size_t off = 0; off < len; off += PTH_CHUNK) {
+    size_t k = len - off < PTH_CHUNK ? len - off : PTH_CHUNK;
+    struct pth_w w = { b, 0, PTH_CHUNK + 12, 0 };
+    pth_w_u32(&w, frame);
+    pth_w_u32(&w, (uint32_t)len);
+    pth_w_u32(&w, (uint32_t)off);
+    pth_w_bytes(&w, d + off, k);
+    if (qsend(c, PTH_LS_STATE_UP, b, w.n)) { rc = -1; break; }
+  }
+  free(b);
+  if (!rc) flush(c);
+  return rc;
+}
+
+int pth_client_ls_opts(struct pth_client *c, const char **opts, size_t *len)
+{
+  if (!c->ls_mode || !c->ls_opts_ready) return 0;
+  c->ls_opts_ready = 0;
+  if (opts) *opts = c->ls_opts ? c->ls_opts : "";
+  if (len) *len = c->ls_opts_total;
+  return 1;
+}
+
+int pth_client_ls_state(struct pth_client *c, uint32_t *frame, const uint8_t **state, size_t *len)
+{
+  if (!c->ls_mode || !c->ls_st_ready || !c->ls_st) return 0;
+  c->ls_st_ready = 0;
+  if (frame) *frame = c->ls_st_frame;
+  if (state) *state = c->ls_st;
+  if (len) *len = c->ls_st_total;
+  return 1;
+}
+
+int pth_client_ls_state_ack(struct pth_client *c, uint32_t frame)
+{
+  if (!c->ls_mode) return -1;
+  uint8_t b[4];
+  struct pth_w w = { b, 0, sizeof(b), 0 };
+  pth_w_u32(&w, frame);
+  if (qsend(c, PTH_LS_STATE_ACK, b, w.n)) return -1;
+  flush(c);
+  return 0;
+}
+
+void pth_client_ls_input(struct pth_client *c, uint32_t frame, const void *pad, size_t pad_bytes)
+{
+  if (!c->ls_mode || !pad || pad_bytes != c->ls_pad_bytes || pad_bytes > PTH_LS_MAX_PAD) return;
+  if (c->ls_in_cnt && (c->ls_in_first + c->ls_in_cnt != frame || c->ls_in_cnt >= 16)) {
+    uint8_t b[6 + 16 * PTH_LS_MAX_PAD];
+    struct pth_w w = { b, 0, sizeof(b), 0 };
+    pth_w_u32(&w, c->ls_in_first);
+    pth_w_u8(&w, c->ls_in_cnt);
+    pth_w_u8(&w, c->ls_pad_bytes);
+    for (unsigned i = 0; i < c->ls_in_cnt; i++) pth_w_bytes(&w, c->ls_in_buf[i], c->ls_pad_bytes);
+    qsend(c, PTH_LS_INPUT, b, w.n);
+    c->ls_in_cnt = 0;
+  }
+  if (!c->ls_in_cnt) c->ls_in_first = frame;
+  memcpy(c->ls_in_buf[c->ls_in_cnt++], pad, pad_bytes);
+  c->in_next = frame + 1;
+  if (frame == c->hist_upto) {
+    memcpy(c->ls_hist[frame % 64], pad, pad_bytes);
+    c->hist_upto = frame + 1;
+  } else if (frame > c->hist_upto || frame < c->hist_first) {
+    c->hist_first = frame;
+    memcpy(c->ls_hist[frame % 64], pad, pad_bytes);
+    c->hist_upto = frame + 1;
+  }
+  udp_send_ls_inputs(c);
+  pth_client_poll(c, 0);
+}
+
+int pth_client_ls_inputs(struct pth_client *c, uint32_t f, const uint8_t **pads, unsigned *nplayers,
+                         unsigned *pad_bytes)
+{
+  if (!c->ls_mode) return 0;
+  const unsigned k = f % TRING;
+  if (c->ls_mf[k] != f) return 0;
+  if (pads) *pads = c->ls_m[k];
+  if (nplayers) *nplayers = c->players;
+  if (pad_bytes) *pad_bytes = c->ls_pad_bytes;
+  return 1;
+}
+
 void pth_client_free(struct pth_client *c)
 {
   if (!c) return;
@@ -589,7 +901,7 @@ void pth_client_free(struct pth_client *c)
   if (c->ufd >= 0) close(c->ufd);
   memset(c->ukey, 0, sizeof(c->ukey));
   for (int i = 0; i < TRING; i++) free(c->tx[i]);
-  free(c->in); free(c->out); free(c->rs);
+  free(c->in); free(c->out); free(c->rs); free(c->ls_opts); free(c->ls_st);
   memset(c->ch.key, 0, sizeof(c->ch.key));
   memset(c->c.key, 0, sizeof(c->c.key));
   free(c);

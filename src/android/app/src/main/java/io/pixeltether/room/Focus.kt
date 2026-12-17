@@ -30,6 +30,12 @@ object Focus {
         if (root is ViewGroup) for (i in 0 until root.childCount) apply(root.getChildAt(i))
         if (root.getTag(R.id.focus_marker) != null || !root.isFocusable) return
         if (root is AbsListView) return                       // list rows already show their own selector
+        if (root is android.widget.ScrollView || root is android.widget.HorizontalScrollView) {
+            // a scroll container never takes the D-pad focus itself: it goes straight to the tiles inside
+            root.isFocusable = false
+            if (root is ViewGroup) root.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+            return
+        }
         root.setTag(R.id.focus_marker, true)
         root.foreground = drawable(root.context)
     }

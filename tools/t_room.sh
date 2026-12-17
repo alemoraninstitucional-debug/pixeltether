@@ -17,6 +17,11 @@ udp() {   # PTU1: inputs and transcripts by UDP only (no TCP copies), 30% of the
   grep -q "UDP side channel up" $T/last_udp.err || echo "RESULT room_udp=FAIL (no UDP side channel)"
 }
 relisten() { timeout 60 $B/room_relisten 2> $T/last_relisten.err | tail -1; }
+lockstep() {
+  rm -rf $T/ls; mkdir -p $T/ls
+  python3 $V/tests/ptlock/gen_lock_roms.py $T/ls/roms >/dev/null
+  timeout 240 $B/room_lockstep $V/build/ptlock-x86_64/stock/fceumm_libretro.so $T/ls/roms/lock_test.nes $T/ls 2> $T/last_lockstep.err
+}
 join() { (cd $T && timeout 120 $B/room_join $CORE $T/siomulti16.gba 2> $T/last_join.err | tail -1); }
 netlink() {
   rm -rf $T/nl; mkdir -p $T/nl
@@ -54,7 +59,9 @@ case "${1:-all}" in
     echo "== room_netlink: @pixeltether-link + real cores + PTC7 pairing vs net_pair.py/linkd.py"; netlink
     echo "== room_join: a phone joins another phone's game room (NetLink guest + in-app gpSP)"; join
     echo "== room_relisten: the game port comes back after the system kills its listener"; relisten
-    echo "== room_udp: PTU1 only (no TCP copies), 30% datagram loss both ways"; udp ;;
+    echo "== room_udp: PTU1 only (no TCP copies), 30% datagram loss both ways"; udp
+    echo "== room_lockstep: multi-system lockstep server (NES 2P, caps, ROM mismatch, UDP loss, resync, N64 4P)"; lockstep ;;
+  lockstep) lockstep ;;
   udp) udp ;;
   relisten) relisten ;;
   netlink) netlink ;;

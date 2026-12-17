@@ -3,6 +3,7 @@ package io.pixeltether.room
 import android.app.Dialog
 import android.content.Context
 import android.content.Intent
+import android.graphics.Typeface
 import android.hardware.input.InputManager
 import android.media.AudioAttributes
 import android.media.AudioFormat
@@ -51,6 +52,7 @@ class EmuActivity : AppCompatActivity(), InputManager.InputDeviceListener {
     private lateinit var pad: EmuPadView
     private lateinit var menuBtn: MaterialButton
     private lateinit var linkBtn: MaterialButton
+    private lateinit var roomStartBtn: MaterialButton
     private lateinit var osdText: TextView
     private lateinit var perfOverlay: TextView
     private var padEditor: PadEditorController? = null
@@ -76,8 +78,15 @@ class EmuActivity : AppCompatActivity(), InputManager.InputDeviceListener {
     private var emuThread: Thread? = null
     private var audio: AudioPump? = null
     private var menuDialog: Dialog? = null
+    private var askDialog: Dialog? = null
+    private var askSid: String? = null
+    private var statusDialog: Dialog? = null
+    private var statusText: TextView? = null
+    private var lastRoomIssue = ""
+    private val roomListener = { updateRoomUi() }
     private val hideOsd = Runnable { osdText.visibility = View.GONE }
     private val releaseLink = Runnable { linkPulseMask = 0; sendInput() }
+    private fun canLink() = RoomState.isConsoleLinked || RoomJoin.isJoined || RoomState.isLocalLockstep
     private val pollOsd = object : Runnable {
         override fun run() {
             if (!open) return
@@ -85,7 +94,7 @@ class EmuActivity : AppCompatActivity(), InputManager.InputDeviceListener {
                 val m = Frontend.nextMessage() ?: break
                 showOsd(m)
             }
-            linkBtn.visibility = if ((RoomState.isConsoleLinked || RoomJoin.isJoined) && padEditor?.isOpen != true) View.VISIBLE else View.GONE
+            updateRoomUi()
             if (perfOverlayOn) {
                 val mf = Frontend.measuredFps().let { if (it > 0.1) it else Frontend.fps() }
                 val a = audio
@@ -107,7 +116,8 @@ class EmuActivity : AppCompatActivity(), InputManager.InputDeviceListener {
         padInput = PadInput(this)
         root = findViewById(R.id.root)
         surface = findViewById(R.id.surface); pad = findViewById(R.id.pad); menuBtn = findViewById(R.id.menuBtn)
-        linkBtn = findViewById(R.id.linkBtn); osdText = findViewById(R.id.osdText); perfOverlay = findViewById(R.id.perfOverlay)
+        linkBtn = findViewById(R.id.linkBtn); roomStartBtn = findViewById(R.id.roomStartBtn)
+        osdText = findViewById(R.id.osdText); perfOverlay = findViewById(R.id.perfOverlay)
         pad.sys = sys
         padEditor = PadEditorController(
             activity = this,
@@ -116,14 +126,15 @@ class EmuActivity : AppCompatActivity(), InputManager.InputDeviceListener {
             allowSystemSwitch = false,
             onClosed = {
                 menuBtn.visibility = View.VISIBLE
-                linkBtn.visibility = if (RoomState.isConsoleLinked || RoomJoin.isJoined) View.VISIBLE else View.GONE
+                updateRoomUi()
                 applyInputMode()
                 menuBtn.requestFocus()
             },
         )
         menuBtn.setOnClickListener { openMenu() }
         linkBtn.setOnClickListener { triggerLink() }
-        linkBtn.visibility = if (RoomState.isConsoleLinked || RoomJoin.isJoined) View.VISIBLE else View.GONE
+        roomStartBtn.setOnClickListener { RoomService.send(this, RoomService.ACTION_START) }
+        updateRoomUi()
         pad.onMask = { m -> touchMask = m; sendInput() }
         perfOverlayOn = RoomPrefs.perfOverlay(this)
         perfOverlay.visibility = if (perfOverlayOn) View.VISIBLE else View.GONE
@@ -180,6 +191,7 @@ class EmuActivity : AppCompatActivity(), InputManager.InputDeviceListener {
         padInput.clear(); pad.release(); touchMask = 0; r2PadMask = 0; sendInput()
         menuBtn.visibility = View.GONE
         linkBtn.visibility = View.GONE
+        roomStartBtn.visibility = View.GONE
         pad.visibility = View.VISIBLE
         surface.bottomReserve = 0.42f
         surface.redraw()
@@ -216,6 +228,9 @@ class EmuActivity : AppCompatActivity(), InputManager.InputDeviceListener {
             Frontend.runLoop()
         }, "pt-emu").also { it.start() }
         audio = AudioPump(nativeRate, burstFrames).also { it.start() }
+        lastRoomIssue = RoomState.lastIssue
+        RoomState.listen(roomListener)
+        updateRoomUi()
         main.post(pollOsd)
     }
 
@@ -234,12 +249,15 @@ class EmuActivity : AppCompatActivity(), InputManager.InputDeviceListener {
 
     override fun onPause() {
         if (open) {
+            RoomState.unlisten(roomListener)
             getSystemService(InputManager::class.java).unregisterInputDeviceListener(this)
             padInput.clear(); pad.release(); touchMask = 0; linkPulseMask = 0; r2PadMask = 0; sendInput()
             stopRunning()
             Frontend.saveSram()                                  // the app may be killed while in the background
             copySramToFolder()
             menuDialog?.dismiss()
+            askDialog?.dismiss(); askDialog = null; askSid = null
+            statusDialog?.dismiss(); statusDialog = null; statusText = null
             padEditor?.dismissDialogs()
         } else if (surfaceResumed) {
             surface.onPause(); surfaceResumed = false
@@ -250,6 +268,7 @@ class EmuActivity : AppCompatActivity(), InputManager.InputDeviceListener {
 
     override fun onDestroy() {
         menuDialog?.dismiss()
+        askDialog?.dismiss(); statusDialog?.dismiss()
         padEditor?.close(silent = true)
         if (open) { open = false; stopRunning(); Frontend.close(); copySramToFolder() }   // close() saves the SRAM
         super.onDestroy()
@@ -272,7 +291,9 @@ class EmuActivity : AppCompatActivity(), InputManager.InputDeviceListener {
         main.removeCallbacks(releaseLink)
         linkPulseMask = 1 shl 13
         sendInput()
-        main.postDelayed(releaseLink, 250)
+        // R2 held ~1.1 s: starts a link (the press edge) and also leaves a running one (gpSP >= 2.3.3 and
+        // Gambatte >= 1.3.5 only end a link after R2 is held 60 frames; a 250 ms tap could no longer leave)
+        main.postDelayed(releaseLink, 1100)
     }
 
     // ---- input (lock-free atomic shared pad sampled immediately before each retro_run)
@@ -295,14 +316,15 @@ class EmuActivity : AppCompatActivity(), InputManager.InputDeviceListener {
             if (e.action == KeyEvent.ACTION_UP) openMenu()
             return true
         }
-        if (menuDialog?.isShowing == true) return super.dispatchKeyEvent(e)
+        if (menuDialog?.isShowing == true || askDialog?.isShowing == true || statusDialog?.isShowing == true)
+            return super.dispatchKeyEvent(e)
         if (isPad(e)) {
             if (e.keyCode == KeyEvent.KEYCODE_BUTTON_MODE) {
                 if (e.action == KeyEvent.ACTION_DOWN && e.repeatCount == 0) openMenu()
                 return true
             }
-            // In console-room mode, physical gamepad R2 triggers the core's R2 link toggle (bit 13)
-            if (open && RoomState.isConsoleActive && e.keyCode == KeyEvent.KEYCODE_BUTTON_R2) {
+            // While linked or hosting a local lockstep room, physical gamepad R2 triggers the core's link toggle (bit 13)
+            if (open && canLink() && e.keyCode == KeyEvent.KEYCODE_BUTTON_R2) {
                 if (e.action == KeyEvent.ACTION_DOWN) r2PadMask = 1 shl 13
                 else if (e.action == KeyEvent.ACTION_UP) r2PadMask = 0
                 sendInput()
@@ -321,10 +343,78 @@ class EmuActivity : AppCompatActivity(), InputManager.InputDeviceListener {
     override fun dispatchGenericMotionEvent(e: MotionEvent): Boolean {
         if (padEditor?.isOpen == true) return super.dispatchGenericMotionEvent(e)
         if (open && usePad() && (e.source and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK &&
-            e.action == MotionEvent.ACTION_MOVE && menuDialog?.isShowing != true) {
+            e.action == MotionEvent.ACTION_MOVE && menuDialog?.isShowing != true &&
+            askDialog?.isShowing != true && statusDialog?.isShowing != true) {
             padInput.onMotion(e); sendInput(); return true
         }
         return super.dispatchGenericMotionEvent(e)
+    }
+
+    // ---- room host overlay (when this phone hosts its own lockstep room and plays in EmuActivity)
+
+    private fun updateRoomUi() {
+        val editing = padEditor?.isOpen == true
+        linkBtn.visibility = if (canLink() && !editing) View.VISIBLE else View.GONE
+        val hostOpen = RoomState.isLocalLockstep && RoomState.phase == RoomState.Phase.OPEN
+        val ready = if (hostOpen) RoomState.slots.take(RoomState.maxPlayers).count { it.state == 3 } else 0
+        roomStartBtn.visibility = if (hostOpen && ready >= 1 && !editing) View.VISIBLE else View.GONE
+        if (hostOpen && ready >= 1) roomStartBtn.text = getString(R.string.emu_room_start, ready)
+        if (RoomState.isLocalLockstep && RoomState.lastIssue.isNotEmpty() && RoomState.lastIssue != lastRoomIssue) {
+            lastRoomIssue = RoomState.lastIssue
+            showOsd(lastRoomIssue, 5000)
+        }
+        statusText?.let { it.text = statusSummary(NativeHost.players()) }
+        renderAsk()
+    }
+
+    private fun renderAsk() {
+        val head = if (RoomState.isLocalLockstep && padEditor?.isOpen != true) RoomState.asks.firstOrNull() else null
+        if (askDialog != null && (head == null || head.first != askSid)) {
+            askDialog?.dismiss(); askDialog = null; askSid = null
+        }
+        if (head == null || askDialog != null || isFinishing || isDestroyed) return
+        val (sid, who) = head
+        askSid = sid
+        askDialog = MaterialAlertDialogBuilder(this).setTitle(R.string.ask_title)
+            .setMessage(getString(R.string.ask_text, who)).setCancelable(false)
+            .setPositiveButton(R.string.accept) { _, _ -> answerAsk(sid, true) }
+            .setNegativeButton(R.string.reject) { _, _ -> answerAsk(sid, false) }.showPad()
+    }
+
+    private fun answerAsk(sid: String, ok: Boolean) {
+        askDialog = null; askSid = null
+        RoomService.send(this, RoomService.ACTION_ANSWER) {
+            it.putExtra(RoomService.EXTRA_SID, sid); it.putExtra(RoomService.EXTRA_OK, ok)
+        }
+    }
+
+    private fun stateName(s: Int) = when (s) {
+        1 -> getString(R.string.st_joined); 2 -> getString(R.string.st_uploading); 3 -> getString(R.string.st_ready)
+        4 -> getString(R.string.st_playing); 5 -> getString(R.string.st_gone); else -> "-"
+    }
+
+    private fun statusSummary(ps: List<NativeHost.Player>) =
+        if (ps.isEmpty()) RoomState.message else ps.joinToString("\n\n") { p ->
+            getString(R.string.stat_card, p.slot + 1, p.name, stateName(p.state), p.rttMs, p.delay, p.lead, p.resyncs, p.frame)
+        }
+
+    private fun connStatus() {
+        val t = TextView(this).apply {
+            typeface = Typeface.MONOSPACE; textSize = 13f
+            val p = (20 * resources.displayMetrics.density).toInt(); setPadding(p, p / 2, p, p / 2)
+            text = statusSummary(NativeHost.players())
+        }
+        statusText = t
+        statusDialog = MaterialAlertDialogBuilder(this).setTitle(R.string.conn_status)
+            .setView(ScrollView(this).apply { addView(t) })
+            .setPositiveButton(android.R.string.ok, null)
+            .setOnDismissListener { statusText = null; statusDialog = null }.showPad()
+    }
+
+    private fun confirmEndRoomGame() {
+        MaterialAlertDialogBuilder(this).setMessage(R.string.end_confirm)
+            .setPositiveButton(R.string.menu_end) { _, _ -> RoomService.send(this, RoomService.ACTION_END) }
+            .setNegativeButton(android.R.string.cancel, null).showPad()
     }
 
     // ---- menu (does not pause the emulation)
@@ -332,20 +422,26 @@ class EmuActivity : AppCompatActivity(), InputManager.InputDeviceListener {
     private fun openMenu() {
         if (menuDialog?.isShowing == true || padEditor?.isOpen == true || isFinishing || !open) return
         padInput.clear(); pad.release(); touchMask = 0; sendInput()
-        val items = ArrayList<Pair<String, () -> Unit>>()
-        if (RoomState.isConsoleLinked || RoomJoin.isJoined) items += getString(R.string.menu_link_toggle) to { triggerLink() }
-        items += getString(R.string.menu_core) to { coreOptions() }
-        items += getString(R.string.menu_controls) to {
+        val items = ArrayList<GridItem>()
+        if (canLink()) items += GridItem(R.drawable.ic_tile_multi, getString(R.string.menu_link_toggle)) { triggerLink() }
+        if (RoomState.isLocalLockstep) {
+            if (RoomState.phase == RoomState.Phase.OPEN && RoomState.slots.take(RoomState.maxPlayers).any { it.state == 3 })
+                items += GridItem(R.drawable.ic_tile_play, getString(R.string.start)) { RoomService.send(this, RoomService.ACTION_START) }
+            if (RoomState.phase == RoomState.Phase.PLAYING)
+                items += GridItem(R.drawable.ic_tile_exit, getString(R.string.menu_end)) { confirmEndRoomGame() }
+            items += GridItem(R.drawable.ic_tile_search, getString(R.string.conn_status)) { connStatus() }
+        }
+        items += GridItem(R.drawable.ic_tile_cores, getString(R.string.menu_core)) { coreOptions() }
+        items += GridItem(R.drawable.ic_tile_gamepad, getString(R.string.menu_controls)) {
             startActivity(Intent(this, SettingsActivity::class.java).putExtra(PadEditorActivity.EXTRA_SYS, sys.id))
         }
-        items += getString(R.string.edit_onscreen_controls) to { openPadEditor() }
-        items += getString(if (perfOverlayOn) R.string.menu_perf_hide else R.string.menu_perf_show) to { togglePerfOverlay() }
-        items += getString(R.string.menu_save_state) to { slots(true) }
-        items += getString(R.string.menu_load_state) to { slots(false) }
-        items += getString(R.string.menu_exit_game) to { exitGame() }
-        items += getString(R.string.menu_resume) to {}
-        menuDialog = MaterialAlertDialogBuilder(this).setTitle(R.string.menu)
-            .setItems(items.map { it.first }.toTypedArray()) { _, i -> items[i].second() }.showPad()
+        items += GridItem(R.drawable.ic_tile_touch, getString(R.string.edit_onscreen_controls)) { openPadEditor() }
+        items += GridItem(R.drawable.ic_tile_perf, getString(if (perfOverlayOn) R.string.menu_perf_hide else R.string.menu_perf_show)) { togglePerfOverlay() }
+        items += GridItem(R.drawable.ic_tile_save, getString(R.string.menu_save_state)) { slots(true) }
+        items += GridItem(R.drawable.ic_tile_load, getString(R.string.menu_load_state)) { slots(false) }
+        items += GridItem(R.drawable.ic_tile_exit, getString(R.string.menu_exit_game)) { exitGame() }
+        items += GridItem(R.drawable.ic_tile_play, getString(R.string.menu_resume)) {}
+        menuDialog = MaterialAlertDialogBuilder(this).setTitle(R.string.menu).showGrid(items)
     }
 
     /** saves the battery RAM, closes the core and goes back to the main screen */

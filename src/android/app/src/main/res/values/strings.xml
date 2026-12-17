@@ -14,9 +14,11 @@
     <string name="status_closed">The room is closed</string>
     <string name="status_opening">Opening the room…</string>
     <string name="status_open">Room \"%1$s\" is open</string>
-    <string name="status_playing">Playing: %1$d consoles</string>
+    <string name="status_open_sys">Room \"%1$s\" (%2$s) is open</string>
+    <string name="status_playing">Playing: %1$d players</string>
     <string name="status_ended">Game over. The room is still open.</string>
     <string name="hint_console">On each console: Search rooms → Phone: %1$s</string>
+    <string name="hint_console_local_ls">On each console: Search rooms → Phone: %1$s (%2$s).\nOpen your game and press Link (R2) to join as Player 1.</string>
     <string name="empty_slot">free</string>
     <string name="player_row">Player %1$d: %2$s %3$s</string>
     <string name="st_joined">(joined)</string>
@@ -82,11 +84,16 @@
     <string name="q_hint">Normal: least battery. Optimized: Wi-Fi at full performance. Turbo: lowest latency, keeps CPU and Wi-Fi awake, uses more battery.</string>
     <string name="bg_off">Turn off video and audio of the background players</string>
     <string name="play_local">Play on this phone</string>
+    <string name="opts_system">Room system</string>
+    <string name="room_cap_note">%1$s · up to %2$d players</string>
     <string name="sys_gba">Game Boy Advance</string>
     <string name="sys_gb">Game Boy / Color (coming soon)</string>
-    <string name="sys_nes">NES (coming soon)</string>
-    <string name="sys_snes">SNES (coming soon)</string>
-    <string name="sys_neo">Neo Geo (coming soon)</string>
+    <string name="sys_nes">NES</string>
+    <string name="sys_snes">SNES</string>
+    <string name="sys_neo">Neo Geo</string>
+    <string name="sys_neo_missing">Neo Geo (install core in Play solo)</string>
+    <string name="sys_psx">PlayStation 1 (coming soon)</string>
+    <string name="sys_n64">Nintendo 64 (coming soon)</string>
     <string name="pick_folder">PixelTether folder (saves and ROMs)</string>
     <string name="folder_none">No folder chosen: saves stay inside the app. Choose one (for example Documents/PixelTether) to see, copy and back up your saves.</string>
     <string name="folder_set">Folder: %1$s. Saves go to its saves/ folder as &lt;ROM name&gt;.srm (the same name as on the consoles); you can keep ROMs in roms/.</string>
@@ -213,6 +220,10 @@
     <string name="play_loading">Preparing the game…</string>
     <string name="play_open_failed">The game could not start (%1$s).</string>
     <string name="play_room_open">Close the room first: the room and Play share the same cores.</string>
+    <string name="play_room_wrong_sys">Your open room is for %1$s.</string>
+    <string name="play_open_game">Open game</string>
+    <string name="play_own_room_banner">Your room \"%1$s\" (%2$s) — choose a game, then press Link (R2) inside the game.</string>
+    <string name="play_joined_banner">Joined room \"%1$s\" — choose a game for the room\'s system, then press Link (R2) inside the game.</string>
     <string name="name_gb">Game Boy / Game Boy Color</string>
     <string name="name_nes">NES</string>
     <string name="name_snes">SNES</string>
@@ -257,6 +268,7 @@
     <string name="err_netlink">Could not start console link (%1$s).</string>
     <string name="play_linked_banner">Linked with %1$s — choose a game, then press Link (R2) inside the game.</string>
     <string name="emu_link">Link</string>
+    <string name="emu_room_start">Start (%1$d)</string>
     <string name="menu_link_toggle">Link / Unlink (R2)</string>
     <string name="console_rtt_ms">%1$.0f ms</string>
     <string name="warn_solo_old_gpsp">This console needs gpSP 2.2.0 or newer to play alone: update its cores (Settings &amp; status &gt; Check for update).</string>
@@ -321,8 +333,7 @@
     <string name="search_join_soon">Joining another phone\'s room from this phone is the next step being built. For now, join it with a console.</string>
     <string name="search_throttled">Android only allows a few searches every 2 minutes: showing the last results.</string>
     <string name="save_at_folder">Save: saves/%1$s in the PixelTether folder (read and written there every game)</string>
-    <string name="join_explain">Your phone connects to that phone\'s Wi-Fi (Android asks you once) and its owner accepts you. If it hosts a game room, open the same GBA game; if it is linking with a console, open the same game as the other phone (GBA, GB, NES, SNES or Neo Geo). Then press Link in the game.</string>
-    <string name="join_console_room">This is a console\'s room: consoles join it from PixelTether on the console. Phones join phone rooms (DIRECT-PT).</string>
+    <string name="join_explain">Your phone connects to that phone\'s Wi-Fi (Android asks you once) and its owner accepts you. Open the same game for the room\'s system (GBA, NES, SNES or Neo Geo; or GB/GBC in a console link), then press Link in the game.</string>
     <string name="join_close_own_room">Close your own room first: this phone cannot host and join at the same time.</string>
     <string name="join_step_wifi">Connecting to the Wi-Fi of %1$s…</string>
     <string name="join_step_pair">Waiting for %1$s to accept you on their phone…</string>
@@ -364,4 +375,14 @@
     <string name="hk_save">Save state</string>
     <string name="hk_load">Load state</string>
     <string name="hk_key_taken">That key is a GBA button: pick another one for the shortcut</string>
+    <string name="search_need_location">Search room reads the list of nearby Wi-Fi networks, and Android only allows that with the precise location permission. It is used only to list rooms, never to locate you. Allow it and tap Search again.</string>
+    <string name="search_location_off">Android hides nearby Wi-Fi networks while Location is off. Turn on Location, come back and tap Search again.</string>
+    <string name="search_open_location">Open Location settings</string>
+    <string name="search_wifi_off">Wi-Fi is off: turn it on to search for rooms.</string>
+    <string name="tile_settings_sub">Controls, battery and logs</string>
+    <string name="tile_cores_sub">Download verified core builds</string>
+    <string name="tile_update_sub">Check for a newer app version</string>
+    <string name="tile_licenses_sub">Open-source notices</string>
+    <string name="tile_exit_sub">Close the app cleanly</string>
+    <string name="join_explain_console">Your phone joins that console\'s Wi-Fi room (Android asks you once) the same way another console does, and the console accepts the link. Then open the same game as the console on Play on this phone (GBA, GB/GBC, NES, SNES or Neo Geo) and press Link in the game.</string>
 </resources>

@@ -21,6 +21,11 @@
 
 #define PTH_MAX_PLAYERS 4
 
+enum pth_kind {
+  PTH_KIND_LINKED = 0,     /* GBA cable link (default when cfg is zero-initialized) */
+  PTH_KIND_LOCKSTEP = 1,   /* NES / SNES / Neo Geo / PS1 / N64 star lockstep relay */
+};
+
 /* ---------------------------------------------------------------- emulator backend (adapter) */
 /* One core option (a libretro variable) of an instance. values = "a|b|c". */
 struct pth_option {
@@ -127,6 +132,10 @@ struct pth_host_cfg {
   const char *(*bundled_core)(void *ctx, const char *build_id);
   void (*event)(void *ctx, int ev, int slot, int value, const char *text);
   void *ctx;
+  /* lockstep room configuration (leave zeroed for GBA PTH_KIND_LINKED) */
+  int kind;                    /* PTH_KIND_LINKED (0) or PTH_KIND_LOCKSTEP (1) */
+  const char *sys_id;          /* lockstep system id: "nes", "snes", "neogeo", "psx", "n64" */
+  double fps;                  /* lockstep frame rate in Hz (0 = default 60.0) */
 };
 
 /* ---------------------------------------------------------------- local player (the phone itself)
@@ -178,6 +187,10 @@ int pth_host_run(struct pth_host *h);        /* until pth_host_stop (blocking; i
 void pth_host_stop(struct pth_host *h);
 int pth_host_answer(struct pth_host *h, int ask_id, int accept);           /* thread safe: monotonic ask id */
 int pth_host_answer_sid(struct pth_host *h, const char *sid, int accept);  /* thread safe: bound to 16-hex pairing sid */
+/* Register a locally generated (sid, key) pair in-process (never over the network) so this device's own client
+ * can authenticate over 127.0.0.1 without PTC7 pairing. Connections using this key are accepted from 127.0.0.1
+ * only. Thread safe. Returns 0 on success, -1 on bad arguments (NULL, all-zero sid/key) or closed room. */
+int pth_host_local_key(struct pth_host *h, const uint8_t sid[8], const uint8_t key[32]);
 int pth_host_start_game(struct pth_host *h);                     /* thread safe: request Start */
 int pth_host_end_game(struct pth_host *h);                       /* thread safe: request End */
 /* thread safe: the phone's game pauses (saved) and the room takes players again; pth_host_start_game continues it
@@ -206,7 +219,8 @@ const struct pth_trusted_core *pth_trust_find(const struct pth_trusted_core *lis
 /* Reserve slot 0 for the local player: the phone is always Player 1 (a console that already took slot 0 moves
  * to the next free one). Not while a game runs. Returns 0, or
  * -1 bad arguments / game running / local already added, -2 no trusted core available, -3 link rules differ
- * from a console already in the room, -4 room full, -5 not a GBA game (size 0xC0..32 MiB or header check). The game is also stored in the content cache, so a console
+ * from a console already in the room, -4 room full, -5 not a GBA game (size 0xC0..32 MiB or header check),
+ * -6 not supported in this room kind (Phase 1 lockstep rooms are relay-only). The game is also stored in the content cache, so a console
  * that offers the same game uploads nothing; with a local player and no console game yet, the room's game is
  * the local one (pth_host_room_game). */
 int pth_host_add_local(struct pth_host *h, const struct pth_local_cfg *cfg);

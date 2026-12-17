@@ -1,34 +1,58 @@
 package io.pixeltether.room
 
 import android.content.Intent
+import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.os.Bundle
-import android.widget.RadioGroup
-import com.google.android.material.button.MaterialButton
+import android.util.TypedValue
+import android.view.View
+import androidx.core.content.ContextCompat
+import com.google.android.material.card.MaterialCardView
 
 /** Controls input mode (on-screen / native gamepad / auto), controller configuration, battery help. */
 class SettingsActivity : PadActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_settings)
-        val g = findViewById<RadioGroup>(R.id.inputGroup)
-        g.check(when (RoomPrefs.input(this)) {
-            RoomPrefs.IN_ONSCREEN -> R.id.inOnscreen; RoomPrefs.IN_PAD -> R.id.inPad; else -> R.id.inAuto
-        })
-        g.setOnCheckedChangeListener { _, id ->
-            RoomPrefs.setInput(this, when (id) {
-                R.id.inOnscreen -> RoomPrefs.IN_ONSCREEN; R.id.inPad -> RoomPrefs.IN_PAD; else -> RoomPrefs.IN_AUTO
-            })
+        fitTiles()
+
+        val tv = TypedValue()
+        val primaryColor = if (theme.resolveAttribute(androidx.appcompat.R.attr.colorPrimary, tv, true)) tv.data
+                           else 0xFF9D8CF0.toInt()
+        val checkedStroke = ColorStateList.valueOf(primaryColor)
+        val defaultStroke = ContextCompat.getColorStateList(this, R.color.tile_stroke)
+
+        val inputs = listOf(
+            Triple(findViewById<MaterialCardView>(R.id.inOnscreen), RoomPrefs.IN_ONSCREEN, getString(R.string.input_onscreen)),
+            Triple(findViewById<MaterialCardView>(R.id.inPad), RoomPrefs.IN_PAD, getString(R.string.input_pad)),
+            Triple(findViewById<MaterialCardView>(R.id.inAuto), RoomPrefs.IN_AUTO, getString(R.string.input_auto))
+        )
+        fun renderInput(selected: Int) {
+            for ((card, mode, label) in inputs) {
+                val checked = mode == selected
+                Tiles.setTitle(card, if (checked) "✓ $label" else label)
+                if (checked) card.setStrokeColor(checkedStroke)
+                else if (defaultStroke != null) card.setStrokeColor(defaultStroke)
+            }
         }
-        findViewById<MaterialButton>(R.id.configure).setOnClickListener {
+        renderInput(RoomPrefs.input(this))
+        for ((card, mode, _) in inputs) {
+            card.setOnClickListener {
+                RoomPrefs.setInput(this, mode)
+                renderInput(mode)
+            }
+        }
+
+        findViewById<View>(R.id.configure).setOnClickListener {
             startActivity(Intent(this, ControlsActivity::class.java))
         }
-        findViewById<MaterialButton>(R.id.editOnscreen).setOnClickListener {
+        findViewById<View>(R.id.editOnscreen).setOnClickListener {
             val i = Intent(this, PadEditorActivity::class.java)
             intent.getStringExtra(PadEditorActivity.EXTRA_SYS)?.let { s -> i.putExtra(PadEditorActivity.EXTRA_SYS, s) }
             startActivity(i)
         }
-        findViewById<MaterialButton>(R.id.battery).setOnClickListener { Preflight.batteryStep(this, true) {} }
-        findViewById<MaterialButton>(R.id.shareRec).setOnClickListener {
+        findViewById<View>(R.id.battery).setOnClickListener { Preflight.batteryStep(this, true) {} }
+        findViewById<View>(R.id.shareRec).setOnClickListener {
             // the server writes <room dir>/link.rec for every game; a copy goes to cache/share/ (the only folder the
             // FileProvider exposes) and is sent as a file
             // + link-resync.rec: the last game that needed repeated resyncs, kept apart by the room server
@@ -58,7 +82,7 @@ class SettingsActivity : PadActivity() {
                 android.widget.Toast.makeText(this, R.string.rec_empty, android.widget.Toast.LENGTH_LONG).show()
             }
         }
-        findViewById<MaterialButton>(R.id.shareLog).setOnClickListener {
+        findViewById<View>(R.id.shareLog).setOnClickListener {
             // as a FILE: apps cut a long shared text (field: pasted logs always ended mid-line, the newest part lost)
             val txt = RoomLog.tail(this).ifEmpty { getString(R.string.log_empty) }
             val i = android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain")
@@ -74,6 +98,16 @@ class SettingsActivity : PadActivity() {
             }
             try { startActivity(android.content.Intent.createChooser(i, getString(R.string.log_share))) } catch (_: Exception) {}
         }
-        findViewById<android.view.View>(R.id.inAuto).requestFocus()
+        findViewById<View>(R.id.inOnscreen).requestFocus()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        fitTiles()
+    }
+
+    private fun fitTiles() {
+        Tiles.fitIcons(findViewById(R.id.inputGroup))
+        Tiles.fitIcons(findViewById(R.id.settingsActions))
     }
 }

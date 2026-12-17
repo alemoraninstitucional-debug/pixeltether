@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Play / Resume: pixel play triangle -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="56dp" android:height="56dp" android:viewportWidth="16" android:viewportHeight="16">
+    <path android:fillColor="#FF43D1C0" android:pathData="M4,2h2v12h-2z M6,3h2v10h-2z M8,4h2v8h-2z M10,5h2v6h-2z M12,7h1v2h-1z" />
+    <path android:fillColor="#FF9EE2D8" android:pathData="M5,3h1v10h-1z M6,4h2v2h-2z" />
+</vector>

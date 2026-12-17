@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Battery settings: pixel battery with lightning bolt -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="56dp" android:height="56dp" android:viewportWidth="16" android:viewportHeight="16">
+    <path android:fillColor="#FFC9C3E8" android:pathData="M6,1h4v2h-4z" />
+    <path android:fillColor="#FF43D1C0" android:pathData="M3,3h10v12h-10z" />
+    <path android:fillColor="#FF1C1A33" android:pathData="M4,4h8v10h-8z" />
+    <path android:fillColor="#FF43D1C0" android:pathData="M5,11h6v2h-6z" />
+    <path android:fillColor="#FFFFCF5A" android:pathData="M8,5h2v1h-2z M7,6h2v1h-2z M6,7h4v1h-4z M7,8h2v1h-2z M6,9h2v1h-2z" />
+</vector>

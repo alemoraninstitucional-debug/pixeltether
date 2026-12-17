@@ -21,12 +21,15 @@ import android.widget.Toast
 import com.google.android.material.button.MaterialButtonToggleGroup
 import android.view.ViewGroup
 import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import com.google.android.material.button.MaterialButton
+import com.google.android.material.card.MaterialCardView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.progressindicator.LinearProgressIndicator
@@ -35,7 +38,7 @@ import org.json.JSONArray
 import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : PadActivity() {
-    companion object { private var gameLaunched = false; private var introShown = false }
+    companion object { private var gameLaunched = false; private var localGameLaunched = false; private var introShown = false }
     private var intro: IntroView? = null
 
     /** the main screen's pages (one visible at a time); Back goes one page up */
@@ -68,9 +71,16 @@ class MainActivity : PadActivity() {
     private lateinit var end: MaterialButton
     private lateinit var stats: TextView
     private lateinit var updateBanner: TextView
-    private lateinit var checkUpdateBtn: MaterialButton
+    private lateinit var checkUpdateBtn: MaterialCardView
     private lateinit var bandGroup: MaterialButtonToggleGroup
     private lateinit var qualityGroup: MaterialButtonToggleGroup
+    private lateinit var systemGroup: RadioGroup
+    private lateinit var sysGba: RadioButton
+    private lateinit var sysNes: RadioButton
+    private lateinit var sysSnes: RadioButton
+    private lateinit var sysNeo: RadioButton
+    private lateinit var roomCapText: TextView
+    private var updatingSys = false
     private lateinit var bgOff: MaterialSwitch
     private lateinit var playLocal: MaterialSwitch
     private lateinit var localBox: View
@@ -78,9 +88,19 @@ class MainActivity : PadActivity() {
     private lateinit var saveText: TextView
     private lateinit var gameScreen: MaterialButton
     private lateinit var lobbyCoreOpts: MaterialButton
+    private var launchBusy: AlertDialog? = null
     private val romDoc = OpenDoc()
     private val romPicker = registerForActivityResult(romDoc) { u -> if (u != null) {
-        persist(u, false); RoomPrefs.setRom(this, u, displayName(u)); renderOptions() } }
+        val sys = selectedSys()
+        val n = displayName(u)
+        if (sys.isLockstep) {
+            val ext = n.substringAfterLast('.', "").lowercase()
+            if (ext !in sys.exts) {
+                Toast.makeText(this, getString(R.string.play_bad_ext, sys.exts.joinToString(", ") { ".$it" }), Toast.LENGTH_LONG).show()
+                return@registerForActivityResult
+            }
+        }
+        persist(u, false); RoomPrefs.setRom(this, sys, u, n); renderOptions() } }
     private lateinit var folderText: TextView
     private val folderPicker = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { u -> if (u != null) {
         persist(u, true)
@@ -170,6 +190,10 @@ class MainActivity : PadActivity() {
         keep.isChecked = RoomService.keep(this)
         keep.setOnCheckedChangeListener { _, v -> RoomService.setKeep(this, v) }
         bandGroup = findViewById(R.id.bandGroup); qualityGroup = findViewById(R.id.qualityGroup)
+        systemGroup = findViewById(R.id.systemGroup)
+        sysGba = findViewById(R.id.sysGba); sysNes = findViewById(R.id.sysNes)
+        sysSnes = findViewById(R.id.sysSnes); sysNeo = findViewById(R.id.sysNeo)
+        roomCapText = findViewById(R.id.roomCapText)
         bgOff = findViewById(R.id.bgOff); playLocal = findViewById(R.id.playLocal)
         localBox = findViewById(R.id.localBox); romText = findViewById(R.id.romText); saveText = findViewById(R.id.saveText)
         gameScreen = findViewById(R.id.gameScreen)
@@ -186,17 +210,31 @@ class MainActivity : PadActivity() {
         }
         bgOff.isChecked = RoomPrefs.bgOff(this)
         bgOff.setOnCheckedChangeListener { _, v -> RoomPrefs.setBgOff(this, v) }
+        systemGroup.setOnCheckedChangeListener { _, id ->
+            if (updatingSys) return@setOnCheckedChangeListener
+            val s = when (id) {
+                R.id.sysNes -> Sys.NES
+                R.id.sysSnes -> Sys.SNES
+                R.id.sysNeo -> Sys.NEOGEO
+                else -> Sys.GBA
+            }
+            RoomPrefs.setRoomSys(this, s)
+            render()
+        }
         playLocal.isChecked = RoomPrefs.playLocal(this)
         playLocal.setOnCheckedChangeListener { _, v -> RoomPrefs.setPlayLocal(this, v); renderOptions() }
         folderText = findViewById(R.id.folderText)
         findViewById<MaterialButton>(R.id.pickFolder).setOnClickListener { folderPicker.launch(RoomPrefs.folderUri(this)) }
         findViewById<MaterialButton>(R.id.pickRom).setOnClickListener {
             romDoc.initial = SaveFolder.romsDir(this); romPicker.launch(arrayOf("*/*")) }
-        findViewById<MaterialButton>(R.id.settings).setOnClickListener { startActivity(Intent(this, SettingsActivity::class.java)) }
-        gameScreen.setOnClickListener { startActivity(Intent(this, GameActivity::class.java)) }
+        findViewById<View>(R.id.settings).setOnClickListener { startActivity(Intent(this, SettingsActivity::class.java)) }
+        gameScreen.setOnClickListener {
+            if (RoomState.isLocalLockstep) openLocalLockstepGame()
+            else startActivity(Intent(this, GameActivity::class.java))
+        }
         lobbyCoreOpts.setOnClickListener { showLobbyCoreOptions() }
         setupPages(savedInstanceState)
-        findViewById<MaterialButton>(R.id.exitApp).setOnClickListener { exitApp() }
+        findViewById<View>(R.id.exitApp).setOnClickListener { exitApp() }
         renderOptions()
         val box = findViewById<LinearLayout>(R.id.players)
         for (i in 0 until 4) {
@@ -223,8 +261,8 @@ class MainActivity : PadActivity() {
         consolePlay.setOnClickListener { startActivity(Intent(this, PlayActivity::class.java)) }
         start.setOnClickListener { RoomService.send(this, RoomService.ACTION_START) }
         end.setOnClickListener { RoomService.send(this, RoomService.ACTION_END) }
-        findViewById<MaterialButton>(R.id.cores).setOnClickListener { refreshCores() }
-        findViewById<MaterialButton>(R.id.licenses).setOnClickListener { showLicenses() }
+        findViewById<View>(R.id.cores).setOnClickListener { refreshCores() }
+        findViewById<View>(R.id.licenses).setOnClickListener { showLicenses() }
         checkUpdateBtn.setOnClickListener { checkForUpdates(manual = true) }
         updateBanner.setOnClickListener {
             val rel = Updater.availableRelease ?: return@setOnClickListener
@@ -356,29 +394,20 @@ class MainActivity : PadActivity() {
     override fun onConfigurationChanged(c: Configuration) { super.onConfigurationChanged(c); applyShape() }
 
     /**
-     * Phone upright (9:16): tiles stacked, big Pixelthe. Wide screens (16:9 phones turned, 4:3 Android handhelds):
-     * tiles side by side, a smaller Pixelthe, and the content kept to a comfortable reading width in the middle.
+     * Adapts Pixelthe height, tile icon size, and content max width to portrait phones, landscape phones, 4:3
+     * handhelds, and tablets. Column layout of homeTiles / multiTiles is handled by TileGrid itself.
      */
     private fun applyShape() {
         val cfg = resources.configuration
         val wide = cfg.screenWidthDp > cfg.screenHeightDp
         val dp = resources.displayMetrics.density
-        for (id in intArrayOf(R.id.homeTiles, R.id.multiTiles)) {
-            val box = findViewById<LinearLayout>(id)
-            box.orientation = if (wide) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
-            for (i in 0 until box.childCount) {
-                val v = box.getChildAt(i)
-                val lp = v.layoutParams as LinearLayout.LayoutParams
-                if (wide) { lp.width = 0; lp.weight = 1f; lp.marginStart = if (i == 0) 0 else (10 * dp).toInt() }
-                else { lp.width = ViewGroup.LayoutParams.MATCH_PARENT; lp.weight = 0f; lp.marginStart = 0 }
-                v.layoutParams = lp
-            }
-        }
+        Tiles.fitIcons(findViewById(R.id.homeTiles))
+        Tiles.fitIcons(findViewById(R.id.multiTiles))
         buddy.layoutParams = buddy.layoutParams.apply {
-            height = ((if (wide) (cfg.screenHeightDp * 0.26f).coerceIn(80f, 140f) else 150f) * dp).toInt()
+            height = ((if (wide) (cfg.screenHeightDp * (if (cfg.screenHeightDp < 480) 0.16f else 0.26f)).coerceIn(56f, 140f) else 150f) * dp).toInt()
         }
         val content = findViewById<View>(R.id.content)
-        val maxW = (if (wide) 900 else 560) * dp
+        val maxW = (if (wide) 1000 else 560) * dp
         val lp = content.layoutParams as android.widget.FrameLayout.LayoutParams
         lp.width = if (cfg.screenWidthDp * dp > maxW) maxW.toInt() else ViewGroup.LayoutParams.MATCH_PARENT
         lp.gravity = android.view.Gravity.CENTER_HORIZONTAL
@@ -389,7 +418,18 @@ class MainActivity : PadActivity() {
 
     private fun startSearch() {
         if (!permissionsOkQuiet()) return
+        val info = findViewById<TextView>(R.id.searchInfo)
         val wifi = applicationContext.getSystemService(WIFI_SERVICE) as WifiManager
+        if (!wifi.isWifiEnabled) { info.setText(R.string.search_wifi_off); showRoomsQuiet(); return }
+        val lm = getSystemService(LOCATION_SERVICE) as android.location.LocationManager
+        if (!lm.isLocationEnabled) {          // Android hides the Wi-Fi list while location is off
+            info.setText(R.string.search_location_off)
+            MaterialAlertDialogBuilder(this).setTitle(R.string.page_search).setMessage(R.string.search_location_off)
+                .setPositiveButton(R.string.search_open_location) { _, _ ->
+                    try { startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)) } catch (_: Exception) {}
+                }.setNegativeButton(android.R.string.cancel, null).showPad()
+            return
+        }
         if (scanRx == null) {
             scanRx = object : BroadcastReceiver() {
                 override fun onReceive(c: Context, i: Intent) { scanning = false; showRooms() }
@@ -400,8 +440,10 @@ class MainActivity : PadActivity() {
         @Suppress("DEPRECATION")
         val started = try { wifi.startScan() } catch (_: Exception) { false }
         scanning = started
-        findViewById<TextView>(R.id.searchInfo).setText(if (started) R.string.search_scanning else R.string.search_throttled)
+        info.setText(if (started) R.string.search_scanning else R.string.search_throttled)
         showRooms()
+        // some phones never send the "results ready" broadcast: show what is there after a few seconds anyway
+        info.postDelayed({ if (scanning && page == Page.SEARCH) { scanning = false; showRooms() } }, 8000)
         render()
     }
 
@@ -412,13 +454,22 @@ class MainActivity : PadActivity() {
     }
 
     /** PixelTether rooms in the last scan: phones (DIRECT-PT-*) and consoles (PixelTether-*), strongest first */
+    private fun showRoomsQuiet() { scanning = false; findViewById<LinearLayout>(R.id.roomList).removeAllViews() }
+
     @android.annotation.SuppressLint("MissingPermission")
     private fun showRooms() {
         val wifi = applicationContext.getSystemService(WIFI_SERVICE) as WifiManager
-        val rooms = try { wifi.scanResults } catch (_: Exception) { emptyList() }
+        val rooms = try { wifi.scanResults } catch (e: SecurityException) {
+                RoomLog.add(this, "search: Wi-Fi list refused (${e.message})")
+                scanning = false
+                findViewById<TextView>(R.id.searchInfo).setText(R.string.search_need_location)
+                findViewById<LinearLayout>(R.id.roomList).removeAllViews()
+                return
+            } catch (_: Exception) { emptyList() }
             .mapNotNull { r ->
                 @Suppress("DEPRECATION") val ssid = r.SSID ?: return@mapNotNull null
-                if (ssid.startsWith("DIRECT-PT-") || ssid.startsWith("PixelTether-")) Triple(ssid, r.level, r.frequency) else null
+                if (ssid.startsWith("DIRECT-PT-") || (ssid.startsWith("PixelTether-") && '.' !in ssid))
+                    Triple(ssid, r.level, r.frequency) else null    // "PixelTether-a.b": a console calling one console
             }.groupBy { it.first }.map { (_, v) -> v.maxBy { it.second } }.sortedByDescending { it.second }
         val box = findViewById<LinearLayout>(R.id.roomList)
         box.removeAllViews()
@@ -443,16 +494,12 @@ class MainActivity : PadActivity() {
     /** a phone room: join it as a player (Wi-Fi of the room, pairing accepted on the other phone, then play) */
     private fun askJoin(ssid: String) {
         val shown = RoomJoin.roomName(ssid)
-        if (!ssid.startsWith("DIRECT-PT-")) {          // a console's own room: consoles join it, not phones
-            MaterialAlertDialogBuilder(this).setTitle(getString(R.string.search_join_title, shown))
-                .setMessage(R.string.join_console_room).setPositiveButton(android.R.string.ok, null).showPad(); return
-        }
         if (RoomState.isServerActive || RoomState.isConsoleActive) {
             MaterialAlertDialogBuilder(this).setTitle(getString(R.string.search_join_title, shown))
                 .setMessage(R.string.join_close_own_room).setPositiveButton(android.R.string.ok, null).showPad(); return
         }
         MaterialAlertDialogBuilder(this).setTitle(getString(R.string.search_join_title, shown))
-            .setMessage(R.string.join_explain)
+            .setMessage(if (ssid.startsWith("DIRECT-PT-")) R.string.join_explain else R.string.join_explain_console)
             .setPositiveButton(R.string.search_join) { _, _ -> doJoin(ssid) }
             .setNegativeButton(android.R.string.cancel, null).showPad()
     }
@@ -480,9 +527,14 @@ class MainActivity : PadActivity() {
 
     /** the scan needs the Wi-Fi permission: asked once, then the search starts again from the result */
     private fun permissionsOkQuiet(): Boolean {
-        val need = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.NEARBY_WIFI_DEVICES else Manifest.permission.ACCESS_FINE_LOCATION
-        if (checkSelfPermission(need) == PackageManager.PERMISSION_GRANTED) return true
-        requestPermissions(arrayOf(need), 2)
+        // reading the Wi-Fi list needs precise location on every Android version (13+ included: NEARBY_WIFI_DEVICES
+        // alone is not enough, the list came back empty). Only used to list the rooms, never to locate the user.
+        val need = mutableListOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+        if (Build.VERSION.SDK_INT >= 33) need += Manifest.permission.NEARBY_WIFI_DEVICES
+        val missing = need.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isEmpty()) return true
+        findViewById<TextView>(R.id.searchInfo).setText(R.string.search_need_location)
+        requestPermissions(missing.toTypedArray(), 2)
         return false
     }
 
@@ -495,21 +547,60 @@ class MainActivity : PadActivity() {
         pairDialog?.dismiss(); pairDialog = null
         lostDialog?.dismiss(); lostDialog = null
         coreOptsDialog?.dismiss(); coreOptsDialog = null
+        launchBusy?.dismiss(); launchBusy = null
         super.onDestroy()
+    }
+
+    private fun selectedSys(): Sys {
+        if (RoomState.isServerActive) return RoomState.roomSys
+        val s = RoomPrefs.roomSys(this)
+        return if (s == Sys.NEOGEO && !Cores.neoGeoAvailable(this)) Sys.GBA else s
+    }
+
+    private fun openLocalLockstepGame() {
+        val sys = RoomState.roomSys
+        val uri = RoomPrefs.romUri(this, sys)
+        if (uri != null) {
+            PlayActivity.launchGame(this, sys, uri, onDialog = { launchBusy?.dismiss(); launchBusy = it })
+        } else {
+            startActivity(Intent(this, PlayActivity::class.java).putExtra(PlayActivity.EXTRA_ROOM_SYS, sys.id))
+        }
     }
 
     private fun renderOptions() {
         val busy = RoomState.isServerActive || RoomState.isConsoleActive
+        val sys = selectedSys()
+        val neoReady = Cores.neoGeoAvailable(this)
         val has5 = (applicationContext.getSystemService(WIFI_SERVICE) as WifiManager).is5GHzBandSupported
         findViewById<View>(R.id.band24).isEnabled = !busy
         findViewById<View>(R.id.band5).isEnabled = !busy && has5
         listOf(R.id.q0, R.id.q1, R.id.q2, R.id.pickFolder, R.id.pickRom).forEach { findViewById<View>(it).isEnabled = !busy }
+        sysGba.isEnabled = !busy
+        sysNes.isEnabled = !busy
+        sysSnes.isEnabled = !busy
+        sysNeo.isEnabled = !busy && neoReady
+        sysNeo.setText(if (neoReady) R.string.sys_neo else R.string.sys_neo_missing)
+        val wantId = when (sys) {
+            Sys.NES -> R.id.sysNes
+            Sys.SNES -> R.id.sysSnes
+            Sys.NEOGEO -> R.id.sysNeo
+            else -> R.id.sysGba
+        }
+        if (systemGroup.checkedRadioButtonId != wantId) {
+            updatingSys = true
+            systemGroup.check(wantId)
+            updatingSys = false
+        }
+        roomCapText.text = getString(R.string.room_cap_note, getString(sys.nameRes), sys.maxPlayers)
+        val gba = sys == Sys.GBA
+        bgOff.visibility = if (gba) View.VISIBLE else View.GONE
+        keep.visibility = if (gba) View.VISIBLE else View.GONE
         playLocal.isEnabled = !busy; bgOff.isEnabled = !busy
         localBox.visibility = if (playLocal.isChecked) View.VISIBLE else View.GONE
-        romText.text = RoomPrefs.romName(this).ifEmpty { getString(R.string.rom_none) }
+        val rom = RoomPrefs.romName(this, sys)
+        romText.text = rom.ifEmpty { getString(R.string.rom_none) }
         val folder = SaveFolder.label(this)
         folderText.text = if (folder != null) getString(R.string.folder_set, folder) else getString(R.string.folder_none)
-        val rom = RoomPrefs.romName(this)
         saveText.text = when {
             folder != null && rom.isNotEmpty() -> getString(R.string.save_at_folder, SaveFolder.saveName(rom))
             folder != null -> getString(R.string.save_none_folder)
@@ -517,12 +608,17 @@ class MainActivity : PadActivity() {
         }
     }
 
-    /** capability popup (weak phones), battery explanation (first open), then the room */
+    /** capability popup (weak phones, GBA only), battery explanation (first open), then the room */
     private fun preflight() {
-        if (RoomPrefs.playLocal(this) && RoomPrefs.romUri(this) == null) {
-            Toast.makeText(this, R.string.rom_need, Toast.LENGTH_LONG).show(); return
+        val sys = selectedSys()
+        if (sys == Sys.GBA) {
+            if (RoomPrefs.playLocal(this) && RoomPrefs.romUri(this, Sys.GBA) == null) {
+                Toast.makeText(this, R.string.rom_need, Toast.LENGTH_LONG).show(); return
+            }
+            Preflight.capabilityStep(this) { Preflight.batteryStep(this, false) { openRoom() } }
+            return
         }
-        Preflight.capabilityStep(this) { Preflight.batteryStep(this, false) { openRoom() } }
+        Preflight.batteryStep(this, false) { openRoom() }
     }
 
     private fun preflightConsole() {
@@ -532,7 +628,11 @@ class MainActivity : PadActivity() {
     private fun openRoom() {
         val n = name.text?.toString()?.trim().orEmpty().ifEmpty { Build.MODEL.take(22) }
         getSharedPreferences("room", MODE_PRIVATE).edit().putString("name", n).apply()
-        RoomService.send(this, RoomService.ACTION_OPEN) { it.putExtra(RoomService.EXTRA_NAME, n) }
+        val sys = selectedSys()
+        RoomService.send(this, RoomService.ACTION_OPEN) {
+            it.putExtra(RoomService.EXTRA_NAME, n)
+            it.putExtra(RoomService.EXTRA_SYS, sys.id)
+        }
     }
 
     private fun openConsoleRoom() {
@@ -555,7 +655,12 @@ class MainActivity : PadActivity() {
 
     override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, res: IntArray) {
         super.onRequestPermissionsResult(code, perms, res)
-        if (code == 2) { if (page == Page.SEARCH && res.all { it == PackageManager.PERMISSION_GRANTED }) startSearch(); return }
+        if (code == 2) {
+            if (page != Page.SEARCH) return
+            if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) startSearch()
+            else findViewById<TextView>(R.id.searchInfo).setText(R.string.search_need_location)
+            return
+        }
         val essential = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.NEARBY_WIFI_DEVICES
                         else Manifest.permission.ACCESS_FINE_LOCATION
         if (checkSelfPermission(essential) == PackageManager.PERMISSION_GRANTED) {
@@ -585,6 +690,8 @@ class MainActivity : PadActivity() {
         hint.text = when {
             consoleOn && s.isConsoleLinked -> getString(R.string.console_hint_linked, peerLabel, s.peerIp)
             consoleOn && s.phase == RoomState.Phase.OPEN -> getString(R.string.console_hint_join, s.ssid.removePrefix("DIRECT-PT-"))
+            serverOpen && s.isLocalLockstep -> getString(R.string.hint_console_local_ls, s.ssid.removePrefix("DIRECT-PT-"), getString(s.roomSys.nameRes)) +
+                (if (s.lastIssue.isNotEmpty()) "\n" + s.lastIssue else "")
             serverOpen -> getString(R.string.hint_console, s.ssid.removePrefix("DIRECT-PT-")) +
                 (if (s.lastIssue.isNotEmpty()) "\n" + s.lastIssue else "")
             else -> s.trustStatus
@@ -634,25 +741,41 @@ class MainActivity : PadActivity() {
             pairDialog?.dismiss(); pairDialog = null; lastPairKey = ""
         }
         // Start with 1 ready player: the phone alone, or a single console (unconnected link cable; gpSP >= 2.2.0)
+        val cap = if (serverOn) s.maxPlayers else selectedSys().maxPlayers
         val localOn = s.localSlot in 0..3
-        val ready = s.slots.withIndex().count { (i, sl) -> sl.state == 3 && i != s.localSlot } + (if (localOn) 1 else 0)
+        val ready = s.slots.take(cap).withIndex().count { (i, sl) -> sl.state == 3 && i != s.localSlot } + (if (localOn) 1 else 0)
         val soloBlocked = serverOpen && s.phase == RoomState.Phase.OPEN && CoreBuild.blocksSoloStart(s.slots, s.localSlot)
         startWarn.visibility = if (soloBlocked) View.VISIBLE else View.GONE
         start.isEnabled = serverOpen && ((s.phase == RoomState.Phase.OPEN && ready >= 1 && !soloBlocked) || s.paused)
         start.setText(if (s.paused) R.string.pause_resume else R.string.start)
         renderOptions()
-        gameScreen.isEnabled = serverOpen && s.phase == RoomState.Phase.PLAYING
-        lobbyCoreOpts.visibility = if (serverOpen && s.phase == RoomState.Phase.OPEN && localOn) View.VISIBLE else View.GONE
+        if (serverOpen && s.isLocalLockstep) {
+            gameScreen.isEnabled = true
+            gameScreen.setText(R.string.play_open_game)
+        } else {
+            gameScreen.isEnabled = serverOpen && s.phase == RoomState.Phase.PLAYING
+            gameScreen.setText(R.string.game_screen)
+        }
+        lobbyCoreOpts.visibility = if (!s.isLockstep && serverOpen && s.phase == RoomState.Phase.OPEN && localOn) View.VISIBLE else View.GONE
         // the screen stays on while consoles are in the room
         if (anyActive) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        if (serverOpen && s.phase == RoomState.Phase.PLAYING) {
+        if (serverOpen && s.isLocalLockstep) {
+            if (!localGameLaunched) { localGameLaunched = true; openLocalLockstepGame() }
+        } else localGameLaunched = false
+        if (serverOpen && s.phase == RoomState.Phase.PLAYING && !s.isLocalLockstep) {
             if (!gameLaunched) { gameLaunched = true; startActivity(Intent(this, GameActivity::class.java)) }
         } else gameLaunched = false
         end.isEnabled = serverOpen && s.phase == RoomState.Phase.PLAYING
         var uploading = false
         for (i in 0 until 4) {
             val sl = s.slots[i]; val (t, p) = rows[i]
+            if (i >= cap) {
+                t.visibility = View.GONE
+                p.visibility = View.GONE
+                continue
+            }
+            t.visibility = View.VISIBLE
             val who = if (sl.name.isEmpty()) getString(R.string.empty_slot) else sl.name
             val st = when (sl.state) {
                 1 -> getString(R.string.st_joined); 2 -> getString(R.string.st_uploading); 3 -> getString(R.string.st_ready)
@@ -681,8 +804,9 @@ class MainActivity : PadActivity() {
         }
         buddy.duo = page != Page.HOME
         stats.text = if (!serverOpen) "" else buildString {
-            append(getString(if (s.jit) R.string.jit_yes else R.string.jit_no)).append('\n')
-            s.slots.forEachIndexed { i, sl ->
+            if (!s.isLockstep) append(getString(if (s.jit) R.string.jit_yes else R.string.jit_no)).append('\n')
+            for (i in 0 until cap) {
+                val sl = s.slots[i]
                 if (sl.state >= 3) append(getString(R.string.stats_row, i + 1, sl.frame, sl.rttMs, sl.resyncs)).append('\n')
             }
         }
@@ -729,8 +853,8 @@ class MainActivity : PadActivity() {
     private fun refreshCores() {
         if (coresBusy) return
         coresBusy = true
-        val btn = findViewById<MaterialButton>(R.id.cores)
-        btn.isEnabled = false
+        val btn = findViewById<MaterialCardView>(R.id.cores)
+        Tiles.setEnabled(btn, false)
         val dp = resources.displayMetrics.density
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -754,7 +878,7 @@ class MainActivity : PadActivity() {
             }
             runOnUiThread {
                 coresBusy = false
-                btn.isEnabled = true
+                Tiles.setEnabled(btn, true)
                 RoomState.trustStatus = getString(R.string.cores_result, res.text)
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 try { dlg.dismiss() } catch (_: Exception) {}
@@ -784,14 +908,14 @@ class MainActivity : PadActivity() {
                 )
                 return
             }
-            checkUpdateBtn.isEnabled = false
-            checkUpdateBtn.text = getString(R.string.update_checking)
+            Tiles.setEnabled(checkUpdateBtn, false)
+            Tiles.setSub(checkUpdateBtn, getString(R.string.update_checking))
         }
         Updater.check(this) { result ->
             if (isFinishing || isDestroyed) return@check
             if (manual) {
-                checkUpdateBtn.isEnabled = true
-                checkUpdateBtn.text = getString(R.string.check_update)
+                Tiles.setEnabled(checkUpdateBtn, true)
+                Tiles.setSub(checkUpdateBtn, getString(R.string.tile_update_sub))
             }
             render()
             when (result) {

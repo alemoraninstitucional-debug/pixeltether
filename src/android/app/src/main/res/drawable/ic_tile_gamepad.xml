@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Gamepad / Controls: pixel controller -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="56dp" android:height="56dp" android:viewportWidth="16" android:viewportHeight="16">
+    <path android:fillColor="#FF9D8CF0" android:pathData="M2,4h12v6h-12z M1,5h14v5h-14z M1,10h3v2h-3z M12,10h3v2h-3z" />
+    <path android:fillColor="#FF1C1A33" android:pathData="M4,5h1v3h-1z M3,6h3v1h-3z M7,8h2v1h-2z" />
+    <path android:fillColor="#FF43D1C0" android:pathData="M11,5h1v1h-1z M10,6h1v1h-1z" />
+    <path android:fillColor="#FFFFCF5A" android:pathData="M12,6h1v1h-1z M11,7h1v1h-1z" />
+</vector>

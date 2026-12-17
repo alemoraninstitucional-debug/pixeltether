@@ -1,9 +1,13 @@
 #!/bin/bash
-# Lockstep link cores (nes/snes/neogeo): build the test ROMs + bench, run the two-console scenarios.
-# Usage: t_lock.sh <x86_64|arm64> [systems: "nes snes"] [frames]
+# Lockstep link cores (nes/snes/neogeo): build the test ROMs + benches, run peer & phone-room scenarios.
+# Usage: t_lock.sh <x86_64|arm64|room> [systems: "nes snes room"] [frames]
 # Needs the stock cores in build/ptlock-<arch>/stock (fceumm_libretro.so, snes9x_libretro.so; local builds,
 # never shipped). Neo Geo has no free test content (BIOS): only the missing-BIOS notice is checked.
-ARCH=${1:-x86_64}; SYSTEMS=${2:-"nes snes"}; FR=${3:-600}
+if [ "${1:-}" = "room" ]; then
+  ARCH=x86_64; SYSTEMS="room"; FR=${2:-600}
+else
+  ARCH=${1:-x86_64}; SYSTEMS=${2:-"nes snes room"}; FR=${3:-600}
+fi
 V=/root/gbl/v07; B=$V/build/ptlock-$ARCH
 case $ARCH in
   x86_64) RUN=""; CC=gcc ;;
@@ -14,6 +18,10 @@ mkdir -p $B/roms
 python3 $V/tests/ptlock/gen_lock_roms.py $B/roms >/dev/null || exit 2
 if [ $ARCH = x86_64 ]; then
   gcc -O2 -Wall -I$V/src/ptlock -o $B/lock_duo $V/tests/ptlock/lock_duo.c -ldl || exit 2
+  P=$V/src/pt_host
+  gcc -O2 -Wall -std=gnu11 -I$P/include -o $B/lock_room $V/tests/ptlock/lock_room.c \
+    $P/src/server.c $P/src/client.c $P/src/proto.c $P/src/crypto.c $P/src/pair.c \
+    $P/src/trust.c $P/src/linked.c $P/src/coro.c $P/src/coro_switch.S -ldl -lpthread || exit 2
 fi
 fail=0
 for s in $SYSTEMS; do
@@ -56,5 +64,18 @@ if [[ " $SYSTEMS " == *" neogeo "* ]]; then
     esac
     echo "$o" | grep -E "^(ok|FAIL|RESULT)"; grep -q "RESULT $sc=PASS" <<<"$o" || fail=1
   done
+fi
+if [[ " $SYSTEMS " == *" room "* ]]; then
+  echo "== nes room (phone lockstep)"
+  rm -rf /tmp/lr_$ARCH
+  o=$(cd $B && timeout 300 $RUN $B/lock_room $B/nes_pixeltether_libretro.so \
+      $B/roms/lock_test.nes $B/roms/lock_test_b.nes $B/stock /tmp/lr_$ARCH $FR 2>/tmp/lr_${ARCH}.err)
+  rc=$?
+  echo "$o" | grep -E "^(ok|FAIL|RESULT|before)"
+  if [ $rc != 0 ]; then fail=1; fi
+  for sc in 2p restore full diffrom wrongsys resync; do
+    grep -q "RESULT lock_room_${sc}=PASS" <<<"$o" || fail=1
+  done
+  if [ $fail != 0 ] && [ -s /tmp/lr_${ARCH}.err ]; then tail -30 /tmp/lr_${ARCH}.err; fi
 fi
 echo "RESULT lock_$ARCH=$([ $fail = 0 ] && echo PASS || echo FAIL)"

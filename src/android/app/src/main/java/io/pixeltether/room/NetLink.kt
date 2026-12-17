@@ -13,6 +13,10 @@ object NetLink {
     /** null = running, else error text. Pass peerIp = null with role = "host" to latch the joining console. */
     @JvmStatic external fun open(localIp: String, peerIp: String?, role: String, name: String,
                                  sockDir: String?, abstractSock: Boolean, peerKind: String?): String?
+    /** null = running, else error text. Registers a local loopback key in pt_host and serves static android_host
+     *  link info on @pixeltether-link so this phone's own lockstep cores join the room over 127.0.0.1. */
+    @JvmStatic external fun openLocalRoom(roomName: String, localName: String, sockDir: String?,
+                                          abstractSock: Boolean): String?
     @JvmStatic external fun close()
     @JvmStatic external fun confirm(): Boolean
     @JvmStatic external fun reject(): Boolean

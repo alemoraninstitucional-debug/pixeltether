@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Game Boy / Color: upright classic handheld -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="56dp" android:height="56dp" android:viewportWidth="16" android:viewportHeight="16">
+    <path android:fillColor="#FFC9C3E8" android:pathData="M3,1h10v14h-10z" />
+    <path android:fillColor="#FF6E64A8" android:pathData="M4,2h8v6h-8z" />
+    <path android:fillColor="#FF9EE2D8" android:pathData="M5,3h6v4h-6z" />
+    <path android:fillColor="#FFFF6B8A" android:pathData="M4,4h1v1h-1z M10,11h1v1h-1z M11,10h1v1h-1z" />
+    <path android:fillColor="#FF1C1A33" android:pathData="M5,10h1v3h-1z M4,11h3v1h-3z M7,13h1v1h-1z M9,13h1v1h-1z" />
+</vector>

@@ -10,6 +10,10 @@ object RoomState {
 
     var phase = Phase.CLOSED
     var mode = Mode.NONE
+    var roomName = ""
+    var roomSys = Sys.GBA
+    var maxPlayers = 4
+    var localLockstep = false   // lockstep room with "Play on this phone" enabled (@pixeltether-link -> 127.0.0.1)
     var ssid = ""
     var ownerIp = ""
     var message = ""            // last status / error line, already localized
@@ -34,6 +38,10 @@ object RoomState {
 
     val isServerActive: Boolean
         get() = mode == Mode.SERVER && (phase == Phase.OPENING || phase == Phase.OPEN || phase == Phase.PLAYING)
+    val isLockstep: Boolean
+        get() = isServerActive && roomSys.isLockstep
+    val isLocalLockstep: Boolean
+        get() = isServerActive && localLockstep && (phase == Phase.OPEN || phase == Phase.PLAYING)
     val isConsoleActive: Boolean
         get() = mode == Mode.CONSOLE && (phase == Phase.OPENING || phase == Phase.OPEN)
     val isConsoleLinked: Boolean
@@ -46,6 +54,7 @@ object RoomState {
 
     fun reset() {
         lastIssue = ""; localSlot = -1; phase = Phase.CLOSED; mode = Mode.NONE
+        roomName = ""; roomSys = Sys.GBA; maxPlayers = 4; localLockstep = false
         ssid = ""; ownerIp = ""; stationLost = false; paused = false
         linkState = ""; linkMessage = ""; pairCode = ""; peerName = ""; peerIp = ""
         localConfirmed = false; peerConfirmed = false; rttMs = null

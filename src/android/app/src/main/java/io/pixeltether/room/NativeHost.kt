@@ -26,10 +26,14 @@ object NativeHost {
     const val EV_PAUSED = 11           // the phone paused its game to wait for players
     const val EV_REFUSED = 10          // a console was refused: value = reason code, text = "<console>: <reason>"
 
+    const val KIND_LINKED = 0
+    const val KIND_LOCKSTEP = 1
+
     @JvmStatic external fun jitProbe(): Boolean
     @JvmStatic external fun start(cacheDir: String, systemDir: String, name: String, abi: String, trusted: String,
                                   bundledCorePaths: String, bundledBuildIds: String, bindIp: String,
-                                  maxPlayers: Int, interpreter: Int, delay: Int): Int
+                                  maxPlayers: Int, interpreter: Int, delay: Int,
+                                  kind: Int, sysId: String, fps: Double): Int
     @JvmStatic external fun stop()
     @JvmStatic external fun answer(sid: String, accept: Boolean): Int
     @JvmStatic external fun startGame(): Int

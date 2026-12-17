@@ -250,12 +250,14 @@ JNIEXPORT jboolean JNICALL Java_io_pixeltether_room_NativeHost_jitProbe(JNIEnv *
 }
 
 /* start(cacheDir, systemDir, name, abi, trustedText, bundledCorePaths, bundledBuildIds, bindIp, maxPlayers,
- *       interpreter, delay): 0 = running, <0 = error. bundledCorePaths / bundledBuildIds: newline-joined parallel lists. */
+ *       interpreter, delay, kind, sysId, fps): 0 = running, <0 = error.
+ * kind = PTH_KIND_LINKED (0) starts the GBA gpSP twin host byte-identically;
+ * kind = PTH_KIND_LOCKSTEP (1) starts a relay-only lockstep room for sysId with 0 local emulators. */
 JNIEXPORT jint JNICALL Java_io_pixeltether_room_NativeHost_start(JNIEnv *e, jclass c, jstring jcache, jstring jsys,
     jstring jname, jstring jabi, jstring jtrust, jstring jbpath, jstring jbbuild, jstring jbind, jint maxp,
-    jint interp, jint delay)
+    jint interp, jint delay, jint kind, jstring jsysid, jdouble fps)
 {
-  static char abi[16], bind[64];
+  static char abi[16], bind[64], room_sys[16];
   cache_nh_jni(e, c);
   pthread_mutex_lock(&hmu);
   if (running || h_closing) { pthread_mutex_unlock(&hmu); return -1; }
@@ -264,39 +266,51 @@ JNIEXPORT jint JNICALL Java_io_pixeltether_room_NativeHost_start(JNIEnv *e, jcla
   cstr(e, jsys, sysdir, sizeof(sysdir));
   cstr(e, jname, name, sizeof(name));
   cstr(e, jabi, abi, sizeof(abi));
-  nbundled = 0;
-  {
-    const char *pl[MAXBUNDLED], *bl[MAXBUNDLED];
-    unsigned np = split_lines(e, jbpath, bundled_pbuf, sizeof(bundled_pbuf), pl, MAXBUNDLED);
-    unsigned nb = split_lines(e, jbbuild, bundled_bbuf, sizeof(bundled_bbuf), bl, MAXBUNDLED);
-    for (unsigned i = 0; i < np && i < nb; i++) { bundled_path[i] = pl[i]; bundled_build[i] = bl[i]; }
-    nbundled = np < nb ? np : nb;
-  }
   cstr(e, jbind, bind, sizeof(bind));
-  const char *t = jtrust ? (*e)->GetStringUTFChars(e, jtrust, NULL) : NULL;
-  ntrusted = t ? pth_trust_parse(t, trusted, MAXTRUST) : 0;
-  if (t) (*e)->ReleaseStringUTFChars(e, jtrust, t);
+  cstr(e, jsysid, room_sys, sizeof(room_sys));
 
-  struct pth_lr_cfg lc = { 1, sysdir, "gpsp", lr_default_opt, lr_log, NULL };   /* per-slot copies: bionic has no dlmopen */
-  LR = pth_lr_new(&lc);
-  if (!LR) return -2;
   struct pth_host_cfg hc;
   memset(&hc, 0, sizeof(hc));
-  hc.be = pth_lr_backend(LR);
   hc.name = name;
   hc.cache_dir = cache_dir;
   hc.abi = abi;
   hc.bind_ip = bind[0] ? bind : NULL;
-  hc.keep_content = 1;          /* the app deletes the games when the room closes unless "keep for next time" */
-  hc.max_players = maxp < 2 ? 2 : maxp > 4 ? 4 : maxp;
   hc.hash_every = 60;
-  hc.interpreter = interp;
-  hc.trusted = trusted;
-  hc.ntrusted = ntrusted;
-  hc.bundled_core = bundled;
   hc.event = on_event;
+  if (kind == PTH_KIND_LOCKSTEP) {
+    LR = NULL;
+    nbundled = 0;
+    ntrusted = 0;
+    hc.kind = PTH_KIND_LOCKSTEP;
+    hc.sys_id = room_sys[0] ? room_sys : NULL;
+    hc.fps = fps > 0.0 ? (double)fps : 0.0;
+    hc.max_players = maxp;
+  } else {
+    nbundled = 0;
+    {
+      const char *pl[MAXBUNDLED], *bl[MAXBUNDLED];
+      unsigned np = split_lines(e, jbpath, bundled_pbuf, sizeof(bundled_pbuf), pl, MAXBUNDLED);
+      unsigned nb = split_lines(e, jbbuild, bundled_bbuf, sizeof(bundled_bbuf), bl, MAXBUNDLED);
+      for (unsigned i = 0; i < np && i < nb; i++) { bundled_path[i] = pl[i]; bundled_build[i] = bl[i]; }
+      nbundled = np < nb ? np : nb;
+    }
+    const char *t = jtrust ? (*e)->GetStringUTFChars(e, jtrust, NULL) : NULL;
+    ntrusted = t ? pth_trust_parse(t, trusted, MAXTRUST) : 0;
+    if (t) (*e)->ReleaseStringUTFChars(e, jtrust, t);
+
+    struct pth_lr_cfg lc = { 1, sysdir, "gpsp", lr_default_opt, lr_log, NULL };   /* per-slot copies: bionic has no dlmopen */
+    LR = pth_lr_new(&lc);
+    if (!LR) return -2;
+    hc.be = pth_lr_backend(LR);
+    hc.keep_content = 1;          /* the app deletes the games when the room closes unless "keep for next time" */
+    hc.max_players = maxp < 2 ? 2 : maxp > 4 ? 4 : maxp;
+    hc.interpreter = interp;
+    hc.trusted = trusted;
+    hc.ntrusted = ntrusted;
+    hc.bundled_core = bundled;
+  }
   struct pth_host *nh = pth_host_new(&hc);
-  if (!nh) { pth_lr_free(LR); LR = NULL; return -3; }
+  if (!nh) { if (LR) { pth_lr_free(LR); LR = NULL; } return -3; }
   pth_host_set_delay(nh, delay >= 0 && delay <= 4 ? delay : 0);   /* 0 = adaptive (network budget), 1..4 fixed */
   pth_host_set_frame_cb(nh, on_nh_frame, NULL);
   for (int i = 0; i < PTH_MAX_PLAYERS; i++) __atomic_store_n(&frame_seq[i], 0u, __ATOMIC_RELEASE);
@@ -313,13 +327,28 @@ JNIEXPORT jint JNICALL Java_io_pixeltether_room_NativeHost_start(JNIEnv *e, jcla
     pthread_mutex_lock(&hmu);
     running = 0; H = NULL;
     pthread_mutex_unlock(&hmu);
-    pth_host_free(nh); pth_lr_free(LR); LR = NULL;
+    pth_host_free(nh); if (LR) { pth_lr_free(LR); LR = NULL; }
     return -4;
   }
   char msg[160];
-  snprintf(msg, sizeof(msg), "1|-1|%u|room server running (%u trusted core builds)", ntrusted, ntrusted);
+  if (kind == PTH_KIND_LOCKSTEP)
+    snprintf(msg, sizeof(msg), "1|-1|0|lockstep room server running (%s, max %d)", room_sys[0] ? room_sys : "?", (int)maxp);
+  else
+    snprintf(msg, sizeof(msg), "1|-1|%u|room server running (%u trusted core builds)", ntrusted, ntrusted);
   push(msg);
   return 0;
+}
+
+/* In-process helper for netlink_jni.c: registers a locally generated (sid, key) pair in the active room server
+ * without ever exposing key bytes to Java/Kotlin. */
+int pthost_jni_register_local_key(const uint8_t sid[8], const uint8_t key[32], int *port_out)
+{
+  struct pth_host *h = h_acquire();
+  if (!h) return -1;
+  int rc = pth_host_local_key(h, sid, key);
+  if (rc == 0 && port_out) *port_out = PTH_PORT;
+  h_release();
+  return rc;
 }
 
 JNIEXPORT void JNICALL Java_io_pixeltether_room_NativeHost_stop(JNIEnv *e, jclass c)
@@ -343,7 +372,7 @@ JNIEXPORT void JNICALL Java_io_pixeltether_room_NativeHost_stop(JNIEnv *e, jclas
   pthread_mutex_unlock(&hmu);
 
   pth_host_free(h);
-  pth_lr_free(LR); LR = NULL;
+  if (LR) { pth_lr_free(LR); LR = NULL; }
 }
 
 JNIEXPORT jint JNICALL Java_io_pixeltether_room_NativeHost_answer(JNIEnv *e, jclass c, jstring jsid, jboolean ok)

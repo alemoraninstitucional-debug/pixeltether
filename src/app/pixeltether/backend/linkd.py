@@ -968,6 +968,26 @@ class Daemon:
         return isinstance(peer, str) and peer.startswith("ap:" + contract.PHONE_PREFIX)
 
     def serve(self, link):
+        """The session on an established link. A console hosting its own Wi-Fi room (AP mode) also answers DHCP
+        there with the guest address, so a phone can join the room the way a console does (net_dhcp)."""
+        self._dhcp = None
+        try:
+            return self._serve(link)
+        finally:
+            if self._dhcp is not None:
+                self._dhcp.stop()
+                self._dhcp = None
+
+    def _room_dhcp(self, link):
+        """started after the session status is published (nothing waits on it)"""
+        if link.get("role") == "host" and link.get("transport") == "wifi-direct" and link.get("iface") \
+                and str((link.get("extra") or {}).get("ssid") or "").startswith(contract.P2P_NAME_PREFIX):
+            import net_dhcp
+            d = net_dhcp.LeaseServer(link["iface"], link["local_ip"], link["peer_ip"], self.log)
+            if d.start():
+                self._dhcp = d
+
+    def _serve(self, link):
         st = self.status
         self.link = link
         local, peer = link["local_ip"], link["peer_ip"]
@@ -977,6 +997,7 @@ class Daemon:
                usb_via=link.get("usb_via"), peer_kind=link.get("peer_kind"),
                profile=prof0, qos=False)
         st.flush(force=True)
+        self._room_dhcp(link)
         bind, target = local, peer
         if allow_test():
             bind = os.environ.get("PT_TEST_ECHO_BIND", bind)

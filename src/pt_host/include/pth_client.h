@@ -17,6 +17,14 @@ struct pth_client_cfg {
   const char *core_path;       /* the Android twin of this core (uploaded only when the server asks), or NULL */
   const uint8_t *rom; size_t rom_size; const char *title;
   const uint8_t *state; size_t state_size;   /* twin state saved at L2 (RTC pinned, built-in BIOS) */
+  /* lockstep mode (set lockstep = 1; GBA fields link_abi/core_path/rom/title/state are unused) */
+  int lockstep;
+  const char *sys_id;          /* "nes", "snes", "neogeo", "psx", "n64" */
+  const char *core_ident;      /* "<library_name> <library_version>" */
+  uint8_t rom_sha[32];
+  uint8_t bios_sha[32];        /* all-zero when system has no BIOS */
+  uint8_t pad_bytes;           /* 2, 6, or 10 (0 defaults to 2) */
+  uint8_t abi_id;              /* 0 = auto host ABI, 1 = aarch64, 2 = armhf, 3 = x86_64 */
 };
 
 struct pth_client;
@@ -24,6 +32,8 @@ struct pth_client *pth_client_new(const struct pth_client_cfg *cfg);
 int pth_client_poll(struct pth_client *c, int timeout_ms);       /* returns the phase */
 int pth_client_phase(const struct pth_client *c);
 const char *pth_client_error(const struct pth_client *c);        /* refusal / failure text */
+unsigned pth_client_refuse_code(const struct pth_client *c);     /* PTH_R_* code from PTH_REFUSE, 0 if none */
+int pth_client_slot(const struct pth_client *c);                 /* assigned slot after WELCOME/START, -1 before */
 int pth_client_upload_percent(const struct pth_client *c);
 /* after START */
 int pth_client_start_info(const struct pth_client *c, unsigned *players, unsigned *slot, unsigned *delay,
@@ -41,6 +51,27 @@ void pth_client_input(struct pth_client *c, uint32_t frame, uint16_t buttons);
 uint32_t pth_client_next_input(const struct pth_client *c);
 void pth_client_hash(struct pth_client *c, uint32_t frame, uint64_t hash);
 unsigned pth_client_notice(struct pth_client *c, char *text, size_t cap);   /* last notice code, 0 = none */
+/* --- lockstep room API (cfg.lockstep != 0) */
+/* extra START fields for lockstep rooms (pad_bytes, fps_x100, active_mask); 0 ok, -1 before START */
+int pth_client_ls_start_info(const struct pth_client *c, unsigned *pad_bytes, unsigned *fps_x100,
+                             unsigned *active_mask);
+/* P1 (slot 0): server requested options+state (reason=PTH_LS_REQ_START, at_frame=0) or resync state
+ * (reason=PTH_LS_REQ_RESYNC, at_frame>0). Returns 1 once (consume once), 0 if none pending. */
+int pth_client_ls_state_req(struct pth_client *c, uint32_t *at_frame, unsigned *reason);
+/* P1 (slot 0): upload core options ("key=value\n", len may be 0) and serialized state for `frame` */
+int pth_client_ls_upload_opts(struct pth_client *c, const void *opts, size_t len);
+int pth_client_ls_upload_state(struct pth_client *c, uint32_t frame, const void *state, size_t len);
+/* Slots 1..N-1: P1's options arrived (before START). Returns 1 once (consume once). */
+int pth_client_ls_opts(struct pth_client *c, const char **opts, size_t *len);
+/* Slots 1..N-1: P1's start (frame=0) or resync (frame>0) state arrived. Returns 1 once (consume once). */
+int pth_client_ls_state(struct pth_client *c, uint32_t *frame, const uint8_t **state, size_t *len);
+/* Slots 1..N-1: acknowledge state installation for `frame` (0=start, >0=resync). */
+int pth_client_ls_state_ack(struct pth_client *c, uint32_t frame);
+/* Send local pad (`pad_bytes` bytes) for `frame` (PTU1 UDP + TCP fallback). */
+void pth_client_ls_input(struct pth_client *c, uint32_t frame, const void *pad, size_t pad_bytes);
+/* Read merged pads of frame `f` (`*nplayers * *pad_bytes` bytes, slots 0..N-1). 1 = available, 0 = not yet. */
+int pth_client_ls_inputs(struct pth_client *c, uint32_t f, const uint8_t **pads, unsigned *nplayers,
+                         unsigned *pad_bytes);
 void pth_client_free(struct pth_client *c);
 
 /* PTC7 pairing with the server (tests / tools; on consoles the app pairs): blocking, auto-confirm. */
