@@ -70,9 +70,15 @@ def core_manifest(cid, core_dir, min_app, asset):
             raise SystemExit("%s: missing or inconsistent version string" % p)
         ver = v[1]
         files[arch] = {"so": fileinfo(p), "info": fileinfo(os.path.join(core_dir, info))}
+        # lockstep cores 1.4.0+: the pinned stock emulator (same build on every console and phone, no "different core")
+        sp = os.path.join(core_dir, arch, "%s_pixeltether_stock.so" % cid)
+        if os.path.isfile(sp):
+            files[arch]["stock"] = fileinfo(sp)
     m = dict(meta)
     m.update({"schema": 1, "kind": "core", "core": cid, "version": ver, "min_app": min_app, "asset": asset,
               "so": so, "info": info, "files": files})
+    if any("stock" in f for f in files.values()):
+        m["stock_so"] = "%s_pixeltether_stock.so" % cid
     try:
         corecatalog.validate_core(m, len(json.dumps(m)))
     except corecatalog.ManifestError as e:

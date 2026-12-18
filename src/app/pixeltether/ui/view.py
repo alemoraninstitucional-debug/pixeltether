@@ -438,6 +438,10 @@ def draw_scared_dialog(c, L, text_s, color, sc, now):
 
 
 def draw(app, c, L):
+    if getattr(app, "splash_active", None) and app.splash_active():
+        from . import splash
+        splash.draw(c, L, app.now() - app.splash_t0)
+        return
     art.background(c, 0, 0, L.w, L.h)
     draw_header(app, c, L)
     if app.exit_at is not None:

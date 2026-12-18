@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Thin pixel-art underline / scanline accent under console menu headers -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:bottom="1dp" android:top="1dp">
+        <shape android:shape="rectangle"><solid android:color="#409D8CF0" /></shape>
+    </item>
+    <item android:bottom="1dp" android:left="32dp" android:right="32dp" android:top="1dp">
+        <shape android:shape="rectangle"><solid android:color="#CC43D1C0" /></shape>
+    </item>
+    <item android:gravity="start|center_vertical" android:left="14dp">
+        <shape android:shape="rectangle">
+            <size android:width="8dp" android:height="2dp" />
+            <solid android:color="#FF9D8CF0" />
+        </shape>
+    </item>
+    <item android:gravity="end|center_vertical" android:right="14dp">
+        <shape android:shape="rectangle">
+            <size android:width="8dp" android:height="2dp" />
+            <solid android:color="#FF9D8CF0" />
+        </shape>
+    </item>
+    <item android:gravity="center">
+        <shape android:shape="rectangle">
+            <size android:width="20dp" android:height="4dp" />
+            <solid android:color="#FFFFCF5A" />
+        </shape>
+    </item>
+</layer-list>

@@ -2,11 +2,14 @@ package io.pixeltether.room
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -17,7 +20,7 @@ import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * "Play": the system list of offline play on the phone (GBA, GB/GBC, NES, SNES, Neo Geo). Pick a game with the system
+ * "Play": the system list of offline play on the phone (GBA, GB/GBC, NES, SNES, Neo Geo, PlayStation). Pick a game with the system
  * file picker (the grant is remembered), then the game screen starts. The BIOS picker of Neo Geo copies neogeo.zip into
  * the app's system folder. Everything is reachable with the D-pad; B goes back.
  */
@@ -42,6 +45,22 @@ class PlayActivity : PadActivity() {
                 dst.delete(); tmp.renameTo(dst)
             } catch (_: Exception) { tmp.delete(); false }
         }
+
+        /** the BIOS files PCSX-ReARMed looks for in the system folder (the lock core hashes the same names) */
+        private val PSX_BIOS_NAME = Regex("(scph5500|scph5501|scph5502|psxonpsp660|scph101|scph7001|scph1001)\\.bin")
+        fun psxBiosFiles(ctx: Context): List<File> =
+            (EmuActivity.systemDir(ctx).listFiles() ?: emptyArray()).filter { PSX_BIOS_NAME.matches(it.name.lowercase()) }.sortedBy { it.name }
+
+        /** a .cue / .m3u is useless without the files it names next to it: the picker hands over one file at a time */
+        private fun psxListComplete(list: File): Boolean = try {
+            val cue = list.extension.lowercase() == "cue"
+            val refs = list.readLines().mapNotNull { l ->
+                val t = l.trim()
+                if (cue) Regex("(?i)^FILE\\s+(?:\"([^\"]+)\"|(\\S+))").find(t)?.let { it.groupValues[1].ifEmpty { it.groupValues[2] } }
+                else t.takeIf { it.isNotEmpty() && !it.startsWith("#") }
+            }
+            refs.isNotEmpty() && refs.all { File(list.parentFile, it.substringAfterLast('/')).isFile }
+        } catch (_: Exception) { false }
 
         private fun safe(s: String) = s.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80)
 
@@ -73,6 +92,10 @@ class PlayActivity : PadActivity() {
                     if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
                     if (core == null) { onCoreMissing(); Toast.makeText(activity, R.string.play_core_missing, Toast.LENGTH_LONG).show(); return@runOnUiThread }
                     if (!ok) { Toast.makeText(activity, R.string.err_local_rom, Toast.LENGTH_LONG).show(); return@runOnUiThread }
+                    if (s == Sys.PSX && (ext == "cue" || ext == "m3u") && !psxListComplete(dst)) {
+                        dst.delete()
+                        Toast.makeText(activity, R.string.play_psx_cue_bin, Toast.LENGTH_LONG).show(); return@runOnUiThread
+                    }
                     activity.startActivity(Intent(activity, EmuActivity::class.java).putExtra(EmuActivity.EXTRA_SYS, s.id)
                         .putExtra(EmuActivity.EXTRA_ROM, dst.absolutePath).putExtra(EmuActivity.EXTRA_KEY, safe(name.substringBeforeLast('.')))
                         .putExtra(EmuActivity.EXTRA_NAME, name))
@@ -94,6 +117,7 @@ class PlayActivity : PadActivity() {
         if (u != null && s != null) { persist(u); remember(s, u); startGame(s, u) }
     }
     private val biosPicker = registerForActivityResult(MainActivity.OpenDoc()) { u -> if (u != null) { persist(u); installBios(u) } }
+    private val psxBiosPicker = registerForActivityResult(MainActivity.OpenDoc()) { u -> if (u != null) { persist(u); installPsxBios(u) } }
 
     private fun prefs() = getSharedPreferences("play", MODE_PRIVATE)
     private fun persist(u: Uri) {
@@ -107,11 +131,46 @@ class PlayActivity : PadActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val sidePad = dp(if (resources.configuration.screenWidthDp >= 840) 32 else 16)
+        val padV = dp(16)
         box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            val p = (20 * resources.displayMetrics.density).toInt(); setPadding(p, p, p, p)
+            clipChildren = false
+            clipToPadding = false
+            setPadding(sidePad, padV, sidePad, padV)
         }
-        setContentView(ScrollView(this).apply { addView(box); isFillViewport = true })
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            clipChildren = false
+            clipToPadding = false
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+            addView(box, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        val bottomBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setBackgroundResource(R.drawable.bg_bottom_bar)
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            addView(TextView(this@PlayActivity).apply {
+                setText(R.string.hint_bar_nav)
+                typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+                textSize = 12f
+                letterSpacing = 0.06f
+                setTextColor(0xFF9EE2D8.toInt())
+            })
+        }
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(scroll)
+            addView(bottomBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        val root = FrameLayout(this).apply {
+            setBackgroundResource(R.drawable.bg_main)
+            addView(ConsoleBackdropView(this@PlayActivity).apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO },
+                FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            addView(col, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        }
+        setContentView(root)
         build()
     }
 
@@ -125,6 +184,8 @@ class PlayActivity : PadActivity() {
         Sys.NES -> R.drawable.ic_sys_nes
         Sys.SNES -> R.drawable.ic_sys_snes
         Sys.NEOGEO -> R.drawable.ic_sys_neogeo
+        Sys.PSX -> R.drawable.ic_sys_psx
+        Sys.N64 -> R.drawable.ic_sys_n64
     }
 
     private fun note(text: String) = TextView(this).apply {
@@ -133,7 +194,22 @@ class PlayActivity : PadActivity() {
 
     private fun build() {
         box.removeAllViews()
-        box.addView(TextView(this).apply { setText(R.string.play_title); textSize = 22f })
+        box.addView(TextView(this).apply {
+            setText(R.string.play_title)
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            isAllCaps = true
+            textSize = 18f
+            letterSpacing = 0.10f
+            setTextColor(0xFF43D1C0.toInt())
+            gravity = Gravity.CENTER
+            setShadowLayer(0.01f, 2f, 2f, 0xFF1C1A33.toInt())
+        })
+        box.addView(View(this).apply {
+            setBackgroundResource(R.drawable.bg_header_accent)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(4)).apply {
+                topMargin = dp(4); bottomMargin = dp(8)
+            }
+        })
         when {
             RoomState.isLocalLockstep ->
                 box.addView(note(getString(R.string.play_own_room_banner, RoomState.roomName, getString(RoomState.roomSys.nameRes))))
@@ -158,6 +234,7 @@ class PlayActivity : PadActivity() {
         var targetView: View? = null
         var neoView: View? = null
         for (s in Sys.values()) {
+            if (!s.playsOnPhone) continue            // N64: the phone only hosts that room
             if (s == Sys.NEOGEO && !neoReady) {
                 val dl = Tiles.make(this, sysIcon(s), getString(s.nameRes), getString(R.string.play_neo_download)) { downloadNeoGeo() }
                 Tiles.setEnabled(dl, !neoBusy)
@@ -183,6 +260,7 @@ class PlayActivity : PadActivity() {
             grid.addView(tile)
         }
         box.addView(grid)
+        Tiles.fitIcons(grid)
         if (focusNeo) {
             focusNeo = false
             (neoView ?: first)?.requestFocus()
@@ -267,6 +345,18 @@ class PlayActivity : PadActivity() {
             }
             items += GridItem(R.drawable.ic_tile_update, getString(R.string.play_neo_update)) { downloadNeoGeo() }
         }
+        if (s == Sys.PSX) {
+            // optional: without a BIOS file the built-in HLE BIOS runs (both players must use the same one to link)
+            val have = psxBiosFiles(this)
+            items += GridItem(R.drawable.ic_tile_cores, getString(R.string.play_psx_bios,
+                if (have.isEmpty()) getString(R.string.play_psx_bios_hle) else have.joinToString(", ") { it.name })) {
+                psxBiosPicker.launch(arrayOf("*/*"))
+            }
+            if (have.isNotEmpty()) items += GridItem(R.drawable.ic_tile_exit, getString(R.string.play_psx_bios_remove)) {
+                have.forEach { it.delete() }
+                Toast.makeText(this, R.string.play_psx_bios_removed, Toast.LENGTH_SHORT).show()
+            }
+        }
         items += GridItem(R.drawable.ic_tile_exit, getString(android.R.string.cancel)) {}
         MaterialAlertDialogBuilder(this).setTitle(s.nameRes).showGrid(items)
     }
@@ -282,6 +372,13 @@ class PlayActivity : PadActivity() {
         val ok = copyTo(this, u, File(sys, "neogeo.zip")) && copyTo(this, u, File(sys, "fbneo/neogeo.zip"))
         Toast.makeText(this, if (ok) R.string.play_bios_done else R.string.err_local_rom, Toast.LENGTH_LONG).show()
         build()
+    }
+
+    private fun installPsxBios(u: Uri) {
+        val name = displayName(u).lowercase()
+        if (!PSX_BIOS_NAME.matches(name)) { Toast.makeText(this, R.string.play_psx_bios_name, Toast.LENGTH_LONG).show(); return }
+        val ok = copyTo(this, u, File(EmuActivity.systemDir(this), name))
+        Toast.makeText(this, if (ok) R.string.play_psx_bios_done else R.string.err_local_rom, Toast.LENGTH_LONG).show()
     }
 
     override fun onDestroy() {

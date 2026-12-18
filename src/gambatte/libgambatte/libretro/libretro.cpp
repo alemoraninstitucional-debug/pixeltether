@@ -1665,7 +1665,8 @@ static bool gb_direct_prev = false; /* was Direct Link Auto selected at the prev
 enum PtMsg { PT_MSG_NOT_FOUND, PT_MSG_CONNECTED, PT_MSG_PROT_ON, PT_MSG_UNAVAILABLE,
              PT_MSG_RESTORED, PT_MSG_AUTH, PT_MSG_VERSION,
              PT_MSG_NO_SERVICE, PT_MSG_NOT_LINKED, PT_MSG_LOST, PT_MSG_UNTRUSTED,
-             PT_MSG_WAITING, PT_MSG_CANCELLED, PT_MSG_IR_ONLY, PT_MSG_IR_MISSING, PT_MSG_COUNT };
+             PT_MSG_WAITING, PT_MSG_CANCELLED, PT_MSG_IR_ONLY, PT_MSG_IR_MISSING,
+             PT_MSG_ROOM_FULL, PT_MSG_WRONG_SYSTEM, PT_MSG_ROOM_REFUSED, PT_MSG_COUNT };
 
 static unsigned long long pt_msg_last_ms[PT_MSG_COUNT];
 static bool pt_msg_shown[PT_MSG_COUNT];
@@ -1698,7 +1699,10 @@ static void pt_notify(PtMsg m)
       "Waiting for the other console... Press R2 on the other console too. R2 = cancel.",
       "Link cancelled.",
       "Link connected (infrared only).",
-      "Infrared is off on the other console (or its core is older than 1.1.0)." };
+      "Infrared is off on the other console (or its core is older than 1.1.0).",
+      "Cannot join: the room is full.",
+      "Cannot join: wrong system for this room.",
+      "Cannot join: the room refused this console." };
    static const char *const es[PT_MSG_COUNT] = {
       "Conexi\xc3\xb3n no encontrada.",
       "Cable Link conectado.",
@@ -1714,7 +1718,10 @@ static void pt_notify(PtMsg m)
       "Esperando a la otra consola... Pulsa R2 tambi\xc3\xa9n en la otra consola. R2 = cancelar.",
       "Enlace cancelado.",
       "Enlace conectado (solo infrarrojos).",
-      "El infrarrojo est\xc3\xa1 apagado en la otra consola (o su core es anterior a 1.1.0)." };
+      "El infrarrojo est\xc3\xa1 apagado en la otra consola (o su core es anterior a 1.1.0).",
+      "No se puede entrar: la sala est\xc3\xa1 llena.",
+      "No se puede entrar: sistema distinto al de esta sala.",
+      "No se puede entrar: la sala rechaz\xc3\xb3 esta consola." };
    unsigned lang = RETRO_LANGUAGE_ENGLISH;
    const char *text;
    if (m >= PT_MSG_PROT_ON)
@@ -1934,6 +1941,9 @@ static void pt_r2_start(void)
    gb_pt_series_notified = true;   /* R2 shows its own waiting notice */
    pt_msg_shown[PT_MSG_WAITING] = false;    /* a new press always shows it (no 3 s rate limit) */
    pt_msg_shown[PT_MSG_CANCELLED] = false;
+   pt_msg_shown[PT_MSG_ROOM_FULL] = false;
+   pt_msg_shown[PT_MSG_WRONG_SYSTEM] = false;
+   pt_msg_shown[PT_MSG_ROOM_REFUSED] = false;
    pt_link_note("R2: start link connection");
    if (pt_read_status(st) && pt_link_start(st))
    {
@@ -2911,6 +2921,9 @@ static void check_variables(bool startup)
    {
       PtStatus pt_status;
       gb_pt_series_notified = false;
+      pt_msg_shown[PT_MSG_ROOM_FULL] = false;
+      pt_msg_shown[PT_MSG_WRONG_SYSTEM] = false;
+      pt_msg_shown[PT_MSG_ROOM_REFUSED] = false;
       if (pt_read_status(pt_status) && pt_link_start(pt_status))
       {
          gb_pt_last_muos = pt_status.transport == "muos";
@@ -3529,6 +3542,18 @@ static void pt_handle_event(PtLink::Event e)
       pt_notify(e == PtLink::EV_AUTH_FAILED ? PT_MSG_AUTH : PT_MSG_VERSION);
       if (pt_r2_waiting && !gb_pt_link.active())
       {  /* final for this pair of consoles: stop waiting */
+         pt_r2_waiting = false;
+         gb_pt_muos_wait = false;
+         pt_r2_restore_mode();
+      }
+   }
+   else if (e == PtLink::EV_ROOM_FULL || e == PtLink::EV_WRONG_SYSTEM || e == PtLink::EV_ROOM_REFUSED)
+   {
+      gb.setSerialIO(NULL);
+      pt_notify(e == PtLink::EV_ROOM_FULL ? PT_MSG_ROOM_FULL :
+                e == PtLink::EV_WRONG_SYSTEM ? PT_MSG_WRONG_SYSTEM : PT_MSG_ROOM_REFUSED);
+      if (pt_r2_waiting && !gb_pt_link.active())
+      {
          pt_r2_waiting = false;
          gb_pt_muos_wait = false;
          pt_r2_restore_mode();

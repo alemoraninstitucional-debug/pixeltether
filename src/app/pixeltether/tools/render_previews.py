@@ -345,7 +345,15 @@ def scenes():
 
     inst_ok = [("ok", "cores.installed_ok"), ("kv", "cores.list_installed", ", ".join(CORES)),
                ("warn", "msg.auto_default_unsupported")]
-    return [("main", main, None, None), ("main_status_selected", main_sel, None, None),
+    def splash_at(t):                           # start-up splash (ui/splash.py) t seconds in; the clock is fixed at 100
+        def setup(app):
+            app.splash_t0 = 100.0 - t
+            app.splash_until = app.splash_t0 + 1.4
+        return setup
+
+    return [("splash_drop", splash_at(0.2), None, None), ("splash_name", splash_at(0.7), None, None),
+            ("splash_done", splash_at(1.3), None, None),
+            ("main", main, None, None), ("main_status_selected", main_sel, None, None),
             ("main_end", main_end, None, None),
             ("main_muos", main_muos, None, None),
             ("main_connected", main_connected, None, dict(CONNECTED, device_name="blue123")),

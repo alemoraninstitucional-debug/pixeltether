@@ -21,8 +21,20 @@
 #define PTL_STOCK_HINT "fbneo_libretro.so or geolith_libretro.so"
 #define PTL_EXTENSIONS "zip|neo"
 #define PTL_BIOS_FILE "neogeo.zip"
+#elif defined(PTL_SYS_PSX)
+#define PTL_ID "psx"
+#define PTL_NAME "PCSX-ReARMed"
+#define PTL_STOCK_CANDIDATES "pcsx_rearmed_libretro.so"
+#define PTL_STOCK_HINT "pcsx_rearmed_libretro.so"
+#define PTL_EXTENSIONS "cue|bin|img|iso|chd|pbp|m3u|exe"
+#elif defined(PTL_SYS_N64)
+#define PTL_ID "n64"
+#define PTL_NAME "Mupen64Plus-Next"
+#define PTL_STOCK_CANDIDATES "mupen64plus_next_libretro.so", "mupen64plus_next_gles3_libretro.so"
+#define PTL_STOCK_HINT "mupen64plus_next_libretro.so"
+#define PTL_EXTENSIONS "n64|z64|v64|zip"
 #else
-#error "define PTL_SYS_NES, PTL_SYS_SNES or PTL_SYS_NEOGEO"
+#error "define PTL_SYS_NES, PTL_SYS_SNES, PTL_SYS_NEOGEO, PTL_SYS_PSX or PTL_SYS_N64"
 #endif
 
 #endif

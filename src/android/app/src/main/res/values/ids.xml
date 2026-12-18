@@ -2,6 +2,8 @@
 <resources>
     <item name="focus_marker" type="id" />
     <item name="tile_icon_view" type="id" />
+    <item name="tile_cursor_view" type="id" />
     <item name="tile_title_view" type="id" />
     <item name="tile_sub_view" type="id" />
+    <item name="tile_bound_marker" type="id" />
 </resources>

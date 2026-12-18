@@ -114,6 +114,7 @@ class EmuActivity : AppCompatActivity(), InputManager.InputDeviceListener {
         sys = Sys.of(intent.getStringExtra(EXTRA_SYS)) ?: run { finish(); return }
         val rom = intent.getStringExtra(EXTRA_ROM) ?: run { finish(); return }
         padInput = PadInput(this)
+        padInput.triggers = sys == Sys.PSX
         root = findViewById(R.id.root)
         surface = findViewById(R.id.surface); pad = findViewById(R.id.pad); menuBtn = findViewById(R.id.menuBtn)
         linkBtn = findViewById(R.id.linkBtn); roomStartBtn = findViewById(R.id.roomStartBtn)
@@ -153,7 +154,11 @@ class EmuActivity : AppCompatActivity(), InputManager.InputDeviceListener {
             try { sramFile().writeBytes(b) } catch (_: Exception) {} } }
         // the recompiler needs writable + executable memory: without it the GBA core runs its interpreter
         val jitOk = if (sys == Sys.GBA) NativeHost.jitProbe() else true
-        val opts = if (sys == Sys.GBA && !jitOk) "gpsp_drc=disabled\n" else ""
+        val opts = when {
+            sys == Sys.GBA && !jitOk -> "gpsp_drc=disabled\n"
+            sys == Sys.PSX && !jitOk -> "pcsx_rearmed_drc=disabled\n"      // the interpreter: only links with another interpreter
+            else -> ""
+        }
         val lang = if (Locale.getDefault().language == "es") 3 else 0
         val err = Frontend.open(core, rom, systemDir(this).absolutePath, saveDir(this, sys).absolutePath,
             intent.getStringExtra(EXTRA_KEY) ?: "game", lang, opts)
@@ -285,11 +290,15 @@ class EmuActivity : AppCompatActivity(), InputManager.InputDeviceListener {
         main.postDelayed(hideOsd, durationMs)
     }
 
-    /** Pulses libretro JOYPAD_R2 (bit 13) so gpSP / Gambatte / ptlock toggle link mode just like on a console. */
+    /** libretro pad bit that toggles link mode: R2 (13), but L2 / R2 are game buttons on a PS1 pad, so R3 (15) there */
+    private val linkBit get() = if (sys == Sys.PSX) GamepadMap.R3 else GamepadMap.R2
+    private val linkKey get() = if (sys == Sys.PSX) KeyEvent.KEYCODE_BUTTON_THUMBR else KeyEvent.KEYCODE_BUTTON_R2
+
+    /** Pulses libretro JOYPAD_R2 (bit 13; R3 on PS1) so gpSP / Gambatte / ptlock toggle link mode just like on a console. */
     private fun triggerLink() {
         if (!open) return
         main.removeCallbacks(releaseLink)
-        linkPulseMask = 1 shl 13
+        linkPulseMask = 1 shl linkBit
         sendInput()
         // R2 held ~1.1 s: starts a link (the press edge) and also leaves a running one (gpSP >= 2.3.3 and
         // Gambatte >= 1.3.5 only end a link after R2 is held 60 frames; a 250 ms tap could no longer leave)
@@ -323,9 +332,9 @@ class EmuActivity : AppCompatActivity(), InputManager.InputDeviceListener {
                 if (e.action == KeyEvent.ACTION_DOWN && e.repeatCount == 0) openMenu()
                 return true
             }
-            // While linked or hosting a local lockstep room, physical gamepad R2 triggers the core's link toggle (bit 13)
-            if (open && canLink() && e.keyCode == KeyEvent.KEYCODE_BUTTON_R2) {
-                if (e.action == KeyEvent.ACTION_DOWN) r2PadMask = 1 shl 13
+            // While linked or hosting a local lockstep room, physical gamepad R2 (R3 on PS1) triggers the core's link toggle
+            if (open && canLink() && e.keyCode == linkKey) {
+                if (e.action == KeyEvent.ACTION_DOWN) r2PadMask = 1 shl linkBit
                 else if (e.action == KeyEvent.ACTION_UP) r2PadMask = 0
                 sendInput()
                 return true

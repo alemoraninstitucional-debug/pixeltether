@@ -8,7 +8,7 @@ N=/opt/android-sdk/ndk/26.3.11579264/toolchains/llvm/prebuilt/linux-x86_64/bin
 CC=$N/aarch64-linux-android29-clang; CXX="$N/aarch64-linux-android29-clang++ -static-libstdc++"
 LD="-Wl,-z,max-page-size=16384 -lm"
 mkdir -p $OUT $V/tmp
-want=${*:-fceumm snes9x fbneo}
+want=${*:-fceumm snes9x fbneo pcsx_rearmed}
 fresh() { rm -rf $V/tmp/stk-$1; cp -r $S/$1 $V/tmp/stk-$1; (cd $V/tmp/stk-$1 && git clean -fdxq); }
 done_() { # name file
   if [ -f $OUT/$2 ] && ! $N/llvm-readelf -d $OUT/$2 | grep -q 'libc++_shared'; then
@@ -27,6 +27,11 @@ for c in $want; do
                make platform=unix CC=$CC CXX="$N/aarch64-linux-android29-clang++" AR=$N/llvm-ar -j$(nproc)) > $log 2>&1
             cp $V/tmp/stk-fbneo/src/burner/libretro/fbneo_libretro.so $OUT/ 2>/dev/null
             $N/llvm-strip --strip-unneeded $OUT/fbneo_libretro.so 2>/dev/null; done_ fbneo fbneo_libretro.so ;;
+    pcsx_rearmed)   # bionic has pthread in libc: same empty libpthread.a stub as fbneo
+            mkdir -p $V/tmp/stk-fbneo-stub; [ -f $V/tmp/stk-fbneo-stub/libpthread.a ] || $N/llvm-ar rc $V/tmp/stk-fbneo-stub/libpthread.a
+            (cd $V/tmp/stk-pcsx_rearmed && LDFLAGS="-L$V/tmp/stk-fbneo-stub $LD" make -f Makefile.libretro platform=unix ARCH=arm64 CC=$CC CXX="$CXX" AR=$N/llvm-ar -j$(nproc)) > $log 2>&1   # LDFLAGS from the environment: the Makefile appends its -shared
+            cp $V/tmp/stk-pcsx_rearmed/pcsx_rearmed_libretro.so $OUT/ 2>/dev/null
+            $N/llvm-strip --strip-unneeded $OUT/pcsx_rearmed_libretro.so 2>/dev/null; done_ pcsx_rearmed pcsx_rearmed_libretro.so ;;
     *) echo "unknown stock core $c" ;;
   esac
 done

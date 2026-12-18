@@ -1,12 +1,9 @@
 package io.pixeltether.room
 
 import android.content.Intent
-import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.os.Bundle
-import android.util.TypedValue
 import android.view.View
-import androidx.core.content.ContextCompat
 import com.google.android.material.card.MaterialCardView
 
 /** Controls input mode (on-screen / native gamepad / auto), controller configuration, battery help. */
@@ -15,12 +12,6 @@ class SettingsActivity : PadActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_settings)
         fitTiles()
-
-        val tv = TypedValue()
-        val primaryColor = if (theme.resolveAttribute(androidx.appcompat.R.attr.colorPrimary, tv, true)) tv.data
-                           else 0xFF9D8CF0.toInt()
-        val checkedStroke = ColorStateList.valueOf(primaryColor)
-        val defaultStroke = ContextCompat.getColorStateList(this, R.color.tile_stroke)
 
         val inputs = listOf(
             Triple(findViewById<MaterialCardView>(R.id.inOnscreen), RoomPrefs.IN_ONSCREEN, getString(R.string.input_onscreen)),
@@ -31,8 +22,7 @@ class SettingsActivity : PadActivity() {
             for ((card, mode, label) in inputs) {
                 val checked = mode == selected
                 Tiles.setTitle(card, if (checked) "✓ $label" else label)
-                if (checked) card.setStrokeColor(checkedStroke)
-                else if (defaultStroke != null) card.setStrokeColor(defaultStroke)
+                card.isSelected = checked
             }
         }
         renderInput(RoomPrefs.input(this))
@@ -107,6 +97,10 @@ class SettingsActivity : PadActivity() {
     }
 
     private fun fitTiles() {
+        val dp = resources.displayMetrics.density
+        val sidePad = ((if (resources.configuration.screenWidthDp >= 840) 32 else 16) * dp).toInt()
+        val padV = (16 * dp).toInt()
+        findViewById<View>(R.id.settingsContent).setPadding(sidePad, padV, sidePad, padV)
         Tiles.fitIcons(findViewById(R.id.inputGroup))
         Tiles.fitIcons(findViewById(R.id.settingsActions))
     }

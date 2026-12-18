@@ -12,6 +12,8 @@ object GamepadMap {
     const val B = 0; const val SELECT = 2; const val START = 3
     const val UP = 4; const val DOWN = 5; const val LEFT = 6; const val RIGHT = 7
     const val A = 8; const val X = 9; const val Y = 1; const val L = 10; const val R = 11
+    /** PS1 triggers (libretro L2 / R2); R3 (15) is the PS1 link key, never an on-screen button */
+    const val L2 = 12; const val R2 = 13; const val R3 = 15
 
     val BITS = intArrayOf(A, B, X, Y, L, R, START, SELECT, UP, DOWN, LEFT, RIGHT)
 
@@ -87,8 +89,18 @@ class PadInput(private val ctx: Context) {
     fun reload() { maps.clear() }
     fun clear() { held.clear(); axis.clear(); mask = 0 }
 
+    /** PS1: the L2 / R2 triggers are game buttons of their own (bits 12 / 13) instead of copies of L / R */
+    var triggers = false
+        set(v) { field = v; maps.clear() }
+
     private fun mapFor(d: InputDevice?): Map<Int, Int> = maps.getOrPut(d?.id ?: -1) {
-        GamepadMap.invert(GamepadMap.load(ctx, d?.name ?: "default"))
+        val base = GamepadMap.load(ctx, d?.name ?: "default")
+        val m = HashMap(GamepadMap.invert(base))
+        if (triggers) {
+            if (KeyEvent.KEYCODE_BUTTON_L2 !in base.values) m[KeyEvent.KEYCODE_BUTTON_L2] = GamepadMap.L2
+            if (KeyEvent.KEYCODE_BUTTON_R2 !in base.values) m[KeyEvent.KEYCODE_BUTTON_R2] = GamepadMap.R2
+        }
+        m
     }
 
     private fun recompute() {
@@ -194,7 +206,7 @@ object PadLayouts {
         out += PadControlSpec("dpad", PadControlKind.DPAD, -1, "")
         for (b in sys.buttons) {
             val kind = if (b.slot >= 10) PadControlKind.SHOULDER else PadControlKind.FACE
-            out += PadControlSpec(b.label.lowercase(), kind, b.bit, b.label)
+            out += PadControlSpec(b.id, kind, b.bit, b.label)
         }
         out += PadControlSpec("select", PadControlKind.META, GamepadMap.SELECT, sys.selectLabel)
         out += PadControlSpec("start", PadControlKind.META, GamepadMap.START, "START")
@@ -405,11 +417,34 @@ object PadLayouts {
                 }
             }
         }
+        if (sys == Sys.PSX) psxPositions(landscape, actual, ::put)
         val items = ArrayList<PadItem>()
         for (spec in specs(sys)) {
             items += pos[spec.id] ?: PadItem(spec.id, 0.5f, 0.5f, 1.0f)
         }
         return PadLayout(sys, landscape, actual, items)
+    }
+
+    /** PS1: the classic diamond on the right, L1 / R1 with L2 / R2 above them. Left-handed swaps D-pad and diamond only. */
+    private fun psxPositions(landscape: Boolean, preset: PadPreset, put: (String, Float, Float, Float) -> Unit) {
+        val k = if (preset == PadPreset.COMPACT) 0.85f else 1f
+        val flip = preset == PadPreset.LEFT_HANDED
+        fun fx(x: Float) = if (flip) 1f - x else x
+        if (landscape) {
+            put("dpad", fx(0.16f), 0.67f, 1.00f * k)
+            put("circle", fx(0.915f), 0.66f, 0.82f * k); put("square", fx(0.725f), 0.66f, 0.82f * k)
+            put("triangle", fx(0.82f), 0.495f, 0.82f * k); put("cross", fx(0.82f), 0.825f, 0.82f * k)
+            put("l2", 0.16f, 0.07f, 0.70f * k); put("r2", 0.84f, 0.07f, 0.70f * k)
+            put("l1", 0.16f, 0.25f, 0.85f * k); put("r1", 0.84f, 0.25f, 0.85f * k)
+            put("select", 0.39f, 0.90f, 0.80f * k); put("start", 0.61f, 0.90f, 0.80f * k)
+        } else {
+            put("dpad", fx(0.20f), 0.81f, 1.00f * k)
+            put("circle", fx(0.915f), 0.81f, 0.85f * k); put("square", fx(0.645f), 0.81f, 0.85f * k)
+            put("triangle", fx(0.78f), 0.748f, 0.85f * k); put("cross", fx(0.78f), 0.872f, 0.85f * k)
+            put("l2", 0.18f, 0.55f, 0.80f * k); put("r2", 0.82f, 0.55f, 0.80f * k)
+            put("l1", 0.18f, 0.64f, 0.95f * k); put("r1", 0.82f, 0.64f, 0.95f * k)
+            put("select", 0.35f, 0.955f, 0.85f * k); put("start", 0.65f, 0.955f, 0.85f * k)
+        }
     }
 
     fun shortSysName(sys: Sys): String = when (sys) {
@@ -418,6 +453,8 @@ object PadLayouts {
         Sys.NES -> "NES"
         Sys.SNES -> "SNES"
         Sys.NEOGEO -> "Neo Geo"
+        Sys.PSX -> "PS1"
+        Sys.N64 -> "N64"
     }
 
     fun controlName(c: Context, sys: Sys, id: String): String = when (id) {

@@ -36,6 +36,27 @@ mkdir -p "$ROOT/logs" "$OUT"
 WORK=$ROOT/tmp/gambatte-build-$ARCH$SUF
 rm -rf "$WORK"; mkdir -p "$WORK"
 cp -r "$SRC"/. "$WORK"/ && rm -rf "$WORK/.git"
+# Stage pt_host client sources into the scratch build tree so Gambatte links pth_client directly
+# (removing pt_host/include/libretro.h so Gambatte's own libretro-common header stays authoritative).
+mkdir -p "$WORK/pt_host/include" "$WORK/pt_host/src"
+cp "$ROOT/src/pt_host/include"/*.h "$WORK/pt_host/include/" || fail "copy pt_host headers"
+rm -f "$WORK/pt_host/include/libretro.h"
+for f in client.c proto.c crypto.c pair.c trust.c; do
+  cp "$ROOT/src/pt_host/src/$f" "$WORK/pt_host/src/$f" || fail "copy pt_host/$f"
+done
+if ! grep -q 'pt_host/src/client.c' "$WORK/Makefile.common"; then
+  cat >> "$WORK/Makefile.common" <<'EOF'
+
+ifeq ($(HAVE_NETWORK),1)
+  INCFLAGS  += -Ipt_host/include
+  SOURCES_C += pt_host/src/client.c \
+               pt_host/src/proto.c \
+               pt_host/src/crypto.c \
+               pt_host/src/pair.c \
+               pt_host/src/trust.c
+endif
+EOF
+fi
 cd "$WORK" || fail "cd"
 if [ "$TC" = buster ]; then
   {

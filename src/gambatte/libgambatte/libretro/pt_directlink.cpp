@@ -25,6 +25,8 @@ const char pt_gb_core_id[] __attribute__((used)) = PT_GB_CORE_ID;
 #include <arpa/inet.h>
 #include <stdarg.h>
 #include "pt_linkinfo.h"
+#include "pth_client.h"
+#include "pth_proto.h"
 
 /* Frontend log + always-on core-gambatte.log (pt_linkinfo.h). */
 static void pt_glog(enum retro_log_level level, const char *fmt, ...)
@@ -78,6 +80,7 @@ int pt_link_reason()
  * identity lines that let two consoles' logs be compared. */
 /* identity of the loaded content (v0.8.1 identity exchange) */
 static std::string g_id_rom, g_id_sha, g_id_version;
+static uint8_t g_id_sha_raw[32];
 static size_t g_id_size;
 
 /* printable, one line, bounded: names come from file names and the other console */
@@ -108,6 +111,7 @@ void pt_log_content(const char *rom_path, const void *rom, size_t rom_size, cons
 	            base ? base + 1 : (rom_path ? rom_path : "?"), rom_size, hex);
 	g_id_rom = pt_clean(base ? base + 1 : (rom_path ? rom_path : "?"), 120);
 	g_id_sha = hex;
+	memcpy(g_id_sha_raw, d, 32);
 	g_id_size = rom_size;
 	g_id_version = pt_clean(version ? version : "", 40);
 }
@@ -223,13 +227,52 @@ bool pt_relay_local_ip(std::string &ip)
 	return true;
 }
 
+static bool pt_parse_phone_test(const char *s, PtStatus &out)
+{
+	/* Format: "host:port:sid_hex:key_hex:peer_kind" (shared with ptlock / gpSP tests) */
+	if (!s || !*s)
+		return false;
+	const char *p1 = strchr(s, ':');
+	const char *p2 = p1 ? strchr(p1 + 1, ':') : NULL;
+	const char *p3 = p2 ? strchr(p2 + 1, ':') : NULL;
+	const char *p4 = p3 ? strchr(p3 + 1, ':') : NULL;
+	if (!p1 || !p2 || !p3 || !p4)
+		return false;
+	std::string host(s, (size_t)(p1 - s));
+	std::string port_s(p1 + 1, (size_t)(p2 - (p1 + 1)));
+	std::string sid(p2 + 1, (size_t)(p3 - (p2 + 1)));
+	std::string key(p3 + 1, (size_t)(p4 - (p3 + 1)));
+	std::string pkind(p4 + 1);
+	bool ok = (pkind == "android_host") && pt_valid_ipv4(host) &&
+	          sid.size() == 16 && pt_hex_decode(sid.data(), 16, out.session_id) &&
+	          key.size() == 64 && pt_hex_decode(key.data(), 64, out.session_key);
+	if (!key.empty())
+		pt_wipe(&key[0], key.size());
+	if (!ok) {
+		out.wipe();
+		return false;
+	}
+	int port = atoi(port_s.c_str());
+	out.phone_room = true;
+	out.host = false;
+	out.peer_ip = host;
+	out.server_port = (port > 0 && port <= 65535) ? port : PTH_PORT;
+	out.transport = "phone_room";
+	out.connected = true;
+	return true;
+}
+
 static bool pt_read_session(PtStatus &out)
 {
 	out.wipe();
 	out = PtStatus();
+	pt_li_setup();
+	const char *test_env = getenv("PT_PHONE_TEST");
+	if (test_env && *test_env)
+		return pt_parse_phone_test(test_env, out);
 	/* linkd's link.sock first, else status.json + session.json (trust rule,
 	 * candidates and logging: pt_linkinfo.h) */
-	pt_li_setup();
+	pt_li_invalidate();
 	static char buf[PT_LI_DOC];
 	int why = pt_li_get(buf, sizeof(buf));
 	std::string doc(buf), state, role, ip, sid, key, qos;
@@ -238,6 +281,34 @@ static bool pt_read_session(PtStatus &out)
 		if (!doc.empty()) pt_wipe(&doc[0], doc.size());
 		return false;
 	}
+	/* Automatic mode: peer_kind "android_host" -> phone room serial relay;
+	 * anything else -> direct 2-player Gambatte link on TCP 56400 / 56401. */
+	struct pt_li_phone_info pi;
+	if (pt_li_phone_extract(doc.c_str(), &pi) && strcmp(pi.peer_kind, "android_host") == 0) {
+		pt_json_get(doc, "transport", out.transport);
+		pt_json_get(doc, "qos", qos);
+		out.qos = (qos == "true");
+		if (!doc.empty()) pt_wipe(&doc[0], doc.size());
+		std::string pip(pi.peer_ip);
+		std::string dname(pi.device_name);
+		bool ok = pt_valid_ipv4(pip) &&
+		          strlen(pi.session_id) == 16 && pt_hex_decode(pi.session_id, 16, out.session_id) &&
+		          strlen(pi.session_key) == 64 && pt_hex_decode(pi.session_key, 64, out.session_key);
+		int sport = pi.server_port ? pi.server_port : PTH_PORT;
+		pt_wipe(&pi, sizeof(pi));
+		if (!ok) {
+			out.wipe();
+			return false;
+		}
+		out.phone_room = true;
+		out.host = false;
+		out.peer_ip = pip;
+		out.server_port = sport;
+		out.device_name = dname;
+		out.connected = true;
+		return true;
+	}
+	pt_wipe(&pi, sizeof(pi));
 	pt_json_get(doc, "role", role);
 	pt_json_get(doc, "peer_ip", ip);
 	pt_json_get(doc, "local_ip", out.local_ip);
@@ -309,6 +380,7 @@ PtLink::PtLink()
 , linked_at_ms_(0), last_stats_ms_(0), stats_ms_(PT_STATS_MS), transfers_(0), unanswered_(0)
 , id_running_(false), id_quit_(false), id_state_(0), id_peer_addr_(0), other_game_new_(false)
 , cable_(true), ir_on_(false), ir_peer_(false), ir_missing_new_(false), ir_rp_(0x3E), sq_n_(0), sq_popped_(0), ir_bounce_mark_(~0u)
+, room_mode_(false), room_port_(0), room_cl_(NULL), room_fd_(-1), room_ptid_done_(false)
 {
 	irReset();
 	memset(id_key_, 0, sizeof(id_key_));
@@ -345,6 +417,30 @@ void PtLink::closeSock()
 	pthread_mutex_unlock(&lock_);
 }
 
+void PtLink::closeRoom()
+{
+	pthread_mutex_lock(&lock_);
+	room_fd_ = -1;
+	pthread_mutex_unlock(&lock_);
+	if (room_cl_) {
+		pth_client_free(room_cl_);
+		room_cl_ = NULL;
+	}
+	room_ptid_done_ = false;
+}
+
+int PtLink::roomPoll(int timeout_ms)
+{
+	if (!room_cl_)
+		return PTH_C_FAILED;
+	int ph = pth_client_poll(room_cl_, timeout_ms);
+	int fd = pth_client_fd(room_cl_);
+	pthread_mutex_lock(&lock_);
+	room_fd_ = fd;
+	pthread_mutex_unlock(&lock_);
+	return ph;
+}
+
 void PtLink::stop(const char *why)
 {
 	if (thread_running_) {
@@ -356,6 +452,7 @@ void PtLink::stop(const char *why)
 		logClose(why);
 	idJoin();
 	closeSock();
+	closeRoom();
 	if (listen_fd_ >= 0) { close(listen_fd_); listen_fd_ = -1; }
 	if (connecting_fd_ >= 0) { close(connecting_fd_); connecting_fd_ = -1; }
 	state_ = ST_IDLE;
@@ -370,10 +467,11 @@ void PtLink::logClose(const char *why)
 {
 	irLogTotals();
 	unsigned long long up = linked_at_ms_ ? pt_now_ms() - linked_at_ms_ : 0;
+	unsigned frame_sz = room_mode_ ? 2u : (unsigned)PT_FRAME_LEN;
 	pt_glog(RETRO_LOG_INFO, "PixelTether link: closed: %s; bad_frames=%u bad_bytes=%u tx=%u rx=%u, "
 	        "up %llu.%llu s, transfers=%u unanswered=%u, bytes tx=%u rx=%u\n",
 	        why, bad_frames_, bad_bytes_, (unsigned)tx_seq_, (unsigned)rx_seq_, up / 1000, (up % 1000) / 100,
-	        transfers_, unanswered_, (unsigned)tx_seq_ * PT_FRAME_LEN, (unsigned)rx_seq_ * PT_FRAME_LEN);
+	        transfers_, unanswered_, (unsigned)tx_seq_ * frame_sz, (unsigned)rx_seq_ * frame_sz);
 }
 
 void PtLink::logStats()
@@ -424,8 +522,12 @@ bool PtLink::start(const PtStatus &st)
 	if (w && atoi(w) > 0)
 		window = (unsigned)atoi(w);
 
-	is_server_ = st.host;
-	role_ = st.host ? 'H' : 'G';
+	room_mode_ = st.phone_room;
+	room_port_ = st.server_port ? st.server_port : PTH_PORT;
+	room_name_ = st.device_name;
+	room_err_logged_.clear();
+	is_server_ = room_mode_ ? false : st.host;
+	role_ = is_server_ ? 'H' : 'G';
 	qos_ = st.qos;
 	peer_ip_ = st.peer_ip;
 	local_ip_ = st.local_ip;
@@ -441,7 +543,10 @@ bool PtLink::start(const PtStatus &st)
 	const char *sm = getenv("PIXELTETHER_LINK_STATS_MS"); /* test hook */
 	if (sm && atoi(sm) > 0)
 		stats_ms_ = (unsigned)atoi(sm);
-	if (is_server_) {
+	if (room_mode_) {
+		pt_glog(RETRO_LOG_INFO, "PixelTether link: connecting to phone room %s:%d (GB/GBC serial relay)\n",
+		        peer_ip_.c_str(), room_port_);
+	} else if (is_server_) {
 		int fd = socket(AF_INET, SOCK_STREAM, 0);
 		if (fd < 0) {
 			wipeSecrets();
@@ -495,10 +600,11 @@ void PtLink::watchdog()
 	while (!quit_) {
 		usleep(25000);
 		pthread_mutex_lock(&lock_);
-		if (state_ == ST_LINKED && sock_ >= 0 && !in_run_ && last_exit_ms_ &&
+		int wfd = room_mode_ ? room_fd_ : sock_;
+		if (state_ == ST_LINKED && wfd >= 0 && !in_run_ && last_exit_ms_ &&
 				pt_now_ms() - last_exit_ms_ > PT_STALL_MS && !stalled_) {
 			stalled_ = true;
-			shutdown(sock_, SHUT_RDWR); /* peer sees EOF; fd is closed by main thread */
+			shutdown(wfd, SHUT_RDWR); /* peer sees EOF; fd is closed by main thread */
 		}
 		pthread_mutex_unlock(&lock_);
 	}
@@ -532,6 +638,7 @@ void PtLink::dropLink(Event ev, const char *why)
 		logClose(why);
 	id_quit_ = true;   /* the identity thread ends by itself; joined by poll()/stop() */
 	closeSock();
+	closeRoom();
 	if (listen_fd_ >= 0) { close(listen_fd_); listen_fd_ = -1; }
 	if (connecting_fd_ >= 0) { close(connecting_fd_); connecting_fd_ = -1; }
 	state_ = ST_IDLE;
@@ -1049,23 +1156,241 @@ bool PtLink::peerClosed()
 	return false;
 }
 
+/* ---- phone-room serial relay (PTH2, peer_kind == "android_host") ---- */
+
+void PtLink::roomCheckAux()
+{
+	if (!room_cl_)
+		return;
+	char ntxt[128];
+	unsigned nc = pth_client_notice(room_cl_, ntxt, sizeof(ntxt));
+	if (nc == PTH_N_ROM_DIFFERS)
+		pt_link_note("phone room notice: %s", ntxt);
+	else if (nc == PTH_N_PLAYER_LEFT)
+		pt_link_note("phone room notice: player left (%s)", ntxt);
+	else if (nc != 0)
+		pt_link_note("phone room notice (%u): %s", nc, ntxt);
+
+	const char *ptxt = NULL;
+	size_t plen = 0;
+	if (state_ == ST_LINKED && !room_ptid_done_ && pth_client_ser_ptid(room_cl_, &ptxt, &plen)) {
+		room_ptid_done_ = true;
+		pthread_mutex_lock(&lock_);
+		id_peer_.assign(ptxt, plen);
+		id_state_ = 1;
+		pthread_mutex_unlock(&lock_);
+		idReport();
+	}
+}
+
+void PtLink::pollRoomPending()
+{
+	unsigned long long now = pt_now_ms();
+	if (now >= window_end_) {
+		pt_glog(RETRO_LOG_INFO, "PixelTether link: phone room not reachable within window\n");
+		dropLink(EV_FAILED);
+		return;
+	}
+	if (now < next_attempt_)
+		return;
+	char cname[32];
+	cname[0] = 0;
+	if (!room_name_.empty()) {
+		snprintf(cname, sizeof(cname), "%s", room_name_.c_str());
+	} else {
+		char hn[64];
+		hn[0] = 0;
+		if (gethostname(hn, sizeof(hn) - 1) == 0 && hn[0] &&
+		    strcmp(hn, "localhost") != 0 && strcmp(hn, "(none)") != 0) {
+			hn[sizeof(hn) - 1] = 0;
+			snprintf(cname, sizeof(cname), "%.31s", hn);
+		} else {
+			snprintf(cname, sizeof(cname), "console");
+		}
+	}
+	for (char *p = cname; *p; p++) {
+		unsigned char ch = (unsigned char)*p;
+		if (ch < 0x20 || ch >= 0x7F)
+			*p = ' ';
+	}
+	if (!cname[0])
+		snprintf(cname, sizeof(cname), "console");
+
+	struct pth_client_cfg cfg;
+	memset(&cfg, 0, sizeof(cfg));
+	cfg.host = peer_ip_.c_str();
+	cfg.port = room_port_;
+	memcpy(cfg.sid, sid_, 8);
+	memcpy(cfg.key, key_, 32);
+	cfg.name = cname;
+	cfg.build_id = PT_GB_CORE_ID;
+	cfg.serial = 1;
+	cfg.sys_id = "gb";
+	cfg.core_ident = PT_GB_CORE_ID;
+	memcpy(cfg.rom_sha, g_id_sha_raw, 32);
+	room_cl_ = pth_client_new(&cfg);
+	pt_wipe(cfg.key, sizeof(cfg.key));
+	if (!room_cl_) {
+		next_attempt_ = now + 250;
+		return;
+	}
+	int fd = pth_client_fd(room_cl_);
+	pthread_mutex_lock(&lock_);
+	room_fd_ = fd;
+	pthread_mutex_unlock(&lock_);
+	if (pth_client_phase(room_cl_) == PTH_C_FAILED) {
+		const char *err = pth_client_error(room_cl_);
+		std::string es(err ? err : "");
+		if (es != room_err_logged_) {
+			room_err_logged_ = es;
+			pt_glog(RETRO_LOG_INFO, "PixelTether link: phone room %s:%d: %s (retrying)\n",
+			        peer_ip_.c_str(), room_port_, es.c_str());
+		}
+		closeRoom();
+		next_attempt_ = now + 250;
+		return;
+	}
+	hs_deadline_ = now + 5000;
+	state_ = ST_HANDSHAKE;
+}
+
+void PtLink::pollRoomHandshake()
+{
+	int ph = roomPoll(0);
+	if (ph == PTH_C_PLAYING) {
+		/* Transition to ST_LINKED before roomCheckAux() so any PTH_SER_PTID that arrived
+		 * right behind PTH_START is processed with state_ == ST_LINKED (IR & other-game notice). */
+		becomeLinkedRoom();
+		return;
+	}
+	roomCheckAux();
+	if (ph == PTH_C_READY) {
+		/* Seated in phone room lobby: wait until the 2nd player joins and the room starts (or R2 cancels). */
+		return;
+	}
+	if (ph == PTH_C_CONNECTING) {
+		if (pt_now_ms() >= hs_deadline_) {
+			pt_glog(RETRO_LOG_INFO, "PixelTether link: phone room handshake timed out (retrying)\n");
+			closeRoom();
+			state_ = ST_PENDING;
+			next_attempt_ = pt_now_ms() + 250;
+		}
+		return;
+	}
+	if (ph == PTH_C_ENDED) {
+		pt_glog(RETRO_LOG_INFO, "PixelTether link: phone room ended before starting\n");
+		dropLink(EV_DROPPED, "phone room ended before starting");
+		return;
+	}
+	/* PTH_C_FAILED */
+	unsigned rcode = room_cl_ ? pth_client_refuse_code(room_cl_) : 0;
+	const char *err = room_cl_ ? pth_client_error(room_cl_) : NULL;
+	std::string es(err ? err : "");
+	if (rcode != 0) {
+		Event ev = rcode == PTH_R_FULL ? EV_ROOM_FULL :
+		           rcode == PTH_R_SYSTEM ? EV_WRONG_SYSTEM :
+		           rcode == PTH_R_VERSION ? EV_VERSION : EV_ROOM_REFUSED;
+		pt_glog(RETRO_LOG_WARN, "PixelTether link: phone room refused (code=%u): %s\n", rcode, es.c_str());
+		dropLink(ev, es.empty() ? "phone room refused" : es.c_str());
+		return;
+	}
+	if (es.find("does not know this pairing") != std::string::npos) {
+		pt_glog(RETRO_LOG_WARN, "PixelTether link: %s\n", es.c_str());
+		dropLink(EV_AUTH_FAILED, es.c_str());
+		return;
+	}
+	if (es != room_err_logged_) {
+		room_err_logged_ = es;
+		pt_glog(RETRO_LOG_INFO, "PixelTether link: phone room %s:%d: %s (retrying)\n",
+		        peer_ip_.c_str(), room_port_, es.c_str());
+	}
+	closeRoom();
+	state_ = ST_PENDING;
+	next_attempt_ = pt_now_ms() + 250;
+}
+
+void PtLink::becomeLinkedRoom()
+{
+	unsigned players = 0, slot = 0, delay = 0, hash_every = 0;
+	if (!room_cl_ || pth_client_start_info(room_cl_, &players, &slot, &delay, &hash_every) != 0) {
+		dropLink(EV_DROPPED, "phone room start info unavailable");
+		return;
+	}
+	/* Slot 0 initiates GBC IR timeline meets ('H'); slot 1 responds ('G'). */
+	role_ = (slot == 0) ? 'H' : 'G';
+	int fd = pth_client_fd(room_cl_);
+	pthread_mutex_lock(&lock_);
+	room_fd_ = fd;
+	last_exit_ms_ = pt_now_ms();
+	state_ = ST_LINKED;
+	pthread_mutex_unlock(&lock_);
+	event_ = EV_CONNECTED;
+	outstanding_ = 0;
+	tx_seq_ = rx_seq_ = 0;
+	linked_at_ms_ = last_stats_ms_ = pt_now_ms();
+	transfers_ = unanswered_ = 0;
+	irReset();
+	sq_n_ = 0;
+	pt_glog(RETRO_LOG_INFO, "PixelTether link: connected via phone room (PTH2 serial relay), host=%s:%d slot=%u players=%u\n",
+	        peer_ip_.c_str(), room_port_, slot, players);
+	pt_glog(RETRO_LOG_INFO, "PixelTether link: connected\n");
+	pt_link_note("core: %s", pt_gb_core_id);
+	pt_link_note("identity, this console: core=gambatte-pt%s rom=%s size=%zu sha256=%s",
+	             PT_GB_APP_VERSION, g_id_rom.c_str(), g_id_size, g_id_sha.c_str());
+	pt_link_note("options, this console: %s", opts_.empty() ? "?" : opts_.c_str());
+
+	/* Exchange PTID identity text through the relay (notice + GBC IR negotiation only; never refuses different ROMs). */
+	char szb[24];
+	snprintf(szb, sizeof(szb), "%llu", (unsigned long long)g_id_size);
+	id_own_ = std::string("core=gambatte-pt") + PT_GB_APP_VERSION + "\nversion=" + g_id_version +
+	          "\nrom=" + g_id_rom + "\nsize=" + szb +
+	          "\nsha256=" + g_id_sha + (ir_on_ ? "\nir=1" : "") + "\nopts=" + pt_clean(opts_, 300) + "\n";
+	if (id_own_.size() > PT_ID_MAX_TEXT)
+		id_own_.resize(PT_ID_MAX_TEXT);
+	id_state_ = 0;
+	id_peer_.clear();
+	room_ptid_done_ = false;
+	pth_client_ser_send(room_cl_, PTH_SER_PTID, id_own_.data(), id_own_.size());
+	roomCheckAux();
+}
+
 PtLink::Event PtLink::poll()
 {
-	if (state_ == ST_PENDING)
-		pollPending();
-	if (state_ == ST_HANDSHAKE)
-		pollHandshake();
-	else if (state_ == ST_LINKED && peerClosed())
-		dropLink(EV_DROPPED, "the other console closed the link");
-	if (state_ == ST_LINKED && !cable_) {   /* infrared only: nobody else reads the socket */
-		unsigned char pl[2];
-		while (fillRx() > 0) {}
-		while (state_ == ST_LINKED && extractWire(pl)) {}
-	}
-	if (id_running_ && id_state_ != 0) {
-		pthread_join(id_thread_, NULL);
-		id_running_ = false;
-		idReport();
+	if (room_mode_) {
+		if (state_ == ST_PENDING)
+			pollRoomPending();
+		if (state_ == ST_HANDSHAKE)
+			pollRoomHandshake();
+		else if (state_ == ST_LINKED && in_run_) {
+			int ph = roomPoll(0);
+			roomCheckAux();
+			if (state_ == ST_LINKED && !cable_) {   /* infrared only: nobody else reads the relay */
+				unsigned char pl[2];
+				while (state_ == ST_LINKED && extractWire(pl)) {}
+			}
+			if (state_ == ST_LINKED && ph != PTH_C_PLAYING) {
+				const char *why = ph == PTH_C_ENDED ? "the other console closed the link"
+				                                    : "phone room connection closed";
+				dropLink(EV_DROPPED, why);
+			}
+		}
+	} else {
+		if (state_ == ST_PENDING)
+			pollPending();
+		if (state_ == ST_HANDSHAKE)
+			pollHandshake();
+		else if (state_ == ST_LINKED && peerClosed())
+			dropLink(EV_DROPPED, "the other console closed the link");
+		if (state_ == ST_LINKED && !cable_) {   /* infrared only: nobody else reads the socket */
+			unsigned char pl[2];
+			while (fillRx() > 0) {}
+			while (state_ == ST_LINKED && extractWire(pl)) {}
+		}
+		if (id_running_ && id_state_ != 0) {
+			pthread_join(id_thread_, NULL);
+			id_running_ = false;
+			idReport();
+		}
 	}
 	if (state_ == ST_LINKED) {
 		unsigned long long now = pt_now_ms();
@@ -1130,6 +1455,27 @@ bool PtLink::extractFrame(unsigned char *payload)
  * console that announced ir=1) are handed to irFeed and never returned. */
 bool PtLink::extractWire(unsigned char *payload)
 {
+	if (room_mode_) {
+		if (!room_cl_)
+			return false;
+		uint8_t kind = 0, pl[2];
+		while (pth_client_ser_recv(room_cl_, &kind, pl)) {
+			rx_seq_++;
+			if (kind == PTH_SER_IR || (pl[1] & 0xC0) == 0x40) {
+				irFeed(pl[0], pl[1]);
+				continue;
+			}
+			if (!cable_) {
+				if (pl[1] != 128)
+					sendFrame(0xFF, 128);
+				continue;
+			}
+			payload[0] = pl[0];
+			payload[1] = pl[1];
+			return true;
+		}
+		return false;
+	}
 	const uint8_t peer_dir = role_ == 'H' ? 'G' : 'H';
 	while (rxlen_ >= PT_FRAME_LEN) {
 		uint8_t pl[2];
@@ -1190,6 +1536,33 @@ bool PtLink::extractWire(unsigned char *payload)
  * timedOut == false means the peer closed or the link was dropped. */
 bool PtLink::readPayload(unsigned char *payload, int timeout_ms, bool &timedOut)
 {
+	if (room_mode_) {
+		unsigned long long end = pt_now_ms() + (unsigned long long)timeout_ms;
+		timedOut = false;
+		for (;;) {
+			if (extractFrame(payload))
+				return true;
+			if (!room_cl_ || state_ != ST_LINKED)
+				return false;
+			int ph = roomPoll(0);
+			roomCheckAux();
+			if (extractFrame(payload))
+				return true;
+			if (ph != PTH_C_PLAYING)
+				return false;
+			long long left = (long long)end - (long long)pt_now_ms();
+			if (left <= 0) {
+				timedOut = true;
+				return false;
+			}
+			ph = roomPoll((int)left);
+			roomCheckAux();
+			if (extractFrame(payload))
+				return true;
+			if (ph != PTH_C_PLAYING)
+				return false;
+		}
+	}
 	unsigned long long end = pt_now_ms() + (unsigned long long)timeout_ms;
 	timedOut = false;
 	for (;;) {
@@ -1218,6 +1591,17 @@ bool PtLink::readPayload(unsigned char *payload, int timeout_ms, bool &timedOut)
 
 bool PtLink::sendFrame(unsigned char data, unsigned char flag)
 {
+	if (room_mode_) {
+		if (!room_cl_ || state_ != ST_LINKED)
+			return false;
+		uint8_t pl[2];
+		pl[0] = data; pl[1] = flag;
+		uint8_t kind = ((flag & 0xC0) == 0x40) ? PTH_SER_IR : PTH_SER_CABLE;
+		if (pth_client_ser_send(room_cl_, kind, pl, 2) != 0)
+			return false;
+		tx_seq_++;
+		return true;
+	}
 	uint8_t pl[2], buf[PT_FRAME_LEN];
 	pl[0] = data; pl[1] = flag;
 	pt_frame_encode(key_, role_, sid_, tx_seq_, pl, buf);
@@ -1337,9 +1721,24 @@ void PtLink::irTime(unsigned long cc, bool ds)
 
 void PtLink::irSendMsg(unsigned type, unsigned bits, unsigned long long t)
 {
-	uint8_t buf[6 * PT_FRAME_LEN], pl[2];
 	if (state_ != ST_LINKED)
 		return;
+	if (room_mode_) {
+		uint8_t raw[12];
+		raw[0] = (uint8_t)bits; raw[1] = (uint8_t)(0x50 | type);
+		for (unsigned i = 0; i < 5; i++) {
+			raw[2 + 2 * i] = (uint8_t)(t >> (8 * i));
+			raw[3 + 2 * i] = (uint8_t)(0x58 + i);
+		}
+		if (!room_cl_ || pth_client_ser_send(room_cl_, PTH_SER_IR, raw, sizeof(raw)) != 0) {
+			dropLink(EV_DROPPED, "error: send failed (connection lost, infrared)");
+			return;
+		}
+		tx_seq_ += 6;
+		ir_tx_++;
+		return;
+	}
+	uint8_t buf[6 * PT_FRAME_LEN], pl[2];
 	pl[0] = (uint8_t)bits; pl[1] = (uint8_t)(0x50 | type);
 	pt_frame_encode(key_, role_, sid_, tx_seq_, pl, buf);
 	for (unsigned i = 0; i < 5; i++) {
@@ -1361,17 +1760,29 @@ void PtLink::irReport(bool want)
 	if (ir_rep_tx_ == 0 || d >= (1ull << 19)) {
 		irSendMsg(1, bits, ir_t_);
 	} else if (state_ == ST_LINKED) {
-		uint8_t buf[2 * PT_FRAME_LEN], pl[2];
-		pl[0] = (uint8_t)d; pl[1] = (uint8_t)(0x40 | bits);
-		pt_frame_encode(key_, role_, sid_, tx_seq_, pl, buf);
-		pl[0] = (uint8_t)(d >> 11); pl[1] = (uint8_t)(0x48 | ((d >> 8) & 7));
-		pt_frame_encode(key_, role_, sid_, tx_seq_ + 1, pl, buf + PT_FRAME_LEN);
-		if (::send(sock_, buf, sizeof(buf), MSG_NOSIGNAL) != (ssize_t)sizeof(buf)) {
-			dropLink(EV_DROPPED, "error: send failed (connection lost, infrared)");
-			return;
+		if (room_mode_) {
+			uint8_t raw[4];
+			raw[0] = (uint8_t)d; raw[1] = (uint8_t)(0x40 | bits);
+			raw[2] = (uint8_t)(d >> 11); raw[3] = (uint8_t)(0x48 | ((d >> 8) & 7));
+			if (!room_cl_ || pth_client_ser_send(room_cl_, PTH_SER_IR, raw, sizeof(raw)) != 0) {
+				dropLink(EV_DROPPED, "error: send failed (connection lost, infrared)");
+				return;
+			}
+			tx_seq_ += 2;
+			ir_tx_++;
+		} else {
+			uint8_t buf[2 * PT_FRAME_LEN], pl[2];
+			pl[0] = (uint8_t)d; pl[1] = (uint8_t)(0x40 | bits);
+			pt_frame_encode(key_, role_, sid_, tx_seq_, pl, buf);
+			pl[0] = (uint8_t)(d >> 11); pl[1] = (uint8_t)(0x48 | ((d >> 8) & 7));
+			pt_frame_encode(key_, role_, sid_, tx_seq_ + 1, pl, buf + PT_FRAME_LEN);
+			if (::send(sock_, buf, sizeof(buf), MSG_NOSIGNAL) != (ssize_t)sizeof(buf)) {
+				dropLink(EV_DROPPED, "error: send failed (connection lost, infrared)");
+				return;
+			}
+			tx_seq_ += 2;
+			ir_tx_++;
 		}
-		tx_seq_ += 2;
-		ir_tx_++;
 	}
 	ir_rep_tx_++;
 	ir_sent_t_ = ir_t_;
@@ -1490,6 +1901,28 @@ void PtLink::irPump(int timeout_ms)
 {
 	if (state_ != ST_LINKED)
 		return;
+	if (room_mode_) {
+		if (!room_cl_) {
+			dropLink(EV_DROPPED, "the other console closed the link (infrared)");
+			return;
+		}
+		unsigned rx_before = rx_seq_;
+		unsigned char pl[2];
+		while (sq_n_ < PT_SQ_CAP && state_ == ST_LINKED && extractWire(pl)) {
+			sq_[sq_n_][0] = pl[0]; sq_[sq_n_][1] = pl[1]; sq_n_++;
+		}
+		if (state_ != ST_LINKED || sq_n_ >= PT_SQ_CAP)
+			return;
+		int wait = (rx_seq_ != rx_before) ? 0 : timeout_ms;
+		int ph = roomPoll(wait);
+		roomCheckAux();
+		while (sq_n_ < PT_SQ_CAP && state_ == ST_LINKED && extractWire(pl)) {
+			sq_[sq_n_][0] = pl[0]; sq_[sq_n_][1] = pl[1]; sq_n_++;
+		}
+		if (state_ == ST_LINKED && ph != PTH_C_PLAYING)
+			dropLink(EV_DROPPED, "the other console closed the link (infrared)");
+		return;
+	}
 	for (;;) {
 		bool got = false;
 		for (;;) {

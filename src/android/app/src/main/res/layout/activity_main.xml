@@ -2,933 +2,2490 @@
 <!-- Main screen, as pages of one activity: Home (Play solo / Multiplayer) -> Multiplayer (Create room / Find a room /
      Link with a console) -> the page of each. Only one page is visible; MainActivity.showPage switches them and the
      Back key goes one page up. Tiles stack on tall screens and sit side by side on wide ones (16:9, 4:3 handhelds). -->
-<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
-    android:id="@+id/scroll"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@drawable/bg_main"
-    android:fillViewport="true">
+    android:background="@drawable/bg_main">
+
+    <io.pixeltether.room.ConsoleBackdropView
+        android:id="@+id/backdrop"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:importantForAccessibility="no" />
 
     <LinearLayout
-        android:id="@+id/content"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_gravity="center_horizontal"
-        android:orientation="vertical"
-        android:padding="20dp">
+        android:layout_height="match_parent"
+        android:orientation="vertical">
 
-        <!-- the title stays centred on the screen; Back sits on its left when there is a page to go back to -->
-        <FrameLayout
+        <ScrollView
+            android:id="@+id/scroll"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content">
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:clipChildren="false"
+            android:clipToPadding="false"
+            android:fillViewport="true">
 
-            <TextView
-                android:id="@+id/appTitle"
-                style="@style/PT.AppTitle"
+            <LinearLayout
+                android:id="@+id/content"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_gravity="center"
-                android:text="@string/app_title_intro" />
+                android:clipChildren="false"
+                android:clipToPadding="false"
+                android:orientation="vertical"
+                android:padding="16dp">
 
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/back"
-                style="@style/Widget.Material3.Button.TextButton"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_gravity="start|center_vertical"
-                android:text="@string/nav_back"
-                android:visibility="gone" />
-        </FrameLayout>
-
-        <TextView
-            android:id="@+id/pageTitle"
-            style="@style/PT.PageTitle"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:visibility="gone" />
-
-        <io.pixeltether.room.PixeltheView
-            android:id="@+id/buddy"
-            android:layout_width="match_parent"
-            android:layout_height="150dp"
-            android:layout_marginTop="4dp" />
-
-
-        <TextView
-            android:id="@+id/status"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:gravity="center"
-            android:textAppearance="?attr/textAppearanceTitleMedium" />
-
-        <TextView
-            android:id="@+id/hint"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:gravity="center"
-            android:textAppearance="?attr/textAppearanceBodyMedium" />
-
-        <!-- HOME -->
-        <LinearLayout
-            android:id="@+id/pageHome"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:orientation="vertical">
-
-            <TextView
-                android:id="@+id/updateBanner"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginBottom="10dp"
-                android:focusable="true"
-                android:gravity="center"
-                android:padding="8dp"
-                android:textAppearance="?attr/textAppearanceBodyMedium"
-                android:textColor="?attr/colorPrimary"
-                android:visibility="gone" />
-
-            <io.pixeltether.room.TileGrid
-                android:id="@+id/homeTiles"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content">
-
-                <com.google.android.material.card.MaterialCardView
-                    android:id="@+id/tileSolo"
-                    style="@style/PT.Tile"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content">
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_gravity="center"
-                        android:gravity="center_horizontal"
-                        android:orientation="vertical"
-                        android:padding="12dp">
-
-                        <ImageView
-                            android:tag="tileIcon"
-                            android:layout_width="48dp"
-                            android:layout_height="48dp"
-                            android:importantForAccessibility="no"
-                            android:scaleType="fitCenter"
-                            android:src="@drawable/ic_tile_solo" />
-
-                        <TextView
-                            android:tag="tileTitle"
-                            style="@style/PT.TileTitle"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
-                            android:ellipsize="end"
-                            android:gravity="center"
-                            android:maxLines="2"
-                            android:text="@string/tile_solo"
-                            android:textSize="15sp" />
-
-                        <TextView
-                            android:id="@+id/tileSoloSub"
-                            style="@style/PT.TileSub"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="4dp"
-                            android:ellipsize="end"
-                            android:gravity="center"
-                            android:maxLines="2"
-                            android:text="@string/tile_solo_sub"
-                            android:textSize="12sp" />
-                    </LinearLayout>
-                </com.google.android.material.card.MaterialCardView>
-
-                <com.google.android.material.card.MaterialCardView
-                    android:id="@+id/tileMulti"
-                    style="@style/PT.Tile"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content">
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_gravity="center"
-                        android:gravity="center_horizontal"
-                        android:orientation="vertical"
-                        android:padding="12dp">
-
-                        <ImageView
-                            android:tag="tileIcon"
-                            android:layout_width="48dp"
-                            android:layout_height="48dp"
-                            android:importantForAccessibility="no"
-                            android:scaleType="fitCenter"
-                            android:src="@drawable/ic_tile_multi" />
-
-                        <TextView
-                            android:tag="tileTitle"
-                            style="@style/PT.TileTitle"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
-                            android:ellipsize="end"
-                            android:gravity="center"
-                            android:maxLines="2"
-                            android:text="@string/tile_multi"
-                            android:textSize="15sp" />
-
-                        <TextView
-                            android:id="@+id/tileMultiSub"
-                            style="@style/PT.TileSub"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="4dp"
-                            android:ellipsize="end"
-                            android:gravity="center"
-                            android:maxLines="2"
-                            android:text="@string/tile_multi_sub"
-                            android:textSize="12sp" />
-                    </LinearLayout>
-                </com.google.android.material.card.MaterialCardView>
-
-                <com.google.android.material.card.MaterialCardView
-                    android:id="@+id/settings"
-                    style="@style/PT.Tile"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content">
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_gravity="center"
-                        android:gravity="center_horizontal"
-                        android:orientation="vertical"
-                        android:padding="12dp">
-
-                        <ImageView
-                            android:tag="tileIcon"
-                            android:layout_width="48dp"
-                            android:layout_height="48dp"
-                            android:importantForAccessibility="no"
-                            android:scaleType="fitCenter"
-                            android:src="@drawable/ic_tile_settings" />
-
-                        <TextView
-                            android:tag="tileTitle"
-                            style="@style/PT.TileTitle"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
-                            android:ellipsize="end"
-                            android:gravity="center"
-                            android:maxLines="2"
-                            android:text="@string/settings"
-                            android:textSize="15sp" />
-
-                        <TextView
-                            android:tag="tileSub"
-                            style="@style/PT.TileSub"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="4dp"
-                            android:ellipsize="end"
-                            android:gravity="center"
-                            android:maxLines="2"
-                            android:text="@string/tile_settings_sub"
-                            android:textSize="12sp" />
-                    </LinearLayout>
-                </com.google.android.material.card.MaterialCardView>
-
-                <com.google.android.material.card.MaterialCardView
-                    android:id="@+id/cores"
-                    style="@style/PT.Tile"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content">
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_gravity="center"
-                        android:gravity="center_horizontal"
-                        android:orientation="vertical"
-                        android:padding="12dp">
-
-                        <ImageView
-                            android:tag="tileIcon"
-                            android:layout_width="48dp"
-                            android:layout_height="48dp"
-                            android:importantForAccessibility="no"
-                            android:scaleType="fitCenter"
-                            android:src="@drawable/ic_tile_cores" />
-
-                        <TextView
-                            android:tag="tileTitle"
-                            style="@style/PT.TileTitle"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
-                            android:ellipsize="end"
-                            android:gravity="center"
-                            android:maxLines="2"
-                            android:text="@string/update_cores"
-                            android:textSize="15sp" />
-
-                        <TextView
-                            android:tag="tileSub"
-                            style="@style/PT.TileSub"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="4dp"
-                            android:ellipsize="end"
-                            android:gravity="center"
-                            android:maxLines="2"
-                            android:text="@string/tile_cores_sub"
-                            android:textSize="12sp" />
-                    </LinearLayout>
-                </com.google.android.material.card.MaterialCardView>
-
-                <com.google.android.material.card.MaterialCardView
-                    android:id="@+id/checkUpdate"
-                    style="@style/PT.Tile"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content">
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_gravity="center"
-                        android:gravity="center_horizontal"
-                        android:orientation="vertical"
-                        android:padding="12dp">
-
-                        <ImageView
-                            android:tag="tileIcon"
-                            android:layout_width="48dp"
-                            android:layout_height="48dp"
-                            android:importantForAccessibility="no"
-                            android:scaleType="fitCenter"
-                            android:src="@drawable/ic_tile_update" />
-
-                        <TextView
-                            android:tag="tileTitle"
-                            style="@style/PT.TileTitle"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
-                            android:ellipsize="end"
-                            android:gravity="center"
-                            android:maxLines="2"
-                            android:text="@string/check_update"
-                            android:textSize="15sp" />
-
-                        <TextView
-                            android:tag="tileSub"
-                            style="@style/PT.TileSub"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="4dp"
-                            android:ellipsize="end"
-                            android:gravity="center"
-                            android:maxLines="2"
-                            android:text="@string/tile_update_sub"
-                            android:textSize="12sp" />
-                    </LinearLayout>
-                </com.google.android.material.card.MaterialCardView>
-
-                <com.google.android.material.card.MaterialCardView
-                    android:id="@+id/licenses"
-                    style="@style/PT.Tile"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content">
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_gravity="center"
-                        android:gravity="center_horizontal"
-                        android:orientation="vertical"
-                        android:padding="12dp">
-
-                        <ImageView
-                            android:tag="tileIcon"
-                            android:layout_width="48dp"
-                            android:layout_height="48dp"
-                            android:importantForAccessibility="no"
-                            android:scaleType="fitCenter"
-                            android:src="@drawable/ic_tile_licenses" />
-
-                        <TextView
-                            android:tag="tileTitle"
-                            style="@style/PT.TileTitle"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
-                            android:ellipsize="end"
-                            android:gravity="center"
-                            android:maxLines="2"
-                            android:text="@string/licenses"
-                            android:textSize="15sp" />
-
-                        <TextView
-                            android:tag="tileSub"
-                            style="@style/PT.TileSub"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="4dp"
-                            android:ellipsize="end"
-                            android:gravity="center"
-                            android:maxLines="2"
-                            android:text="@string/tile_licenses_sub"
-                            android:textSize="12sp" />
-                    </LinearLayout>
-                </com.google.android.material.card.MaterialCardView>
-
-                <com.google.android.material.card.MaterialCardView
-                    android:id="@+id/exitApp"
-                    style="@style/PT.Tile"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content">
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_gravity="center"
-                        android:gravity="center_horizontal"
-                        android:orientation="vertical"
-                        android:padding="12dp">
-
-                        <ImageView
-                            android:tag="tileIcon"
-                            android:layout_width="48dp"
-                            android:layout_height="48dp"
-                            android:importantForAccessibility="no"
-                            android:scaleType="fitCenter"
-                            android:src="@drawable/ic_tile_exit" />
-
-                        <TextView
-                            android:tag="tileTitle"
-                            style="@style/PT.TileTitle"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
-                            android:ellipsize="end"
-                            android:gravity="center"
-                            android:maxLines="2"
-                            android:text="@string/exit_app"
-                            android:textSize="15sp" />
-
-                        <TextView
-                            android:tag="tileSub"
-                            style="@style/PT.TileSub"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="4dp"
-                            android:ellipsize="end"
-                            android:gravity="center"
-                            android:maxLines="2"
-                            android:text="@string/tile_exit_sub"
-                            android:textSize="12sp" />
-                    </LinearLayout>
-                </com.google.android.material.card.MaterialCardView>
-            </io.pixeltether.room.TileGrid>
-        </LinearLayout>
-
-        <!-- MULTIPLAYER -->
-        <LinearLayout
-            android:id="@+id/pageMulti"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:orientation="vertical"
-            android:visibility="gone">
-
-            <io.pixeltether.room.TileGrid
-                android:id="@+id/multiTiles"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content">
-
-                <com.google.android.material.card.MaterialCardView
-                    android:id="@+id/tileCreate"
-                    style="@style/PT.Tile"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content">
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_gravity="center"
-                        android:gravity="center_horizontal"
-                        android:orientation="vertical"
-                        android:padding="12dp">
-
-                        <ImageView
-                            android:tag="tileIcon"
-                            android:layout_width="48dp"
-                            android:layout_height="48dp"
-                            android:importantForAccessibility="no"
-                            android:scaleType="fitCenter"
-                            android:src="@drawable/ic_tile_create" />
-
-                        <TextView
-                            android:tag="tileTitle"
-                            style="@style/PT.TileTitle"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
-                            android:ellipsize="end"
-                            android:gravity="center"
-                            android:maxLines="2"
-                            android:text="@string/tile_create"
-                            android:textSize="15sp" />
-
-                        <TextView
-                            android:id="@+id/tileCreateSub"
-                            style="@style/PT.TileSub"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="4dp"
-                            android:ellipsize="end"
-                            android:gravity="center"
-                            android:maxLines="2"
-                            android:text="@string/tile_create_sub"
-                            android:textSize="12sp" />
-                    </LinearLayout>
-                </com.google.android.material.card.MaterialCardView>
-
-                <com.google.android.material.card.MaterialCardView
-                    android:id="@+id/tileSearch"
-                    style="@style/PT.Tile"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content">
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_gravity="center"
-                        android:gravity="center_horizontal"
-                        android:orientation="vertical"
-                        android:padding="12dp">
-
-                        <ImageView
-                            android:tag="tileIcon"
-                            android:layout_width="48dp"
-                            android:layout_height="48dp"
-                            android:importantForAccessibility="no"
-                            android:scaleType="fitCenter"
-                            android:src="@drawable/ic_tile_search" />
-
-                        <TextView
-                            android:tag="tileTitle"
-                            style="@style/PT.TileTitle"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
-                            android:ellipsize="end"
-                            android:gravity="center"
-                            android:maxLines="2"
-                            android:text="@string/tile_search"
-                            android:textSize="15sp" />
-
-                        <TextView
-                            android:id="@+id/tileSearchSub"
-                            style="@style/PT.TileSub"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="4dp"
-                            android:ellipsize="end"
-                            android:gravity="center"
-                            android:maxLines="2"
-                            android:text="@string/tile_search_sub"
-                            android:textSize="12sp" />
-                    </LinearLayout>
-                </com.google.android.material.card.MaterialCardView>
-
-                <com.google.android.material.card.MaterialCardView
-                    android:id="@+id/tileConsole"
-                    style="@style/PT.Tile"
+                <!-- Console header bar: centered title + Back on the left for subpages + pixel underline accent -->
+                <FrameLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:visibility="gone">
+                    android:minHeight="40dp">
 
-                    <LinearLayout
+                    <TextView
+                        android:id="@+id/appTitle"
+                        style="@style/PT.AppTitle"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_gravity="center"
-                        android:gravity="center_horizontal"
-                        android:orientation="vertical"
-                        android:padding="12dp">
+                        android:text="@string/app_title_intro" />
 
-                        <ImageView
-                            android:tag="tileIcon"
-                            android:layout_width="48dp"
-                            android:layout_height="48dp"
-                            android:importantForAccessibility="no"
-                            android:scaleType="fitCenter"
-                            android:src="@drawable/ic_tile_console" />
+                    <TextView
+                        android:id="@+id/pageTitle"
+                        style="@style/PT.PageTitle"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_gravity="center"
+                        android:ellipsize="end"
+                        android:maxLines="2"
+                        android:paddingStart="80dp"
+                        android:paddingEnd="80dp"
+                        android:visibility="gone" />
 
-                        <TextView
-                            android:tag="tileTitle"
-                            style="@style/PT.TileTitle"
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/back"
+                        style="@style/Widget.Material3.Button.TextButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_gravity="start|center_vertical"
+                        android:fontFamily="monospace"
+                        android:minWidth="0dp"
+                        android:minHeight="36dp"
+                        android:paddingStart="8dp"
+                        android:paddingEnd="8dp"
+                        android:text="@string/nav_back"
+                        android:textColor="#9EE2D8"
+                        android:textSize="13sp"
+                        android:textStyle="bold"
+                        android:visibility="gone" />
+                </FrameLayout>
+
+                <View
+                    android:id="@+id/headerAccent"
+                    android:layout_width="match_parent"
+                    android:layout_height="4dp"
+                    android:layout_marginTop="4dp"
+                    android:background="@drawable/bg_header_accent" />
+
+                <io.pixeltether.room.PixeltheView
+                    android:id="@+id/buddy"
+                    android:layout_width="match_parent"
+                    android:layout_height="140dp"
+                    android:layout_marginTop="6dp" />
+
+
+                <TextView
+                    android:id="@+id/status"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:gravity="center"
+                    android:textAppearance="?attr/textAppearanceTitleMedium" />
+
+                <TextView
+                    android:id="@+id/hint"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:gravity="center"
+                    android:textAppearance="?attr/textAppearanceBodyMedium" />
+
+                <!-- HOME -->
+                <LinearLayout
+                    android:id="@+id/pageHome"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:clipChildren="false"
+                    android:clipToPadding="false"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:id="@+id/updateBanner"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginBottom="10dp"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:padding="8dp"
+                        android:textAppearance="?attr/textAppearanceBodyMedium"
+                        android:textColor="?attr/colorPrimary"
+                        android:visibility="gone" />
+
+                    <io.pixeltether.room.TileGrid
+                        android:id="@+id/homeTiles"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content">
+
+                        <com.google.android.material.card.MaterialCardView
+                            android:id="@+id/tileSolo"
+                            style="@style/PT.Tile"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content">
+
+                            <LinearLayout
+                                style="@style/PT.TileBody"
+                                android:layout_width="match_parent"
+                                android:layout_height="match_parent">
+
+                                <FrameLayout
+                                    style="@style/PT.TileIconBox"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content">
+
+                                    <ImageView
+                                        android:layout_width="48dp"
+                                        android:layout_height="48dp"
+                                        android:importantForAccessibility="no"
+                                        android:scaleType="fitCenter"
+                                        android:src="@drawable/ic_tile_solo"
+                                        android:tag="tileIcon" />
+                                </FrameLayout>
+
+                                <LinearLayout
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="8dp"
+                                    android:duplicateParentState="true"
+                                    android:gravity="center"
+                                    android:orientation="horizontal">
+
+                                    <TextView
+                                        style="@style/PT.TileCursor"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:tag="tileCursor" />
+
+                                    <TextView
+                                        style="@style/PT.TileTitle"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:tag="tileTitle"
+                                        android:text="@string/tile_solo" />
+                                </LinearLayout>
+
+                                <TextView
+                                    android:id="@+id/tileSoloSub"
+                                    style="@style/PT.TileSub"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:tag="tileSub"
+                                    android:text="@string/tile_solo_sub" />
+                            </LinearLayout>
+                        </com.google.android.material.card.MaterialCardView>
+
+                        <com.google.android.material.card.MaterialCardView
+                            android:id="@+id/tileMulti"
+                            style="@style/PT.Tile"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content">
+
+                            <LinearLayout
+                                style="@style/PT.TileBody"
+                                android:layout_width="match_parent"
+                                android:layout_height="match_parent">
+
+                                <FrameLayout
+                                    style="@style/PT.TileIconBox"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content">
+
+                                    <ImageView
+                                        android:layout_width="48dp"
+                                        android:layout_height="48dp"
+                                        android:importantForAccessibility="no"
+                                        android:scaleType="fitCenter"
+                                        android:src="@drawable/ic_tile_multi"
+                                        android:tag="tileIcon" />
+                                </FrameLayout>
+
+                                <LinearLayout
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="8dp"
+                                    android:duplicateParentState="true"
+                                    android:gravity="center"
+                                    android:orientation="horizontal">
+
+                                    <TextView
+                                        style="@style/PT.TileCursor"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:tag="tileCursor" />
+
+                                    <TextView
+                                        style="@style/PT.TileTitle"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:tag="tileTitle"
+                                        android:text="@string/tile_multi" />
+                                </LinearLayout>
+
+                                <TextView
+                                    android:id="@+id/tileMultiSub"
+                                    style="@style/PT.TileSub"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:tag="tileSub"
+                                    android:text="@string/tile_multi_sub" />
+                            </LinearLayout>
+                        </com.google.android.material.card.MaterialCardView>
+
+                        <com.google.android.material.card.MaterialCardView
+                            android:id="@+id/settings"
+                            style="@style/PT.Tile"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content">
+
+                            <LinearLayout
+                                style="@style/PT.TileBody"
+                                android:layout_width="match_parent"
+                                android:layout_height="match_parent">
+
+                                <FrameLayout
+                                    style="@style/PT.TileIconBox"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content">
+
+                                    <ImageView
+                                        android:layout_width="48dp"
+                                        android:layout_height="48dp"
+                                        android:importantForAccessibility="no"
+                                        android:scaleType="fitCenter"
+                                        android:src="@drawable/ic_tile_settings"
+                                        android:tag="tileIcon" />
+                                </FrameLayout>
+
+                                <LinearLayout
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="8dp"
+                                    android:duplicateParentState="true"
+                                    android:gravity="center"
+                                    android:orientation="horizontal">
+
+                                    <TextView
+                                        style="@style/PT.TileCursor"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:tag="tileCursor" />
+
+                                    <TextView
+                                        style="@style/PT.TileTitle"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:tag="tileTitle"
+                                        android:text="@string/settings" />
+                                </LinearLayout>
+
+                                <TextView
+                                    style="@style/PT.TileSub"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:tag="tileSub"
+                                    android:text="@string/tile_settings_sub" />
+                            </LinearLayout>
+                        </com.google.android.material.card.MaterialCardView>
+
+                        <com.google.android.material.card.MaterialCardView
+                            android:id="@+id/cores"
+                            style="@style/PT.Tile"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content">
+
+                            <LinearLayout
+                                style="@style/PT.TileBody"
+                                android:layout_width="match_parent"
+                                android:layout_height="match_parent">
+
+                                <FrameLayout
+                                    style="@style/PT.TileIconBox"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content">
+
+                                    <ImageView
+                                        android:layout_width="48dp"
+                                        android:layout_height="48dp"
+                                        android:importantForAccessibility="no"
+                                        android:scaleType="fitCenter"
+                                        android:src="@drawable/ic_tile_cores"
+                                        android:tag="tileIcon" />
+                                </FrameLayout>
+
+                                <LinearLayout
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="8dp"
+                                    android:duplicateParentState="true"
+                                    android:gravity="center"
+                                    android:orientation="horizontal">
+
+                                    <TextView
+                                        style="@style/PT.TileCursor"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:tag="tileCursor" />
+
+                                    <TextView
+                                        style="@style/PT.TileTitle"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:tag="tileTitle"
+                                        android:text="@string/update_cores" />
+                                </LinearLayout>
+
+                                <TextView
+                                    style="@style/PT.TileSub"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:tag="tileSub"
+                                    android:text="@string/tile_cores_sub" />
+                            </LinearLayout>
+                        </com.google.android.material.card.MaterialCardView>
+
+                        <com.google.android.material.card.MaterialCardView
+                            android:id="@+id/checkUpdate"
+                            style="@style/PT.Tile"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content">
+
+                            <LinearLayout
+                                style="@style/PT.TileBody"
+                                android:layout_width="match_parent"
+                                android:layout_height="match_parent">
+
+                                <FrameLayout
+                                    style="@style/PT.TileIconBox"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content">
+
+                                    <ImageView
+                                        android:layout_width="48dp"
+                                        android:layout_height="48dp"
+                                        android:importantForAccessibility="no"
+                                        android:scaleType="fitCenter"
+                                        android:src="@drawable/ic_tile_update"
+                                        android:tag="tileIcon" />
+                                </FrameLayout>
+
+                                <LinearLayout
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="8dp"
+                                    android:duplicateParentState="true"
+                                    android:gravity="center"
+                                    android:orientation="horizontal">
+
+                                    <TextView
+                                        style="@style/PT.TileCursor"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:tag="tileCursor" />
+
+                                    <TextView
+                                        style="@style/PT.TileTitle"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:tag="tileTitle"
+                                        android:text="@string/check_update" />
+                                </LinearLayout>
+
+                                <TextView
+                                    style="@style/PT.TileSub"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:tag="tileSub"
+                                    android:text="@string/tile_update_sub" />
+                            </LinearLayout>
+                        </com.google.android.material.card.MaterialCardView>
+
+                        <com.google.android.material.card.MaterialCardView
+                            android:id="@+id/licenses"
+                            style="@style/PT.Tile"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content">
+
+                            <LinearLayout
+                                style="@style/PT.TileBody"
+                                android:layout_width="match_parent"
+                                android:layout_height="match_parent">
+
+                                <FrameLayout
+                                    style="@style/PT.TileIconBox"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content">
+
+                                    <ImageView
+                                        android:layout_width="48dp"
+                                        android:layout_height="48dp"
+                                        android:importantForAccessibility="no"
+                                        android:scaleType="fitCenter"
+                                        android:src="@drawable/ic_tile_licenses"
+                                        android:tag="tileIcon" />
+                                </FrameLayout>
+
+                                <LinearLayout
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="8dp"
+                                    android:duplicateParentState="true"
+                                    android:gravity="center"
+                                    android:orientation="horizontal">
+
+                                    <TextView
+                                        style="@style/PT.TileCursor"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:tag="tileCursor" />
+
+                                    <TextView
+                                        style="@style/PT.TileTitle"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:tag="tileTitle"
+                                        android:text="@string/licenses" />
+                                </LinearLayout>
+
+                                <TextView
+                                    style="@style/PT.TileSub"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:tag="tileSub"
+                                    android:text="@string/tile_licenses_sub" />
+                            </LinearLayout>
+                        </com.google.android.material.card.MaterialCardView>
+
+                        <com.google.android.material.card.MaterialCardView
+                            android:id="@+id/exitApp"
+                            style="@style/PT.Tile"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content">
+
+                            <LinearLayout
+                                style="@style/PT.TileBody"
+                                android:layout_width="match_parent"
+                                android:layout_height="match_parent">
+
+                                <FrameLayout
+                                    style="@style/PT.TileIconBox"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content">
+
+                                    <ImageView
+                                        android:layout_width="48dp"
+                                        android:layout_height="48dp"
+                                        android:importantForAccessibility="no"
+                                        android:scaleType="fitCenter"
+                                        android:src="@drawable/ic_tile_exit"
+                                        android:tag="tileIcon" />
+                                </FrameLayout>
+
+                                <LinearLayout
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="8dp"
+                                    android:duplicateParentState="true"
+                                    android:gravity="center"
+                                    android:orientation="horizontal">
+
+                                    <TextView
+                                        style="@style/PT.TileCursor"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:tag="tileCursor" />
+
+                                    <TextView
+                                        style="@style/PT.TileTitle"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:tag="tileTitle"
+                                        android:text="@string/exit_app" />
+                                </LinearLayout>
+
+                                <TextView
+                                    style="@style/PT.TileSub"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:tag="tileSub"
+                                    android:text="@string/tile_exit_sub" />
+                            </LinearLayout>
+                        </com.google.android.material.card.MaterialCardView>
+                    </io.pixeltether.room.TileGrid>
+                </LinearLayout>
+
+                <!-- MULTIPLAYER -->
+                <LinearLayout
+                    android:id="@+id/pageMulti"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:clipChildren="false"
+                    android:clipToPadding="false"
+                    android:orientation="vertical"
+                    android:visibility="gone">
+
+                    <io.pixeltether.room.TileGrid
+                        android:id="@+id/multiTiles"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content">
+
+                        <com.google.android.material.card.MaterialCardView
+                            android:id="@+id/tileCreate"
+                            style="@style/PT.Tile"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content">
+
+                            <LinearLayout
+                                style="@style/PT.TileBody"
+                                android:layout_width="match_parent"
+                                android:layout_height="match_parent">
+
+                                <FrameLayout
+                                    style="@style/PT.TileIconBox"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content">
+
+                                    <ImageView
+                                        android:layout_width="48dp"
+                                        android:layout_height="48dp"
+                                        android:importantForAccessibility="no"
+                                        android:scaleType="fitCenter"
+                                        android:src="@drawable/ic_tile_create"
+                                        android:tag="tileIcon" />
+                                </FrameLayout>
+
+                                <LinearLayout
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="8dp"
+                                    android:duplicateParentState="true"
+                                    android:gravity="center"
+                                    android:orientation="horizontal">
+
+                                    <TextView
+                                        style="@style/PT.TileCursor"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:tag="tileCursor" />
+
+                                    <TextView
+                                        style="@style/PT.TileTitle"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:tag="tileTitle"
+                                        android:text="@string/tile_create" />
+                                </LinearLayout>
+
+                                <TextView
+                                    android:id="@+id/tileCreateSub"
+                                    style="@style/PT.TileSub"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:tag="tileSub"
+                                    android:text="@string/tile_create_sub" />
+                            </LinearLayout>
+                        </com.google.android.material.card.MaterialCardView>
+
+                        <com.google.android.material.card.MaterialCardView
+                            android:id="@+id/tileSearch"
+                            style="@style/PT.Tile"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content">
+
+                            <LinearLayout
+                                style="@style/PT.TileBody"
+                                android:layout_width="match_parent"
+                                android:layout_height="match_parent">
+
+                                <FrameLayout
+                                    style="@style/PT.TileIconBox"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content">
+
+                                    <ImageView
+                                        android:layout_width="48dp"
+                                        android:layout_height="48dp"
+                                        android:importantForAccessibility="no"
+                                        android:scaleType="fitCenter"
+                                        android:src="@drawable/ic_tile_search"
+                                        android:tag="tileIcon" />
+                                </FrameLayout>
+
+                                <LinearLayout
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="8dp"
+                                    android:duplicateParentState="true"
+                                    android:gravity="center"
+                                    android:orientation="horizontal">
+
+                                    <TextView
+                                        style="@style/PT.TileCursor"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:tag="tileCursor" />
+
+                                    <TextView
+                                        style="@style/PT.TileTitle"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:tag="tileTitle"
+                                        android:text="@string/tile_search" />
+                                </LinearLayout>
+
+                                <TextView
+                                    android:id="@+id/tileSearchSub"
+                                    style="@style/PT.TileSub"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:tag="tileSub"
+                                    android:text="@string/tile_search_sub" />
+                            </LinearLayout>
+                        </com.google.android.material.card.MaterialCardView>
+
+                        <com.google.android.material.card.MaterialCardView
+                            android:id="@+id/tileConsole"
+                            style="@style/PT.Tile"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
-                            android:ellipsize="end"
-                            android:gravity="center"
-                            android:maxLines="2"
-                            android:text="@string/tile_console"
-                            android:textSize="15sp" />
+                            android:visibility="gone">
 
-                        <TextView
-                            android:id="@+id/tileConsoleSub"
-                            style="@style/PT.TileSub"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="4dp"
-                            android:ellipsize="end"
-                            android:gravity="center"
-                            android:maxLines="2"
-                            android:text="@string/tile_console_sub"
-                            android:textSize="12sp" />
-                    </LinearLayout>
-                </com.google.android.material.card.MaterialCardView>
-            </io.pixeltether.room.TileGrid>
-        </LinearLayout>
+                            <LinearLayout
+                                style="@style/PT.TileBody"
+                                android:layout_width="match_parent"
+                                android:layout_height="match_parent">
 
-        <!-- CREATE A ROOM -->
+                                <FrameLayout
+                                    style="@style/PT.TileIconBox"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content">
+
+                                    <ImageView
+                                        android:layout_width="48dp"
+                                        android:layout_height="48dp"
+                                        android:importantForAccessibility="no"
+                                        android:scaleType="fitCenter"
+                                        android:src="@drawable/ic_tile_console"
+                                        android:tag="tileIcon" />
+                                </FrameLayout>
+
+                                <LinearLayout
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="8dp"
+                                    android:duplicateParentState="true"
+                                    android:gravity="center"
+                                    android:orientation="horizontal">
+
+                                    <TextView
+                                        style="@style/PT.TileCursor"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:tag="tileCursor" />
+
+                                    <TextView
+                                        style="@style/PT.TileTitle"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:tag="tileTitle"
+                                        android:text="@string/tile_console" />
+                                </LinearLayout>
+
+                                <TextView
+                                    android:id="@+id/tileConsoleSub"
+                                    style="@style/PT.TileSub"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:tag="tileSub"
+                                    android:text="@string/tile_console_sub" />
+                            </LinearLayout>
+                        </com.google.android.material.card.MaterialCardView>
+                    </io.pixeltether.room.TileGrid>
+                </LinearLayout>
+
+        <!-- CREATE A ROOM: console-style 3-stage flow (1 SYSTEM + 2 ROOM SETUP when closed; 3 LOBBY when open) -->
         <LinearLayout
             android:id="@+id/pageCreate"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:clipChildren="false"
+            android:clipToPadding="false"
             android:orientation="vertical"
             android:visibility="gone">
 
-    <com.google.android.material.textfield.TextInputLayout
-        android:id="@+id/nameLayout"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="16dp"
-        android:hint="@string/room_name">
-
-        <com.google.android.material.textfield.TextInputEditText
-            android:id="@+id/name"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:inputType="text"
-            android:maxLength="22"
-            android:singleLine="true" />
-    </com.google.android.material.textfield.TextInputLayout>
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/openClose"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:text="@string/open_room" />
-
-    <com.google.android.material.card.MaterialCardView
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="12dp"
-        app:contentPadding="12dp">
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="vertical">
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="@string/opts_band"
-                android:textAppearance="?attr/textAppearanceTitleSmall" />
-
-            <com.google.android.material.button.MaterialButtonToggleGroup
-                android:id="@+id/bandGroup"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                app:selectionRequired="true"
-                app:singleSelection="true">
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/band24"
-                    style="?attr/materialButtonOutlinedStyle"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:text="@string/band_24" />
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/band5"
-                    style="?attr/materialButtonOutlinedStyle"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:text="@string/band_5" />
-            </com.google.android.material.button.MaterialButtonToggleGroup>
-
-            <TextView
-                android:id="@+id/bandNote"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="@string/band_5_unsupported"
-                android:textAppearance="?attr/textAppearanceBodySmall"
-                android:visibility="gone" />
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:text="@string/opts_quality"
-                android:textAppearance="?attr/textAppearanceTitleSmall" />
-
-            <com.google.android.material.button.MaterialButtonToggleGroup
-                android:id="@+id/qualityGroup"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                app:selectionRequired="true"
-                app:singleSelection="true">
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/q0"
-                    style="?attr/materialButtonOutlinedStyle"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:text="@string/q_normal" />
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/q1"
-                    style="?attr/materialButtonOutlinedStyle"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:text="@string/q_opt" />
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/q2"
-                    style="?attr/materialButtonOutlinedStyle"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:text="@string/q_turbo" />
-            </com.google.android.material.button.MaterialButtonToggleGroup>
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="@string/q_hint"
-                android:textAppearance="?attr/textAppearanceBodySmall" />
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:text="@string/opts_system"
-                android:textAppearance="?attr/textAppearanceTitleSmall" />
-
-            <RadioGroup
-                android:id="@+id/systemGroup"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content">
-
-                <RadioButton
-                    android:id="@+id/sysGba"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:checked="true"
-                    android:minHeight="44dp"
-                    android:text="@string/sys_gba" />
-
-                <RadioButton
-                    android:id="@+id/sysNes"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:minHeight="44dp"
-                    android:text="@string/sys_nes" />
-
-                <RadioButton
-                    android:id="@+id/sysSnes"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:minHeight="44dp"
-                    android:text="@string/sys_snes" />
-
-                <RadioButton
-                    android:id="@+id/sysNeo"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:minHeight="44dp"
-                    android:text="@string/sys_neo" />
-
-                <RadioButton
-                    android:id="@+id/sysGb"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:enabled="false"
-                    android:minHeight="44dp"
-                    android:text="@string/sys_gb" />
-
-                <RadioButton
-                    android:id="@+id/sysPsx"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:enabled="false"
-                    android:minHeight="44dp"
-                    android:text="@string/sys_psx" />
-
-                <RadioButton
-                    android:id="@+id/sysN64"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:enabled="false"
-                    android:minHeight="44dp"
-                    android:text="@string/sys_n64" />
-            </RadioGroup>
-
-            <TextView
-                android:id="@+id/roomCapText"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:textAppearance="?attr/textAppearanceBodySmall" />
-
-            <com.google.android.material.materialswitch.MaterialSwitch
-                android:id="@+id/bgOff"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:text="@string/bg_off" />
-
-            <com.google.android.material.materialswitch.MaterialSwitch
-                android:id="@+id/playLocal"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="@string/play_local" />
-
+            <!-- CLOSED STAGES: 1. SYSTEM + 2. ROOM SETUP -->
             <LinearLayout
-                android:id="@+id/localBox"
+                android:id="@+id/createClosedBox"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:visibility="gone">
+                android:clipChildren="false"
+                android:clipToPadding="false"
+                android:orientation="vertical">
 
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/pickFolder"
-                    style="@style/Widget.Material3.Button.OutlinedButton"
+                <!-- STAGE 1: SYSTEM -->
+                <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:text="@string/pick_folder" />
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        style="@style/PT.SectionLabel"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="@string/stage_system" />
+
+                    <TextView
+                        android:id="@+id/roomCapText"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:fontFamily="monospace"
+                        android:textColor="#C9C3E8"
+                        android:textSize="11sp" />
+                </LinearLayout>
+
+                <io.pixeltether.room.TileGrid
+                    android:id="@+id/systemGroup"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp">
+
+                    <!-- GBA (4P) -->
+                    <com.google.android.material.card.MaterialCardView
+                        android:id="@+id/sysGba"
+                        style="@style/PT.Tile"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content">
+
+                        <FrameLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="match_parent"
+                            android:background="@drawable/bg_tile"
+                            android:duplicateParentState="true">
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="match_parent"
+                                android:duplicateParentState="true"
+                                android:gravity="center"
+                                android:orientation="vertical"
+                                android:padding="12dp">
+
+                                <FrameLayout
+                                    style="@style/PT.TileIconBox"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content">
+
+                                    <ImageView
+                                        android:layout_width="48dp"
+                                        android:layout_height="48dp"
+                                        android:importantForAccessibility="no"
+                                        android:scaleType="fitCenter"
+                                        android:src="@drawable/ic_sys_gba"
+                                        android:tag="tileIcon" />
+                                </FrameLayout>
+
+                                <LinearLayout
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="8dp"
+                                    android:duplicateParentState="true"
+                                    android:gravity="center"
+                                    android:orientation="horizontal">
+
+                                    <TextView
+                                        style="@style/PT.TileCursor"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:tag="tileCursor" />
+
+                                    <TextView
+                                        style="@style/PT.TileTitle"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:tag="tileTitle"
+                                        android:text="@string/sys_gba" />
+                                </LinearLayout>
+                            </LinearLayout>
+
+                            <TextView
+                                android:id="@+id/sysGbaCap"
+                                style="@style/PT.CapBadge"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_gravity="top|end"
+                                android:layout_marginTop="8dp"
+                                android:layout_marginEnd="8dp"
+                                android:importantForAccessibility="no" />
+                        </FrameLayout>
+                    </com.google.android.material.card.MaterialCardView>
+
+                    <!-- NES (2P) -->
+                    <com.google.android.material.card.MaterialCardView
+                        android:id="@+id/sysNes"
+                        style="@style/PT.Tile"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content">
+
+                        <FrameLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="match_parent"
+                            android:background="@drawable/bg_tile"
+                            android:duplicateParentState="true">
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="match_parent"
+                                android:duplicateParentState="true"
+                                android:gravity="center"
+                                android:orientation="vertical"
+                                android:padding="12dp">
+
+                                <FrameLayout
+                                    style="@style/PT.TileIconBox"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content">
+
+                                    <ImageView
+                                        android:layout_width="48dp"
+                                        android:layout_height="48dp"
+                                        android:importantForAccessibility="no"
+                                        android:scaleType="fitCenter"
+                                        android:src="@drawable/ic_sys_nes"
+                                        android:tag="tileIcon" />
+                                </FrameLayout>
+
+                                <LinearLayout
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="8dp"
+                                    android:duplicateParentState="true"
+                                    android:gravity="center"
+                                    android:orientation="horizontal">
+
+                                    <TextView
+                                        style="@style/PT.TileCursor"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:tag="tileCursor" />
+
+                                    <TextView
+                                        style="@style/PT.TileTitle"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:tag="tileTitle"
+                                        android:text="@string/sys_nes" />
+                                </LinearLayout>
+                            </LinearLayout>
+
+                            <TextView
+                                android:id="@+id/sysNesCap"
+                                style="@style/PT.CapBadge"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_gravity="top|end"
+                                android:layout_marginTop="8dp"
+                                android:layout_marginEnd="8dp"
+                                android:importantForAccessibility="no" />
+                        </FrameLayout>
+                    </com.google.android.material.card.MaterialCardView>
+
+                    <!-- SNES (2P) -->
+                    <com.google.android.material.card.MaterialCardView
+                        android:id="@+id/sysSnes"
+                        style="@style/PT.Tile"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content">
+
+                        <FrameLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="match_parent"
+                            android:background="@drawable/bg_tile"
+                            android:duplicateParentState="true">
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="match_parent"
+                                android:duplicateParentState="true"
+                                android:gravity="center"
+                                android:orientation="vertical"
+                                android:padding="12dp">
+
+                                <FrameLayout
+                                    style="@style/PT.TileIconBox"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content">
+
+                                    <ImageView
+                                        android:layout_width="48dp"
+                                        android:layout_height="48dp"
+                                        android:importantForAccessibility="no"
+                                        android:scaleType="fitCenter"
+                                        android:src="@drawable/ic_sys_snes"
+                                        android:tag="tileIcon" />
+                                </FrameLayout>
+
+                                <LinearLayout
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="8dp"
+                                    android:duplicateParentState="true"
+                                    android:gravity="center"
+                                    android:orientation="horizontal">
+
+                                    <TextView
+                                        style="@style/PT.TileCursor"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:tag="tileCursor" />
+
+                                    <TextView
+                                        style="@style/PT.TileTitle"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:tag="tileTitle"
+                                        android:text="@string/sys_snes" />
+                                </LinearLayout>
+                            </LinearLayout>
+
+                            <TextView
+                                android:id="@+id/sysSnesCap"
+                                style="@style/PT.CapBadge"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_gravity="top|end"
+                                android:layout_marginTop="8dp"
+                                android:layout_marginEnd="8dp"
+                                android:importantForAccessibility="no" />
+                        </FrameLayout>
+                    </com.google.android.material.card.MaterialCardView>
+
+                    <!-- Neo Geo (2P) -->
+                    <com.google.android.material.card.MaterialCardView
+                        android:id="@+id/sysNeo"
+                        style="@style/PT.Tile"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content">
+
+                        <FrameLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="match_parent"
+                            android:background="@drawable/bg_tile"
+                            android:duplicateParentState="true">
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="match_parent"
+                                android:duplicateParentState="true"
+                                android:gravity="center"
+                                android:orientation="vertical"
+                                android:padding="12dp">
+
+                                <FrameLayout
+                                    style="@style/PT.TileIconBox"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content">
+
+                                    <ImageView
+                                        android:layout_width="48dp"
+                                        android:layout_height="48dp"
+                                        android:importantForAccessibility="no"
+                                        android:scaleType="fitCenter"
+                                        android:src="@drawable/ic_sys_neogeo"
+                                        android:tag="tileIcon" />
+                                </FrameLayout>
+
+                                <LinearLayout
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="8dp"
+                                    android:duplicateParentState="true"
+                                    android:gravity="center"
+                                    android:orientation="horizontal">
+
+                                    <TextView
+                                        style="@style/PT.TileCursor"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:tag="tileCursor" />
+
+                                    <TextView
+                                        style="@style/PT.TileTitle"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:tag="tileTitle"
+                                        android:text="@string/sys_neo" />
+                                </LinearLayout>
+
+                                <TextView
+                                    style="@style/PT.TileSub"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:tag="tileSub"
+                                    android:visibility="gone" />
+                            </LinearLayout>
+
+                            <TextView
+                                android:id="@+id/sysNeoCap"
+                                style="@style/PT.CapBadge"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_gravity="top|end"
+                                android:layout_marginTop="8dp"
+                                android:layout_marginEnd="8dp"
+                                android:importantForAccessibility="no" />
+                        </FrameLayout>
+                    </com.google.android.material.card.MaterialCardView>
+
+                    <!-- GB / GBC (SOON, disabled) -->
+                    <com.google.android.material.card.MaterialCardView
+                        android:id="@+id/sysGb"
+                        style="@style/PT.Tile"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:clickable="false"
+                        android:enabled="false"
+                        android:focusable="false">
+
+                        <FrameLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="match_parent"
+                            android:background="@drawable/bg_tile"
+                            android:duplicateParentState="true">
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="match_parent"
+                                android:duplicateParentState="true"
+                                android:gravity="center"
+                                android:orientation="vertical"
+                                android:padding="12dp">
+
+                                <FrameLayout
+                                    style="@style/PT.TileIconBox"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content">
+
+                                    <ImageView
+                                        android:layout_width="48dp"
+                                        android:layout_height="48dp"
+                                        android:importantForAccessibility="no"
+                                        android:scaleType="fitCenter"
+                                        android:src="@drawable/ic_sys_gb"
+                                        android:tag="tileIcon" />
+                                </FrameLayout>
+
+                                <LinearLayout
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="8dp"
+                                    android:duplicateParentState="true"
+                                    android:gravity="center"
+                                    android:orientation="horizontal">
+
+                                    <TextView
+                                        style="@style/PT.TileCursor"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:tag="tileCursor" />
+
+                                    <TextView
+                                        style="@style/PT.TileTitle"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:tag="tileTitle"
+                                        android:text="@string/sys_gb_short" />
+                                </LinearLayout>
+
+                                <TextView
+                                    style="@style/PT.TileSub"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:fontFamily="monospace"
+                                    android:tag="tileSub"
+                                    android:text="@string/sys_soon_badge"
+                                    android:textColor="#FFCF5A"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+
+                            <TextView
+                                android:id="@+id/sysGbCap"
+                                style="@style/PT.CapBadge"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_gravity="top|end"
+                                android:layout_marginTop="8dp"
+                                android:layout_marginEnd="8dp"
+                                android:importantForAccessibility="no" />
+                        </FrameLayout>
+                    </com.google.android.material.card.MaterialCardView>
+
+                    <!-- PS1 (2P) -->
+                    <com.google.android.material.card.MaterialCardView
+                        android:id="@+id/sysPsx"
+                        style="@style/PT.Tile"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:clickable="false"
+                        android:enabled="false"
+                        android:focusable="false">
+
+                        <FrameLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="match_parent"
+                            android:background="@drawable/bg_tile"
+                            android:duplicateParentState="true">
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="match_parent"
+                                android:duplicateParentState="true"
+                                android:gravity="center"
+                                android:orientation="vertical"
+                                android:padding="12dp">
+
+                                <FrameLayout
+                                    style="@style/PT.TileIconBox"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content">
+
+                                    <ImageView
+                                        android:layout_width="48dp"
+                                        android:layout_height="48dp"
+                                        android:importantForAccessibility="no"
+                                        android:scaleType="fitCenter"
+                                        android:src="@drawable/ic_sys_psx"
+                                        android:tag="tileIcon" />
+                                </FrameLayout>
+
+                                <LinearLayout
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="8dp"
+                                    android:duplicateParentState="true"
+                                    android:gravity="center"
+                                    android:orientation="horizontal">
+
+                                    <TextView
+                                        style="@style/PT.TileCursor"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:tag="tileCursor" />
+
+                                    <TextView
+                                        style="@style/PT.TileTitle"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:tag="tileTitle"
+                                        android:text="@string/sys_psx_short" />
+                                </LinearLayout>
+
+                                <TextView
+                                    style="@style/PT.TileSub"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:fontFamily="monospace"
+                                    android:tag="tileSub"
+                                    android:text="@string/sys_soon_badge"
+                                    android:textColor="#FFCF5A"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+
+                            <TextView
+                                android:id="@+id/sysPsxCap"
+                                style="@style/PT.CapBadge"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_gravity="top|end"
+                                android:layout_marginTop="8dp"
+                                android:layout_marginEnd="8dp"
+                                android:importantForAccessibility="no" />
+                        </FrameLayout>
+                    </com.google.android.material.card.MaterialCardView>
+
+                    <!-- N64 (EXPERIMENTAL: the phone hosts the room, consoles play) -->
+                    <com.google.android.material.card.MaterialCardView
+                        android:id="@+id/sysN64"
+                        style="@style/PT.Tile"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:clickable="false"
+                        android:enabled="false"
+                        android:focusable="false">
+
+                        <FrameLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="match_parent"
+                            android:background="@drawable/bg_tile"
+                            android:duplicateParentState="true">
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="match_parent"
+                                android:duplicateParentState="true"
+                                android:gravity="center"
+                                android:orientation="vertical"
+                                android:padding="12dp">
+
+                                <FrameLayout
+                                    style="@style/PT.TileIconBox"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content">
+
+                                    <ImageView
+                                        android:layout_width="48dp"
+                                        android:layout_height="48dp"
+                                        android:importantForAccessibility="no"
+                                        android:scaleType="fitCenter"
+                                        android:src="@drawable/ic_sys_n64"
+                                        android:tag="tileIcon" />
+                                </FrameLayout>
+
+                                <LinearLayout
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="8dp"
+                                    android:duplicateParentState="true"
+                                    android:gravity="center"
+                                    android:orientation="horizontal">
+
+                                    <TextView
+                                        style="@style/PT.TileCursor"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:tag="tileCursor" />
+
+                                    <TextView
+                                        style="@style/PT.TileTitle"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:tag="tileTitle"
+                                        android:text="@string/sys_n64_short" />
+                                </LinearLayout>
+
+                                <TextView
+                                    style="@style/PT.TileSub"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:fontFamily="monospace"
+                                    android:tag="tileSub"
+                                    android:text="@string/sys_soon_badge"
+                                    android:textColor="#FFCF5A"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+
+                            <TextView
+                                android:id="@+id/sysN64Cap"
+                                style="@style/PT.CapBadge"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_gravity="top|end"
+                                android:layout_marginTop="8dp"
+                                android:layout_marginEnd="8dp"
+                                android:importantForAccessibility="no" />
+                        </FrameLayout>
+                    </com.google.android.material.card.MaterialCardView>
+                </io.pixeltether.room.TileGrid>
+
+                <!-- STAGE 2: ROOM SETUP -->
+                <TextView
+                    style="@style/PT.SectionLabel"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="18dp"
+                    android:text="@string/stage_setup" />
+
+                <!-- Pixel name plate: tapping / A opens dialog to edit room name -->
+                <com.google.android.material.card.MaterialCardView
+                    android:id="@+id/namePlate"
+                    style="@style/PT.OptionTile"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:background="@drawable/bg_tile"
+                        android:duplicateParentState="true"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:paddingStart="14dp"
+                        android:paddingTop="12dp"
+                        android:paddingEnd="14dp"
+                        android:paddingBottom="12dp">
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="10dp"
+                            android:layout_weight="1"
+                            android:duplicateParentState="true"
+                            android:orientation="vertical">
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:fontFamily="monospace"
+                                android:letterSpacing="0.08"
+                                android:text="@string/room_name"
+                                android:textAllCaps="true"
+                                android:textColor="#9EE2D8"
+                                android:textSize="11sp"
+                                android:textStyle="bold" />
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="2dp"
+                                android:duplicateParentState="true"
+                                android:gravity="center_vertical"
+                                android:orientation="horizontal">
+
+                                <TextView
+                                    style="@style/PT.TileCursor"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:tag="tileCursor" />
+
+                                <TextView
+                                    android:id="@+id/nameValue"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:ellipsize="end"
+                                    android:fontFamily="monospace"
+                                    android:letterSpacing="0.05"
+                                    android:maxLines="1"
+                                    android:tag="tileTitle"
+                                    android:textColor="#FFFFFF"
+                                    android:textSize="17sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+                        </LinearLayout>
+
+                        <TextView
+                            style="@style/PT.CapBadge"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:importantForAccessibility="no"
+                            android:paddingStart="10dp"
+                            android:paddingTop="5dp"
+                            android:paddingEnd="10dp"
+                            android:paddingBottom="5dp"
+                            android:text="@string/name_edit_hint"
+                            android:textColor="#43D1C0"
+                            android:textSize="11sp" />
+                    </LinearLayout>
+                </com.google.android.material.card.MaterialCardView>
+
+                <!-- Wi-Fi Band (2 tiles) -->
+                <TextView
+                    style="@style/PT.SectionLabel"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="14dp"
+                    android:text="@string/opts_band" />
+
+                <io.pixeltether.room.TileGrid
+                    android:id="@+id/bandGroup"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp">
+
+                    <com.google.android.material.card.MaterialCardView
+                        android:id="@+id/band24"
+                        style="@style/PT.OptionTile"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content">
+
+                        <LinearLayout
+                            style="@style/PT.TileBody"
+                            android:layout_width="match_parent"
+                            android:layout_height="match_parent"
+                            android:padding="10dp">
+
+                            <FrameLayout
+                                style="@style/PT.TileIconBox"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:padding="4dp">
+
+                                <ImageView
+                                    android:layout_width="28dp"
+                                    android:layout_height="28dp"
+                                    android:importantForAccessibility="no"
+                                    android:scaleType="fitCenter"
+                                    android:src="@drawable/ic_opt_wifi" />
+                            </FrameLayout>
+
+                            <LinearLayout
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp"
+                                android:duplicateParentState="true"
+                                android:gravity="center"
+                                android:orientation="horizontal">
+
+                                <TextView
+                                    style="@style/PT.TileCursor"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:tag="tileCursor" />
+
+                                <TextView
+                                    style="@style/PT.TileTitle"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:tag="tileTitle"
+                                    android:text="@string/band_24"
+                                    android:textSize="13sp" />
+                            </LinearLayout>
+
+                            <TextView
+                                style="@style/PT.TileSub"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:tag="tileSub"
+                                android:text="@string/band_24_sub"
+                                android:textSize="11sp" />
+                        </LinearLayout>
+                    </com.google.android.material.card.MaterialCardView>
+
+                    <com.google.android.material.card.MaterialCardView
+                        android:id="@+id/band5"
+                        style="@style/PT.OptionTile"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content">
+
+                        <LinearLayout
+                            style="@style/PT.TileBody"
+                            android:layout_width="match_parent"
+                            android:layout_height="match_parent"
+                            android:padding="10dp">
+
+                            <FrameLayout
+                                style="@style/PT.TileIconBox"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:padding="4dp">
+
+                                <ImageView
+                                    android:layout_width="28dp"
+                                    android:layout_height="28dp"
+                                    android:importantForAccessibility="no"
+                                    android:scaleType="fitCenter"
+                                    android:src="@drawable/ic_opt_wifi" />
+                            </FrameLayout>
+
+                            <LinearLayout
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp"
+                                android:duplicateParentState="true"
+                                android:gravity="center"
+                                android:orientation="horizontal">
+
+                                <TextView
+                                    style="@style/PT.TileCursor"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:tag="tileCursor" />
+
+                                <TextView
+                                    style="@style/PT.TileTitle"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:tag="tileTitle"
+                                    android:text="@string/band_5"
+                                    android:textSize="13sp" />
+                            </LinearLayout>
+
+                            <TextView
+                                style="@style/PT.TileSub"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:tag="tileSub"
+                                android:text="@string/band_5_sub"
+                                android:textSize="11sp" />
+                        </LinearLayout>
+                    </com.google.android.material.card.MaterialCardView>
+                </io.pixeltether.room.TileGrid>
 
                 <TextView
-                    android:id="@+id/folderText"
+                    android:id="@+id/bandNote"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:textAppearance="?attr/textAppearanceBodySmall" />
+                    android:layout_marginTop="4dp"
+                    android:fontFamily="monospace"
+                    android:paddingStart="4dp"
+                    android:paddingEnd="4dp"
+                    android:text="@string/band_5_unsupported"
+                    android:textColor="#FFCF5A"
+                    android:textSize="11sp"
+                    android:visibility="gone" />
 
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/pickRom"
-                    style="@style/Widget.Material3.Button.OutlinedButton"
+                <!-- Connection Quality (3 tiles + 1-line explanation of selected one) -->
+                <TextView
+                    style="@style/PT.SectionLabel"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:text="@string/pick_rom" />
+                    android:layout_marginTop="14dp"
+                    android:text="@string/opts_quality" />
+
+                <io.pixeltether.room.TileGrid
+                    android:id="@+id/qualityGroup"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp">
+
+                    <com.google.android.material.card.MaterialCardView
+                        android:id="@+id/q0"
+                        style="@style/PT.OptionTile"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content">
+
+                        <LinearLayout
+                            style="@style/PT.TileBody"
+                            android:layout_width="match_parent"
+                            android:layout_height="match_parent"
+                            android:padding="10dp">
+
+                            <FrameLayout
+                                style="@style/PT.TileIconBox"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:padding="4dp">
+
+                                <ImageView
+                                    android:layout_width="28dp"
+                                    android:layout_height="28dp"
+                                    android:importantForAccessibility="no"
+                                    android:scaleType="fitCenter"
+                                    android:src="@drawable/ic_tile_battery" />
+                            </FrameLayout>
+
+                            <LinearLayout
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp"
+                                android:duplicateParentState="true"
+                                android:gravity="center"
+                                android:orientation="horizontal">
+
+                                <TextView
+                                    style="@style/PT.TileCursor"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:tag="tileCursor" />
+
+                                <TextView
+                                    style="@style/PT.TileTitle"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:tag="tileTitle"
+                                    android:text="@string/q_normal"
+                                    android:textSize="13sp" />
+                            </LinearLayout>
+                        </LinearLayout>
+                    </com.google.android.material.card.MaterialCardView>
+
+                    <com.google.android.material.card.MaterialCardView
+                        android:id="@+id/q1"
+                        style="@style/PT.OptionTile"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content">
+
+                        <LinearLayout
+                            style="@style/PT.TileBody"
+                            android:layout_width="match_parent"
+                            android:layout_height="match_parent"
+                            android:padding="10dp">
+
+                            <FrameLayout
+                                style="@style/PT.TileIconBox"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:padding="4dp">
+
+                                <ImageView
+                                    android:layout_width="28dp"
+                                    android:layout_height="28dp"
+                                    android:importantForAccessibility="no"
+                                    android:scaleType="fitCenter"
+                                    android:src="@drawable/ic_tile_perf" />
+                            </FrameLayout>
+
+                            <LinearLayout
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp"
+                                android:duplicateParentState="true"
+                                android:gravity="center"
+                                android:orientation="horizontal">
+
+                                <TextView
+                                    style="@style/PT.TileCursor"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:tag="tileCursor" />
+
+                                <TextView
+                                    style="@style/PT.TileTitle"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:tag="tileTitle"
+                                    android:text="@string/q_opt"
+                                    android:textSize="13sp" />
+                            </LinearLayout>
+                        </LinearLayout>
+                    </com.google.android.material.card.MaterialCardView>
+
+                    <com.google.android.material.card.MaterialCardView
+                        android:id="@+id/q2"
+                        style="@style/PT.OptionTile"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content">
+
+                        <LinearLayout
+                            style="@style/PT.TileBody"
+                            android:layout_width="match_parent"
+                            android:layout_height="match_parent"
+                            android:padding="10dp">
+
+                            <FrameLayout
+                                style="@style/PT.TileIconBox"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:padding="4dp">
+
+                                <ImageView
+                                    android:layout_width="28dp"
+                                    android:layout_height="28dp"
+                                    android:importantForAccessibility="no"
+                                    android:scaleType="fitCenter"
+                                    android:src="@drawable/ic_opt_turbo" />
+                            </FrameLayout>
+
+                            <LinearLayout
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp"
+                                android:duplicateParentState="true"
+                                android:gravity="center"
+                                android:orientation="horizontal">
+
+                                <TextView
+                                    style="@style/PT.TileCursor"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:tag="tileCursor" />
+
+                                <TextView
+                                    style="@style/PT.TileTitle"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:tag="tileTitle"
+                                    android:text="@string/q_turbo"
+                                    android:textSize="13sp" />
+                            </LinearLayout>
+                        </LinearLayout>
+                    </com.google.android.material.card.MaterialCardView>
+                </io.pixeltether.room.TileGrid>
 
                 <TextView
-                    android:id="@+id/romText"
+                    android:id="@+id/qualityHint"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:textAppearance="?attr/textAppearanceBodySmall" />
+                    android:layout_marginTop="6dp"
+                    android:ellipsize="end"
+                    android:fontFamily="monospace"
+                    android:maxLines="2"
+                    android:paddingStart="4dp"
+                    android:paddingEnd="4dp"
+                    android:text="@string/q_desc_opt"
+                    android:textColor="#C9C3E8"
+                    android:textSize="11sp" />
 
+                <!-- Play on this phone + Choose game + Save folder tiles -->
+                <io.pixeltether.room.TileGrid
+                    android:id="@+id/localBox"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="14dp">
+
+                    <com.google.android.material.card.MaterialCardView
+                        android:id="@+id/playLocal"
+                        style="@style/PT.OptionTile"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content">
+
+                        <LinearLayout
+                            style="@style/PT.TileBody"
+                            android:layout_width="match_parent"
+                            android:layout_height="match_parent"
+                            android:padding="12dp">
+
+                            <TextView
+                                android:id="@+id/playLocalState"
+                                style="@style/PT.TogglePill"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:paddingStart="14dp"
+                                android:paddingTop="5dp"
+                                android:paddingEnd="14dp"
+                                android:paddingBottom="5dp"
+                                android:text="@string/toggle_off"
+                                android:textSize="16sp" />
+
+                            <LinearLayout
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="8dp"
+                                android:duplicateParentState="true"
+                                android:gravity="center"
+                                android:orientation="horizontal">
+
+                                <TextView
+                                    style="@style/PT.TileCursor"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:tag="tileCursor" />
+
+                                <TextView
+                                    style="@style/PT.TileTitle"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:tag="tileTitle"
+                                    android:text="@string/play_local"
+                                    android:textSize="13sp" />
+                            </LinearLayout>
+                        </LinearLayout>
+                    </com.google.android.material.card.MaterialCardView>
+
+                    <com.google.android.material.card.MaterialCardView
+                        android:id="@+id/pickRom"
+                        style="@style/PT.OptionTile"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:visibility="gone">
+
+                        <LinearLayout
+                            style="@style/PT.TileBody"
+                            android:layout_width="match_parent"
+                            android:layout_height="match_parent"
+                            android:padding="10dp">
+
+                            <FrameLayout
+                                style="@style/PT.TileIconBox"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:padding="4dp">
+
+                                <ImageView
+                                    android:id="@+id/pickRomIcon"
+                                    android:layout_width="28dp"
+                                    android:layout_height="28dp"
+                                    android:importantForAccessibility="no"
+                                    android:scaleType="fitCenter"
+                                    android:src="@drawable/ic_sys_gba" />
+                            </FrameLayout>
+
+                            <LinearLayout
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp"
+                                android:duplicateParentState="true"
+                                android:gravity="center"
+                                android:orientation="horizontal">
+
+                                <TextView
+                                    style="@style/PT.TileCursor"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:tag="tileCursor" />
+
+                                <TextView
+                                    style="@style/PT.TileTitle"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:tag="tileTitle"
+                                    android:text="@string/tile_pick_game"
+                                    android:textSize="13sp" />
+                            </LinearLayout>
+
+                            <TextView
+                                android:id="@+id/romText"
+                                style="@style/PT.TileSub"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:fontFamily="monospace"
+                                android:tag="tileSub"
+                                android:text="@string/rom_none_short"
+                                android:textSize="11sp" />
+                        </LinearLayout>
+                    </com.google.android.material.card.MaterialCardView>
+
+                    <com.google.android.material.card.MaterialCardView
+                        android:id="@+id/pickFolder"
+                        style="@style/PT.OptionTile"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:visibility="gone">
+
+                        <LinearLayout
+                            style="@style/PT.TileBody"
+                            android:layout_width="match_parent"
+                            android:layout_height="match_parent"
+                            android:padding="10dp">
+
+                            <FrameLayout
+                                style="@style/PT.TileIconBox"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:padding="4dp">
+
+                                <ImageView
+                                    android:layout_width="28dp"
+                                    android:layout_height="28dp"
+                                    android:importantForAccessibility="no"
+                                    android:scaleType="fitCenter"
+                                    android:src="@drawable/ic_tile_save" />
+                            </FrameLayout>
+
+                            <LinearLayout
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp"
+                                android:duplicateParentState="true"
+                                android:gravity="center"
+                                android:orientation="horizontal">
+
+                                <TextView
+                                    style="@style/PT.TileCursor"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:tag="tileCursor" />
+
+                                <TextView
+                                    style="@style/PT.TileTitle"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:tag="tileTitle"
+                                    android:text="@string/tile_save_folder"
+                                    android:textSize="13sp" />
+                            </LinearLayout>
+
+                            <TextView
+                                android:id="@+id/folderText"
+                                style="@style/PT.TileSub"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:fontFamily="monospace"
+                                android:tag="tileSub"
+                                android:text="@string/folder_none_short"
+                                android:textSize="11sp" />
+                        </LinearLayout>
+                    </com.google.android.material.card.MaterialCardView>
+                </io.pixeltether.room.TileGrid>
 
                 <TextView
                     android:id="@+id/saveText"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:textAppearance="?attr/textAppearanceBodySmall" />
+                    android:layout_marginTop="6dp"
+                    android:fontFamily="monospace"
+                    android:paddingStart="4dp"
+                    android:paddingEnd="4dp"
+                    android:textColor="#C9C3E8"
+                    android:textSize="11sp"
+                    android:visibility="gone" />
+
+                <!-- Small GBA on/off option tiles: Keep for next time & Background players A/V off -->
+                <io.pixeltether.room.TileGrid
+                    android:id="@+id/extraOptsGrid"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp">
+
+                    <com.google.android.material.card.MaterialCardView
+                        android:id="@+id/keep"
+                        style="@style/PT.OptionTile"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content">
+
+                        <LinearLayout
+                            style="@style/PT.TileBody"
+                            android:layout_width="match_parent"
+                            android:layout_height="match_parent"
+                            android:padding="10dp">
+
+                            <TextView
+                                android:id="@+id/keepState"
+                                style="@style/PT.TogglePill"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="@string/toggle_off" />
+
+                            <LinearLayout
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp"
+                                android:duplicateParentState="true"
+                                android:gravity="center"
+                                android:orientation="horizontal">
+
+                                <TextView
+                                    style="@style/PT.TileCursor"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:tag="tileCursor" />
+
+                                <TextView
+                                    style="@style/PT.TileTitle"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:tag="tileTitle"
+                                    android:text="@string/keep_short"
+                                    android:textSize="12sp" />
+                            </LinearLayout>
+
+                            <TextView
+                                style="@style/PT.TileSub"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:tag="tileSub"
+                                android:text="@string/keep_sub"
+                                android:textSize="11sp" />
+                        </LinearLayout>
+                    </com.google.android.material.card.MaterialCardView>
+
+                    <com.google.android.material.card.MaterialCardView
+                        android:id="@+id/bgOff"
+                        style="@style/PT.OptionTile"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content">
+
+                        <LinearLayout
+                            style="@style/PT.TileBody"
+                            android:layout_width="match_parent"
+                            android:layout_height="match_parent"
+                            android:padding="10dp">
+
+                            <TextView
+                                android:id="@+id/bgOffState"
+                                style="@style/PT.TogglePill"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="@string/toggle_on" />
+
+                            <LinearLayout
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp"
+                                android:duplicateParentState="true"
+                                android:gravity="center"
+                                android:orientation="horizontal">
+
+                                <TextView
+                                    style="@style/PT.TileCursor"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:tag="tileCursor" />
+
+                                <TextView
+                                    style="@style/PT.TileTitle"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:tag="tileTitle"
+                                    android:text="@string/bg_off_short"
+                                    android:textSize="12sp" />
+                            </LinearLayout>
+
+                            <TextView
+                                style="@style/PT.TileSub"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:tag="tileSub"
+                                android:text="@string/bg_off_sub"
+                                android:textSize="11sp" />
+                        </LinearLayout>
+                    </com.google.android.material.card.MaterialCardView>
+                </io.pixeltether.room.TileGrid>
+
+                <!-- Bold mint console OPEN ROOM button (pulses gently when focused) -->
+                <com.google.android.material.card.MaterialCardView
+                    android:id="@+id/openClose"
+                    style="@style/PT.MintButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="18dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:background="@drawable/bg_btn_mint"
+                        android:duplicateParentState="true"
+                        android:gravity="center"
+                        android:orientation="horizontal"
+                        android:paddingStart="16dp"
+                        android:paddingTop="16dp"
+                        android:paddingEnd="16dp"
+                        android:paddingBottom="16dp">
+
+                        <TextView
+                            style="@style/PT.TileCursor"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:tag="tileCursor"
+                            android:textColor="#0E2B28"
+                            android:textSize="15sp" />
+
+                        <TextView
+                            android:id="@+id/openCloseText"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:fontFamily="monospace"
+                            android:letterSpacing="0.10"
+                            android:tag="tileTitle"
+                            android:text="@string/open_room"
+                            android:textAllCaps="true"
+                            android:textColor="#0E2B28"
+                            android:textSize="17sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                </com.google.android.material.card.MaterialCardView>
             </LinearLayout>
 
-            <com.google.android.material.materialswitch.MaterialSwitch
-                android:id="@+id/keep"
+            <!-- STAGE 3: LOBBY (room open) -->
+            <LinearLayout
+                android:id="@+id/createLobbyBox"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="@string/keep" />
-        </LinearLayout>
-    </com.google.android.material.card.MaterialCardView>
+                android:clipChildren="false"
+                android:clipToPadding="false"
+                android:orientation="vertical"
+                android:visibility="gone">
 
-    <com.google.android.material.card.MaterialCardView
-        android:id="@+id/serverCard"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="16dp"
-        app:contentPadding="12dp">
+                <!-- Lobby header panel: room name + system + live status + scrolling status/hint marquee -->
+                <LinearLayout
+                    android:id="@+id/lobbyHeader"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_lobby_header"
+                    android:orientation="vertical"
+                    android:padding="14dp">
 
-        <LinearLayout
-            android:id="@+id/players"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="vertical" />
-    </com.google.android.material.card.MaterialCardView>
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
 
-    <TextView
-        android:id="@+id/startWarn"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="10dp"
-        android:text="@string/warn_solo_old_gpsp"
-        android:textAppearance="?attr/textAppearanceBodyMedium"
-        android:textColor="?attr/colorError"
-        android:visibility="gone" />
+                        <FrameLayout
+                            style="@style/PT.TileIconBox"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:padding="5dp">
 
-    <LinearLayout
-        android:id="@+id/serverControls"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="12dp"
-        android:orientation="horizontal">
+                            <ImageView
+                                android:id="@+id/lobbySysIcon"
+                                android:layout_width="34dp"
+                                android:layout_height="34dp"
+                                android:importantForAccessibility="no"
+                                android:scaleType="fitCenter"
+                                android:src="@drawable/ic_sys_gba" />
+                        </FrameLayout>
 
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/start"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginEnd="6dp"
-            android:layout_weight="1"
-            android:text="@string/start" />
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="12dp"
+                            android:layout_marginEnd="8dp"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
 
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/end"
-            style="@style/Widget.Material3.Button.OutlinedButton"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="6dp"
-            android:layout_weight="1"
-            android:text="@string/end" />
-    </LinearLayout>
+                            <TextView
+                                android:id="@+id/lobbyRoomName"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:ellipsize="end"
+                                android:fontFamily="monospace"
+                                android:letterSpacing="0.05"
+                                android:maxLines="1"
+                                android:textColor="#FFFFFF"
+                                android:textSize="17sp"
+                                android:textStyle="bold" />
 
-    <com.google.android.material.button.MaterialButton
-        android:id="@+id/gameScreen"
-        style="@style/Widget.Material3.Button.TonalButton"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
-        android:text="@string/game_screen" />
+                            <TextView
+                                android:id="@+id/lobbySysBadge"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="2dp"
+                                android:fontFamily="monospace"
+                                android:letterSpacing="0.06"
+                                android:textAllCaps="true"
+                                android:textColor="#9EE2D8"
+                                android:textSize="12sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
 
-    <com.google.android.material.button.MaterialButton
-        android:id="@+id/lobbyCoreOpts"
-        style="@style/Widget.Material3.Button.OutlinedButton"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
-        android:text="@string/menu_core"
-        android:visibility="gone" />
+                        <TextView
+                            android:id="@+id/lobbyLiveBadge"
+                            style="@style/PT.TogglePill"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:background="@drawable/bg_toggle_on"
+                            android:minWidth="0dp"
+                            android:paddingStart="9dp"
+                            android:paddingTop="4dp"
+                            android:paddingEnd="9dp"
+                            android:paddingBottom="4dp"
+                            android:text="@string/lobby_live_open"
+                            android:textColor="#43D1C0"
+                            android:textSize="11sp" />
+                    </LinearLayout>
 
-    <TextView
-        android:id="@+id/stats"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="12dp"
-        android:fontFamily="monospace"
-        android:textAppearance="?attr/textAppearanceBodySmall" />
+                    <TextView
+                        android:id="@+id/lobbyMarquee"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:background="#17142F"
+                        android:ellipsize="marquee"
+                        android:focusable="false"
+                        android:focusableInTouchMode="false"
+                        android:fontFamily="monospace"
+                        android:marqueeRepeatLimit="marquee_forever"
+                        android:paddingStart="10dp"
+                        android:paddingTop="6dp"
+                        android:paddingEnd="10dp"
+                        android:paddingBottom="6dp"
+                        android:scrollHorizontally="true"
+                        android:singleLine="true"
+                        android:textColor="#FFCF5A"
+                        android:textSize="12sp" />
+                </LinearLayout>
+
+                <!-- Cartridge-like player slots (P1..P4, capped per system) -->
+                <TextView
+                    style="@style/PT.SectionLabel"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="14dp"
+                    android:text="@string/stage_lobby" />
+
+                <io.pixeltether.room.SlotGrid
+                    android:id="@+id/players"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp" />
+
+                <TextView
+                    android:id="@+id/startWarn"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:background="@drawable/bg_btn_danger_normal"
+                    android:fontFamily="monospace"
+                    android:padding="10dp"
+                    android:text="@string/warn_solo_old_gpsp"
+                    android:textColor="#FFD6DF"
+                    android:textSize="12sp"
+                    android:visibility="gone" />
+
+                <!-- Big bold mint console START button (first focus when room is open) -->
+                <com.google.android.material.card.MaterialCardView
+                    android:id="@+id/start"
+                    style="@style/PT.MintButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="14dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:background="@drawable/bg_btn_mint"
+                        android:duplicateParentState="true"
+                        android:gravity="center"
+                        android:orientation="horizontal"
+                        android:paddingStart="16dp"
+                        android:paddingTop="16dp"
+                        android:paddingEnd="16dp"
+                        android:paddingBottom="16dp">
+
+                        <TextView
+                            style="@style/PT.TileCursor"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:tag="tileCursor"
+                            android:textColor="#0E2B28"
+                            android:textSize="15sp" />
+
+                        <TextView
+                            android:id="@+id/startText"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:fontFamily="monospace"
+                            android:letterSpacing="0.10"
+                            android:tag="tileTitle"
+                            android:text="@string/start"
+                            android:textAllCaps="true"
+                            android:textColor="#0E2B28"
+                            android:textSize="17sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                </com.google.android.material.card.MaterialCardView>
+
+                <!-- Lobby console buttons: GAME SCREEN / OPEN GAME, CORE OPTIONS, END, CLOSE ROOM -->
+                <io.pixeltether.room.TileGrid
+                    android:id="@+id/lobbyActions"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp">
+
+                    <com.google.android.material.card.MaterialCardView
+                        android:id="@+id/gameScreen"
+                        style="@style/PT.OptionTile"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content">
+
+                        <LinearLayout
+                            style="@style/PT.TileBody"
+                            android:layout_width="match_parent"
+                            android:layout_height="match_parent"
+                            android:padding="10dp">
+
+                            <FrameLayout
+                                style="@style/PT.TileIconBox"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:padding="4dp">
+
+                                <ImageView
+                                    android:layout_width="28dp"
+                                    android:layout_height="28dp"
+                                    android:importantForAccessibility="no"
+                                    android:scaleType="fitCenter"
+                                    android:src="@drawable/ic_tile_play" />
+                            </FrameLayout>
+
+                            <LinearLayout
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp"
+                                android:duplicateParentState="true"
+                                android:gravity="center"
+                                android:orientation="horizontal">
+
+                                <TextView
+                                    style="@style/PT.TileCursor"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:tag="tileCursor" />
+
+                                <TextView
+                                    style="@style/PT.TileTitle"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:tag="tileTitle"
+                                    android:text="@string/game_screen"
+                                    android:textSize="13sp" />
+                            </LinearLayout>
+                        </LinearLayout>
+                    </com.google.android.material.card.MaterialCardView>
+
+                    <com.google.android.material.card.MaterialCardView
+                        android:id="@+id/lobbyCoreOpts"
+                        style="@style/PT.OptionTile"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:visibility="gone">
+
+                        <LinearLayout
+                            style="@style/PT.TileBody"
+                            android:layout_width="match_parent"
+                            android:layout_height="match_parent"
+                            android:padding="10dp">
+
+                            <FrameLayout
+                                style="@style/PT.TileIconBox"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:padding="4dp">
+
+                                <ImageView
+                                    android:layout_width="28dp"
+                                    android:layout_height="28dp"
+                                    android:importantForAccessibility="no"
+                                    android:scaleType="fitCenter"
+                                    android:src="@drawable/ic_tile_settings" />
+                            </FrameLayout>
+
+                            <LinearLayout
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp"
+                                android:duplicateParentState="true"
+                                android:gravity="center"
+                                android:orientation="horizontal">
+
+                                <TextView
+                                    style="@style/PT.TileCursor"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:tag="tileCursor" />
+
+                                <TextView
+                                    style="@style/PT.TileTitle"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:tag="tileTitle"
+                                    android:text="@string/menu_core"
+                                    android:textSize="13sp" />
+                            </LinearLayout>
+                        </LinearLayout>
+                    </com.google.android.material.card.MaterialCardView>
+
+                    <com.google.android.material.card.MaterialCardView
+                        android:id="@+id/end"
+                        style="@style/PT.OptionTile"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content">
+
+                        <LinearLayout
+                            style="@style/PT.TileBody"
+                            android:layout_width="match_parent"
+                            android:layout_height="match_parent"
+                            android:background="@drawable/bg_btn_danger"
+                            android:padding="10dp">
+
+                            <FrameLayout
+                                style="@style/PT.TileIconBox"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:padding="4dp">
+
+                                <ImageView
+                                    android:layout_width="28dp"
+                                    android:layout_height="28dp"
+                                    android:importantForAccessibility="no"
+                                    android:scaleType="fitCenter"
+                                    android:src="@drawable/ic_tile_pause" />
+                            </FrameLayout>
+
+                            <LinearLayout
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp"
+                                android:duplicateParentState="true"
+                                android:gravity="center"
+                                android:orientation="horizontal">
+
+                                <TextView
+                                    style="@style/PT.TileCursor"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:tag="tileCursor" />
+
+                                <TextView
+                                    style="@style/PT.TileTitle"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:tag="tileTitle"
+                                    android:text="@string/end"
+                                    android:textSize="13sp" />
+                            </LinearLayout>
+                        </LinearLayout>
+                    </com.google.android.material.card.MaterialCardView>
+
+                    <com.google.android.material.card.MaterialCardView
+                        android:id="@+id/closeRoom"
+                        style="@style/PT.OptionTile"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content">
+
+                        <LinearLayout
+                            style="@style/PT.TileBody"
+                            android:layout_width="match_parent"
+                            android:layout_height="match_parent"
+                            android:background="@drawable/bg_btn_danger"
+                            android:padding="10dp">
+
+                            <FrameLayout
+                                style="@style/PT.TileIconBox"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:padding="4dp">
+
+                                <ImageView
+                                    android:layout_width="28dp"
+                                    android:layout_height="28dp"
+                                    android:importantForAccessibility="no"
+                                    android:scaleType="fitCenter"
+                                    android:src="@drawable/ic_tile_exit" />
+                            </FrameLayout>
+
+                            <LinearLayout
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp"
+                                android:duplicateParentState="true"
+                                android:gravity="center"
+                                android:orientation="horizontal">
+
+                                <TextView
+                                    style="@style/PT.TileCursor"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:tag="tileCursor" />
+
+                                <TextView
+                                    style="@style/PT.TileTitle"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:tag="tileTitle"
+                                    android:text="@string/close_room"
+                                    android:textSize="13sp" />
+                            </LinearLayout>
+                        </LinearLayout>
+                    </com.google.android.material.card.MaterialCardView>
+                </io.pixeltether.room.TileGrid>
+
+                <TextView
+                    android:id="@+id/stats"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:fontFamily="monospace"
+                    android:paddingStart="4dp"
+                    android:paddingEnd="4dp"
+                    android:textColor="#9EE2D8"
+                    android:textSize="11sp"
+                    android:visibility="gone" />
+            </LinearLayout>
         </LinearLayout>
 
         <!-- FIND A ROOM -->
@@ -958,9 +2515,10 @@
             <!-- joined another phone's room: what to do next, and the way out -->
             <com.google.android.material.card.MaterialCardView
                 android:id="@+id/joinBox"
-                style="@style/PT.Tile"
+                style="@style/PT.ConsoleCard"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
                 android:clickable="false"
                 android:focusable="false"
                 android:visibility="gone">
@@ -1034,6 +2592,7 @@
 
     <com.google.android.material.card.MaterialCardView
         android:id="@+id/consoleCard"
+        style="@style/PT.ConsoleCard"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="12dp"
@@ -1113,5 +2672,26 @@
         </LinearLayout>
     </com.google.android.material.card.MaterialCardView>
         </LinearLayout>
+            </LinearLayout>
+        </ScrollView>
+
+        <!-- Fixed console bottom hint bar -->
+        <LinearLayout
+            android:id="@+id/bottomBar"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_bottom_bar"
+            android:gravity="center"
+            android:orientation="horizontal"
+            android:paddingHorizontal="16dp"
+            android:paddingVertical="8dp">
+
+            <TextView
+                android:id="@+id/bottomHint"
+                style="@style/PT.BottomHint"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/hint_bar_home" />
+        </LinearLayout>
     </LinearLayout>
-</ScrollView>
+</FrameLayout>

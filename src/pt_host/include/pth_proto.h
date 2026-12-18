@@ -19,6 +19,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #define PTH_PORT 47775
 #define PTH_PAIR_PORT 47771
 #define PTH_VERSION 2
@@ -48,6 +52,7 @@ enum pth_type {
   PTH_LS_STATE_UP = 0x0C, /* u32 frame | u32 total | u32 offset | bytes (lockstep P1 state; 0=start, >0=resync) */
   PTH_LS_INPUT = 0x0D,    /* u32 first_frame | u8 n | u8 pad_bytes | n * pad_bytes (lockstep TCP fallback) */
   PTH_LS_STATE_ACK = 0x0E,/* u32 frame (lockstep client finished unserialize; ready for frame / frame+1) */
+  PTH_SER_DATA = 0x0F,    /* u8 kind (PTH_SER_*) | bytes (GB/GBC serial cable/IR frames or PTID text) */
   /* server -> console */
   PTH_WELCOME = 0x81,    /* u16 ver | u8 slot | u8 max_players | str server name */
   PTH_ROM_NEED = 0x82,   /* u32 offset (resume point) */
@@ -69,14 +74,21 @@ enum pth_type {
   PTH_LS_STATE = 0x92,   /* u32 frame | u32 total | u32 offset | bytes (P1's state forwarded to slots 1..N-1) */
   PTH_LS_INPUTS = 0x93,  /* u32 frame | u8 nplayers | u8 pad_bytes | nplayers * pad_bytes (merged pads, TCP) */
   PTH_LS_STATE_REQ = 0x94,/* u32 at_frame | u8 reason (0=start, 1=resync; sent to P1 / slot 0 only) */
+  PTH_SER_RELAY = 0x95,   /* u8 kind (PTH_SER_*) | bytes (relayed immediately from the other GB/GBC slot) */
 };
 
 #define PTH_CAP_DYN_DELAY 0x01u
 #define PTH_CAP_UDP 0x02u      /* the console speaks PTU1 (UDP side channel for inputs / transcripts) */
 #define PTH_CAP_LOCKSTEP 0x04u /* the console speaks lockstep rooms (PTH_LS_* / PTU_LS_*) */
-#define PTH_CAP_SERIAL 0x08u   /* reserved: GB/GBC serial relay */
+#define PTH_CAP_SERIAL 0x08u   /* the console speaks GB/GBC serial relay (PTH_SER_DATA / PTH_SER_RELAY) */
 
 enum pth_ls_req_reason { PTH_LS_REQ_START = 0, PTH_LS_REQ_RESYNC = 1 };
+
+/* GB/GBC serial relay frame kinds (payload after u8 kind):
+ *   PTH_SER_CABLE / PTH_SER_IR: one or more 2-byte Gambatte link frames {data, flag} (IR flags 0x40..0x5F)
+ *   PTH_SER_PTID: UTF-8 identity text (notice / GBC IR negotiation only; different ROMs are always allowed) */
+enum pth_ser_kind { PTH_SER_CABLE = 0, PTH_SER_IR = 1, PTH_SER_PTID = 2 };
+#define PTH_SER_MAX_DATA 1024u
 
 /* PTU1: per-frame traffic also goes over UDP, to the same address and port number as the TCP game port, so a lost
  * Wi-Fi packet does not stall the game behind TCP's retransmission (head-of-line blocking; Linux RTO_MIN 200 ms).
@@ -154,5 +166,9 @@ int pth_gba_header_ok(const uint8_t *rom, size_t size);
 /* Per-system player cap table (design §3.1: gba 4, gb 2, nes 2, snes 2, neogeo 2, psx 2, n64 4; unknown -> 2).
  * When label != NULL, stores a human-readable system name (e.g. "NES", "N64"). */
 int pth_sys_max_players(const char *sys_id, const char **label);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

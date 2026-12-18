@@ -6,7 +6,7 @@
 # plus dist/cores/<id>-v<X.Y.Z>/components.json (the manifest published in the release notes) and SHA256SUMS.
 # The core's version comes from its source (PT_CORE_VERSION / PT_GB_CORE_VERSION), MIN_APP (default: the
 # current app VERSION) is the oldest PixelTether that may install it. Builds nothing: run scripts/build_all.sh.
-# Usage: package_core.sh gpsp|gambatte|nes|snes|neogeo
+# Usage: package_core.sh gpsp|gambatte|nes|snes|neogeo|psx|n64   (n64 = EXPERIMENTAL, aarch64 only: no armhf build exists)
 # Env: PT_DIST_DIR / PT_STAGE_DIR (output / scratch roots, tests), PT_ANDROID_TWIN (gpsp: twin .so path).
 set -eu
 V=$(cd "$(dirname "$0")/.." && pwd)
@@ -14,7 +14,7 @@ ID=${1:?usage: package_core.sh <core id>}
 case $ID in
   gpsp)     H=$V/src/gpsp/libretro/pt_version.h; DEF=PT_CORE_VERSION; LABEL=gpSP ;;
   gambatte) H=$V/src/gambatte/libgambatte/libretro/pt_directlink.h; DEF=PT_GB_CORE_VERSION; LABEL=Gambatte ;;
-  nes|snes|neogeo)                     # lockstep link cores (src/ptlock): build with tools/build_ptlock.sh arm64 / armhf
+  nes|snes|neogeo|psx|n64)             # lockstep link cores (src/ptlock): build with tools/build_ptlock.sh arm64 / armhf (n64: arm64 only)
             H=$V/src/ptlock/ptlock.c; DEF=PTL_VERSION; LOCK=1
             LABEL=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['name'])" "$V/packaging/cores-meta/$ID.json") ;;
   *) echo "unknown core $ID (a new core needs its own entry here and a core-meta.json)"; exit 1 ;;
@@ -26,14 +26,30 @@ TAG=$ID-v$CV
 D=${PT_DIST_DIR:-$V/dist/cores}/$TAG; R=$D/release; S=${PT_STAGE_DIR:-$V/tmp}/corestage-$ID
 rm -rf "$D" "$S"; mkdir -p "$R" "$S"
 c=$S/z/PixelTether-$TAG-core
-mkdir -p "$c/aarch64" "$c/armhf"
+mkdir -p "$c/aarch64"; [ "$ID" = n64 ] || mkdir -p "$c/armhf"     # N64 lockstep only runs between matching 64-bit devices
 if [ "${LOCK:-0}" = 1 ]; then
   # lockstep cores: release builds from build/ptlock-{arm64,armhf} (buster, glibc 2.28), checked for the version
-  for a in aarch64:arm64 armhf:armhf; do
+  ARCHES="aarch64:arm64 armhf:armhf"; [ "$ID" = n64 ] && ARCHES="aarch64:arm64"
+  for a in $ARCHES; do
     so=$V/build/ptlock-${a#*:}/${ID}_pixeltether_libretro.so
     python3 "$V/packaging/components.py" check-so "$so" "$ID" "$CV" || { echo "stale or missing $so"; exit 1; }
     cp "$so" "$c/${a%%:*}/"
+    # the pinned stock emulator (tools/build_ptlock_stock.sh), installed next to the link core by the app
+    st=$V/build/ptlock-${a#*:}/${ID}_pixeltether_stock.so
+    [ -f "$st" ] || { echo "missing pinned stock core $st: run tools/build_ptlock_stock.sh ${a#*:}"; exit 1; }
+    cp "$st" "$c/${a%%:*}/"
   done
+  case $ID in nes) STK=fceumm ;; snes) STK=snes9x ;; neogeo) STK=fbneo ;; psx) STK=pcsx_rearmed ;; n64) STK=mupen64plus_next ;; esac
+  SRCDIR=/root/gbl/stock/$STK
+  case $STK in
+    fceumm) cp "$SRCDIR/Copying" "$c/FCEUmm-COPYING.txt" ;;
+    snes9x) cp "$SRCDIR/LICENSE" "$c/Snes9x-LICENSE.txt" ;;
+    fbneo)  cp "$SRCDIR/src/license.txt" "$c/FBNeo-LICENSE.txt" ;;
+    mupen64plus_next) cp "$SRCDIR/LICENSE" "$c/Mupen64Plus-Next-LICENSE.txt" ;;
+    pcsx_rearmed) cp "$SRCDIR/COPYING" "$c/PCSX-ReARMed-COPYING.txt" ;;
+  esac
+  printf 'Pinned stock emulator: %s_pixeltether_stock.so = %s, built unmodified from %s at commit %s.\n' \
+    "$ID" "$STK" "$(git -C $SRCDIR remote get-url origin)" "$(git -C $SRCDIR rev-parse HEAD)" > "$c/STOCK-CORE.txt"
   sed "s/^display_version = .*/display_version = \"$CV\"/" "$V/packaging/cores-info/${ID}_pixeltether_libretro.info" \
     > "$c/${ID}_pixeltether_libretro.info"
   cp "$V/packaging/cores-meta/$ID.json" "$c/core-meta.json"
@@ -88,6 +104,10 @@ printf 'PixelTether %s link core %s (glibc >= 2.28), for PixelTether %s or newer
   "$LABEL" "$CV" "$MIN_APP" "$TAG" > "$c/README.txt"
 (cd "$S/z" && zip -qrX "$R/PixelTether-$TAG-core.zip" .)
 python3 "$V/packaging/source_snapshot.py" "$V" "$S/src"
+if [ "${LOCK:-0}" = 1 ] && [ "$STK" != fbneo ]; then     # GPL / licence: the pinned emulator's exact source (FBNeo: 189 MB, commit in STOCK-CORE.txt)
+  mkdir -p "$S/src/third_party"
+  git -C "$SRCDIR" archive --prefix="third_party/$STK-$(git -C $SRCDIR rev-parse --short HEAD)/" HEAD | tar -x -C "$S/src"
+fi
 (cd "$S/src" && zip -qrX "$R/PixelTether-$TAG-Source.zip" .)
 (cd "$R" && sha256sum -- * > "$D/SHA256SUMS" && sha256sum -c --quiet "$D/SHA256SUMS" && echo "SHA256SUMS OK")
 unzip -tq "$R/PixelTether-$TAG-core.zip" >/dev/null && echo "zip OK"

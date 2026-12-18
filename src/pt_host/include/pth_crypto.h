@@ -4,6 +4,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #define PTH_DH_LEN 256          /* ffdhe2048 public values, big endian */
 #define PTH_BN_LIMBS 64
 
@@ -29,5 +33,9 @@ void pth_bn_to_bytes(const pth_bn *a, uint8_t be[PTH_DH_LEN]);
 int pth_dh_keypair(uint8_t priv[32], uint8_t pub[PTH_DH_LEN]);
 int pth_dh_valid_public(const uint8_t pub[PTH_DH_LEN]);       /* 1 = in the prime-order subgroup */
 int pth_dh_shared(const uint8_t priv[32], const uint8_t peer[PTH_DH_LEN], uint8_t shared[PTH_DH_LEN]);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

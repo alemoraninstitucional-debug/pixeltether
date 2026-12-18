@@ -1,6 +1,9 @@
 package io.pixeltether.room
 
 import android.Manifest
+import android.animation.ObjectAnimator
+import android.animation.PropertyValuesHolder
+import android.animation.ValueAnimator
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.IntentFilter
@@ -15,23 +18,24 @@ import android.os.Bundle
 import android.provider.Settings
 import android.net.wifi.WifiManager
 import android.provider.OpenableColumns
+import android.text.InputFilter
+import android.text.TextUtils
+import android.view.LayoutInflater
 import android.view.View
 import android.view.WindowManager
+import android.view.animation.AccelerateDecelerateInterpolator
+import android.view.inputmethod.EditorInfo
+import android.widget.ImageView
 import android.widget.Toast
-import com.google.android.material.button.MaterialButtonToggleGroup
 import android.view.ViewGroup
 import android.widget.LinearLayout
-import android.widget.RadioButton
-import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
-import androidx.appcompat.app.AppCompatActivity
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
-import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.google.android.material.textfield.TextInputEditText
 import org.json.JSONArray
@@ -52,9 +56,16 @@ class MainActivity : PadActivity() {
     private lateinit var buddy: PixeltheView
     private lateinit var status: TextView
     private lateinit var hint: TextView
-    private lateinit var name: TextInputEditText
-    private lateinit var keep: MaterialSwitch
-    private lateinit var openClose: MaterialButton
+    private lateinit var createClosedBox: View
+    private lateinit var createLobbyBox: View
+    private lateinit var namePlate: MaterialCardView
+    private lateinit var nameValue: TextView
+    private var roomNameVal = ""
+    private lateinit var keep: MaterialCardView
+    private lateinit var keepState: TextView
+    private lateinit var openClose: MaterialCardView
+    private lateinit var openCloseText: TextView
+    private lateinit var closeRoom: MaterialCardView
     private lateinit var consoleRoom: MaterialButton
     private lateinit var consoleCard: View
     private lateinit var consoleInfo: TextView
@@ -64,31 +75,53 @@ class MainActivity : PadActivity() {
     private lateinit var pairConfirm: MaterialButton
     private lateinit var pairReject: MaterialButton
     private lateinit var consolePlay: MaterialButton
-    private lateinit var serverCard: View
+    private lateinit var lobbySysIcon: ImageView
+    private lateinit var lobbyRoomName: TextView
+    private lateinit var lobbySysBadge: TextView
+    private lateinit var lobbyLiveBadge: TextView
+    private lateinit var lobbyMarquee: TextView
+    private lateinit var playersGrid: SlotGrid
     private lateinit var startWarn: TextView
-    private lateinit var serverControls: View
-    private lateinit var start: MaterialButton
-    private lateinit var end: MaterialButton
+    private lateinit var start: MaterialCardView
+    private lateinit var startText: TextView
+    private lateinit var lobbyActions: TileGrid
+    private lateinit var end: MaterialCardView
     private lateinit var stats: TextView
     private lateinit var updateBanner: TextView
     private lateinit var checkUpdateBtn: MaterialCardView
-    private lateinit var bandGroup: MaterialButtonToggleGroup
-    private lateinit var qualityGroup: MaterialButtonToggleGroup
-    private lateinit var systemGroup: RadioGroup
-    private lateinit var sysGba: RadioButton
-    private lateinit var sysNes: RadioButton
-    private lateinit var sysSnes: RadioButton
-    private lateinit var sysNeo: RadioButton
+    private lateinit var bandGroup: TileGrid
+    private lateinit var band24: MaterialCardView
+    private lateinit var band5: MaterialCardView
+    private lateinit var bandNote: TextView
+    private lateinit var qualityGroup: TileGrid
+    private lateinit var q0: MaterialCardView
+    private lateinit var q1: MaterialCardView
+    private lateinit var q2: MaterialCardView
+    private lateinit var qualityHint: TextView
+    private lateinit var systemGroup: TileGrid
+    private lateinit var sysGba: MaterialCardView
+    private lateinit var sysNes: MaterialCardView
+    private lateinit var sysSnes: MaterialCardView
+    private lateinit var sysNeo: MaterialCardView
+    private lateinit var sysGb: MaterialCardView
+    private lateinit var sysPsx: MaterialCardView
+    private lateinit var sysN64: MaterialCardView
     private lateinit var roomCapText: TextView
-    private var updatingSys = false
-    private lateinit var bgOff: MaterialSwitch
-    private lateinit var playLocal: MaterialSwitch
-    private lateinit var localBox: View
+    private lateinit var extraOptsGrid: TileGrid
+    private lateinit var bgOff: MaterialCardView
+    private lateinit var bgOffState: TextView
+    private lateinit var playLocal: MaterialCardView
+    private lateinit var playLocalState: TextView
+    private lateinit var localBox: TileGrid
+    private lateinit var pickRom: MaterialCardView
+    private lateinit var pickRomIcon: ImageView
+    private lateinit var pickFolder: MaterialCardView
     private lateinit var romText: TextView
     private lateinit var saveText: TextView
-    private lateinit var gameScreen: MaterialButton
-    private lateinit var lobbyCoreOpts: MaterialButton
+    private lateinit var gameScreen: MaterialCardView
+    private lateinit var lobbyCoreOpts: MaterialCardView
     private var launchBusy: AlertDialog? = null
+    private var nameDialog: AlertDialog? = null
     private val romDoc = OpenDoc()
     private val romPicker = registerForActivityResult(romDoc) { u -> if (u != null) {
         val sys = selectedSys()
@@ -131,7 +164,35 @@ class MainActivity : PadActivity() {
         contentResolver.query(u, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
             if (it.moveToFirst()) it.getString(0) else null } ?: u.lastPathSegment ?: "?"
     } catch (_: Exception) { u.lastPathSegment ?: "?" }
-    private val rows = ArrayList<Pair<TextView, LinearProgressIndicator>>()
+    private data class SlotView(
+        val root: View,
+        val stripe: View,
+        val avatar: PlayerAvatarView,
+        val name: TextView,
+        val blink: TextView,
+        val sub: TextView,
+        val progress: LinearProgressIndicator,
+        val badge: TextView,
+        val flash: View
+    )
+    private val slotViews = ArrayList<SlotView>()
+    private val prevSlotStates = IntArray(4)
+    private val pulseAnims = HashMap<View, ObjectAnimator>()
+    private var activityStarted = false
+    private var blinkRunning = false
+    private var blinkOn = true
+    private val blinkTick = object : Runnable {
+        override fun run() {
+            if (!blinkRunning) return
+            blinkOn = !blinkOn
+            for (sv in slotViews) {
+                if (sv.root.visibility == View.VISIBLE && sv.blink.tag == true) {
+                    sv.blink.visibility = if (blinkOn) View.VISIBLE else View.INVISIBLE
+                }
+            }
+            playersGrid.postDelayed(this, 550L)
+        }
+    }
     private var askDialog: AlertDialog? = null
     private var askSid: String? = null
     private var pairDialog: AlertDialog? = null
@@ -176,78 +237,145 @@ class MainActivity : PadActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
         buddy = findViewById(R.id.buddy); status = findViewById(R.id.status); hint = findViewById(R.id.hint)
-        name = findViewById(R.id.name); keep = findViewById(R.id.keep); openClose = findViewById(R.id.openClose)
+        createClosedBox = findViewById(R.id.createClosedBox)
+        createLobbyBox = findViewById(R.id.createLobbyBox)
+        namePlate = findViewById(R.id.namePlate); nameValue = findViewById(R.id.nameValue)
+        keep = findViewById(R.id.keep); keepState = findViewById(R.id.keepState)
+        openClose = findViewById(R.id.openClose); openCloseText = findViewById(R.id.openCloseText)
+        closeRoom = findViewById(R.id.closeRoom)
         consoleRoom = findViewById(R.id.consoleRoom); consoleCard = findViewById(R.id.consoleCard)
         consoleInfo = findViewById(R.id.consoleInfo); pairBox = findViewById(R.id.pairBox)
         pairPrompt = findViewById(R.id.pairPrompt); pairCode = findViewById(R.id.pairCode)
         pairConfirm = findViewById(R.id.pairConfirm); pairReject = findViewById(R.id.pairReject)
         consolePlay = findViewById(R.id.consolePlay)
-        serverCard = findViewById(R.id.serverCard); startWarn = findViewById(R.id.startWarn); serverControls = findViewById(R.id.serverControls)
-        start = findViewById(R.id.start); end = findViewById(R.id.end); stats = findViewById(R.id.stats)
+        lobbySysIcon = findViewById(R.id.lobbySysIcon)
+        lobbyRoomName = findViewById(R.id.lobbyRoomName)
+        lobbySysBadge = findViewById(R.id.lobbySysBadge)
+        lobbyLiveBadge = findViewById(R.id.lobbyLiveBadge)
+        lobbyMarquee = findViewById(R.id.lobbyMarquee)
+        playersGrid = findViewById(R.id.players)
+        startWarn = findViewById(R.id.startWarn)
+        start = findViewById(R.id.start); startText = findViewById(R.id.startText)
+        lobbyActions = findViewById(R.id.lobbyActions)
+        end = findViewById(R.id.end); stats = findViewById(R.id.stats)
         updateBanner = findViewById(R.id.updateBanner); checkUpdateBtn = findViewById(R.id.checkUpdate)
-        val prefs = getSharedPreferences("room", MODE_PRIVATE)
-        name.setText(prefs.getString("name", Build.MODEL.take(22)))
-        keep.isChecked = RoomService.keep(this)
-        keep.setOnCheckedChangeListener { _, v -> RoomService.setKeep(this, v) }
-        bandGroup = findViewById(R.id.bandGroup); qualityGroup = findViewById(R.id.qualityGroup)
+
+        bandGroup = findViewById(R.id.bandGroup); band24 = findViewById(R.id.band24); band5 = findViewById(R.id.band5)
+        bandNote = findViewById(R.id.bandNote)
+        qualityGroup = findViewById(R.id.qualityGroup)
+        q0 = findViewById(R.id.q0); q1 = findViewById(R.id.q1); q2 = findViewById(R.id.q2)
+        qualityHint = findViewById(R.id.qualityHint)
         systemGroup = findViewById(R.id.systemGroup)
         sysGba = findViewById(R.id.sysGba); sysNes = findViewById(R.id.sysNes)
         sysSnes = findViewById(R.id.sysSnes); sysNeo = findViewById(R.id.sysNeo)
+        sysGb = findViewById(R.id.sysGb); sysPsx = findViewById(R.id.sysPsx); sysN64 = findViewById(R.id.sysN64)
         roomCapText = findViewById(R.id.roomCapText)
-        bgOff = findViewById(R.id.bgOff); playLocal = findViewById(R.id.playLocal)
-        localBox = findViewById(R.id.localBox); romText = findViewById(R.id.romText); saveText = findViewById(R.id.saveText)
+        extraOptsGrid = findViewById(R.id.extraOptsGrid)
+        bgOff = findViewById(R.id.bgOff); bgOffState = findViewById(R.id.bgOffState)
+        playLocal = findViewById(R.id.playLocal); playLocalState = findViewById(R.id.playLocalState)
+        localBox = findViewById(R.id.localBox)
+        pickRom = findViewById(R.id.pickRom); pickRomIcon = findViewById(R.id.pickRomIcon)
+        pickFolder = findViewById(R.id.pickFolder)
+        romText = findViewById(R.id.romText); folderText = findViewById(R.id.folderText); saveText = findViewById(R.id.saveText)
         gameScreen = findViewById(R.id.gameScreen)
         lobbyCoreOpts = findViewById(R.id.lobbyCoreOpts)
+
+        // Option and lobby action grids hug their tiles' natural height so 1-2 tile rows stay compact on wide screens.
+        for (grid in listOf(bandGroup, qualityGroup, localBox, extraOptsGrid, lobbyActions)) grid.compact = true
+
+        // Pixel player-cap badges ("4P" / "2P") on every system tile.
+        findViewById<TextView>(R.id.sysGbaCap).text = getString(R.string.cap_badge, 4)
+        findViewById<TextView>(R.id.sysNesCap).text = getString(R.string.cap_badge, 2)
+        findViewById<TextView>(R.id.sysSnesCap).text = getString(R.string.cap_badge, 2)
+        findViewById<TextView>(R.id.sysNeoCap).text = getString(R.string.cap_badge, 2)
+        findViewById<TextView>(R.id.sysGbCap).text = getString(R.string.cap_badge, 2)
+        findViewById<TextView>(R.id.sysPsxCap).text = getString(R.string.cap_badge, 2)
+        findViewById<TextView>(R.id.sysN64Cap).text = getString(R.string.cap_badge, 4)
+
+        val prefs = getSharedPreferences("room", MODE_PRIVATE)
+        roomNameVal = prefs.getString("name", Build.MODEL.take(22)).orEmpty().ifEmpty { Build.MODEL.take(22) }
+        nameValue.text = currentRoomName()
+        Tiles.attach(namePlate)
+        namePlate.contentDescription = getString(R.string.room_name) + ": " + currentRoomName()
+        namePlate.setOnClickListener { showRoomNameDialog() }
+
+        attachMintButton(openClose)
+        attachMintButton(start)
+
         val wifi = applicationContext.getSystemService(WIFI_SERVICE) as WifiManager
         val has5 = wifi.is5GHzBandSupported
-        if (!has5) { RoomPrefs.setBand5(this, false); findViewById<View>(R.id.band5).isEnabled = false
-            findViewById<View>(R.id.bandNote).visibility = View.VISIBLE }
-        bandGroup.check(if (RoomPrefs.band5(this) && has5) R.id.band5 else R.id.band24)
-        bandGroup.addOnButtonCheckedListener { _, id, on -> if (on) RoomPrefs.setBand5(this, id == R.id.band5) }
-        qualityGroup.check(when (RoomPrefs.quality(this)) { RoomPrefs.Q_NORMAL -> R.id.q0; RoomPrefs.Q_TURBO -> R.id.q2; else -> R.id.q1 })
-        qualityGroup.addOnButtonCheckedListener { _, id, on ->
-            if (on) RoomPrefs.setQuality(this, when (id) { R.id.q0 -> RoomPrefs.Q_NORMAL; R.id.q2 -> RoomPrefs.Q_TURBO; else -> RoomPrefs.Q_OPTIMIZED })
+        if (!has5) {
+            RoomPrefs.setBand5(this, false)
+            bandNote.visibility = View.VISIBLE
         }
-        bgOff.isChecked = RoomPrefs.bgOff(this)
-        bgOff.setOnCheckedChangeListener { _, v -> RoomPrefs.setBgOff(this, v) }
-        systemGroup.setOnCheckedChangeListener { _, id ->
-            if (updatingSys) return@setOnCheckedChangeListener
-            val s = when (id) {
-                R.id.sysNes -> Sys.NES
-                R.id.sysSnes -> Sys.SNES
-                R.id.sysNeo -> Sys.NEOGEO
-                else -> Sys.GBA
-            }
-            RoomPrefs.setRoomSys(this, s)
-            render()
+        band24.setOnClickListener { RoomPrefs.setBand5(this, false); renderOptions() }
+        band5.setOnClickListener { if (has5) { RoomPrefs.setBand5(this, true); renderOptions() } }
+        q0.setOnClickListener { RoomPrefs.setQuality(this, RoomPrefs.Q_NORMAL); renderOptions() }
+        q1.setOnClickListener { RoomPrefs.setQuality(this, RoomPrefs.Q_OPTIMIZED); renderOptions() }
+        q2.setOnClickListener { RoomPrefs.setQuality(this, RoomPrefs.Q_TURBO); renderOptions() }
+
+        sysGba.setOnClickListener { RoomPrefs.setRoomSys(this, Sys.GBA); render() }
+        sysNes.setOnClickListener { RoomPrefs.setRoomSys(this, Sys.NES); render() }
+        sysSnes.setOnClickListener { RoomPrefs.setRoomSys(this, Sys.SNES); render() }
+        sysGb.setOnClickListener { RoomPrefs.setRoomSys(this, Sys.GB); render() }
+        sysPsx.setOnClickListener { RoomPrefs.setRoomSys(this, Sys.PSX); render() }
+        sysN64.setOnClickListener { RoomPrefs.setRoomSys(this, Sys.N64); render() }
+        sysNeo.setOnClickListener {
+            if (Cores.neoGeoAvailable(this)) { RoomPrefs.setRoomSys(this, Sys.NEOGEO); render() }
         }
-        playLocal.isChecked = RoomPrefs.playLocal(this)
-        playLocal.setOnCheckedChangeListener { _, v -> RoomPrefs.setPlayLocal(this, v); renderOptions() }
-        folderText = findViewById(R.id.folderText)
-        findViewById<MaterialButton>(R.id.pickFolder).setOnClickListener { folderPicker.launch(RoomPrefs.folderUri(this)) }
-        findViewById<MaterialButton>(R.id.pickRom).setOnClickListener {
-            romDoc.initial = SaveFolder.romsDir(this); romPicker.launch(arrayOf("*/*")) }
+
+        playLocal.setOnClickListener {
+            RoomPrefs.setPlayLocal(this, !RoomPrefs.playLocal(this))
+            renderOptions()
+        }
+        keep.setOnClickListener {
+            RoomService.setKeep(this, !RoomService.keep(this))
+            renderOptions()
+        }
+        bgOff.setOnClickListener {
+            RoomPrefs.setBgOff(this, !RoomPrefs.bgOff(this))
+            renderOptions()
+        }
+        pickFolder.setOnClickListener { folderPicker.launch(RoomPrefs.folderUri(this)) }
+        pickRom.setOnClickListener {
+            romDoc.initial = SaveFolder.romsDir(this); romPicker.launch(arrayOf("*/*"))
+        }
+
+        // Cartridge-style player slots (P1..P4) shown in Stage 3 (Lobby).
+        val inflater = LayoutInflater.from(this)
+        for (i in 0 until 4) {
+            val v = inflater.inflate(R.layout.item_player_slot, playersGrid, false)
+            val sv = SlotView(
+                root = v,
+                stripe = v.findViewById(R.id.slotStripe),
+                avatar = v.findViewById(R.id.slotAvatar),
+                name = v.findViewById(R.id.slotName),
+                blink = v.findViewById(R.id.slotBlink),
+                sub = v.findViewById(R.id.slotSub),
+                progress = v.findViewById(R.id.slotProgress),
+                badge = v.findViewById(R.id.slotBadge),
+                flash = v.findViewById(R.id.slotFlash)
+            )
+            sv.avatar.slotColor = PlayerAvatarView.SLOT_COLORS[i]
+            sv.flash.setBackgroundColor(PlayerAvatarView.SLOT_COLORS[i])
+            playersGrid.addView(v)
+            slotViews += sv
+        }
+
         findViewById<View>(R.id.settings).setOnClickListener { startActivity(Intent(this, SettingsActivity::class.java)) }
         gameScreen.setOnClickListener {
             if (RoomState.isLocalLockstep) openLocalLockstepGame()
             else startActivity(Intent(this, GameActivity::class.java))
         }
         lobbyCoreOpts.setOnClickListener { showLobbyCoreOptions() }
-        setupPages(savedInstanceState)
-        findViewById<View>(R.id.exitApp).setOnClickListener { exitApp() }
-        renderOptions()
-        val box = findViewById<LinearLayout>(R.id.players)
-        for (i in 0 until 4) {
-            val t = TextView(this).apply { textSize = 16f; setPadding(0, 8, 0, 4) }
-            val p = LinearProgressIndicator(this).apply { max = 100; visibility = View.GONE }
-            box.addView(t); box.addView(p); rows += t to p
-        }
         openClose.setOnClickListener {
-            if (RoomState.isServerActive) RoomService.send(this, RoomService.ACTION_CLOSE)
-            else if (!RoomState.isConsoleActive) {
+            if (!RoomState.isServerActive && !RoomState.isConsoleActive) {
                 pendingOpenConsole = false
                 if (permissionsOk()) preflight()
             }
+        }
+        closeRoom.setOnClickListener {
+            if (RoomState.isServerActive) RoomService.send(this, RoomService.ACTION_CLOSE)
         }
         consoleRoom.setOnClickListener {
             if (RoomState.isConsoleActive) RoomService.send(this, RoomService.ACTION_CLOSE)
@@ -272,6 +400,8 @@ class MainActivity : PadActivity() {
                 showUpdatePrompt(rel)
             }
         }
+        findViewById<View>(R.id.exitApp).setOnClickListener { exitApp() }
+        setupPages(savedInstanceState)
         if (savedInstanceState == null && Updater.shouldAutoCheck(this)) {
             checkForUpdates(manual = false)
         }
@@ -317,6 +447,7 @@ class MainActivity : PadActivity() {
 
     override fun onStart() {
         super.onStart()
+        activityStarted = true
         RoomState.listen(listener)
         Updater.installListener = installListener
         render()
@@ -324,6 +455,8 @@ class MainActivity : PadActivity() {
     }
 
     override fun onStop() {
+        activityStarted = false
+        stopAnimations()
         if (Updater.installListener === installListener) Updater.installListener = null
         RoomState.unlisten(listener)
         super.onStop()
@@ -370,48 +503,117 @@ class MainActivity : PadActivity() {
                         Page.SEARCH to R.id.pageSearch, Page.CONSOLE to R.id.pageConsole)
         for ((k, id) in ids) findViewById<View>(id).visibility = if (k == p) View.VISIBLE else View.GONE
         findViewById<View>(R.id.back).visibility = if (p == Page.HOME) View.GONE else View.VISIBLE
+        val appTitle = findViewById<View>(R.id.appTitle)
         val title = findViewById<TextView>(R.id.pageTitle)
         val t = when (p) { Page.HOME -> 0; Page.MULTI -> R.string.page_multi; Page.CREATE -> R.string.page_create
                            Page.SEARCH -> R.string.page_search; Page.CONSOLE -> R.string.page_console }
-        if (t == 0) title.visibility = View.GONE else { title.visibility = View.VISIBLE; title.setText(t) }
-        // the room status line belongs to the room pages; home and the menus stay clean
-        val roomPage = p == Page.CREATE || p == Page.CONSOLE
-        status.visibility = if (roomPage) View.VISIBLE else View.GONE
-        hint.visibility = if (roomPage) View.VISIBLE else View.GONE
+        if (t == 0) {
+            appTitle.visibility = View.VISIBLE
+            title.visibility = View.GONE
+        } else {
+            appTitle.visibility = View.GONE
+            title.visibility = View.VISIBLE
+            title.setText(t)
+        }
+        findViewById<TextView>(R.id.bottomHint).setText(
+            if (p == Page.HOME) R.string.hint_bar_home else R.string.hint_bar_nav
+        )
+        applyBuddyHeight()
+        // status/hint visibility on CREATE is driven by render() (marquee when open, errors only when closed)
+        status.visibility = if (p == Page.CONSOLE) View.VISIBLE else View.GONE
+        hint.visibility = if (p == Page.CONSOLE) View.VISIBLE else View.GONE
         if (p == Page.SEARCH) startSearch() else stopSearch()
         findViewById<ScrollView>(R.id.scroll).scrollTo(0, 0)
         render()
         focusPage()
     }
 
+    private fun sysTileFor(s: Sys): MaterialCardView = when (s) {
+        Sys.NES -> sysNes
+        Sys.SNES -> sysSnes
+        Sys.NEOGEO -> sysNeo
+        Sys.GB -> sysGb
+        Sys.PSX -> sysPsx
+        Sys.N64 -> sysN64
+        else -> sysGba
+    }
+
     /** the first thing a gamepad / D-pad lands on, per page */
     private fun focusPage() {
-        val id = when (page) { Page.HOME -> R.id.tileSolo; Page.MULTI -> R.id.tileCreate; Page.CREATE -> R.id.openClose
-                               Page.SEARCH -> R.id.searchScan; Page.CONSOLE -> R.id.consoleRoom }
-        findViewById<View>(id)?.requestFocus()
+        when (page) {
+            Page.HOME -> findViewById<View>(R.id.tileSolo)?.requestFocus()
+            Page.MULTI -> findViewById<View>(R.id.tileCreate)?.requestFocus()
+            Page.CREATE -> {
+                if (RoomState.isServerActive) {
+                    val target = listOf(start, gameScreen, lobbyCoreOpts, end, closeRoom)
+                        .firstOrNull { it.visibility == View.VISIBLE && it.isEnabled && it.isFocusable }
+                        ?: findViewById(R.id.back)
+                    target?.requestFocus()
+                } else {
+                    val target = listOf(sysTileFor(selectedSys()), sysGba, namePlate, openClose)
+                        .firstOrNull { it.visibility == View.VISIBLE && it.isEnabled && it.isFocusable }
+                        ?: findViewById(R.id.back)
+                    target?.requestFocus()
+                }
+            }
+            Page.SEARCH -> findViewById<View>(R.id.searchScan)?.requestFocus()
+            Page.CONSOLE -> findViewById<View>(R.id.consoleRoom)?.requestFocus()
+        }
     }
 
     override fun onConfigurationChanged(c: Configuration) { super.onConfigurationChanged(c); applyShape() }
 
     /**
-     * Adapts Pixelthe height, tile icon size, and content max width to portrait phones, landscape phones, 4:3
-     * handhelds, and tablets. Column layout of homeTiles / multiTiles is handled by TileGrid itself.
+     * Adapts Pixelthe height, tile icon size, and responsive padding to phones, 4:3 handhelds, and tablets.
+     * Grids stretch across the full screen width (no 900/1000dp cap); form pages keep a comfortable reading width.
      */
     private fun applyShape() {
         val cfg = resources.configuration
-        val wide = cfg.screenWidthDp > cfg.screenHeightDp
         val dp = resources.displayMetrics.density
         Tiles.fitIcons(findViewById(R.id.homeTiles))
         Tiles.fitIcons(findViewById(R.id.multiTiles))
-        buddy.layoutParams = buddy.layoutParams.apply {
-            height = ((if (wide) (cfg.screenHeightDp * (if (cfg.screenHeightDp < 480) 0.16f else 0.26f)).coerceIn(56f, 140f) else 150f) * dp).toInt()
-        }
+        Tiles.fitIcons(systemGroup)
+        applyBuddyHeight()
+
+        val sidePad = ((if (cfg.screenWidthDp >= 840) 32 else 16) * dp).toInt()
+        val topPad = ((if (cfg.screenHeightDp < 480) 10 else 16) * dp).toInt()
+        val botPad = (16 * dp).toInt()
         val content = findViewById<View>(R.id.content)
-        val maxW = (if (wide) 1000 else 560) * dp
+        content.setPadding(sidePad, topPad, sidePad, botPad)
         val lp = content.layoutParams as android.widget.FrameLayout.LayoutParams
-        lp.width = if (cfg.screenWidthDp * dp > maxW) maxW.toInt() else ViewGroup.LayoutParams.MATCH_PARENT
-        lp.gravity = android.view.Gravity.CENTER_HORIZONTAL
+        lp.width = ViewGroup.LayoutParams.MATCH_PARENT
         content.layoutParams = lp
+
+        // CREATE ROOM uses responsive tile grids that stretch full width like Home / Multiplayer;
+        // Search and Console Link still hold narrow form controls, so cap only those on tablets.
+        val formMaxW = (680 * dp).toInt()
+        val availPx = (cfg.screenWidthDp * dp).toInt() - sidePad * 2
+        val formW = if (availPx > formMaxW) formMaxW else ViewGroup.LayoutParams.MATCH_PARENT
+        for (id in intArrayOf(R.id.pageSearch, R.id.pageConsole)) {
+            val v = findViewById<View>(id)
+            val vlp = v.layoutParams as LinearLayout.LayoutParams
+            vlp.width = formW
+            vlp.gravity = android.view.Gravity.CENTER_HORIZONTAL
+            v.layoutParams = vlp
+        }
+    }
+
+    /** Keeps Pixelthe prominent on Home and more compact on the multiplayer pages. */
+    private fun applyBuddyHeight() {
+        val cfg = resources.configuration
+        val wide = cfg.screenWidthDp > cfg.screenHeightDp
+        val dp = resources.displayMetrics.density
+        val hDp = if (page == Page.HOME) {
+            if (wide) (cfg.screenHeightDp * (if (cfg.screenHeightDp < 480) 0.16f else 0.24f)).coerceIn(56f, 130f)
+            else 140f
+        } else {
+            if (wide) (cfg.screenHeightDp * (if (cfg.screenHeightDp < 480) 0.12f else 0.16f)).coerceIn(48f, 84f)
+            else 80f
+        }
+        val hPx = (hDp * dp).toInt()
+        if (buddy.layoutParams.height != hPx) {
+            buddy.layoutParams = buddy.layoutParams.apply { height = hPx }
+        }
     }
 
     /* ---------------------------------------------------------------- find a room */
@@ -483,6 +685,11 @@ class MainActivity : PadActivity() {
             val row = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
                 text = getString(R.string.search_room_row, shown, band) + "  " + "▮".repeat(bars + 1)
                 isAllCaps = false
+                typeface = android.graphics.Typeface.MONOSPACE
+                backgroundTintList = android.content.res.ColorStateList.valueOf(0xFF231F46.toInt())
+                strokeColor = androidx.core.content.ContextCompat.getColorStateList(this@MainActivity, R.color.tile_stroke)
+                strokeWidth = (2 * dp).toInt()
+                cornerRadius = (4 * dp).toInt()
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
                     .apply { topMargin = (6 * dp).toInt() }
                 setOnClickListener { askJoin(ssid) }
@@ -505,7 +712,7 @@ class MainActivity : PadActivity() {
     }
 
     private fun doJoin(ssid: String) {
-        val me = name.text?.toString()?.trim().orEmpty().ifEmpty { Build.MODEL.take(22) }
+        val me = currentRoomName()
         val msg = TextView(this).apply { setPadding(64, 32, 64, 8); textSize = 16f }
         val dlg = MaterialAlertDialogBuilder(this).setTitle(getString(R.string.search_join_title, RoomJoin.roomName(ssid)))
             .setView(msg).setCancelable(false)
@@ -540,7 +747,9 @@ class MainActivity : PadActivity() {
 
     override fun onDestroy() {
         stopSearch()
+        stopAnimations()
         downloadCancel?.set(true)
+        nameDialog?.dismiss(); nameDialog = null
         updateDialog?.dismiss(); updateDialog = null
         downloadDialog?.dismiss(); downloadDialog = null
         askDialog?.dismiss(); askDialog = null
@@ -549,6 +758,161 @@ class MainActivity : PadActivity() {
         coreOptsDialog?.dismiss(); coreOptsDialog = null
         launchBusy?.dismiss(); launchBusy = null
         super.onDestroy()
+    }
+
+    private fun currentRoomName(): String = roomNameVal.trim().ifEmpty { Build.MODEL.take(22) }
+
+    private fun saveRoomName(raw: String) {
+        val clean = raw.trim().take(22).ifEmpty { Build.MODEL.take(22) }
+        roomNameVal = clean
+        getSharedPreferences("room", MODE_PRIVATE).edit().putString("name", clean).apply()
+        nameValue.text = clean
+        namePlate.contentDescription = getString(R.string.room_name) + ": " + clean
+    }
+
+    private fun showRoomNameDialog() {
+        if (RoomState.isServerActive || RoomState.isConsoleActive) return
+        val dp = resources.displayMetrics.density
+        val input = TextInputEditText(this).apply {
+            setText(currentRoomName())
+            setSelection(text?.length ?: 0)
+            isSingleLine = true
+            imeOptions = EditorInfo.IME_ACTION_DONE
+            filters = arrayOf(InputFilter.LengthFilter(22))
+            typeface = android.graphics.Typeface.MONOSPACE
+        }
+        val wrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((20 * dp).toInt(), (12 * dp).toInt(), (20 * dp).toInt(), (4 * dp).toInt())
+            addView(input, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        nameDialog?.dismiss()
+        val dlg = MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.name_dialog_title)
+            .setView(wrap)
+            .setPositiveButton(R.string.name_save) { _, _ -> saveRoomName(input.text?.toString().orEmpty()) }
+            .setNegativeButton(android.R.string.cancel, null)
+            .setOnDismissListener { nameDialog = null }
+            .showPad()
+        nameDialog = dlg
+        input.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                saveRoomName(input.text?.toString().orEmpty())
+                dlg.dismiss()
+                true
+            } else false
+        }
+        input.requestFocus()
+    }
+
+    private fun sysIcon(s: Sys): Int = when (s) {
+        Sys.GBA -> R.drawable.ic_sys_gba
+        Sys.GB -> R.drawable.ic_sys_gb
+        Sys.NES -> R.drawable.ic_sys_nes
+        Sys.SNES -> R.drawable.ic_sys_snes
+        Sys.NEOGEO -> R.drawable.ic_sys_neogeo
+        Sys.PSX -> R.drawable.ic_sys_psx
+        Sys.N64 -> R.drawable.ic_sys_n64
+    }
+
+    private fun setTileActive(card: MaterialCardView, enabled: Boolean) {
+        Tiles.setEnabled(card, enabled)
+        card.isFocusable = enabled
+    }
+
+    private fun setChoiceTile(card: MaterialCardView, label: String, selected: Boolean, enabled: Boolean) {
+        card.isSelected = selected
+        Tiles.setTitle(card, if (selected) "✓ $label" else label)
+        setTileActive(card, enabled)
+    }
+
+    private fun setTogglePill(card: MaterialCardView, pill: TextView, on: Boolean, enabled: Boolean) {
+        card.isSelected = on
+        setTileActive(card, enabled)
+        pill.setText(if (on) R.string.toggle_on else R.string.toggle_off)
+        pill.setBackgroundResource(if (on) R.drawable.bg_toggle_on else R.drawable.bg_toggle_off)
+        pill.setTextColor(if (on) 0xFF43D1C0.toInt() else 0xFFC9C3E8.toInt())
+    }
+
+    /** Wires focus cursor + gentle pulse animation for bold mint START / OPEN ROOM buttons (keeps dark ink text). */
+    private fun attachMintButton(card: MaterialCardView) {
+        card.setTag(R.id.focus_marker, true)
+        val cursor = card.findViewWithTag<TextView>("tileCursor")
+        val title = card.findViewWithTag<TextView>("tileTitle")
+        if (title != null) card.contentDescription = title.text
+        fun apply(focused: Boolean) {
+            val dp = resources.displayMetrics.density
+            cursor?.visibility = if (focused) View.VISIBLE else View.INVISIBLE
+            card.translationZ = if (focused) 6f * dp else 0f
+            updateMintPulse(card, focused)
+        }
+        apply(card.isFocused)
+        card.setOnFocusChangeListener { _, hasFocus -> apply(hasFocus) }
+    }
+
+    private fun updateMintPulse(card: MaterialCardView, focused: Boolean = card.isFocused) {
+        pulseAnims.remove(card)?.cancel()
+        card.animate().cancel()
+        val canPulse = activityStarted && page == Page.CREATE && focused && card.isEnabled &&
+            IntroView.animationsOn(this) &&
+            ((card === openClose && !RoomState.isServerActive) || (card === start && RoomState.isServerActive))
+        if (canPulse) {
+            val anim = ObjectAnimator.ofPropertyValuesHolder(
+                card,
+                PropertyValuesHolder.ofFloat(View.SCALE_X, 1.01f, 1.035f),
+                PropertyValuesHolder.ofFloat(View.SCALE_Y, 1.01f, 1.035f)
+            ).apply {
+                duration = 750L
+                repeatMode = ValueAnimator.REVERSE
+                repeatCount = ValueAnimator.INFINITE
+                interpolator = AccelerateDecelerateInterpolator()
+                start()
+            }
+            pulseAnims[card] = anim
+        } else {
+            val s = if (focused && card.isEnabled) 1.02f else 1f
+            card.scaleX = s
+            card.scaleY = s
+        }
+    }
+
+    private fun syncBlink(shouldBlink: Boolean) {
+        val animOn = IntroView.animationsOn(this)
+        if (shouldBlink && activityStarted && animOn) {
+            if (!blinkRunning) {
+                blinkRunning = true
+                blinkOn = true
+                playersGrid.removeCallbacks(blinkTick)
+                playersGrid.postDelayed(blinkTick, 550L)
+            }
+        } else {
+            stopBlink()
+            for (sv in slotViews) {
+                if (sv.blink.tag == true) sv.blink.visibility = View.VISIBLE
+            }
+        }
+    }
+
+    private fun stopBlink() {
+        blinkRunning = false
+        if (::playersGrid.isInitialized) playersGrid.removeCallbacks(blinkTick)
+    }
+
+    private fun stopAnimations() {
+        stopBlink()
+        for ((v, anim) in pulseAnims) {
+            anim.cancel()
+            v.scaleX = 1f
+            v.scaleY = 1f
+        }
+        pulseAnims.clear()
+    }
+
+    private fun flashSlot(sv: SlotView) {
+        if (!IntroView.animationsOn(this)) return
+        sv.flash.animate().cancel()
+        sv.flash.alpha = 0.55f
+        sv.flash.animate().alpha(0f).setDuration(380L).start()
     }
 
     private fun selectedSys(): Sys {
@@ -572,40 +936,68 @@ class MainActivity : PadActivity() {
         val sys = selectedSys()
         val neoReady = Cores.neoGeoAvailable(this)
         val has5 = (applicationContext.getSystemService(WIFI_SERVICE) as WifiManager).is5GHzBandSupported
-        findViewById<View>(R.id.band24).isEnabled = !busy
-        findViewById<View>(R.id.band5).isEnabled = !busy && has5
-        listOf(R.id.q0, R.id.q1, R.id.q2, R.id.pickFolder, R.id.pickRom).forEach { findViewById<View>(it).isEnabled = !busy }
-        sysGba.isEnabled = !busy
-        sysNes.isEnabled = !busy
-        sysSnes.isEnabled = !busy
-        sysNeo.isEnabled = !busy && neoReady
-        sysNeo.setText(if (neoReady) R.string.sys_neo else R.string.sys_neo_missing)
-        val wantId = when (sys) {
-            Sys.NES -> R.id.sysNes
-            Sys.SNES -> R.id.sysSnes
-            Sys.NEOGEO -> R.id.sysNeo
-            else -> R.id.sysGba
-        }
-        if (systemGroup.checkedRadioButtonId != wantId) {
-            updatingSys = true
-            systemGroup.check(wantId)
-            updatingSys = false
-        }
+
+        // Stage 1: System tiles
+        setChoiceTile(sysGba, getString(R.string.sys_gba), sys == Sys.GBA, !busy)
+        setChoiceTile(sysNes, getString(R.string.sys_nes), sys == Sys.NES, !busy)
+        setChoiceTile(sysSnes, getString(R.string.sys_snes), sys == Sys.SNES, !busy)
+        setChoiceTile(sysNeo, getString(R.string.sys_neo), sys == Sys.NEOGEO, !busy && neoReady)
+        setChoiceTile(sysGb, getString(R.string.name_gb), sys == Sys.GB, !busy)
+        Tiles.setSub(sysGb, getString(R.string.sys_gb_diff_ok))
+        setChoiceTile(sysPsx, getString(R.string.sys_psx_short), sys == Sys.PSX, !busy)
+        Tiles.setSub(sysPsx, getString(R.string.sys_psx_sub))
+        setChoiceTile(sysN64, getString(R.string.sys_n64_short), sys == Sys.N64, !busy)
+        Tiles.setSub(sysN64, getString(R.string.sys_n64_sub))
+        Tiles.setSub(sysNeo, if (neoReady) null else getString(R.string.sys_neo_need_core))
         roomCapText.text = getString(R.string.room_cap_note, getString(sys.nameRes), sys.maxPlayers)
-        val gba = sys == Sys.GBA
-        bgOff.visibility = if (gba) View.VISIBLE else View.GONE
-        keep.visibility = if (gba) View.VISIBLE else View.GONE
-        playLocal.isEnabled = !busy; bgOff.isEnabled = !busy
-        localBox.visibility = if (playLocal.isChecked) View.VISIBLE else View.GONE
+
+        // Stage 2: Name plate, Wi-Fi band, connection quality, local play & extra toggles
+        setTileActive(namePlate, !busy)
+        nameValue.text = currentRoomName()
+
+        val band5On = RoomPrefs.band5(this) && has5
+        setChoiceTile(band24, getString(R.string.band_24), !band5On, !busy)
+        setChoiceTile(band5, getString(R.string.band_5), band5On, !busy && has5)
+        Tiles.setSub(band5, getString(if (has5) R.string.band_5_sub else R.string.band_5_no_sub))
+        bandNote.visibility = if (has5) View.GONE else View.VISIBLE
+
+        val q = RoomPrefs.quality(this)
+        setChoiceTile(q0, getString(R.string.q_normal), q == RoomPrefs.Q_NORMAL, !busy)
+        setChoiceTile(q1, getString(R.string.q_opt), q != RoomPrefs.Q_NORMAL && q != RoomPrefs.Q_TURBO, !busy)
+        setChoiceTile(q2, getString(R.string.q_turbo), q == RoomPrefs.Q_TURBO, !busy)
+        qualityHint.setText(when (q) {
+            RoomPrefs.Q_NORMAL -> R.string.q_desc_normal
+            RoomPrefs.Q_TURBO -> R.string.q_desc_turbo
+            else -> R.string.q_desc_opt
+        })
+
+        val localOn = RoomPrefs.playLocal(this)
+        val n64Host = sys == Sys.N64                       // the phone cannot play N64 yet: it only hosts that room
+        setTogglePill(playLocal, playLocalState, localOn, !busy)
+        pickRom.visibility = if (localOn && !n64Host) View.VISIBLE else View.GONE
+        pickFolder.visibility = if (localOn && !n64Host) View.VISIBLE else View.GONE
+        saveText.visibility = if (localOn) View.VISIBLE else View.GONE
+        setTileActive(pickRom, !busy)
+        setTileActive(pickFolder, !busy)
+        pickRomIcon.setImageResource(sysIcon(sys))
+
         val rom = RoomPrefs.romName(this, sys)
-        romText.text = rom.ifEmpty { getString(R.string.rom_none) }
+        romText.text = rom.ifEmpty { getString(R.string.rom_none_short) }
         val folder = SaveFolder.label(this)
-        folderText.text = if (folder != null) getString(R.string.folder_set, folder) else getString(R.string.folder_none)
+        folderText.text = folder ?: getString(R.string.folder_none_short)
         saveText.text = when {
+            n64Host -> getString(R.string.n64_no_local)
             folder != null && rom.isNotEmpty() -> getString(R.string.save_at_folder, SaveFolder.saveName(rom))
             folder != null -> getString(R.string.save_none_folder)
             else -> getString(R.string.save_none)
         }
+
+        val gba = sys == Sys.GBA
+        extraOptsGrid.visibility = if (gba) View.VISIBLE else View.GONE
+        bgOff.visibility = if (gba) View.VISIBLE else View.GONE
+        keep.visibility = if (gba) View.VISIBLE else View.GONE
+        setTogglePill(keep, keepState, RoomService.keep(this), !busy)
+        setTogglePill(bgOff, bgOffState, RoomPrefs.bgOff(this), !busy)
     }
 
     /** capability popup (weak phones, GBA only), battery explanation (first open), then the room */
@@ -626,7 +1018,7 @@ class MainActivity : PadActivity() {
     }
 
     private fun openRoom() {
-        val n = name.text?.toString()?.trim().orEmpty().ifEmpty { Build.MODEL.take(22) }
+        val n = currentRoomName()
         getSharedPreferences("room", MODE_PRIVATE).edit().putString("name", n).apply()
         val sys = selectedSys()
         RoomService.send(this, RoomService.ACTION_OPEN) {
@@ -636,7 +1028,7 @@ class MainActivity : PadActivity() {
     }
 
     private fun openConsoleRoom() {
-        val n = name.text?.toString()?.trim().orEmpty().ifEmpty { Build.MODEL.take(22) }
+        val n = currentRoomName()
         getSharedPreferences("room", MODE_PRIVATE).edit().putString("name", n).apply()
         RoomService.send(this, RoomService.ACTION_OPEN_CONSOLE) { it.putExtra(RoomService.EXTRA_NAME, n) }
     }
@@ -669,15 +1061,18 @@ class MainActivity : PadActivity() {
     }
 
     private fun render() {
-        if (rows.size < 4) return                   // still in onCreate (pages set up before the player rows)
+        if (slotViews.size < 4) return              // still in onCreate before cartridge slots are inflated
         val s = RoomState
         val serverOn = s.isServerActive
         val consoleOn = s.isConsoleActive
         val serverOpen = s.mode == RoomState.Mode.SERVER && (s.phase == RoomState.Phase.OPEN || s.phase == RoomState.Phase.PLAYING)
         val anyActive = serverOn || consoleOn
-        if (serverOn && !wasServer && page != Page.CREATE) showPage(Page.CREATE)
-        if (consoleOn && !wasConsole && page != Page.CONSOLE) showPage(Page.CONSOLE)
+        val serverToggled = serverOn != wasServer
+        val prevServer = wasServer
+        val prevConsole = wasConsole
         wasServer = serverOn; wasConsole = consoleOn
+        if (serverOn && !prevServer && page != Page.CREATE) showPage(Page.CREATE)
+        if (consoleOn && !prevConsole && page != Page.CONSOLE) showPage(Page.CONSOLE)
         findViewById<TextView>(R.id.tileCreateSub).setText(if (serverOn) R.string.tile_create_open else R.string.tile_create_sub)
         findViewById<TextView>(R.id.tileConsoleSub).setText(if (consoleOn) R.string.tile_console_open else R.string.tile_console_sub)
         val joined = RoomJoin.joinedRoom
@@ -685,9 +1080,11 @@ class MainActivity : PadActivity() {
             if (joined != null) getString(R.string.join_tile_sub, joined) else getString(R.string.tile_search_sub)
         findViewById<View>(R.id.joinBox).visibility = if (joined != null) View.VISIBLE else View.GONE
         if (joined != null) findViewById<TextView>(R.id.joinedText).text = getString(R.string.join_joined, joined)
-        status.text = s.message.ifEmpty { getString(R.string.status_closed) }
+
+        val statusStr = s.message.ifEmpty { getString(R.string.status_closed) }
+        status.text = statusStr
         val peerLabel = s.peerName.ifEmpty { s.peerIp.ifEmpty { getString(R.string.console_peer_fallback) } }
-        hint.text = when {
+        val hintStr = when {
             consoleOn && s.isConsoleLinked -> getString(R.string.console_hint_linked, peerLabel, s.peerIp)
             consoleOn && s.phase == RoomState.Phase.OPEN -> getString(R.string.console_hint_join, s.ssid.removePrefix("DIRECT-PT-"))
             serverOpen && s.isLocalLockstep -> getString(R.string.hint_console_local_ls, s.ssid.removePrefix("DIRECT-PT-"), getString(s.roomSys.nameRes)) +
@@ -696,15 +1093,40 @@ class MainActivity : PadActivity() {
                 (if (s.lastIssue.isNotEmpty()) "\n" + s.lastIssue else "")
             else -> s.trustStatus
         }
-        openClose.isEnabled = !consoleOn
-        openClose.text = getString(if (serverOn) R.string.close_room else R.string.open_room)
+        hint.text = hintStr
+
+        // Stage visibility on CREATE: closed stages (SYSTEM + ROOM SETUP) vs open stage (LOBBY)
+        createClosedBox.visibility = if (serverOn) View.GONE else View.VISIBLE
+        createLobbyBox.visibility = if (serverOn) View.VISIBLE else View.GONE
+        when (page) {
+            Page.CONSOLE -> {
+                status.visibility = View.VISIBLE
+                hint.visibility = View.VISIBLE
+            }
+            Page.CREATE -> {
+                if (serverOn) {
+                    // Lobby header panel owns status + hint via its scrolling marquee.
+                    status.visibility = View.GONE
+                    hint.visibility = View.GONE
+                } else {
+                    val showErr = s.phase == RoomState.Phase.FAILED ||
+                        (s.message.isNotEmpty() && s.message != getString(R.string.status_closed))
+                    status.visibility = if (showErr) View.VISIBLE else View.GONE
+                    hint.visibility = if (hintStr.isNotEmpty()) View.VISIBLE else View.GONE
+                }
+            }
+            else -> {
+                status.visibility = View.GONE
+                hint.visibility = View.GONE
+            }
+        }
+
+        setTileActive(openClose, !consoleOn)
+        openCloseText.setText(R.string.open_room)
+        setTileActive(closeRoom, !consoleOn)
         consoleRoom.isEnabled = !serverOn
         consoleRoom.text = getString(if (consoleOn) R.string.close_console_room else R.string.host_console_room)
-        name.isEnabled = !anyActive
         consoleCard.visibility = if (consoleOn) View.VISIBLE else View.GONE
-        serverCard.visibility = if (consoleOn) View.GONE else View.VISIBLE
-        serverControls.visibility = if (consoleOn) View.GONE else View.VISIBLE
-        gameScreen.visibility = if (consoleOn) View.GONE else View.VISIBLE
         if (consoleOn) {
             consoleInfo.text = if (s.peerIp.isNotEmpty()) "${s.message}\n${s.ownerIp} ↔ ${s.peerIp}" else s.message
             val showPair = s.linkState == "pairing" && s.pairCode.isNotEmpty()
@@ -740,21 +1162,26 @@ class MainActivity : PadActivity() {
         } else {
             pairDialog?.dismiss(); pairDialog = null; lastPairKey = ""
         }
+
         // Start with 1 ready player: the phone alone, or a single console (unconnected link cable; gpSP >= 2.2.0)
         val cap = if (serverOn) s.maxPlayers else selectedSys().maxPlayers
         val localOn = s.localSlot in 0..3
         val ready = s.slots.take(cap).withIndex().count { (i, sl) -> sl.state == 3 && i != s.localSlot } + (if (localOn) 1 else 0)
         val soloBlocked = serverOpen && s.phase == RoomState.Phase.OPEN && CoreBuild.blocksSoloStart(s.slots, s.localSlot)
         startWarn.visibility = if (soloBlocked) View.VISIBLE else View.GONE
-        start.isEnabled = serverOpen && ((s.phase == RoomState.Phase.OPEN && ready >= 1 && !soloBlocked) || s.paused)
-        start.setText(if (s.paused) R.string.pause_resume else R.string.start)
+        val startEnabled = serverOpen && ((s.phase == RoomState.Phase.OPEN && ready >= 1 && !soloBlocked) || s.paused)
+        setTileActive(start, startEnabled)
+        startText.setText(if (s.paused) R.string.pause_resume else R.string.start)
+        start.contentDescription = startText.text
+
         renderOptions()
+
         if (serverOpen && s.isLocalLockstep) {
-            gameScreen.isEnabled = true
-            gameScreen.setText(R.string.play_open_game)
+            setTileActive(gameScreen, true)
+            Tiles.setTitle(gameScreen, getString(R.string.play_open_game))
         } else {
-            gameScreen.isEnabled = serverOpen && s.phase == RoomState.Phase.PLAYING
-            gameScreen.setText(R.string.game_screen)
+            setTileActive(gameScreen, serverOpen && s.phase == RoomState.Phase.PLAYING)
+            Tiles.setTitle(gameScreen, getString(R.string.game_screen))
         }
         lobbyCoreOpts.visibility = if (!s.isLockstep && serverOpen && s.phase == RoomState.Phase.OPEN && localOn) View.VISIBLE else View.GONE
         // the screen stays on while consoles are in the room
@@ -766,33 +1193,144 @@ class MainActivity : PadActivity() {
         if (serverOpen && s.phase == RoomState.Phase.PLAYING && !s.isLocalLockstep) {
             if (!gameLaunched) { gameLaunched = true; startActivity(Intent(this, GameActivity::class.java)) }
         } else gameLaunched = false
-        end.isEnabled = serverOpen && s.phase == RoomState.Phase.PLAYING
+        setTileActive(end, serverOpen && s.phase == RoomState.Phase.PLAYING)
+
+        // Stage 3 Lobby header + scrolling status/hint marquee
+        if (serverOn) {
+            lobbySysIcon.setImageResource(sysIcon(s.roomSys))
+            lobbyRoomName.text = s.roomName.ifEmpty { currentRoomName() }
+            lobbySysBadge.text = getString(R.string.lobby_sys_cap, getString(s.roomSys.nameRes), cap)
+            val (liveRes, liveCol, liveBg) = when {
+                s.paused -> Triple(R.string.lobby_live_paused, 0xFFFFCF5A.toInt(), R.drawable.bg_badge_cap)
+                s.phase == RoomState.Phase.PLAYING -> Triple(R.string.lobby_live_playing, 0xFF43D1C0.toInt(), R.drawable.bg_toggle_on)
+                s.phase == RoomState.Phase.OPENING -> Triple(R.string.lobby_live_opening, 0xFFFFCF5A.toInt(), R.drawable.bg_badge_cap)
+                else -> Triple(R.string.lobby_live_open, 0xFF43D1C0.toInt(), R.drawable.bg_toggle_on)
+            }
+            lobbyLiveBadge.setText(liveRes)
+            lobbyLiveBadge.setTextColor(liveCol)
+            lobbyLiveBadge.setBackgroundResource(liveBg)
+
+            val ticker = listOf(statusStr, hintStr)
+                .map { it.replace("\n", " · ").trim() }
+                .filter { it.isNotEmpty() }
+                .joinToString("   ·   ")
+            val animOn = IntroView.animationsOn(this)
+            if (animOn) {
+                if (lobbyMarquee.ellipsize != TextUtils.TruncateAt.MARQUEE) {
+                    lobbyMarquee.isSingleLine = true
+                    lobbyMarquee.ellipsize = TextUtils.TruncateAt.MARQUEE
+                    lobbyMarquee.marqueeRepeatLimit = -1
+                }
+                if (!lobbyMarquee.isSelected) lobbyMarquee.isSelected = true
+            } else {
+                if (lobbyMarquee.ellipsize == TextUtils.TruncateAt.MARQUEE) {
+                    lobbyMarquee.isSingleLine = false
+                    lobbyMarquee.maxLines = 3
+                    lobbyMarquee.ellipsize = TextUtils.TruncateAt.END
+                }
+                lobbyMarquee.isSelected = false
+            }
+            // Only set text when changed so Android doesn't reset the marquee scroll offset.
+            if (lobbyMarquee.text?.toString() != ticker) lobbyMarquee.text = ticker
+        }
+
+        // Cartridge-like player slots (P1..P4)
         var uploading = false
+        var hasEmptySlot = false
         for (i in 0 until 4) {
-            val sl = s.slots[i]; val (t, p) = rows[i]
+            val sl = s.slots[i]
+            val sv = slotViews[i]
             if (i >= cap) {
-                t.visibility = View.GONE
-                p.visibility = View.GONE
+                sv.root.visibility = View.GONE
+                sv.blink.tag = false
+                prevSlotStates[i] = 0
                 continue
             }
-            t.visibility = View.VISIBLE
-            val who = if (sl.name.isEmpty()) getString(R.string.empty_slot) else sl.name
-            val st = when (sl.state) {
-                1 -> getString(R.string.st_joined); 2 -> getString(R.string.st_uploading); 3 -> getString(R.string.st_ready)
-                4 -> getString(R.string.st_playing); 5 -> getString(R.string.st_gone); else -> ""
-            }.let { if (i == s.localSlot && sl.state in 3..4) getString(R.string.st_phone) + " " + it else it }
-            val core = if (sl.state in 1..4) CoreBuild.format(sl.build) else ""
-            val row = getString(R.string.player_row, i + 1, who, st).trimEnd()
-            t.text = if (core.isNotEmpty()) "$row · $core" else row
-            if (sl.state == 2 && sl.progress in 0..99) {
-                uploading = true
-                val what = when (sl.what) { "core" -> getString(R.string.what_core); "state" -> getString(R.string.what_state)
-                                            else -> getString(R.string.what_game) }
-                val rec = getString(R.string.receiving, what, sl.name, sl.progress)
-                t.text = if (core.isNotEmpty()) "$rec · $core" else rec
-                p.visibility = View.VISIBLE; p.progress = sl.progress
-            } else p.visibility = View.GONE
+            sv.root.visibility = View.VISIBLE
+            val slotCol = PlayerAvatarView.SLOT_COLORS[i]
+            val empty = sl.state == 0 && sl.name.isEmpty()
+            if (empty) {
+                hasEmptySlot = true
+                sv.root.setBackgroundResource(R.drawable.bg_cartridge_empty)
+                sv.stripe.setBackgroundColor(0xFF463E7A.toInt())
+                sv.avatar.mood = PlayerAvatarView.Mood.EMPTY
+                sv.name.text = getString(R.string.slot_waiting, i + 1)
+                sv.name.setTextColor(0xFF9F96C9.toInt())
+                sv.blink.tag = true
+                sv.blink.visibility = if (!IntroView.animationsOn(this) || blinkOn) View.VISIBLE else View.INVISIBLE
+                sv.sub.visibility = View.GONE
+                sv.progress.visibility = View.GONE
+                sv.badge.visibility = View.GONE
+            } else {
+                sv.root.setBackgroundResource(R.drawable.bg_cartridge)
+                sv.stripe.setBackgroundColor(slotCol)
+                sv.avatar.mood = when (sl.state) {
+                    1, 2 -> PlayerAvatarView.Mood.JOINING
+                    5 -> PlayerAvatarView.Mood.GONE
+                    else -> PlayerAvatarView.Mood.READY
+                }
+                val who = sl.name.ifEmpty { getString(R.string.empty_slot) }
+                sv.name.text = getString(R.string.slot_player, i + 1, who)
+                sv.name.setTextColor(0xFFFFFFFF.toInt())
+                sv.blink.tag = false
+                sv.blink.visibility = View.GONE
+
+                val (badgeRes, badgeCol) = when (sl.state) {
+                    1 -> R.string.badge_joined to 0xFFFFCF5A.toInt()
+                    2 -> R.string.badge_uploading to 0xFFFFCF5A.toInt()
+                    3 -> R.string.badge_ready to 0xFF43D1C0.toInt()
+                    4 -> R.string.badge_playing to 0xFF43D1C0.toInt()
+                    5 -> R.string.badge_gone to 0xFFFF6B8A.toInt()
+                    else -> 0 to 0
+                }
+                if (badgeRes != 0) {
+                    sv.badge.visibility = View.VISIBLE
+                    sv.badge.setText(badgeRes)
+                    sv.badge.setTextColor(badgeCol)
+                } else {
+                    sv.badge.visibility = View.GONE
+                }
+
+                val core = if (sl.state in 1..4) CoreBuild.format(sl.build) else ""
+                val phoneTag = if (i == s.localSlot && sl.state in 3..4) getString(R.string.st_phone) else ""
+                if (sl.state == 2 && sl.progress in 0..99) {
+                    uploading = true
+                    val what = when (sl.what) {
+                        "core" -> getString(R.string.what_core)
+                        "state" -> getString(R.string.what_state)
+                        else -> getString(R.string.what_game)
+                    }
+                    val rec = getString(R.string.receiving, what, sl.name, sl.progress)
+                    sv.sub.text = if (core.isNotEmpty()) "$rec · $core" else rec
+                    sv.sub.visibility = View.VISIBLE
+                    sv.progress.visibility = View.VISIBLE
+                    sv.progress.progress = sl.progress
+                } else {
+                    val meta = listOf(phoneTag, core).filter { it.isNotEmpty() }.joinToString(" · ")
+                    sv.sub.text = meta
+                    sv.sub.visibility = if (meta.isNotEmpty()) View.VISIBLE else View.GONE
+                    sv.progress.visibility = View.GONE
+                }
+
+                if (serverOn && prevSlotStates[i] == 0 && sl.state in 1..4) flashSlot(sv)
+            }
+            prevSlotStates[i] = if (serverOn) sl.state else 0
         }
+        syncBlink(page == Page.CREATE && serverOn && hasEmptySlot)
+        updateMintPulse(openClose)
+        updateMintPulse(start)
+
+        // Keep D-pad focus valid whenever switching Closed <-> Lobby or when the focused lobby button disables.
+        if (page == Page.CREATE) {
+            val cur = currentFocus
+            if (serverToggled) {
+                findViewById<ScrollView>(R.id.scroll).scrollTo(0, 0)
+                focusPage()
+            } else if (cur == null || !cur.isShown || !cur.isEnabled) {
+                focusPage()
+            }
+        }
+
         buddy.mode = when {
             s.stationLost || s.phase == RoomState.Phase.FAILED || (consoleOn && s.linkState == "error") -> PixeltheView.Mode.SCARED
             uploading || (consoleOn && s.linkState == "pairing") -> PixeltheView.Mode.WORKING
@@ -803,13 +1341,15 @@ class MainActivity : PadActivity() {
             else -> PixeltheView.Mode.FLOAT
         }
         buddy.duo = page != Page.HOME
-        stats.text = if (!serverOpen) "" else buildString {
+        val statsStr = if (!serverOpen) "" else buildString {
             if (!s.isLockstep) append(getString(if (s.jit) R.string.jit_yes else R.string.jit_no)).append('\n')
             for (i in 0 until cap) {
                 val sl = s.slots[i]
                 if (sl.state >= 3) append(getString(R.string.stats_row, i + 1, sl.frame, sl.rttMs, sl.resyncs)).append('\n')
             }
-        }
+        }.trimEnd()
+        stats.text = statsStr
+        stats.visibility = if (statsStr.isNotEmpty()) View.VISIBLE else View.GONE
         if (askDialog != null && s.asks.none { it.first == askSid }) {   // answered elsewhere (in the game screen)
             askDialog?.dismiss(); askDialog = null; askSid = null
         }

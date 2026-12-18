@@ -13,6 +13,9 @@
   Wi-Fi password, same pairing; then open the same game and press Link. The console needs PixelTether v0.10.15.
 - Consoles need the lockstep link cores 1.3.0 (NES / SNES / Neo Geo) to join these rooms.
 
+- **New menu look:** console-style menus, 2 tiles wide with the phone upright and 3 wide sideways, tiles that stretch
+  with the screen, a glowing cursor for the gamepad and an A/B hint bar.
+
 ## Español
 
 - **Salas para NES, SNES y Neo Geo, no solo GBA.** CREAR SALA pregunta el sistema de la sala. GBA sigue igual (hasta
@@ -26,3 +29,5 @@
   contraseña Wi-Fi, el mismo emparejamiento; luego abre el mismo juego y pulsa Enlace. La consola necesita PixelTether
   v0.10.15.
 - Las consolas necesitan los núcleos de enlace 1.3.0 (NES / SNES / Neo Geo) para unirse a estas salas.
+- **Menús nuevos:** estilo consola, 2 tiles de ancho con el celular vertical y 3 en horizontal, tiles que se estiran
+  con la pantalla, cursor brillante para el gamepad y barra de ayuda A/B.

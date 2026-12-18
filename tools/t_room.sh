@@ -22,6 +22,23 @@ lockstep() {
   python3 $V/tests/ptlock/gen_lock_roms.py $T/ls/roms >/dev/null
   timeout 240 $B/room_lockstep $V/build/ptlock-x86_64/stock/fceumm_libretro.so $T/ls/roms/lock_test.nes $T/ls 2> $T/last_lockstep.err
 }
+serial() {
+  rm -rf $T/ser; mkdir -p $T/ser
+  GBCORE=$V/build/gambatte-x86_64/gambatte_pixeltether_libretro.so
+  if [ ! -f "$GBCORE" ] \
+     || [ "$V/tools/build_gambatte.sh" -nt "$GBCORE" ] \
+     || [ "$V/src/gambatte/libgambatte/libretro/pt_directlink.cpp" -nt "$GBCORE" ] \
+     || [ "$V/src/gambatte/libgambatte/libretro/pt_directlink.h" -nt "$GBCORE" ] \
+     || [ "$V/src/gambatte/libgambatte/libretro/pt_linkinfo.h" -nt "$GBCORE" ] \
+     || [ "$V/src/gambatte/libgambatte/libretro/libretro.cpp" -nt "$GBCORE" ] \
+     || [ "$V/src/pt_host/src/client.c" -nt "$GBCORE" ] \
+     || [ "$V/src/pt_host/include/pth_client.h" -nt "$GBCORE" ] \
+     || [ "$V/src/pt_host/include/pth_proto.h" -nt "$GBCORE" ]; then
+    bash "$V/tools/build_gambatte.sh" x86_64 >/dev/null || { tail -20 "$V/logs/gambatte-build-x86_64.log" >&2; echo "RESULT serial_build=FAIL"; return 1; }
+  fi
+  python3 "$V/tests/gambatte/gen_link_roms.py" "$T/ser/roms" >/dev/null
+  timeout 240 "$B/room_serial" "$GBCORE" "$T/ser/roms" "$T/ser" 2> "$T/last_serial.err"
+}
 join() { (cd $T && timeout 120 $B/room_join $CORE $T/siomulti16.gba 2> $T/last_join.err | tail -1); }
 netlink() {
   rm -rf $T/nl; mkdir -p $T/nl
@@ -60,8 +77,10 @@ case "${1:-all}" in
     echo "== room_join: a phone joins another phone's game room (NetLink guest + in-app gpSP)"; join
     echo "== room_relisten: the game port comes back after the system kills its listener"; relisten
     echo "== room_udp: PTU1 only (no TCP copies), 30% datagram loss both ways"; udp
-    echo "== room_lockstep: multi-system lockstep server (NES 2P, caps, ROM mismatch, UDP loss, resync, N64 4P)"; lockstep ;;
+    echo "== room_lockstep: multi-system lockstep server (NES 2P, caps, ROM mismatch, UDP loss, resync, N64 4P)"; lockstep
+    echo "== room_serial: GB/GBC phone room serial relay (2P different ROMs, IR, room full, wrong system, local key)"; serial ;;
   lockstep) lockstep ;;
+  serial) serial ;;
   udp) udp ;;
   relisten) relisten ;;
   netlink) netlink ;;

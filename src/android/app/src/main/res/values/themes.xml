@@ -50,34 +50,146 @@
     <style name="PT.PageTitle">
         <item name="android:fontFamily">monospace</item>
         <item name="android:textStyle">bold</item>
-        <item name="android:textSize">16sp</item>
+        <item name="android:textAllCaps">true</item>
+        <item name="android:textSize">18sp</item>
+        <item name="android:letterSpacing">0.10</item>
         <item name="android:textColor">#43D1C0</item>
         <item name="android:gravity">center</item>
-        <item name="android:layout_marginTop">2dp</item>
+        <item name="android:shadowColor">#1C1A33</item>
+        <item name="android:shadowDx">2</item>
+        <item name="android:shadowDy">2</item>
+        <item name="android:shadowRadius">0.01</item>
     </style>
 
-    <!-- the big choices: a card with a pixel icon, a pixel title and one line under it; focus ring for gamepads -->
+    <!-- Console tile shell: transparent MaterialCardView so the inner PT.TileBody draws the stepped pixel border -->
     <style name="PT.Tile" parent="Widget.Material3.CardView.Elevated">
         <item name="android:clickable">true</item>
         <item name="android:focusable">true</item>
-        <item name="android:layout_marginTop">10dp</item>
         <item name="android:minHeight">88dp</item>
-        <item name="cardBackgroundColor">#2A2552</item>
-        <item name="strokeColor">@color/tile_stroke</item>
-        <item name="strokeWidth">2dp</item>
-        <item name="cardCornerRadius">6dp</item>
+        <item name="cardBackgroundColor">@android:color/transparent</item>
+        <item name="cardElevation">0dp</item>
+        <item name="cardMaxElevation">0dp</item>
+        <item name="strokeWidth">0dp</item>
+        <item name="cardCornerRadius">0dp</item>
+        <item name="cardPreventCornerOverlap">false</item>
+        <item name="cardUseCompatPadding">false</item>
+        <item name="rippleColor">@android:color/transparent</item>
+    </style>
+
+    <style name="PT.TileBody">
+        <item name="android:background">@drawable/bg_tile</item>
+        <item name="android:duplicateParentState">true</item>
+        <item name="android:gravity">center</item>
+        <item name="android:orientation">vertical</item>
+        <item name="android:paddingStart">12dp</item>
+        <item name="android:paddingEnd">12dp</item>
+        <item name="android:paddingTop">12dp</item>
+        <item name="android:paddingBottom">12dp</item>
+    </style>
+
+    <style name="PT.TileIconBox">
+        <item name="android:background">@drawable/bg_icon_screen</item>
+        <item name="android:duplicateParentState">true</item>
+        <item name="android:padding">6dp</item>
+    </style>
+
+    <style name="PT.TileCursor">
+        <item name="android:text">@string/tile_cursor</item>
+        <item name="android:fontFamily">monospace</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:textSize">12sp</item>
+        <item name="android:textColor">#43D1C0</item>
+        <item name="android:paddingStart">0dp</item>
+        <item name="android:paddingEnd">4dp</item>
+        <item name="android:importantForAccessibility">no</item>
+        <item name="android:visibility">invisible</item>
     </style>
 
     <style name="PT.TileTitle">
         <item name="android:fontFamily">monospace</item>
         <item name="android:textStyle">bold</item>
-        <item name="android:textSize">18sp</item>
-        <item name="android:textColor">#FFFFFF</item>
+        <item name="android:textAllCaps">true</item>
+        <item name="android:letterSpacing">0.04</item>
+        <item name="android:textSize">14sp</item>
+        <item name="android:textColor">#EDE9FF</item>
+        <item name="android:ellipsize">end</item>
+        <item name="android:gravity">center</item>
+        <item name="android:maxLines">2</item>
     </style>
 
     <style name="PT.TileSub">
-        <item name="android:textSize">13sp</item>
+        <item name="android:textSize">12sp</item>
         <item name="android:textColor">#C9C3E8</item>
-        <item name="android:layout_marginTop">2dp</item>
+        <item name="android:layout_marginTop">4dp</item>
+        <item name="android:ellipsize">end</item>
+        <item name="android:gravity">center</item>
+        <item name="android:maxLines">2</item>
+    </style>
+
+    <!-- Non-tile console panel cards on room / search / link pages -->
+    <style name="PT.ConsoleCard" parent="Widget.Material3.CardView.Outlined">
+        <item name="cardBackgroundColor">#231F46</item>
+        <item name="strokeColor">@color/tile_stroke</item>
+        <item name="strokeWidth">2dp</item>
+        <item name="cardCornerRadius">4dp</item>
+        <item name="cardElevation">0dp</item>
+    </style>
+
+    <style name="PT.SectionLabel">
+        <item name="android:fontFamily">monospace</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:textAllCaps">true</item>
+        <item name="android:letterSpacing">0.06</item>
+        <item name="android:textSize">13sp</item>
+        <item name="android:textColor">#9EE2D8</item>
+    </style>
+
+    <style name="PT.BottomHint">
+        <item name="android:fontFamily">monospace</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:letterSpacing">0.06</item>
+        <item name="android:textSize">12sp</item>
+        <item name="android:textColor">#9EE2D8</item>
+    </style>
+
+    <!-- Compact option / toggle console tile shell -->
+    <style name="PT.OptionTile" parent="PT.Tile">
+        <item name="android:minHeight">72dp</item>
+    </style>
+
+    <!-- Bold mint console START / OPEN ROOM button shell -->
+    <style name="PT.MintButton" parent="PT.Tile">
+        <item name="android:minHeight">58dp</item>
+    </style>
+
+    <!-- Top-right "4P" / "2P" pixel badge on system tiles -->
+    <style name="PT.CapBadge">
+        <item name="android:background">@drawable/bg_badge_cap</item>
+        <item name="android:fontFamily">monospace</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:textSize">10sp</item>
+        <item name="android:letterSpacing">0.05</item>
+        <item name="android:textColor">#9EE2D8</item>
+        <item name="android:paddingStart">6dp</item>
+        <item name="android:paddingEnd">6dp</item>
+        <item name="android:paddingTop">2dp</item>
+        <item name="android:paddingBottom">2dp</item>
+    </style>
+
+    <!-- Big ON/OFF pixel pill on toggle tiles -->
+    <style name="PT.TogglePill">
+        <item name="android:background">@drawable/bg_toggle_off</item>
+        <item name="android:fontFamily">monospace</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:textAllCaps">true</item>
+        <item name="android:letterSpacing">0.08</item>
+        <item name="android:textSize">14sp</item>
+        <item name="android:textColor">#C9C3E8</item>
+        <item name="android:gravity">center</item>
+        <item name="android:minWidth">54dp</item>
+        <item name="android:paddingStart">10dp</item>
+        <item name="android:paddingEnd">10dp</item>
+        <item name="android:paddingTop">4dp</item>
+        <item name="android:paddingBottom">4dp</item>
     </style>
 </resources>

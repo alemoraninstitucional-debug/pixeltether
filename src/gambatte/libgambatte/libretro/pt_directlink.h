@@ -70,7 +70,7 @@
 #define PT_GB_APP_VERSION "0.10.13"       /* PixelTether release of this core (checked by build_package.py) */
 /* This core's own version (v0.8.2+), independent of the app version; embedded as "PixelTether-core gambatte X.Y.Z"
  * (read by backend/coreversion.py, checked by build_package.py). Bump it whenever the core changes. */
-#define PT_GB_CORE_VERSION "1.3.14"
+#define PT_GB_CORE_VERSION "1.4.0"
 #define PT_GB_CORE_ID "PixelTether-core gambatte " PT_GB_CORE_VERSION
 extern const char pt_gb_core_id[];
 
@@ -84,12 +84,15 @@ struct PtStatus
 	bool connected;       /* state == "connected" and role/peer/credentials usable */
 	bool host;            /* role == "host" -> server, otherwise client */
 	bool qos;             /* mark packets IP_TOS 0xB8 / SO_PRIORITY 6 */
+	bool phone_room;      /* peer_kind == "android_host" -> phone room serial relay */
+	int server_port;      /* phone room TCP port (default 47775) */
 	std::string peer_ip;  /* dotted quad, may be empty for host */
-	std::string local_ip; /* required: sockets are bound to it */
+	std::string local_ip; /* required for direct link: sockets are bound to it */
 	std::string transport;
+	std::string device_name;
 	uint8_t session_id[8];
 	uint8_t session_key[32];
-	PtStatus() : connected(false), host(false), qos(false)
+	PtStatus() : connected(false), host(false), qos(false), phone_room(false), server_port(0)
 	{
 		memset(session_id, 0, sizeof(session_id));
 		memset(session_key, 0, sizeof(session_key));
@@ -112,10 +115,13 @@ void pt_log_save_memory(const char *when, const void *p, size_t n);
 /* One line in the frontend log and core-gambatte.log ("PixelTether link: " is added). */
 void pt_link_note(const char *fmt, ...);
 
+struct pth_client;
+
 class PtLink : public gambatte::SerialIO
 {
 	public:
-		enum Event { EV_NONE = 0, EV_CONNECTED, EV_FAILED, EV_DROPPED, EV_AUTH_FAILED, EV_VERSION };
+		enum Event { EV_NONE = 0, EV_CONNECTED, EV_FAILED, EV_DROPPED, EV_AUTH_FAILED, EV_VERSION,
+		             EV_ROOM_FULL, EV_WRONG_SYSTEM, EV_ROOM_REFUSED };
 
 		PtLink();
 		~PtLink();
@@ -206,6 +212,12 @@ class PtLink : public gambatte::SerialIO
 		void idJoin();
 		void idReport();
 		bool idExchange(int fd, unsigned long long end, std::string &peer, int &result);
+		void closeRoom();
+		int roomPoll(int timeout_ms);
+		void pollRoomPending();
+		void pollRoomHandshake();
+		void becomeLinkedRoom();
+		void roomCheckAux();
 
 		volatile State state_;
 		bool is_server_;
@@ -305,6 +317,15 @@ class PtLink : public gambatte::SerialIO
 		unsigned sq_n_;
 		unsigned sq_popped_;
 		unsigned ir_bounce_mark_;
+
+		/* phone-room serial relay (peer_kind == "android_host", PTH2) */
+		bool room_mode_;
+		int room_port_;
+		std::string room_name_;
+		struct pth_client *room_cl_;
+		int room_fd_;             /* guarded by lock_ for watchdog shutdown() */
+		bool room_ptid_done_;
+		std::string room_err_logged_;
 };
 
 #else

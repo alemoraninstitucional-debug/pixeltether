@@ -6,6 +6,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 enum pth_cphase { PTH_C_CONNECTING = 0, PTH_C_UPLOADING, PTH_C_READY, PTH_C_PLAYING, PTH_C_ENDED, PTH_C_FAILED };
 
 struct pth_client_cfg {
@@ -25,6 +29,8 @@ struct pth_client_cfg {
   uint8_t bios_sha[32];        /* all-zero when system has no BIOS */
   uint8_t pad_bytes;           /* 2, 6, or 10 (0 defaults to 2) */
   uint8_t abi_id;              /* 0 = auto host ABI, 1 = aarch64, 2 = armhf, 3 = x86_64 */
+  /* serial relay mode (set serial = 1 for GB/GBC; sys_id defaults to "gb"; uses core_ident/rom_sha/abi_id) */
+  int serial;
 };
 
 struct pth_client;
@@ -72,9 +78,23 @@ void pth_client_ls_input(struct pth_client *c, uint32_t frame, const void *pad, 
 /* Read merged pads of frame `f` (`*nplayers * *pad_bytes` bytes, slots 0..N-1). 1 = available, 0 = not yet. */
 int pth_client_ls_inputs(struct pth_client *c, uint32_t f, const uint8_t **pads, unsigned *nplayers,
                          unsigned *pad_bytes);
+/* --- serial relay API (cfg.serial != 0, GB/GBC) */
+/* Send a serial relay payload (PTH_SER_CABLE / PTH_SER_IR: 2-byte {data, flag} frames; PTH_SER_PTID: text)
+ * immediately over TCP. Returns 0 on success, -1 on error / not playing. */
+int pth_client_ser_send(struct pth_client *c, uint8_t kind, const void *data, size_t len);
+/* Pop one queued 2-byte {data, flag} serial/IR frame received from the peer. Returns 1 if popped, 0 if empty. */
+int pth_client_ser_recv(struct pth_client *c, uint8_t *kind, uint8_t frame[2]);
+/* Consume peer identity text (PTH_SER_PTID) once if received. Returns 1 if available, 0 otherwise. */
+int pth_client_ser_ptid(struct pth_client *c, const char **text, size_t *len);
+/* Underlying TCP socket fd (-1 when closed), e.g. for watchdog shutdown() from another thread. */
+int pth_client_fd(const struct pth_client *c);
 void pth_client_free(struct pth_client *c);
 
 /* PTC7 pairing with the server (tests / tools; on consoles the app pairs): blocking, auto-confirm. */
 int pth_client_pair(const char *host, int port, const char *name, int timeout_ms, uint8_t sid[8], uint8_t key[32]);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

@@ -1,5 +1,5 @@
 #!/bin/bash
-# build_ptlock.sh <x86_64|arm64|armhf|android-arm64>: the lockstep link cores (nes/snes/neogeo) -> build/ptlock-<arch>/
+# build_ptlock.sh <x86_64|arm64|armhf|android-arm64>: the lockstep link cores (nes/snes/neogeo/psx/n64) -> build/ptlock-<arch>/
 # arm64/armhf: Debian 10 chroot /opt/pt-buster (GCC 8.3, glibc 2.28), like the release gpSP/Gambatte builds.
 # android-arm64: Android NDK 26.3 clang, API 29, bionic (no chroot) -> build/ptlock-android-arm64/; no lock_duo bench.
 # Also builds the lock_duo bench for that arch. Prints BUILD OK / BUILD FAILED.
@@ -31,7 +31,7 @@ case $arch in
     (cd $V/src/ptlock && LDFLAGS="-Wl,-z,max-page-size=16384" make -s OUT=$out LIBS="-ldl" CC=$NDKB/aarch64-linux-android29-clang) > $out/build.log 2>&1 ;;   # LIBS: bionic has pthread in libc
   *) echo "unknown arch"; exit 2 ;;
 esac
-for s in nes snes neogeo; do
+for s in nes snes neogeo psx n64; do
   f=$out/${s}_pixeltether_libretro.so
   if [ ! -f $f ] || ! strings $f | grep -q "PixelTether-core $s "; then echo "BUILD FAILED ($arch $s)"; tail -5 $out/build.log; exit 1; fi
 done

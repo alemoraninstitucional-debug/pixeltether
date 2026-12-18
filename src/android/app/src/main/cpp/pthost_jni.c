@@ -277,11 +277,11 @@ JNIEXPORT jint JNICALL Java_io_pixeltether_room_NativeHost_start(JNIEnv *e, jcla
   hc.bind_ip = bind[0] ? bind : NULL;
   hc.hash_every = 60;
   hc.event = on_event;
-  if (kind == PTH_KIND_LOCKSTEP) {
+  if (kind == PTH_KIND_LOCKSTEP || kind == PTH_KIND_SERIAL_RELAY) {   /* relay rooms: no emulator in the server */
     LR = NULL;
     nbundled = 0;
     ntrusted = 0;
-    hc.kind = PTH_KIND_LOCKSTEP;
+    hc.kind = kind;
     hc.sys_id = room_sys[0] ? room_sys : NULL;
     hc.fps = fps > 0.0 ? (double)fps : 0.0;
     hc.max_players = maxp;
@@ -331,7 +331,7 @@ JNIEXPORT jint JNICALL Java_io_pixeltether_room_NativeHost_start(JNIEnv *e, jcla
     return -4;
   }
   char msg[160];
-  if (kind == PTH_KIND_LOCKSTEP)
+  if (kind == PTH_KIND_LOCKSTEP || kind == PTH_KIND_SERIAL_RELAY)
     snprintf(msg, sizeof(msg), "1|-1|0|lockstep room server running (%s, max %d)", room_sys[0] ? room_sys : "?", (int)maxp);
   else
     snprintf(msg, sizeof(msg), "1|-1|%u|room server running (%u trusted core builds)", ntrusted, ntrusted);

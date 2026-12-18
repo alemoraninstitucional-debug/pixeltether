@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Fixed console bottom hint bar: deep dark strip with a 2dp pixel top rule -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle"><solid android:color="#EB15122B" /></shape>
+    </item>
+    <item android:gravity="top|fill_horizontal">
+        <shape android:shape="rectangle">
+            <size android:height="2dp" />
+            <solid android:color="#5543D1C0" />
+        </shape>
+    </item>
+</layer-list>

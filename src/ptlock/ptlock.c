@@ -1,4 +1,4 @@
-/* PixelTether lockstep link core (NES / SNES / Neo Geo), GPL-2.0-or-later.
+/* PixelTether lockstep link core (NES / SNES / Neo Geo / PS1 / N64), GPL-2.0-or-later.
  *
  * A thin libretro core that loads the console's stock emulator core (for
  * example fceumm_libretro.so) from the same folder and plays it in lockstep
@@ -35,7 +35,10 @@
  * number per direction. Nothing is executed from the network; the state is
  * only accepted after the identity check and inside an authenticated session.
  */
+#define _FILE_OFFSET_BITS 64
 #define _GNU_SOURCE
+#include <ctype.h>
+#include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -47,6 +50,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #include <unistd.h>
 #include <arpa/inet.h>
@@ -65,7 +69,7 @@
 #include "pth_crypto.h"
 #include "pth_proto.h"
 
-#define PTL_VERSION "1.3.0"
+#define PTL_VERSION "1.4.0"
 #define PTL_PORT 56400
 #define PTL_DELAY 2
 #define PTL_HASH_EVERY 120
@@ -75,6 +79,23 @@
 #define PTL_PEER_WAIT_MS 6000    /* no pad from the other console that long: connection lost */
 #define PTL_ROOM_WAIT_MS 8       /* max wait inside retro_run for merged room pads before duping last frame */
 #define PTL_MAX_OPTS 160
+
+/* One player's pad as it travels (peer T_INPUT, room PTH_LS_INPUT): 2 bytes everywhere, except N64 (6 bytes: the N64 button
+ * word, then the left analog stick x and y as big-endian s16). The N64 button word is the console's own (A B Z START and the
+ * d-pad, L R, the four C buttons), already translated from the local libretro pad: each player's own mapping options apply on
+ * his side, and the stock core sees the same translated word on every device. */
+#ifdef PTL_SYS_N64
+typedef uint64_t ptl_pad_t;                 /* word | (u16)stick x << 16 | (u16)stick y << 32 */
+#define PTL_PAD_BYTES 6
+#else
+typedef uint16_t ptl_pad_t;
+#define PTL_PAD_BYTES 2
+#endif
+/* L2/R2 are game buttons on a PS1 and an N64 pad (L/R/Z too): the link key is R3 and there is no L2 fast forward. */
+#if defined(PTL_SYS_PSX) || defined(PTL_SYS_N64)
+#define PTL_LINK_R3 1
+#define PTL_HAS_DRC 1                       /* the dynarec / emulation settings go into the identity */
+#endif
 
 __attribute__((used)) const char ptl_core_id[] = "PixelTether-core " PTL_ID " " PTL_VERSION;
 
@@ -122,15 +143,42 @@ static struct {
 static bool stock_tried, stock_inited, game_loaded;
 
 /* ---- options seen / overridden ------------------------------------------ */
-static struct { char k[64], v[128]; } opt_seen[PTL_MAX_OPTS], opt_over[PTL_MAX_OPTS];
+struct opt_kv { char k[64], v[128]; };
+static struct opt_kv opt_seen[PTL_MAX_OPTS], opt_over[PTL_MAX_OPTS];
 static unsigned n_seen, n_over;
 static bool opts_dirty;
 static pthread_mutex_t opt_lock = PTHREAD_MUTEX_INITIALIZER;
+
+#ifdef PTL_HAS_DRC
+static bool get_frontend_opt(const char *key, char *out, size_t cap)
+{
+  out[0] = 0;
+  if (fe_env) {
+    struct retro_variable v = { key, NULL };
+    if (fe_env(RETRO_ENVIRONMENT_GET_VARIABLE, &v) && v.value && v.value[0]) {
+      snprintf(out, cap, "%s", v.value);
+      return true;
+    }
+  }
+  pthread_mutex_lock(&opt_lock);
+  for (unsigned i = 0; i < n_seen; i++) {
+    if (!strcmp(opt_seen[i].k, key) && opt_seen[i].v[0]) {
+      snprintf(out, cap, "%s", opt_seen[i].v);
+      pthread_mutex_unlock(&opt_lock);
+      return true;
+    }
+  }
+  pthread_mutex_unlock(&opt_lock);
+  return false;
+}
+#endif
 
 /* ---- content ---------------------------------------------------------- */
 static char rom_sha[65], bios_sha[65] = "-", rom_name[128], sysdir[1024];
 static uint8_t rom_sha_raw[32], bios_sha_raw[32];
 static bool bios_missing;
+static void find_bios(const char *rom_path);
+static void sha_buf(const void *p, size_t n, char out[65], uint8_t raw[32]);
 
 /* ---- session ---------------------------------------------------------- */
 enum { ST_IDLE, ST_WAIT, ST_SYNC, ST_RUN };
@@ -140,9 +188,9 @@ static volatile int mode = MODE_PEER;
 static bool is_host;
 static bool av_muted;            /* suppress video/audio/input during the 1-frame options-apply step */
 static uint32_t frame;
-static uint16_t ring_own[PTL_RING], ring_peer[PTL_RING];
+static ptl_pad_t ring_own[PTL_RING], ring_peer[PTL_RING];
 static uint32_t ring_own_f[PTL_RING], ring_peer_f[PTL_RING];
-static uint16_t pad_port[4];
+static ptl_pad_t pad_port[4];
 static uint64_t hash_own[8], hash_peer[8];
 static uint32_t hash_own_f[8], hash_peer_f[8];
 static unsigned hashes_ok;
@@ -174,6 +222,7 @@ static void set_last_run_ms(long long v)
 }
 static uint8_t last_frame[1024 * 1024 * 2];
 static unsigned lf_w, lf_h; static size_t lf_pitch; static bool lf_have;
+static bool lf_hw;   /* the last frame lives in the GPU (hardware rendering): it is never copied, a dupe is video_refresh(NULL) */
 
 /* network (shared with the thread, under nl) */
 static pthread_mutex_t nl = PTHREAD_MUTEX_INITIALIZER;
@@ -217,17 +266,33 @@ static struct {
 enum { M_WAITING = 0, M_WAIT_NOLINK, M_LINKED_P1, M_LINKED_P2, M_CANCELLED, M_END_R2, M_END_PEER, M_END_MENU,
        M_END_LOST, M_END_DIVERGED, M_END_FUNCTION, M_DIFF_GAME, M_DIFF_CORE, M_DIFF_SYSTEM, M_DIFF_BIOS,
        M_NO_BIOS, M_NO_STOCK, M_UNTRUSTED, M_PREPARING, M_NONE,
-       /* room-mode messages (never sent over peer T_REFUSE / T_END) */
+       /* room-mode & extended messages (appended after M_NONE so existing peer wire IDs stay stable) */
        M_LINKED_P3, M_LINKED_P4, M_ROOM_WAIT, M_ROOM_FULL, M_ROOM_SYSTEM, M_ROOM_STARTED, M_ROOM_DECLINED,
-       M_ROOM_REFUSED, M_ROOM_END, M_MSG_COUNT };
+       M_ROOM_REFUSED, M_ROOM_END, M_DIFF_DRC, M_MSG_COUNT };
+
+#ifdef PTL_LINK_R3
+#define PTL_LINK_KEY "R3"
+#define PTL_LINK_KEY_ES "R3"
+#else
+#define PTL_LINK_KEY "R2"
+#define PTL_LINK_KEY_ES "R2"
+#endif
+
+#ifdef PTL_SYS_N64
+#define PTL_MSG_DRC_EN "Cannot link: the N64 emulation settings differ (kind of device, dynarec / CPU core, RDP and RSP plugins, framebuffer options). Both devices need the same kind and the same N64 core options (change them, then reload the game)."
+#define PTL_MSG_DRC_ES "No se puede enlazar: la configuración de emulación N64 es distinta (tipo de dispositivo, dynarec / núcleo de CPU, plugins RDP y RSP, opciones de framebuffer). Los dos dispositivos necesitan el mismo tipo y las mismas opciones del core N64 (cámbialas y vuelve a cargar el juego)."
+#else
+#define PTL_MSG_DRC_EN "Cannot link: a 32-bit and a 64-bit device cannot play PS1 together: use the same kind of device."
+#define PTL_MSG_DRC_ES "No se puede enlazar: un dispositivo de 32 bits y uno de 64 bits no pueden jugar PS1 juntos: usa el mismo tipo de dispositivo."
+#endif
 
 static const char *msg_text(int id)
 {
   static const char *en[] = {
-    "Waiting for the other console... press R2 on it too. R2 = cancel.",
-    "No link yet: connect both consoles in PixelTether first. Waiting... R2 = cancel.",
+    "Waiting for the other console... press " PTL_LINK_KEY " on it too. " PTL_LINK_KEY " = cancel.",
+    "No link yet: connect both consoles in PixelTether first. Waiting... " PTL_LINK_KEY " = cancel.",
     "Link connected: you are Player 1.", "Link connected: you are Player 2.",
-    "Link cancelled.", "Link ended (R2). Normal play restored.",
+    "Link cancelled.", "Link ended (" PTL_LINK_KEY "). Normal play restored.",
     "The other console ended the link. Normal play restored.",
     "Link ended: the menu was opened. Normal play restored.",
     "Link lost: no data from the other console. Normal play restored.",
@@ -236,24 +301,31 @@ static const char *msg_text(int id)
     "Cannot link: the consoles are running different games (or different ROM files). Use the exact same ROM on both.",
     "Cannot link: both consoles need the same emulator core and version.",
     "Cannot link: the other console is running another system or link core.",
+#ifdef PTL_SYS_PSX
+    "Cannot link: the PlayStation BIOS differs between the devices (use the same BIOS file on both, or HLE on both).",
+#elif defined(PTL_SYS_N64)
+    "Cannot link: the N64 devices do not share the same files.",
+#else
     "Cannot link: the Neo Geo BIOS (neogeo.zip) differs between the consoles.",
+#endif
     "Neo Geo needs neogeo.zip (the BIOS) in the BIOS folder or next to the game. PixelTether does not include it.",
     "This link core needs the stock emulator core installed in RetroArch (" PTL_STOCK_HINT ").",
     "Cannot link: the other console could not prove the session key. Reconnect in PixelTether.",
     "Preparing the link...", "",
     "Link connected: you are Player 3.", "Link connected: you are Player 4.",
-    "Phone room: ready, waiting to start... R2 = cancel.",
+    "Phone room: ready, waiting to start... " PTL_LINK_KEY " = cancel.",
     "Cannot join: the room is full.",
     "Cannot join: wrong system for this room.",
     "Cannot join: the game in the room has already started.",
     "Cannot join: the host declined the request.",
     "Cannot join: the room refused this console.",
-    "Room ended. Normal play restored." };
+    "Room ended. Normal play restored.",
+    PTL_MSG_DRC_EN };
   static const char *es[] = {
-    "Esperando a la otra consola... pulsa R2 también en ella. R2 = cancelar.",
-    "Aún no hay enlace: conecta primero las dos consolas en PixelTether. Esperando... R2 = cancelar.",
+    "Esperando a la otra consola... pulsa " PTL_LINK_KEY_ES " también en ella. " PTL_LINK_KEY_ES " = cancelar.",
+    "Aún no hay enlace: conecta primero las dos consolas en PixelTether. Esperando... " PTL_LINK_KEY_ES " = cancelar.",
     "Enlace conectado: eres el Jugador 1.", "Enlace conectado: eres el Jugador 2.",
-    "Enlace cancelado.", "Enlace terminado (R2). Juego normal restaurado.",
+    "Enlace cancelado.", "Enlace terminado (" PTL_LINK_KEY_ES "). Juego normal restaurado.",
     "La otra consola terminó el enlace. Juego normal restaurado.",
     "Enlace terminado: se abrió el menú. Juego normal restaurado.",
     "Enlace perdido: no llegan datos de la otra consola. Juego normal restaurado.",
@@ -262,19 +334,26 @@ static const char *msg_text(int id)
     "No se puede enlazar: las consolas tienen juegos distintos (o ROMs distintas). Usa exactamente la misma ROM en las dos.",
     "No se puede enlazar: las dos consolas necesitan el mismo core emulador y la misma versión.",
     "No se puede enlazar: la otra consola tiene otro sistema u otro core de enlace.",
+#ifdef PTL_SYS_PSX
+    "No se puede enlazar: la BIOS de PlayStation es distinta entre los dispositivos (usa el mismo archivo de BIOS en ambos, o HLE en ambos).",
+#elif defined(PTL_SYS_N64)
+    "No se puede enlazar: los dispositivos N64 no comparten los mismos archivos.",
+#else
     "No se puede enlazar: la BIOS de Neo Geo (neogeo.zip) es distinta en las dos consolas.",
+#endif
     "Neo Geo necesita neogeo.zip (la BIOS) en la carpeta de BIOS o junto al juego. PixelTether no la incluye.",
     "Este core de enlace necesita el core emulador original instalado en RetroArch (" PTL_STOCK_HINT ").",
     "No se puede enlazar: la otra consola no pudo demostrar la clave de sesión. Vuelve a conectar en PixelTether.",
     "Preparando el enlace...", "",
     "Enlace conectado: eres el Jugador 3.", "Enlace conectado: eres el Jugador 4.",
-    "Sala del celular: listo, esperando inicio... R2 = cancelar.",
+    "Sala del celular: listo, esperando inicio... " PTL_LINK_KEY_ES " = cancelar.",
     "No se puede entrar: la sala está llena.",
     "No se puede entrar: sistema distinto al de esta sala.",
     "No se puede entrar: la partida en la sala ya empezó.",
     "No se puede entrar: el anfitrión rechazó la solicitud.",
     "No se puede entrar: la sala rechazó esta consola.",
-    "Sala terminada. Juego normal restaurado." };
+    "Sala terminada. Juego normal restaurado.",
+    PTL_MSG_DRC_ES };
   (void)sizeof(char[(sizeof(en) / sizeof(en[0]) == M_MSG_COUNT &&
                      sizeof(es) / sizeof(es[0]) == M_MSG_COUNT) ? 1 : -1]);
   if (id < 0 || id >= M_MSG_COUNT) return "";
@@ -334,6 +413,20 @@ static bool load_stock(void)
     char *sl = strrchr(dir, '/');
     if (sl) *sl = 0; else snprintf(dir, sizeof(dir), ".");
   }
+  bool pinned = false;
+#ifndef __ANDROID__
+  /* Prefer the pinned stock core shipped with this link core so consoles on different firmwares
+     and the Android app all report the exact same library_name / library_version. */
+  {
+    static const char pinned_name[] = PTL_ID "_pixeltether_stock.so";
+    snprintf(path, sizeof(path), "%s/%s", dir, pinned_name);
+    S.lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+    if (S.lib) {
+      snprintf(S.file, sizeof(S.file), "%s", pinned_name);
+      pinned = true;
+    }
+  }
+#endif
   for (unsigned i = 0; cands[i] && !S.lib; i++) {
 #ifdef __ANDROID__
     /* an APK only extracts lib*.so files into nativeLibraryDir: the stock core ships as lib<name>.so */
@@ -359,7 +452,7 @@ static bool load_stock(void)
   S.get_system_info(&S.info);
   snprintf(S.ident, sizeof(S.ident), "%s %s", S.info.library_name ? S.info.library_name : "?",
            S.info.library_version ? S.info.library_version : "?");
-  pt_li_logf("stock core: %s (%s)", S.file, S.ident);
+  pt_li_logf("stock core: %s%s (%s)", pinned ? "pinned " : "", S.file, S.ident);
   return true;
 }
 
@@ -411,9 +504,11 @@ static bool stock_env(unsigned cmd, void *data)
 static void stock_video(const void *data, unsigned w, unsigned h, size_t pitch)
 {
   if (av_muted) return;
-  if (data && pitch * h <= sizeof(last_frame)) {
+  if (data == RETRO_HW_FRAME_BUFFER_VALID) {            /* rendered by the GPU into the frontend's framebuffer: nothing to copy */
+    lf_w = w; lf_h = h; lf_pitch = 0; lf_hw = true; lf_have = false;
+  } else if (data && pitch * h <= sizeof(last_frame)) {
     memcpy(last_frame, data, pitch * h);
-    lf_w = w; lf_h = h; lf_pitch = pitch; lf_have = true;
+    lf_w = w; lf_h = h; lf_pitch = pitch; lf_have = true; lf_hw = false;
   }
   if (fe_video) fe_video(data, w, h, pitch);
 }
@@ -428,23 +523,168 @@ static size_t stock_batch(const int16_t *data, size_t frames)
 }
 static void stock_poll(void) {}
 static uint16_t read_local_pad(void);
+
+#ifdef PTL_SYS_N64
+/* ---- N64 pad ---------------------------------------------------------------------------------------------------------
+ * What travels is the N64 controller itself, not the libretro pad: the sender translates his own libretro input with HIS
+ * mapping options (the same rules as Mupen64Plus-Next's emulate_game_controller_via_libretro.c: A/B on the face buttons,
+ * Z on L2, C buttons on the right stick or on R2 + face buttons, or the "independent C buttons" scheme), and while
+ * linked every device feeds its stock core the canonical default mapping (the host forces mupen64plus-alt-map=False),
+ * so the same word means the same buttons everywhere whatever each console's option menu says. */
+enum { N_A = 1 << 0, N_B = 1 << 1, N_Z = 1 << 2, N_START = 1 << 3, N_DU = 1 << 4, N_DD = 1 << 5, N_DL = 1 << 6, N_DR = 1 << 7,
+       N_L = 1 << 8, N_R = 1 << 9, N_CU = 1 << 10, N_CD = 1 << 11, N_CL = 1 << 12, N_CR = 1 << 13 };
+#define N64_CSTICK 0x4000     /* the core's own threshold for the right stick as C buttons */
+
+static int16_t n64_synth(unsigned port, unsigned device, unsigned index, unsigned id)
+{
+  ptl_pad_t p = pad_port[port];
+  unsigned b = (unsigned)(p & 0xFFFFu);
+  unsigned dev = device & RETRO_DEVICE_MASK;
+  if (dev == RETRO_DEVICE_ANALOG) {
+    if (index == RETRO_DEVICE_INDEX_ANALOG_LEFT) {
+      if (id == RETRO_DEVICE_ID_ANALOG_X) return (int16_t)(uint16_t)(p >> 16);
+      if (id == RETRO_DEVICE_ID_ANALOG_Y) return (int16_t)(uint16_t)(p >> 32);
+    } else if (index == RETRO_DEVICE_INDEX_ANALOG_RIGHT) {      /* the C buttons as a fully pushed right stick */
+      if (id == RETRO_DEVICE_ID_ANALOG_X) return (b & N_CL) ? -0x7FFF : (b & N_CR) ? 0x7FFF : 0;
+      if (id == RETRO_DEVICE_ID_ANALOG_Y) return (b & N_CU) ? -0x7FFF : (b & N_CD) ? 0x7FFF : 0;
+    }
+    return 0;
+  }
+  if (dev != RETRO_DEVICE_JOYPAD) return 0;
+  unsigned m = 0;
+  if (b & N_A) m |= 1u << RETRO_DEVICE_ID_JOYPAD_B;
+  if (b & N_B) m |= 1u << RETRO_DEVICE_ID_JOYPAD_Y;
+  if (b & N_Z) m |= 1u << RETRO_DEVICE_ID_JOYPAD_L2;
+  if (b & N_START) m |= 1u << RETRO_DEVICE_ID_JOYPAD_START;
+  if (b & N_DU) m |= 1u << RETRO_DEVICE_ID_JOYPAD_UP;
+  if (b & N_DD) m |= 1u << RETRO_DEVICE_ID_JOYPAD_DOWN;
+  if (b & N_DL) m |= 1u << RETRO_DEVICE_ID_JOYPAD_LEFT;
+  if (b & N_DR) m |= 1u << RETRO_DEVICE_ID_JOYPAD_RIGHT;
+  if (b & N_L) m |= 1u << RETRO_DEVICE_ID_JOYPAD_L;
+  if (b & N_R) m |= 1u << RETRO_DEVICE_ID_JOYPAD_R;
+  if (id == RETRO_DEVICE_ID_JOYPAD_MASK) return (int16_t)m;
+  return id < 16 ? (int16_t)((m >> id) & 1u) : 0;
+}
+
+static struct { bool alt; unsigned c[4]; unsigned age; } n64m = { false, { RETRO_DEVICE_ID_JOYPAD_A, RETRO_DEVICE_ID_JOYPAD_Y,
+                                                                         RETRO_DEVICE_ID_JOYPAD_B, RETRO_DEVICE_ID_JOYPAD_X }, 0 };
+
+static unsigned n64_cmap(const char *key, unsigned dflt)
+{
+  char v[16];
+  if (!get_frontend_opt(key, v, sizeof(v))) return dflt;
+  if (!strcmp(v, "C1")) return RETRO_DEVICE_ID_JOYPAD_A;
+  if (!strcmp(v, "C2")) return RETRO_DEVICE_ID_JOYPAD_Y;
+  if (!strcmp(v, "C3")) return RETRO_DEVICE_ID_JOYPAD_B;
+  if (!strcmp(v, "C4")) return RETRO_DEVICE_ID_JOYPAD_X;
+  return dflt;
+}
+
+/* local libretro pad (+ sticks) -> the N64 word and the left stick, with this console's own mapping options */
+static ptl_pad_t n64_local(uint16_t ret)
+{
+  char v[16];
+  if (n64m.age++ % 120 == 0) {
+    n64m.alt = get_frontend_opt("mupen64plus-alt-map", v, sizeof(v)) && strcmp(v, "False");
+    n64m.c[0] = n64_cmap("mupen64plus-r-cbutton", RETRO_DEVICE_ID_JOYPAD_A);
+    n64m.c[1] = n64_cmap("mupen64plus-l-cbutton", RETRO_DEVICE_ID_JOYPAD_Y);
+    n64m.c[2] = n64_cmap("mupen64plus-d-cbutton", RETRO_DEVICE_ID_JOYPAD_B);
+    n64m.c[3] = n64_cmap("mupen64plus-u-cbutton", RETRO_DEVICE_ID_JOYPAD_X);
+  }
+#define RB(x) (((ret) >> RETRO_DEVICE_ID_JOYPAD_##x) & 1u)
+  unsigned w = 0;
+  if (RB(RIGHT)) w |= N_DR;
+  if (RB(LEFT)) w |= N_DL;
+  if (RB(DOWN)) w |= N_DD;
+  if (RB(UP)) w |= N_DU;
+  if (RB(START)) w |= N_START;
+  if (RB(L2)) w |= N_Z;
+  if (n64m.alt) {
+    if (RB(B)) w |= N_A;
+    if (RB(Y)) w |= N_B;
+    if (RB(R)) w |= N_CR;
+    if (RB(L)) w |= N_CL;
+    if (RB(A)) w |= N_CD;
+    if (RB(X)) w |= N_CU;
+    if (RB(R2)) w |= N_R;
+    if (RB(SELECT)) w |= N_L;
+  } else {
+    if (RB(R)) w |= N_R;
+    if (RB(L)) w |= N_L;
+    if (RB(R2)) {
+      if ((ret >> n64m.c[0]) & 1u) w |= N_CR;
+      if ((ret >> n64m.c[1]) & 1u) w |= N_CL;
+      if ((ret >> n64m.c[2]) & 1u) w |= N_CD;
+      if ((ret >> n64m.c[3]) & 1u) w |= N_CU;
+    } else {
+      if (RB(B)) w |= N_A;
+      if (RB(Y)) w |= N_B;
+    }
+  }
+#undef RB
+  int16_t lx = 0, ly = 0, rx = 0, ry = 0;
+  if (fe_input) {
+    lx = fe_input(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X);
+    ly = fe_input(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y);
+    rx = fe_input(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_X);
+    ry = fe_input(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_Y);
+  }
+  if (abs(rx) > N64_CSTICK) w |= rx < 0 ? N_CL : N_CR;
+  if (abs(ry) > N64_CSTICK) w |= ry < 0 ? N_CU : N_CD;
+  return (ptl_pad_t)w | ((ptl_pad_t)(uint16_t)lx << 16) | ((ptl_pad_t)(uint16_t)ly << 32);
+}
+#define LOCAL_PAD(raw) n64_local(raw)
+#else
+#define LOCAL_PAD(raw) ((ptl_pad_t)(raw))
+#endif
+
+/* a pad on the wire: PTL_PAD_BYTES bytes (N64: word, stick x, stick y, each big-endian) */
+static void pad_put(uint8_t *o, ptl_pad_t p)
+{
+  o[0] = (uint8_t)(p >> 8); o[1] = (uint8_t)p;
+#ifdef PTL_SYS_N64
+  o[2] = (uint8_t)(p >> 24); o[3] = (uint8_t)(p >> 16); o[4] = (uint8_t)(p >> 40); o[5] = (uint8_t)(p >> 32);
+#endif
+}
+static ptl_pad_t pad_get(const uint8_t *i)
+{
+  ptl_pad_t p = (ptl_pad_t)((unsigned)i[0] << 8 | i[1]);
+#ifdef PTL_SYS_N64
+  p |= (ptl_pad_t)((unsigned)i[2] << 8 | i[3]) << 16;
+  p |= (ptl_pad_t)((unsigned)i[4] << 8 | i[5]) << 32;
+#endif
+  return p;
+}
+
 static int16_t stock_input(unsigned port, unsigned device, unsigned index, unsigned id)
 {
   if (av_muted) return 0;
   if (st != ST_RUN) {
     if (port == 0 && (device & RETRO_DEVICE_MASK) == RETRO_DEVICE_JOYPAD) {
       int16_t v = fe_input ? fe_input(port, device, index, id) : 0;
+#ifdef PTL_LINK_R3
+      /* PS1 / N64 use L2 and R2 as game buttons; only R3 (the link trigger, unused by both) is withheld. */
+      if (id == RETRO_DEVICE_ID_JOYPAD_MASK)
+        return (int16_t)(v & ~(1 << RETRO_DEVICE_ID_JOYPAD_R3));
+      return (id == RETRO_DEVICE_ID_JOYPAD_R3) ? 0 : v;
+#else
       if (id == RETRO_DEVICE_ID_JOYPAD_MASK)
         return (int16_t)(v & ~((1 << RETRO_DEVICE_ID_JOYPAD_R2) | (1 << RETRO_DEVICE_ID_JOYPAD_L2)));
       return (id == RETRO_DEVICE_ID_JOYPAD_R2 || id == RETRO_DEVICE_ID_JOYPAD_L2) ? 0 : v;
+#endif
     }
     return fe_input ? fe_input(port, device, index, id) : 0;
   }
-  if (port >= 4 || (device & RETRO_DEVICE_MASK) != RETRO_DEVICE_JOYPAD)
+  if (port >= 4) return 0;
+#ifdef PTL_SYS_N64
+  return n64_synth(port, device, index, id);
+#else
+  if ((device & RETRO_DEVICE_MASK) != RETRO_DEVICE_JOYPAD)
     return 0;
   if (id == RETRO_DEVICE_ID_JOYPAD_MASK)
     return (int16_t)pad_port[port];
   return id < 16 ? (pad_port[port] >> id) & 1 : 0;
+#endif
 }
 
 static uint16_t read_local_pad(void)
@@ -672,10 +912,78 @@ static void request_end(int msg, bool notify)
   pthread_mutex_unlock(&nl);
 }
 
+#ifdef PTL_HAS_DRC
+static char sys_drc[96];   /* dynarec / emulation settings of this device, part of the identity */
+#endif
+#ifdef PTL_SYS_N64
+/* Mupen64Plus-Next reads nearly all of its emulation options only while the game loads (plugins, CPU core, framebuffer
+ * emulation and RDRAM read-back settings, timing, memory, TLB): they cannot be forced on a running game, so what each
+ * device loaded with goes into the identity and different ones are refused. The first four fields stay readable in the
+ * refusal log ("arm64/dynarec/gliden64/hle/<8 hex digits of every other option>"); the kind of device (arm64, x86_64, ...)
+ * is in it too: the dynarecs and the GPU drivers of other architectures are not interchangeable. */
+static void n64_snapshot_ident(void)
+{
+  static const char *const keys[] = { "cpucore", "rdp-plugin", "rsp-plugin", "ThreadedRenderer", "EnableFBEmulation",
+    "EnableCopyAuxToRDRAM", "EnableCopyColorToRDRAM", "EnableCopyColorFromRDRAM", "EnableCopyDepthToRDRAM", "Framerate",
+    "virefresh", "CountPerOp", "CountPerOpDenomPot", "ForceDisableExtraMem", "IgnoreTLBExceptions", NULL };
+  static const char *const dflt[] = { "dynamic_recompiler", "gliden64", "hle" };   /* the core's own defaults */
+  char all[1024] = "", val[96], key[96], cpu[24], rdp[24], rsp[24], hx[65];
+  uint8_t raw[32];
+  size_t k = 0;
+  for (unsigned i = 0; keys[i]; i++) {
+    snprintf(key, sizeof(key), "mupen64plus-%s", keys[i]);
+    if (!get_frontend_opt(key, val, sizeof(val))) snprintf(val, sizeof(val), "%s", i < 3 ? dflt[i] : "-");
+    int n = snprintf(all + k, sizeof(all) - k, "%s=%s;", keys[i], val);
+    if (n > 0 && k + (size_t)n < sizeof(all)) k += (size_t)n;
+    if (i == 0) snprintf(cpu, sizeof(cpu), "%s", !strcmp(val, "dynamic_recompiler") ? "dynarec" : !strcmp(val, "cached_interpreter") ? "cached" :
+                         !strcmp(val, "pure_interpreter") ? "pure" : "other");
+    if (i == 1) snprintf(rdp, sizeof(rdp), "%.20s", val);
+    if (i == 2) snprintf(rsp, sizeof(rsp), "%.20s", val);
+  }
+  sha_buf(all, k, hx, raw);
+#if defined(__aarch64__)
+  const char *arch = "arm64";
+#elif defined(__arm__)
+  const char *arch = "arm32";
+#elif defined(__x86_64__)
+  const char *arch = "x86_64";
+#else
+  const char *arch = "other";
+#endif
+  snprintf(sys_drc, sizeof(sys_drc), "%s/%s/%s/%s/%.8s", arch, cpu, rdp, rsp, hx);
+  pt_li_logf("N64 emulation settings %s: %s", sys_drc, all);
+}
+#endif
+#ifdef PTL_SYS_PSX
+/* PCSX-ReARMed's recompiler differs across the pinned builds: armhf and arm64 (also the Android build) use its
+ * ari64 / new_dynarec with a different backend per word size, x86_64 uses lightrec, and pcsx_rearmed_drc=disabled
+ * is the portable interpreter. Their cycle counting and self-modifying-code handling can diverge, so only players
+ * running the same one link: "<family>/<word size>" goes into the identity, read on the main thread before linking. */
+static void psx_refresh_drc(void)
+{
+  char val[64] = "";
+#if defined(__arm__) && !defined(__aarch64__)
+  const char *drc = "ari64/32";
+#elif defined(__aarch64__)
+  const char *drc = "ari64/64";
+#else
+  const char *drc = "lightrec/64";
+#endif
+  if (get_frontend_opt("pcsx_rearmed_drc", val, sizeof(val)) && !strcasecmp(val, "disabled"))
+    drc = "interp";
+  snprintf(sys_drc, sizeof(sys_drc), "%s", drc);
+}
+#endif
+
 static void ident_text(char *out, size_t len)
 {
+#ifdef PTL_HAS_DRC
+  snprintf(out, len, "sys=%s\ncore=%s\ndrc=%s\nrom=%s\nbios=%s\nver=%s\ndelay=%d\n", PTL_ID, S.ident, sys_drc,
+           rom_sha, bios_sha, PTL_VERSION, PTL_DELAY);
+#else
   snprintf(out, len, "sys=%s\ncore=%s\nrom=%s\nbios=%s\nver=%s\ndelay=%d\n", PTL_ID, S.ident, rom_sha, bios_sha,
            PTL_VERSION, PTL_DELAY);
+#endif
 }
 
 static int ident_line(const char *t, const char *k, char *out, size_t len)
@@ -701,9 +1009,12 @@ static int ident_line(const char *t, const char *k, char *out, size_t len)
 /* compare identities; M_NONE when they match */
 static int ident_check(const char *peer)
 {
-  char v[200];
+  char v[256];
   if (!ident_line(peer, "sys", v, sizeof(v)) || strcmp(v, PTL_ID)) return M_DIFF_SYSTEM;
   if (!ident_line(peer, "core", v, sizeof(v)) || strcmp(v, S.ident)) return M_DIFF_CORE;
+#ifdef PTL_HAS_DRC
+  if (!ident_line(peer, "drc", v, sizeof(v)) || strcmp(v, sys_drc)) return M_DIFF_DRC;
+#endif
   if (!ident_line(peer, "rom", v, sizeof(v)) || strcmp(v, rom_sha)) return M_DIFF_GAME;
   if (!ident_line(peer, "bios", v, sizeof(v)) || strcmp(v, bios_sha)) return M_DIFF_BIOS;
   return M_NONE;
@@ -821,7 +1132,7 @@ static void *net_main(void *arg)
       continue;
     }
     pt_li_logf("authenticated, this console is the %s (Player %d)", is_host ? "host" : "guest", is_host ? 1 : 2);
-    char id[512], *pid = NULL;
+    char id[768], *pid = NULL;
     ident_text(id, sizeof(id));
     uint8_t t; uint8_t *p; uint32_t n;
     if (!send_msg(T_IDENT, id, (uint32_t)strlen(id)) || !recv_msg(&t, &p, &n, 5000) || t != T_IDENT) {
@@ -851,7 +1162,7 @@ static void *net_main(void *arg)
         break;
       }
       pthread_mutex_lock(&nl);
-      if (t == T_REFUSE && n == 1 && p[0] < M_NONE) {
+      if (t == T_REFUSE && n == 1 && p[0] < M_MSG_COUNT && p[0] != M_NONE) {
         pthread_mutex_unlock(&nl);
         request_end(p[0], false);
         free(p);
@@ -862,9 +1173,9 @@ static void *net_main(void *arg)
         peer_state = p; peer_state_len = n; p = NULL;
       } else if (t == T_READY) {
         peer_ready = true;
-      } else if (t == T_INPUT && n == 6) {
+      } else if (t == T_INPUT && n == 4 + PTL_PAD_BYTES) {
         uint32_t f = (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
-        ring_peer[f % PTL_RING] = (uint16_t)(p[4] << 8 | p[5]);
+        ring_peer[f % PTL_RING] = pad_get(p + 4);
         ring_peer_f[f % PTL_RING] = f + 1;   /* +1: 0 = empty */
       } else if (t == T_HASH && n == 12) {
         uint32_t f = (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
@@ -948,6 +1259,24 @@ static void install_opts(const char *opts, size_t len)
   pthread_mutex_unlock(&opt_lock);
 }
 
+#if defined(PTL_SYS_PSX) || defined(PTL_SYS_N64)
+static void opt_set_kv(struct opt_kv *arr, unsigned *cnt, unsigned cap,
+                       const char *key, const char *val)
+{
+  for (unsigned i = 0; i < *cnt; i++) {
+    if (!strcmp(arr[i].k, key)) {
+      snprintf(arr[i].v, sizeof(arr[i].v), "%s", val);
+      return;
+    }
+  }
+  if (*cnt < cap) {
+    snprintf(arr[*cnt].k, sizeof(arr[*cnt].k), "%s", key);
+    snprintf(arr[*cnt].v, sizeof(arr[*cnt].v), "%s", val);
+    (*cnt)++;
+  }
+}
+#endif
+
 static char *pack_opts(size_t *out_len)
 {
   size_t cap = PTL_MAX_OPTS * 200 + 1;
@@ -956,6 +1285,57 @@ static char *pack_opts(size_t *out_len)
   if (!o) return NULL;
   size_t k = 0;
   o[0] = 0;
+#ifdef PTL_SYS_PSX
+  /* Force deterministic PS1 settings on both host and guest (frameskip off, synchronous CD reads,
+   * single-threaded GPU/SPU, standard 2-byte digital pads; analog DualShock is a follow-up) while
+   * explicitly forwarding the host's region, BIOS/HLE and dynarec options so defaults cannot differ. */
+  static struct opt_kv tmp[PTL_MAX_OPTS];   /* static: 160 * 192 bytes, keep it off small console stacks */
+  unsigned nt = 0;
+  char reg[64] = "", bios_opt[64] = "", drc_opt[64] = "";
+  bool has_reg = get_frontend_opt("pcsx_rearmed_region", reg, sizeof(reg));
+  bool has_bios = get_frontend_opt("pcsx_rearmed_bios", bios_opt, sizeof(bios_opt));
+  bool has_drc = get_frontend_opt("pcsx_rearmed_drc", drc_opt, sizeof(drc_opt));
+  pthread_mutex_lock(&opt_lock);
+  for (unsigned i = 0; i < n_seen && nt < PTL_MAX_OPTS; i++) {
+    snprintf(tmp[nt].k, sizeof(tmp[nt].k), "%s", opt_seen[i].k);
+    snprintf(tmp[nt].v, sizeof(tmp[nt].v), "%s", opt_seen[i].v);
+    nt++;
+  }
+  pthread_mutex_unlock(&opt_lock);
+  opt_set_kv(tmp, &nt, PTL_MAX_OPTS, "pcsx_rearmed_frameskip_type", "disabled");
+  opt_set_kv(tmp, &nt, PTL_MAX_OPTS, "pcsx_rearmed_gpu_thread_rendering", "disabled");
+  opt_set_kv(tmp, &nt, PTL_MAX_OPTS, "pcsx_rearmed_spu_thread", "disabled");
+  opt_set_kv(tmp, &nt, PTL_MAX_OPTS, "pcsx_rearmed_drc_thread", "disabled");   /* ari64 only */
+  opt_set_kv(tmp, &nt, PTL_MAX_OPTS, "pcsx_rearmed_cd_readahead", "0");        /* no background CD thread */
+  opt_set_kv(tmp, &nt, PTL_MAX_OPTS, "pcsx_rearmed_multitap", "disabled");
+  opt_set_kv(tmp, &nt, PTL_MAX_OPTS, "pcsx_rearmed_region", has_reg ? reg : "auto");
+  opt_set_kv(tmp, &nt, PTL_MAX_OPTS, "pcsx_rearmed_bios", has_bios ? bios_opt : "auto");
+  opt_set_kv(tmp, &nt, PTL_MAX_OPTS, "pcsx_rearmed_drc", has_drc ? drc_opt : "enabled");
+  for (unsigned i = 0; i < nt; i++) {
+    int n = snprintf(o + k, cap - k, "%s=%s\n", tmp[i].k, tmp[i].v);
+    if (n < 0 || (size_t)n >= cap - k) break;
+    k += (size_t)n;
+  }
+#elif defined(PTL_SYS_N64)
+  /* Everything the host's frontend answered, plus the one thing every device must agree on that is not a load-time option:
+   * the canonical (non-alternate) C button scheme, because while linked each device feeds its core the N64 word of every
+   * player in the default mapping (the stick dead zone / sensitivity of the host travel with the options above). */
+  static struct opt_kv tmp[PTL_MAX_OPTS];
+  unsigned nt = 0;
+  pthread_mutex_lock(&opt_lock);
+  for (unsigned i = 0; i < n_seen && nt < PTL_MAX_OPTS; i++) {
+    snprintf(tmp[nt].k, sizeof(tmp[nt].k), "%s", opt_seen[i].k);
+    snprintf(tmp[nt].v, sizeof(tmp[nt].v), "%s", opt_seen[i].v);
+    nt++;
+  }
+  pthread_mutex_unlock(&opt_lock);
+  opt_set_kv(tmp, &nt, PTL_MAX_OPTS, "mupen64plus-alt-map", "False");
+  for (unsigned i = 0; i < nt; i++) {
+    int n = snprintf(o + k, cap - k, "%s=%s\n", tmp[i].k, tmp[i].v);
+    if (n < 0 || (size_t)n >= cap - k) break;
+    k += (size_t)n;
+  }
+#else
   pthread_mutex_lock(&opt_lock);
   for (unsigned i = 0; i < n_seen; i++) {
     int n = snprintf(o + k, cap - k, "%s=%s\n", opt_seen[i].k, opt_seen[i].v);
@@ -963,6 +1343,7 @@ static char *pack_opts(size_t *out_len)
     k += (size_t)n;
   }
   pthread_mutex_unlock(&opt_lock);
+#endif
   *out_len = k;
   return o;
 }
@@ -977,6 +1358,21 @@ static void run_muted_frame(void)
   av_muted = false;
 }
 
+/* Loading a state on a link. Mupen64Plus-Next runs the controller poll again while it loads (the PIF re-answers its pending
+ * command), so a state loaded while the devices' real inputs differ is not the same state on both: every load that takes part
+ * in a link reads a neutral pad (all inputs 0) on every device. Other systems: a plain load. */
+static bool link_unserialize(const void *data, size_t size)
+{
+#ifdef PTL_SYS_N64
+  av_muted = true;
+  bool ok = S.unserialize(data, size);
+  av_muted = false;
+  return ok;
+#else
+  return S.unserialize(data, size);
+#endif
+}
+
 static uint64_t state_hash(void)
 {
   size_t n = S.serialize_size();
@@ -988,14 +1384,35 @@ static uint64_t state_hash(void)
   memset(buf, 0, n);
   if (!S.serialize(buf, n)) return 0;
   uint64_t h = 0xcbf29ce484222325ULL;
-  for (size_t i = 0; i < n; i++) { h ^= buf[i]; h *= 0x100000001b3ULL; }
+  size_t i = 0;
+#ifdef PTL_SYS_N64
+  /* savestates_save_m64p keeps the pending hardware events in a 1024-byte local array: (type, count) pairs, then 0xFFFFFFFF,
+   * then whatever the core's stack held (not initialised): two identical emulations serialize differently there. Everything
+   * after the terminator is dropped before hashing. The layout is fixed for the pinned build (16788288 bytes, the queue, 4 + 4096). */
+  if (n == 16788288u + 1024u + 4u + 4096u) {
+    uint8_t *qb = buf + 16788288u;
+    unsigned k = 0;
+    for (; k + 8 <= 1024; k += 8) {
+      uint32_t w;
+      memcpy(&w, qb + k, 4);
+      if (w == 0xFFFFFFFFu) break;
+    }
+    if (k + 4 <= 1024) memset(qb + k + 4, 0, 1024 - k - 4);
+  }
+  /* ~16 MiB of state: a byte loop would stall a handheld for a tenth of a second every few seconds; 8 bytes per step */
+  const uint64_t *q = (const uint64_t *)buf;
+  for (size_t w = n / 8; i < w; i++) { h ^= q[i]; h *= 0x9E3779B97F4A7C15ULL; h ^= h >> 31; }
+  i *= 8;
+#endif
+  for (; i < n; i++) { h ^= buf[i]; h *= 0x100000001b3ULL; }
   return h;
 }
 
 static void dupe_frame(void)
 {
   if (!fe_video) return;
-  if (lf_have) fe_video(last_frame, lf_w, lf_h, lf_pitch);
+  if (lf_hw) fe_video(NULL, lf_w, lf_h, 0);        /* hardware frame: the frontend repeats its last one */
+  else if (lf_have) fe_video(last_frame, lf_w, lf_h, lf_pitch);
 }
 
 static void sram_setup(void)
@@ -1043,11 +1460,14 @@ static void end_session(int msg, bool notify)
   pthread_mutex_unlock(&opt_lock);
   if (own_snap) {
     if (had_over && game_loaded) run_muted_frame();
-    bool ok = S.unserialize(own_snap, own_snap_len);
+    bool ok = link_unserialize(own_snap, own_snap_len);
     pt_li_logf("own game restored (%s)", ok ? "ok" : "FAILED");
     free(own_snap); own_snap = NULL; own_snap_len = 0;
     sram_mirror();
   }
+#ifdef PTL_SYS_N64
+  if (was != ST_IDLE && S.lib) for (unsigned p = 0; p < 4; p++) S.set_controller_port_device(p, RETRO_DEVICE_JOYPAD);
+#endif
   if (was != ST_IDLE) {
     ff_held = false;
     ff_set(false, false);
@@ -1058,6 +1478,30 @@ static void end_session(int msg, bool notify)
 
 /* ---- phone-room lockstep mode (MODE_ROOM, pth_client) ------------------ */
 static char rm_host[64], rm_name[32];  /* static storage: pth_client keeps pointers for later UDP open */
+#ifdef PTL_HAS_DRC
+static char rm_core[160];
+#endif
+
+/* controller ports of the stock core around a link: before the game state exists every port is plugged (P1 serializes it, the
+ * others load it); at the start the ports of the players that are not there are unplugged (N64: a game counts the
+ * controllers it finds, 2 players must not look like 4); after the link all of them are back. */
+static void ports_room_pre(void)
+{
+#ifdef PTL_SYS_N64
+  for (unsigned p = 0; p < 4; p++) S.set_controller_port_device(p, RETRO_DEVICE_JOYPAD);
+#else
+  S.set_controller_port_device(0, RETRO_DEVICE_JOYPAD);
+  S.set_controller_port_device(1, RETRO_DEVICE_JOYPAD);
+#endif
+}
+static void ports_room_start(unsigned players)
+{
+#ifdef PTL_SYS_N64
+  for (unsigned p = 0; p < 4; p++) S.set_controller_port_device(p, p < players ? RETRO_DEVICE_JOYPAD : RETRO_DEVICE_NONE);
+#else
+  for (unsigned p = 0; p < players && p < 4; p++) S.set_controller_port_device(p, RETRO_DEVICE_JOYPAD);
+#endif
+}
 
 static int room_refuse_msg(unsigned code, const char *err)
 {
@@ -1065,7 +1509,9 @@ static int room_refuse_msg(unsigned code, const char *err)
   case PTH_R_FULL:          return M_ROOM_FULL;
   case PTH_R_SYSTEM:        return M_ROOM_SYSTEM;
   case PTH_R_ROM_MISMATCH:  return M_DIFF_GAME;
-  case PTH_R_CORE_MISMATCH: return M_DIFF_CORE;
+  case PTH_R_CORE_MISMATCH:
+    if (err && (strstr(err, "32-bit") || strstr(err, "dynarec"))) return M_DIFF_DRC;
+    return M_DIFF_CORE;
   case PTH_R_BIOS_MISMATCH: return M_DIFF_BIOS;
   case PTH_R_STARTED:       return M_ROOM_STARTED;
   case PTH_R_DECLINED:      return M_ROOM_DECLINED;
@@ -1122,10 +1568,16 @@ static void room_start_info(const struct pt_li_phone_info *pi)
   cc.name = rm_name;
   cc.lockstep = 1;
   cc.sys_id = PTL_ID;
+#ifdef PTL_HAS_DRC
+  snprintf(rm_core, sizeof(rm_core), "%.*s [drc:%s]", (int)(sizeof(rm_core) - 48), S.ident, sys_drc);
+  cc.core_ident = rm_core;
+#else
   cc.core_ident = S.ident;
+#endif
   memcpy(cc.rom_sha, rom_sha_raw, 32);
   memcpy(cc.bios_sha, bios_sha_raw, 32);
-  cc.pad_bytes = 2;
+  /* 2-byte digital pad (PS1: analog / DualShock 10-byte pad is a follow-up); N64: 6 bytes, the N64 word + the stick */
+  cc.pad_bytes = PTL_PAD_BYTES;
   cc.abi_id = 0;
 
   pthread_mutex_lock(&rooml);
@@ -1166,12 +1618,13 @@ static void room_start_info(const struct pt_li_phone_info *pi)
     end_session(fail_msg, false);
 }
 
-static bool room_send_inputs_upto(uint32_t target, uint16_t local)
+static bool room_send_inputs_upto(uint32_t target, ptl_pad_t local)
 {
-  uint8_t raw[2] = { (uint8_t)(local >> 8), (uint8_t)local };
+  uint8_t raw[PTL_PAD_BYTES];
+  pad_put(raw, local);
   while (pth_client_next_input(rm.cl) <= target) {
     uint32_t ff = pth_client_next_input(rm.cl);
-    pth_client_ls_input(rm.cl, ff, raw, 2);
+    pth_client_ls_input(rm.cl, ff, raw, PTL_PAD_BYTES);
     int ph = pth_client_phase(rm.cl);
     if (ph == PTH_C_ENDED) { rm.end_msg = M_ROOM_END; return false; }
     if (ph == PTH_C_FAILED) {
@@ -1191,7 +1644,7 @@ static bool room_maybe_upload_resync(void)
   size_t sn = S.serialize_size();
   uint8_t *buf = sn ? (uint8_t *)malloc(sn) : NULL;
   if (buf) memset(buf, 0, sn);
-  bool ok = buf && S.serialize(buf, sn) && S.unserialize(buf, sn) &&
+  bool ok = buf && S.serialize(buf, sn) && link_unserialize(buf, sn) &&
             pth_client_ls_upload_state(rm.cl, rm.pend_rs_frame, buf, sn) == 0;
   free(buf);
   if (!ok) {
@@ -1204,7 +1657,7 @@ static bool room_maybe_upload_resync(void)
   return true;
 }
 
-static bool room_handle_resync(uint16_t local)
+static bool room_handle_resync(ptl_pad_t local)
 {
   uint32_t rf = 0;
   unsigned rr = 0;
@@ -1217,7 +1670,7 @@ static bool room_handle_resync(uint16_t local)
   const uint8_t *sp = NULL;
   size_t sn = 0;
   if (pth_client_ls_state(rm.cl, &sf, &sp, &sn) && sf > 0) {
-    if (!S.unserialize(sp, sn)) {
+    if (!link_unserialize(sp, sn)) {
       pt_li_logf("room guest: resync unserialize failed at frame %u", sf);
       rm.end_msg = M_END_DIVERGED;
       return false;
@@ -1235,7 +1688,7 @@ static bool room_handle_resync(uint16_t local)
   return room_maybe_upload_resync();
 }
 
-static void room_step(uint16_t local)
+static void room_step(ptl_pad_t local)
 {
   int end_msg = M_NONE;
   bool ran_frame = false;
@@ -1266,14 +1719,20 @@ static void room_step(uint16_t local)
       if (pth_client_slot(rm.cl) == 0 && pth_client_ls_state_req(rm.cl, NULL, &rr) && rr == PTH_LS_REQ_START) {
         if (!prep_shown) { show(M_PREPARING, 120); prep_shown = true; }
         is_host = true;
-        S.set_controller_port_device(0, RETRO_DEVICE_JOYPAD);
-        S.set_controller_port_device(1, RETRO_DEVICE_JOYPAD);
+        ports_room_pre();
         size_t olen = 0;
         char *o = pack_opts(&olen);
+#ifdef PTL_HAS_DRC
+        if (o) {
+          /* Enforce deterministic PS1 options on P1 too before serializing the start state. */
+          install_opts(o, olen);
+          run_muted_frame();
+        }
+#endif
         size_t sn = S.serialize_size();
         uint8_t *st_buf = sn ? (uint8_t *)malloc(sn) : NULL;
         if (st_buf) memset(st_buf, 0, sn);
-        bool ok = o && st_buf && S.serialize(st_buf, sn) && S.unserialize(st_buf, sn) &&
+        bool ok = o && st_buf && S.serialize(st_buf, sn) && link_unserialize(st_buf, sn) &&
                   pth_client_ls_upload_opts(rm.cl, o, olen) == 0 &&
                   pth_client_ls_upload_state(rm.cl, 0, st_buf, sn) == 0;
         free(o); free(st_buf);
@@ -1300,8 +1759,7 @@ static void room_step(uint16_t local)
             }
           }
           if (end_msg == M_NONE) {
-            S.set_controller_port_device(0, RETRO_DEVICE_JOYPAD);
-            S.set_controller_port_device(1, RETRO_DEVICE_JOYPAD);
+            ports_room_pre();
             install_opts(op, on);
             run_muted_frame();
             pt_li_logf("room guest: installed P1 options (%u)", n_over);
@@ -1318,7 +1776,7 @@ static void room_step(uint16_t local)
             }
           }
           if (end_msg == M_NONE) {
-            bool ok = S.unserialize(sp, sn);
+            bool ok = link_unserialize(sp, sn);
             pt_li_logf("room guest: installed P1 start state (%zu bytes, %s)", sn, ok ? "ok" : "FAILED");
             if (!ok) end_msg = M_DIFF_CORE;
             else if (pth_client_ls_state_ack(rm.cl, 0) != 0) end_msg = M_END_LOST;
@@ -1337,15 +1795,14 @@ static void room_step(uint16_t local)
       unsigned players = 0, slot = 0, delay = 0, hash_every = 0, pb = 0, amask = 0;
       if (pth_client_start_info(rm.cl, &players, &slot, &delay, &hash_every) != 0 ||
           pth_client_ls_start_info(rm.cl, &pb, NULL, &amask) != 0 ||
-          players < 1 || players > 4 || slot >= players || pb != 2) {
+          players < 1 || players > 4 || slot >= players || pb != PTL_PAD_BYTES) {
         end_msg = M_END_LOST;
       } else {
         rm.players = players; rm.slot = slot; rm.delay = delay;
         rm.hash_every = hash_every ? hash_every : 60;
         rm.pad_bytes = pb; rm.active_mask = amask;
         is_host = (slot == 0);
-        for (unsigned p = 0; p < players && p < 4; p++)
-          S.set_controller_port_device(p, RETRO_DEVICE_JOYPAD);
+        ports_room_start(players);
         memset(pad_port, 0, sizeof(pad_port));
         frame = 0; hashes_ok = 0;
         rm.started = true;
@@ -1393,8 +1850,8 @@ static void room_step(uint16_t local)
       if (end_msg == M_NONE && mp) {
         memset(pad_port, 0, sizeof(pad_port));
         for (unsigned p = 0; p < mnp && p < 4; p++)
-          if (mpb >= 2)
-            pad_port[p] = (uint16_t)((uint16_t)mp[p * mpb] << 8 | mp[p * mpb + 1]);
+          if (mpb == PTL_PAD_BYTES)
+            pad_port[p] = pad_get(mp + p * mpb);
         S.run();
         ran_frame = true;
         if (rm.hash_every && (frame + 1) % rm.hash_every == 0) {
@@ -1426,6 +1883,11 @@ static void start_wait(void)
 {
   if (bios_missing) { show(M_NO_BIOS, 300); return; }
   if (!game_loaded) return;
+#ifdef PTL_SYS_PSX
+  /* Re-read live pcsx_rearmed_drc / pcsx_rearmed_bios options on the main thread before linking. */
+  psx_refresh_drc();
+  find_bios(NULL);
+#endif
   net_stop();
   room_stop();
   nquit = 0; end_req = 0; end_notify = false; wait_notice = -1;
@@ -1456,18 +1918,27 @@ static void sync_step(void)
   if (!ready) return;
   if (st == ST_WAIT) {
     if (!prep_shown) { show(M_PREPARING, 120); prep_shown = true; }
+#ifdef PTL_SYS_N64
+    for (unsigned p = 0; p < 4; p++) S.set_controller_port_device(p, p < 2 ? RETRO_DEVICE_JOYPAD : RETRO_DEVICE_NONE);   /* 2 players */
+#else
     S.set_controller_port_device(0, RETRO_DEVICE_JOYPAD);
     S.set_controller_port_device(1, RETRO_DEVICE_JOYPAD);
+#endif
     if (is_host) {
       size_t k = 0;
       char *o = pack_opts(&k);
       if (!o) { request_end(M_END_LOST, true); return; }
+#ifdef PTL_HAS_DRC
+      /* Enforce deterministic PS1 options on the host too before serializing the start state. */
+      install_opts(o, k);
+      run_muted_frame();
+#endif
       size_t n = S.serialize_size();
       uint8_t *s = n ? (uint8_t *)malloc(n) : NULL;
       if (s) memset(s, 0, n);
       bool ok = s && S.serialize(s, n);
       ok = ok && send_msg(T_OPTS, o, (uint32_t)k) && send_msg(T_STATE, s, (uint32_t)n);
-      if (ok) ok = S.unserialize(s, n);        /* both restart from the very same state */
+      if (ok) ok = link_unserialize(s, n);        /* both restart from the very same state */
       free(o); free(s);
       if (!ok) { request_end(M_END_LOST, true); return; }
       pt_li_logf("sent options (%u) and state (%zu bytes)", n_seen, n);
@@ -1487,7 +1958,7 @@ static void sync_step(void)
       pthread_mutex_unlock(&nl);
       run_muted_frame();
       pthread_mutex_lock(&nl);
-      bool ok = peer_state && S.unserialize(peer_state, peer_state_len);
+      bool ok = peer_state && link_unserialize(peer_state, peer_state_len);
       pthread_mutex_unlock(&nl);
       pt_li_logf("installed the host's options (%u) and state (%s)", n_over, ok ? "ok" : "FAILED");
       if (!ok) { request_end(M_DIFF_CORE, true); return; }
@@ -1512,14 +1983,15 @@ static void sync_step(void)
 }
 
 /* Linked frame: exchange pads, wait for the other console's, run, check hashes. */
-static void run_linked(uint16_t local)
+static void run_linked(ptl_pad_t local)
 {
   uint32_t ff = frame + PTL_DELAY;
-  uint8_t m[6] = { ff >> 24, ff >> 16, ff >> 8, ff, local >> 8, local };
+  uint8_t m[4 + PTL_PAD_BYTES] = { ff >> 24, ff >> 16, ff >> 8, ff };
+  pad_put(m + 4, local);
   ring_own[ff % PTL_RING] = local; ring_own_f[ff % PTL_RING] = ff + 1;
-  if (!send_msg(T_INPUT, m, 6)) { request_end(M_END_LOST, false); return; }
+  if (!send_msg(T_INPUT, m, 4 + PTL_PAD_BYTES)) { request_end(M_END_LOST, false); return; }
   long long t0 = pt_li_now_ms();
-  uint16_t peer;
+  ptl_pad_t peer;
   pthread_mutex_lock(&nl);
   while (ring_peer_f[frame % PTL_RING] != frame + 1 && !end_req) {
     struct timespec ts;
@@ -1532,7 +2004,7 @@ static void run_linked(uint16_t local)
   if (end_req) { pthread_mutex_unlock(&nl); return; }
   peer = ring_peer[frame % PTL_RING];
   pthread_mutex_unlock(&nl);
-  uint16_t own = ring_own[frame % PTL_RING];
+  ptl_pad_t own = ring_own[frame % PTL_RING];
   pad_port[0] = is_host ? own : peer;
   pad_port[1] = is_host ? peer : own;
   pad_port[2] = 0;
@@ -1686,6 +2158,187 @@ static void sha_file(const char *path, char out[65], uint8_t raw[32])
   pt_hex(d, 32, out);
 }
 
+static void sha_buf(const void *p, size_t n, char out[65], uint8_t raw[32])
+{
+  pt_sha256 s; uint8_t d[32];
+  pt_sha256_init(&s); pt_sha256_update(&s, p, n); pt_sha256_final(&s, d);
+  memcpy(raw, d, 32);
+  pt_hex(d, 32, out);
+}
+
+#ifdef PTL_SYS_PSX
+/* ---- PS1 identity ------------------------------------------------------ */
+
+static int64_t file_len(int fd)
+{
+  off_t e = lseek(fd, 0, SEEK_END);
+  return e < 0 ? -1 : (int64_t)e;
+}
+
+/* Disc images are 300-700 MB: hashing them whole inside retro_load_game would freeze the frontend for
+ * seconds on an SD card. Identity of a disc file = SHA-256 over (size, first 1 MiB, middle 1 MiB, last 1 MiB);
+ * files up to 64 MiB (homebrew .exe, small images) are hashed whole. A CHD v5 already stores a SHA-1 of its
+ * data + metadata in the header: identity = SHA-256 over ("chd5", that SHA-1, file size). A .cue is
+ * resolved to its first FILE (the main .bin) and an .m3u to its first entry (the first disc). */
+static bool psx_hash_file(const char *path, char out[65], uint8_t raw[32])
+{
+  enum { SAMPLE = 1 << 20 };
+  static uint8_t buf[SAMPLE];
+  int fd = open(path, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return false;
+  int64_t sz = file_len(fd);
+  bool ok = false;
+  if (sz < 0) { close(fd); return false; }
+  if (sz <= (64 << 20)) {
+    close(fd);
+    sha_file(path, out, raw);
+    return out[0] != 0;
+  }
+  uint8_t hd[124];
+  if (pread(fd, hd, sizeof(hd), 0) == (ssize_t)sizeof(hd) && !memcmp(hd, "MComprHD", 8) &&
+      hd[8] == 0 && hd[9] == 0 && hd[10] == 0 && hd[11] == 124 && hd[12] == 0 && hd[13] == 0 && hd[14] == 0 &&
+      hd[15] == 5) {
+    uint8_t m[4 + 20 + 8];
+    memcpy(m, "chd5", 4);
+    memcpy(m + 4, hd + 84, 20);                        /* sha1: raw data + metadata */
+    for (int i = 0; i < 8; i++) m[24 + i] = (uint8_t)((uint64_t)sz >> (8 * i));
+    sha_buf(m, sizeof(m), out, raw);
+    ok = true;
+  } else {
+    pt_sha256 s; uint8_t d[32], le[8];
+    pt_sha256_init(&s);
+    for (int i = 0; i < 8; i++) le[i] = (uint8_t)((uint64_t)sz >> (8 * i));
+    pt_sha256_update(&s, le, 8);
+    int64_t offs[3] = { 0, sz / 2 - SAMPLE / 2, sz - SAMPLE };
+    ok = true;
+    for (int i = 0; i < 3 && ok; i++) {
+      ssize_t k = pread(fd, buf, SAMPLE, (off_t)offs[i]);
+      if (k != SAMPLE) ok = false; else pt_sha256_update(&s, buf, (size_t)k);
+    }
+    pt_sha256_final(&s, d);
+    if (ok) { memcpy(raw, d, 32); pt_hex(d, 32, out); }
+  }
+  close(fd);
+  return ok;
+}
+
+/* First FILE "name" of a .cue, or the first non-comment line of an .m3u, as a path next to the list. */
+static bool psx_first_ref(const char *list, bool cue, char *out, size_t cap)
+{
+  FILE *f = fopen(list, "r");
+  char line[1024];
+  bool found = false;
+  if (!f) return false;
+  while (!found && fgets(line, sizeof(line), f)) {
+    char *p = line, *q;
+    while (*p == ' ' || *p == '\t' || (unsigned char)*p == 0xEF || (unsigned char)*p == 0xBB || (unsigned char)*p == 0xBF) p++;
+    if (cue) {
+      if (strncasecmp(p, "FILE", 4)) continue;
+      p += 4;
+      while (*p == ' ' || *p == '\t') p++;
+      if (*p == '"') {
+        q = strchr(++p, '"');
+        if (!q) continue;
+        *q = 0;
+      } else {
+        q = p + strcspn(p, " \t\r\n");
+        *q = 0;
+      }
+    } else {
+      if (*p == '#' || *p == '\r' || *p == '\n' || !*p) continue;
+      p[strcspn(p, "\r\n")] = 0;
+    }
+    if (!*p) continue;
+    const char *sl = strrchr(list, '/');
+    if (p[0] == '/' || !sl) snprintf(out, cap, "%s", p);
+    else snprintf(out, cap, "%.*s/%s", (int)(sl - list), list, p);
+    found = true;
+  }
+  fclose(f);
+  return found;
+}
+
+static void psx_game_identity(const char *path, char out[65], uint8_t raw[32])
+{
+  char cur[1200], nxt[1200];
+  out[0] = 0;
+  if (!path) return;
+  snprintf(cur, sizeof(cur), "%s", path);
+  for (int depth = 0; depth < 3; depth++) {
+    const char *dot = strrchr(cur, '.');
+    bool cue = dot && !strcasecmp(dot, ".cue"), m3u = dot && !strcasecmp(dot, ".m3u");
+    if ((cue || m3u) && psx_first_ref(cur, cue, nxt, sizeof(nxt))) { memcpy(cur, nxt, sizeof(cur)); continue; }
+    break;
+  }
+  if (!psx_hash_file(cur, out, raw)) sha_file(cur, out, raw);
+}
+
+/* BIOS identity: the PS1 BIOS files PCSX-ReARMed would load from the system folder (same name list as its
+ * libretro.c), or "hle" when none exists or pcsx_rearmed_bios=HLE. A single file -> its SHA-256; several
+ * (auto picks one per region) -> SHA-256 over the sorted "name:sha256" lines, so both players must have
+ * the same set. A BIOS picked explicitly by name (pcsx_rearmed_bios=<file>) is hashed alone. */
+static int psx_cmp_str(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
+
+static void find_bios(const char *rom_path)
+{
+  static const char *const names[] = { "scph5500", "scph5501", "scph5502", "psxonpsp660", "scph101", "scph7001",
+                                       "scph1001" };
+  char opt[96] = "";
+  char *lines[16]; unsigned nl_ = 0;
+  char sel[200];
+  (void)rom_path;
+  bios_missing = false;
+  get_frontend_opt("pcsx_rearmed_bios", opt, sizeof(opt));
+  bool hle = !strcasecmp(opt, "HLE");
+  sel[0] = 0;
+  if (!hle && opt[0] && strcasecmp(opt, "auto")) snprintf(sel, sizeof(sel), "%s", opt);
+  DIR *d = hle || !sysdir[0] ? NULL : opendir(sysdir);
+  struct dirent *e;
+  while (d && (e = readdir(d)) && nl_ < 16) {
+    size_t l = strlen(e->d_name);
+    bool known = false;
+    for (unsigned i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+      size_t nlen = strlen(names[i]);
+      if (l == nlen + 4 && !strncasecmp(e->d_name, names[i], nlen) && !strcasecmp(e->d_name + nlen, ".bin")) known = true;
+    }
+    if (!known || (sel[0] && strcasecmp(sel, e->d_name))) continue;
+    char p[1300], hx[65]; uint8_t rw[32];
+    snprintf(p, sizeof(p), "%s/%s", sysdir, e->d_name);
+    sha_file(p, hx, rw);
+    if (!hx[0]) continue;
+    char *ln = (char *)malloc(200);
+    if (!ln) continue;
+    char low[96]; size_t k;
+    for (k = 0; e->d_name[k] && k < sizeof(low) - 1; k++) low[k] = (char)tolower((unsigned char)e->d_name[k]);
+    low[k] = 0;
+    snprintf(ln, 200, "%s:%s\n", low, hx);
+    lines[nl_++] = ln;
+  }
+  if (d) closedir(d);
+  if (!nl_) {
+    sha_buf("hle", 3, bios_sha, bios_sha_raw);
+    snprintf(bios_sha, sizeof(bios_sha), "hle");
+    pt_li_logf("BIOS: HLE");
+    return;
+  }
+  qsort(lines, nl_, sizeof(lines[0]), psx_cmp_str);
+  if (nl_ == 1) {
+    char *c = strchr(lines[0], ':') + 1;
+    c[strcspn(c, "\n")] = 0;
+    snprintf(bios_sha, sizeof(bios_sha), "%s", c);
+    for (int i = 0; i < 32; i++) { unsigned v; sscanf(c + 2 * i, "%2x", &v); bios_sha_raw[i] = (uint8_t)v; }
+  } else {
+    pt_sha256 s; uint8_t dg[32];
+    pt_sha256_init(&s);
+    for (unsigned i = 0; i < nl_; i++) pt_sha256_update(&s, lines[i], strlen(lines[i]));
+    pt_sha256_final(&s, dg);
+    memcpy(bios_sha_raw, dg, 32);
+    pt_hex(dg, 32, bios_sha);
+  }
+  for (unsigned i = 0; i < nl_; i++) free(lines[i]);
+  pt_li_logf("BIOS: %u file(s), identity %.16s...", nl_, bios_sha);
+}
+#else
 static void find_bios(const char *rom_path)
 {
   memset(bios_sha_raw, 0, sizeof(bios_sha_raw));
@@ -1720,6 +2373,8 @@ static void find_bios(const char *rom_path)
 #endif
 }
 
+#endif
+
 RETRO_API bool retro_load_game(const struct retro_game_info *game)
 {
   const char *sd = NULL;
@@ -1729,6 +2384,10 @@ RETRO_API bool retro_load_game(const struct retro_game_info *game)
   if (fe_env && fe_env(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &sd) && sd) snprintf(sysdir, sizeof(sysdir), "%s", sd);
   rom_sha[0] = 0;
   memset(rom_sha_raw, 0, sizeof(rom_sha_raw));
+#ifdef PTL_SYS_PSX
+  if (game && game->path) psx_game_identity(game->path, rom_sha, rom_sha_raw);   /* never hashes a whole disc */
+  else
+#endif
   if (game && game->data && game->size) {
     pt_sha256 s; uint8_t d[32];
     pt_sha256_init(&s); pt_sha256_update(&s, game->data, game->size); pt_sha256_final(&s, d);
@@ -1742,6 +2401,9 @@ RETRO_API bool retro_load_game(const struct retro_game_info *game)
     snprintf(rom_name, sizeof(rom_name), "%s", b ? b + 1 : game->path);
   }
   pt_li_logf("game %s sha256 %s", rom_name, rom_sha);
+#ifdef PTL_SYS_N64
+  n64_snapshot_ident();            /* the options the core is about to read while it loads the game */
+#endif
   find_bios(game ? game->path : NULL);
   if (bios_missing) show(M_NO_BIOS, 600);
   game_loaded = S.load_game(game);
@@ -1816,9 +2478,15 @@ RETRO_API void retro_run(void)
   set_last_run_ms(now);
   if (fe_poll) fe_poll();
   uint16_t pad = read_local_pad();
+#ifdef PTL_LINK_R3
+  bool r2 = (pad >> RETRO_DEVICE_ID_JOYPAD_R3) & 1;      /* link key (named r2 below: same logic as the other systems) */
+  bool l2 = false;
+  pad &= (uint16_t)~(1u << RETRO_DEVICE_ID_JOYPAD_R3);
+#else
   bool r2 = (pad >> RETRO_DEVICE_ID_JOYPAD_R2) & 1;
   bool l2 = (pad >> RETRO_DEVICE_ID_JOYPAD_L2) & 1;
   pad &= (uint16_t)~((1u << RETRO_DEVICE_ID_JOYPAD_R2) | (1u << RETRO_DEVICE_ID_JOYPAD_L2));
+#endif
   bool press = r2 && !r2_prev;
   r2_prev = r2;
 
@@ -1853,7 +2521,7 @@ RETRO_API void retro_run(void)
     ff_set(l2, false);
   }
   if (st != ST_IDLE && mode == MODE_ROOM) {
-    room_step(pad);
+    room_step(LOCAL_PAD(pad));
     if (end_req) { int m = end_req; bool notify = end_notify; end_session(m, notify); }
     set_last_run_ms(pt_li_now_ms());
     sram_mirror();
@@ -1865,7 +2533,7 @@ RETRO_API void retro_run(void)
     if (st != ST_RUN) { dupe_frame(); sram_mirror(); return; }
   }
   if (st == ST_RUN) {
-    run_linked(pad);
+    run_linked(LOCAL_PAD(pad));
     if (end_req) { int m = end_req; bool notify = end_notify; end_session(m, notify); }
     sram_mirror();
     return;

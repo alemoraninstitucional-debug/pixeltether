@@ -173,12 +173,12 @@ class RoomService : Service(), WifiDirectRoom.Callback {
         if (roomSys.isLockstep) {
             // Non-GBA lockstep room: server relays inputs only (0 emulators inside pt_host).
             val rc = NativeHost.start(dir.absolutePath, sys.absolutePath, name, TrustList.ABI, "", "", "",
-                ownerIp, roomSys.maxPlayers, 0, 0, NativeHost.KIND_LOCKSTEP, roomSys.id, roomSys.fps)
+                ownerIp, roomSys.maxPlayers, 0, 0, roomSys.roomKind, roomSys.id, roomSys.fps)
             if (rc != 0) { close(getString(R.string.err_server, rc)); return }
             serverUp = true
             RoomState.roomName = name; RoomState.roomSys = roomSys; RoomState.maxPlayers = roomSys.maxPlayers
             RoomState.localSlot = -1; RoomState.localLockstep = false; RoomState.message = ""
-            if (RoomPrefs.playLocal(this)) {
+            if (RoomPrefs.playLocal(this) && roomSys.playsOnPhone) {      // N64: the phone only hosts
                 // Phone plays as a normal lockstep player connecting to 127.0.0.1 via @pixeltether-link.
                 try { android.system.Os.setenv("PIXELTETHER_NAME", name.take(31), true) } catch (_: Exception) {}
                 val nlDir = File(filesDir, "netlink-local").apply { mkdirs() }

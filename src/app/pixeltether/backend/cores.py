@@ -677,7 +677,11 @@ OUR_MARKER = b"PixelTether"
 def older_ours(path, kind):
     """A file at our own core / info name that a PixelTether build wrote (an older version, installed
     before the manifest knew it, e.g. by a previous package): the core is an ELF shared object and both
-    carry the "PixelTether" marker (core strings / info display name). Anything else stays foreign."""
+    carry the "PixelTether" marker (core strings / info display name). Anything else stays foreign.
+    Pinned stock emulators are unmodified upstream builds and always recorded in the manifest, so an
+    untracked file at that name is never assumed to be ours."""
+    if kind == "stock":
+        return False
     try:
         with open(path, "rb") as f:
             head = f.read(4)
@@ -775,7 +779,8 @@ def census(ctx, keys=None):
             if os.path.islink(p) or not os.path.isfile(p):
                 continue
             real = os.path.realpath(p)
-            kind = "core" if m.group(2).lower() == "so" else "info"
+            kind = "stock" if "_pixeltether_stock.so" in fn.lower() else (
+                "core" if m.group(2).lower() == "so" else "info")
             item = {"path": real, "core": m.group(1).lower(), "kind": kind}
             if real in installed:
                 out["installed"].append(item)
@@ -853,7 +858,9 @@ def tidy(ctx, keys=None):
         ctx.log("cores tidy: removed %d core/info copies from the previous version kept in %s"
                 % (len(bak_removed), os.path.join(ctx.app_dir, ".bak")))
     return {"removed": removed, "bak_removed": bak_removed, "skipped": skipped, "foreign": c["foreign"],
-            "installed": c["installed"], "count": c["count"] - len([p for p in removed if p.endswith(".so")])}
+            "installed": c["installed"],
+            "count": c["count"] - len([p for p in removed if p.endswith(".so")
+                                       and "_pixeltether_stock.so" not in os.path.basename(p).lower()])}
 
 
 CHECK_REPAIR = ("missing", "corrupt", "modified", "outdated", "differs")
@@ -905,10 +912,18 @@ def check(ctx, keys=None):
                     item["state"] = "outdated"
                 else:
                     item["state"] = "differs"
-            for ie in (e for e in ents if e["kind"] == "info"):
+            for ie in (e for e in ents if e["kind"] in ("info", "stock")):
                 rp = os.path.realpath(ctx.full(ie["path"]))
                 if item["state"] == "ok" and (not os.path.isfile(rp) or _sha256(rp) != ie["sha256"]):
                     item["state"] = "modified"
+            stock_fn = spec.get("stock_so")
+            want_stock = ((spec.get("files") or {}).get(ctx.arch_for(key)) or {}).get("stock")
+            if item["state"] == "ok" and stock_fn and src and (want_stock or not spec.get("files")):
+                ssrc = os.path.join(os.path.dirname(src), stock_fn)
+                if os.path.isfile(ssrc):
+                    se = next((e for e in ents if e["kind"] == "stock"), None)
+                    if se is None or _sha256(ssrc) != se["sha256"]:
+                        item["state"] = "outdated"
         reg = registrar_for(ctx)
         if core_e and reg is not None and reg.reverify and item["state"] != "missing":
             try:                        # e.g. a dArkOS update rewrote es_systems.cfg: `install` re-adds the entry
@@ -975,8 +990,20 @@ def cmd_install(ctx, name=None, update=False):
         parts = [("core", spec["file"], t["cores_real"], t["cores_lex"])]
         if t["info_real"] and os.path.isfile(os.path.join(src, spec["info"])):
             parts.append(("info", spec["info"], t["info_real"], t["info_lex"]))
+        stock_fn = spec.get("stock_so")
+        arch_files = (spec.get("files") or {}).get(ctx.arch_for(key)) or {}
+        want_stock = arch_files.get("stock")
+        if stock_fn and os.path.isfile(os.path.join(src, stock_fn)) and (want_stock or not spec.get("files")):
+            # Pinned stock emulator for lockstep cores: lives next to the link core so every firmware
+            # runs the exact same emulator build and reports the same library_name / library_version.
+            parts.append(("stock", stock_fn, t["cores_real"], t["cores_lex"]))
         same, kplan, existed = True, [], False
         for kind, fn, rdir, ldir in parts:
+            srcf = os.path.join(src, fn)
+            src_sha = _sha256(srcf)
+            if kind == "stock" and want_stock:
+                if src_sha != want_stock["sha256"] or os.path.getsize(srcf) != want_stock["size"]:
+                    raise CoreError("msg.core_hash_mismatch", fn)
             rel = ldir.rstrip("/") + "/" + fn
             dest = os.path.join(rdir, fn)
             if os.path.islink(dest):
@@ -986,7 +1013,7 @@ def cmd_install(ctx, name=None, update=False):
                     existed = True
                 ent = known.get(rel)
                 if ent is None or _sha256(dest) != ent["sha256"]:
-                    if _sha256(dest) == _sha256(os.path.join(src, fn)):
+                    if _sha256(dest) == src_sha:
                         ctx.log("cores install: %s is already this build (not in the manifest yet): recorded" % rel)
                         same = False
                     elif ent is not None and not update:       # install = the one-action repair; update refuses
@@ -997,7 +1024,7 @@ def cmd_install(ctx, name=None, update=False):
                         same = False
                     else:
                         raise CoreError("msg.core_exists_foreign", rel)
-                elif _sha256(dest) != _sha256(os.path.join(src, fn)):
+                elif _sha256(dest) != src_sha:
                     same = False
             else:
                 same = False
@@ -2477,7 +2504,7 @@ def ovl_apply(op, root="/"):
             if _ours_name(fn):
                 os.unlink(os.path.join(up, fn))
         for fn in sorted(os.listdir(src)):
-            if fn.endswith("_libretro" + ext) and _ours_name(fn):
+            if not fn.startswith(".") and fn.endswith(ext) and _ours_name(fn):
                 shutil.copyfile(os.path.join(src, fn), os.path.join(up, fn))
                 os.chmod(os.path.join(up, fn), 0o644)
         opts = _ovl_opts(n, t)
@@ -2499,7 +2526,7 @@ def _ovl_sync(src, merged, ext):
     the same dir, 0644). Returns the refreshed names. Only our prefixed names are ever written."""
     out = []
     for fn in sorted(os.listdir(src)):
-        if not (fn.endswith("_libretro" + ext) and _ours_name(fn)):
+        if not (not fn.startswith(".") and fn.endswith(ext) and _ours_name(fn)):
             continue
         s, d = os.path.join(src, fn), os.path.join(merged, fn)
         want = _sha256(s)
@@ -2564,7 +2591,7 @@ def ovl_block():
   pt_mount() {
     pt_is "$2" "$1" && return 0
     mkdir -p "$pt_run/upper/$1" "$pt_run/work/$1" || return 0
-    cp -f "$pt_src"/*_libretro."$3" "$pt_run/upper/$1/" 2>/dev/null
+    cp -f "$pt_src"/*_pixeltether*."$3" "$pt_run/upper/$1/" 2>/dev/null
     mount -t overlay overlay -o "lowerdir=$2,upperdir=$pt_run/upper/$1,workdir=$pt_run/work/$1" "$2"
   }
   pt_umount() { pt_is "$2" "$1" && umount "$2"; }

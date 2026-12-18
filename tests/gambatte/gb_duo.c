@@ -1141,8 +1141,9 @@ int main(int argc, char **argv)
 		send_cmd(A, "RUN_MS 4000"); send_cmd(B, "RUN_MS 4000");
 		check(wait_R(A, 30000) && wait_R(B, 30000), "both ran 4 s");
 		check(count_msg(A, "Cable Link connected.") == 1, "linked");
-		check(count_log(A, "identity, other console: core=gambatte-pt0.8.2 rom=link_master.gb") == 1 &&
-		      count_log(B, "identity, other console: core=gambatte-pt0.8.2 rom=link_master.gb") == 1,
+		/* the core build label follows the app version (gambatte-pt<app version>): match its prefix only */
+		check(count_log(A, "identity, other console: core=gambatte-pt") == 1 && count_log(A, " rom=link_master.gb") >= 1 &&
+		      count_log(B, "identity, other console: core=gambatte-pt") == 1 && count_log(B, " rom=link_master.gb") >= 1,
 		      "each console logged the other's identity (core build, ROM)");
 		check(count_log(A, "same game on both consoles (sha256 match)") == 1 && count_log(B, "same game on both consoles") == 1,
 		      "sha256 match logged on both");

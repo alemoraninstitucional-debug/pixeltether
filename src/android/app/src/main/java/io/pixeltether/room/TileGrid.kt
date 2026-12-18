@@ -9,11 +9,11 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.google.android.material.card.MaterialCardView
-import kotlin.math.floor
 
 /**
- * Equal-width responsive tile grid for gamepad-navigable menus. Computes its column count from the available width
- * in dp so phones (portrait and landscape), 4:3 handhelds, and tablets all get a clean 2D grid inside a ScrollView.
+ * Equal-width responsive console tile grid for gamepad-navigable menus: 2 columns in portrait (height > width),
+ * 3 columns in landscape, scrolling vertically inside a ScrollView. Tile height adapts to tile width (0.62x in
+ * portrait, 0.50x in landscape) without ever shrinking below what its content needs.
  */
 class TileGrid @JvmOverloads constructor(
     ctx: Context,
@@ -21,22 +21,23 @@ class TileGrid @JvmOverloads constructor(
     defStyleAttr: Int = 0
 ) : ViewGroup(ctx, attrs, defStyleAttr) {
 
-    /** Minimum target width of one cell in dp. */
-    var minCellDp: Int = 150
-        set(value) {
-            if (field != value) { field = value; requestLayout() }
-        }
-
-    /** Upper bound on column count on wide screens. */
-    var maxCols: Int = 4
-        set(value) {
-            if (field != value) { field = value; requestLayout() }
-        }
-
     private val gapPx = (10 * resources.displayMetrics.density).toInt()
     private var colsUsed = 1
     private var cellWidth = 0
     private var rowHeights = IntArray(0)
+    /** When true, rows hug their tiles' natural height (minHeight) instead of scaling up by column width. */
+    var compact = false
+
+    init {
+        // Keep focused tiles' 1.04x scale animation unclipped at grid edges.
+        clipChildren = false
+        clipToPadding = false
+    }
+
+    override fun onViewAdded(child: View) {
+        super.onViewAdded(child)
+        Tiles.attach(child)
+    }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val visible = ArrayList<View>(childCount)
@@ -60,30 +61,29 @@ class TileGrid @JvmOverloads constructor(
             return
         }
 
-        val dp = resources.displayMetrics.density
-        val widthDp = availWidth / dp
-        val rawCols = floor(widthDp / minCellDp.coerceAtLeast(1)).toInt().coerceIn(1, maxCols.coerceAtLeast(1))
+        val dm = resources.displayMetrics
+        val portrait = dm.heightPixels > dm.widthPixels
+        val rawCols = if (portrait) 2 else 3
         val cols = rawCols.coerceAtMost(visible.size)
         val totalGap = gapPx * (cols - 1)
         val cellW = ((availWidth - totalGap) / cols).coerceAtLeast(0)
+        val targetH = if (compact) 0 else (cellW * (if (portrait) 0.62f else 0.50f)).toInt()
         val cellWSpec = MeasureSpec.makeMeasureSpec(cellW, MeasureSpec.EXACTLY)
         val unspecH = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
 
         for (v in visible) v.measure(cellWSpec, unspecH)
 
         val rows = (visible.size + cols - 1) / cols
-        val heights = IntArray(rows)
+        val heights = IntArray(rows) { targetH }
         for (i in visible.indices) {
             val r = i / cols
             val h = visible[i].measuredHeight
             if (h > heights[r]) heights[r] = h
         }
-        // Re-measure shorter tiles in each row so every tile in the row shares the same height.
+        // Re-measure every tile to its row's exact height so borders align and content stays centered.
         for (i in visible.indices) {
             val h = heights[i / cols]
-            if (visible[i].measuredHeight != h) {
-                visible[i].measure(cellWSpec, MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY))
-            }
+            visible[i].measure(cellWSpec, MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY))
         }
 
         colsUsed = cols
@@ -118,9 +118,12 @@ class TileGrid @JvmOverloads constructor(
     }
 }
 
-/** Factory and helpers for menu tile cards styled with @style/PT.Tile. */
+/** Factory and helpers for console-styled menu tile cards. */
 object Tiles {
-    /** Builds a vertical tile card (icon, bold title, optional 2-line subtitle). */
+    private const val FOCUS_SCALE = 1.04f
+    private const val FOCUS_ANIM_MS = 120L
+
+    /** Builds a vertical console tile card (inset icon box, uppercase title with focus cursor, optional subtitle). */
     fun make(
         ctx: Context,
         iconRes: Int,
@@ -130,17 +133,23 @@ object Tiles {
     ): MaterialCardView {
         val card = LayoutInflater.from(ctx).inflate(R.layout.item_tile, null) as MaterialCardView
         val dp = ctx.resources.displayMetrics.density
-        val iconPx = ((if (ctx.resources.configuration.screenHeightDp < 420) 36 else 48) * dp).toInt()
+        val shortScreen = ctx.resources.configuration.screenHeightDp < 480
+        val iconPx = ((if (shortScreen) 32 else 48) * dp).toInt()
         val icon = card.findViewById<ImageView>(R.id.tileIcon)
+        val cursor = card.findViewById<TextView>(R.id.tileCursor)
         val titleView = card.findViewById<TextView>(R.id.tileTitle)
         val subView = card.findViewById<TextView>(R.id.tileSub)
         icon.layoutParams = icon.layoutParams.apply { width = iconPx; height = iconPx }
         icon.setImageResource(iconRes)
         titleView.text = title
+        subView.maxLines = if (shortScreen) 1 else 2
         card.setTag(R.id.tile_icon_view, icon)
+        card.setTag(R.id.tile_cursor_view, cursor)
         card.setTag(R.id.tile_title_view, titleView)
         card.setTag(R.id.tile_sub_view, subView)
+        card.contentDescription = title
         setSub(card, sub)
+        attach(card)
         card.setOnClickListener { onClick() }
         return card
     }
@@ -161,9 +170,71 @@ object Tiles {
         val iconPx = (32 * dp).toInt()
         val icon = card.getTag(R.id.tile_icon_view) as? ImageView
         icon?.layoutParams = icon?.layoutParams?.apply { width = iconPx; height = iconPx }
+        (icon?.parent as? View)?.let { box ->
+            val bp = (5 * dp).toInt()
+            box.setPadding(bp, bp, bp, bp)
+        }
         val titleView = card.getTag(R.id.tile_title_view) as? TextView
         titleView?.textSize = 13f
         return card
+    }
+
+    /**
+     * Wires console tile focus behavior (mint cursor, 1.0 -> 1.04 scale animation without relayout, accessibility
+     * contentDescription) and marks the view so Focus.kt skips adding a duplicate outline. Idempotent.
+     */
+    fun attach(view: View) {
+        view.setTag(R.id.focus_marker, true)
+        if (view.getTag(R.id.tile_bound_marker) != null) return
+        view.setTag(R.id.tile_bound_marker, true)
+
+        val icon = view.getTag(R.id.tile_icon_view) as? ImageView
+            ?: view.findViewById<ImageView>(R.id.tileIcon)
+            ?: view.findViewWithTag<ImageView>("tileIcon")
+        val cursor = view.getTag(R.id.tile_cursor_view) as? TextView
+            ?: view.findViewById<TextView>(R.id.tileCursor)
+            ?: view.findViewWithTag<TextView>("tileCursor")
+        val titleView = view.getTag(R.id.tile_title_view) as? TextView
+            ?: view.findViewById<TextView>(R.id.tileTitle)
+            ?: view.findViewWithTag<TextView>("tileTitle")
+        val subView = view.getTag(R.id.tile_sub_view) as? TextView
+            ?: view.findViewById<TextView>(R.id.tileSub)
+            ?: view.findViewWithTag<TextView>("tileSub")
+
+        if (icon != null) view.setTag(R.id.tile_icon_view, icon)
+        if (cursor != null) view.setTag(R.id.tile_cursor_view, cursor)
+        if (titleView != null) {
+            view.setTag(R.id.tile_title_view, titleView)
+            view.contentDescription = titleView.text
+        }
+        if (subView != null) view.setTag(R.id.tile_sub_view, subView)
+
+        applyFocusState(view, cursor, titleView, view.isFocused, animate = false)
+        view.setOnFocusChangeListener { v, hasFocus ->
+            applyFocusState(v, cursor, titleView, hasFocus, animate = true)
+        }
+    }
+
+    private fun applyFocusState(
+        tile: View,
+        cursor: TextView?,
+        titleView: TextView?,
+        focused: Boolean,
+        animate: Boolean
+    ) {
+        val dp = tile.resources.displayMetrics.density
+        // INVISIBLE <-> VISIBLE never triggers a layout pass, keeping the row geometry stable.
+        cursor?.visibility = if (focused) View.VISIBLE else View.INVISIBLE
+        titleView?.setTextColor(if (focused) 0xFFFFFFFF.toInt() else 0xFFEDE9FF.toInt())
+        tile.translationZ = if (focused) 6f * dp else 0f
+        val target = if (focused) FOCUS_SCALE else 1f
+        tile.animate().cancel()
+        if (animate && IntroView.animationsOn(tile.context)) {
+            tile.animate().scaleX(target).scaleY(target).setDuration(FOCUS_ANIM_MS).start()
+        } else {
+            tile.scaleX = target
+            tile.scaleY = target
+        }
     }
 
     /** Updates a tile's subtitle text, hiding the view when null or empty. */
@@ -181,13 +252,14 @@ object Tiles {
         }
     }
 
-    /** Updates a tile's title text. */
+    /** Updates a tile's title text and keeps accessibility contentDescription in sync. */
     fun setTitle(card: MaterialCardView, text: CharSequence) {
         val tv = card.getTag(R.id.tile_title_view) as? TextView
             ?: card.findViewById<TextView>(R.id.tileTitle)
             ?: card.findViewWithTag<TextView>("tileTitle")
             ?: return
         tv.text = text
+        card.contentDescription = text
     }
 
     /** Applies the enabled/disabled look (alpha 0.5 and non-clickable when disabled). */
@@ -197,16 +269,18 @@ object Tiles {
         card.alpha = if (enabled) 1f else 0.5f
     }
 
-    /** Resizes tile icons inside a container for short screens (< 420dp height -> 36dp, else 48dp). */
+    /** Resizes tile icons and subtitle line limit for short screens (< 480dp height -> 32dp & 1 line). */
     fun fitIcons(grid: ViewGroup) {
         val dp = grid.resources.displayMetrics.density
         val h = grid.resources.configuration.screenHeightDp
-        val iconPx = ((if (h < 480) 32 else 48) * dp).toInt()
+        val shortScreen = h < 480
+        val iconPx = ((if (shortScreen) 32 else 48) * dp).toInt()
         for (i in 0 until grid.childCount) {
             val child = grid.getChildAt(i)
-            // phones turned sideways (~410dp tall): one subtitle line, so two rows of tiles fit under the title
+            attach(child)
+            // Short landscape phones (< 480dp tall): one subtitle line so rows stay compact under the header.
             (child.getTag(R.id.tile_sub_view) as? TextView ?: child.findViewWithTag<TextView>("tileSub"))
-                ?.maxLines = if (h < 480) 1 else 2
+                ?.maxLines = if (shortScreen) 1 else 2
             val icon = child.getTag(R.id.tile_icon_view) as? ImageView
                 ?: child.findViewById<ImageView>(R.id.tileIcon)
                 ?: child.findViewWithTag<ImageView>("tileIcon")

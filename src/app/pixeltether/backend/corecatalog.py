@@ -9,8 +9,9 @@ Manifest fields of a core release (kind "core"), all checked by validate_core():
   schema 1, kind "core", core (id), name (display name), version X.Y.Z, min_app X.Y.Z, capability,
   asset (the core zip's file name), so / info (file names: "<id>_pixeltether_libretro.so/.info"),
   label (the frontend's core name), stock (the stock core file whose frontend entry is cloned, optional),
+  stock_so (optional pinned stock emulator file: "<id>_pixeltether_stock.so", no _libretro suffix),
   systems [...], playlists {system: "*.lpl"}, es_ext {system: ".ext"}, muos_folders {system: [folder names]},
-  files {arch: {"so": {sha256, size}, "info": {sha256, size}}}.
+  files {arch: {"so": {sha256, size}, "info": {sha256, size}, "stock" (optional): {sha256, size}}}.
 Unknown systems are dropped (ignored), not fatal. Capabilities: what the app must provide. Every capability
 this app supports is self-contained in the core (it uses the existing link session / status files, as gpSP
 and Gambatte do); anything else is refused with "requires a newer PixelTether".
@@ -30,7 +31,7 @@ LPL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ()._+&,'-]{0,95}\.lpl$")
 EXT_RE = re.compile(r"^\.[a-z0-9]{1,8}$")
 FOLDER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ()._+&-]{0,47}$")
 ASSET_RE = re.compile(r"^[A-Za-z0-9._-]{1,120}\.zip$")
-MAX_FILE = 64 << 20
+MAX_FILE = 128 << 20          # FBNeo (the Neo Geo core's pinned emulator) is ~85 MB on arm64
 MAX_MANIFEST = 64 << 10
 MAX_LIST = 16
 
@@ -74,6 +75,13 @@ def _str(m, k, rx, why=None):
     return v
 
 
+def _file_entry(f, arch, kind):
+    _need(isinstance(f, dict) and isinstance(f.get("sha256"), str) and SHA_RE.match(f["sha256"])
+          and isinstance(f.get("size"), int) and not isinstance(f.get("size"), bool)
+          and 0 < f["size"] <= MAX_FILE, "bad %s/%s entry (sha256 / size)" % (arch, kind))
+    return {"sha256": f["sha256"], "size": f["size"]}
+
+
 def _files(files, so, info):
     _need(isinstance(files, dict) and 0 < len(files) <= 8, "bad files")
     out = {}
@@ -81,11 +89,9 @@ def _files(files, so, info):
         _need(isinstance(arch, str) and ARCH_RE.match(arch) and isinstance(d, dict), "bad arch")
         e = {}
         for kind in ("so", "info"):
-            f = d.get(kind)
-            _need(isinstance(f, dict) and isinstance(f.get("sha256"), str) and SHA_RE.match(f["sha256"])
-                  and isinstance(f.get("size"), int) and not isinstance(f.get("size"), bool)
-                  and 0 < f["size"] <= MAX_FILE, "bad %s/%s entry (sha256 / size)" % (arch, kind))
-            e[kind] = {"sha256": f["sha256"], "size": f["size"]}
+            e[kind] = _file_entry(d.get(kind), arch, kind)
+        if "stock" in d:
+            e["stock"] = _file_entry(d["stock"], arch, "stock")
         out[arch] = e
     return out
 
@@ -105,6 +111,13 @@ def validate_core(m, raw_len=0):
     _need(m.get("so", so) == so and m.get("info", info) == info,
           "file names must be %s / %s (no paths, no other names)" % (so, info))
     out["so"], out["info"] = so, info
+    stock_so = "%s_pixeltether_stock.so" % cid
+    if m.get("stock_so") is not None:
+        _need(isinstance(m["stock_so"], str) and m["stock_so"] == stock_so,
+              "stock_so must be %s (no paths, no other names)" % stock_so)
+        out["stock_so"] = stock_so
+    else:
+        out["stock_so"] = None
     out["name"] = _str(m, "name", NAME_TEXT_RE) if "name" in m else cid
     out["label"] = _str(m, "label", NAME_TEXT_RE) if "label" in m else "PixelTether Link (%s)" % out["name"]
     if m.get("stock") is not None:
@@ -145,8 +158,11 @@ def supported(man):
 def spec_of(man):
     """The cores.CORES entry of a catalog core."""
     return {"file": man["so"], "info": man["info"], "systems": list(man["systems"]),
-            "short": "%s_pixeltether" % man["core"], "stock": man.get("stock"), "label": man["label"],
-            "name": man["name"], "capability": man["capability"], "version": man["version"], "builtin": False}
+            "short": "%s_pixeltether" % man["core"], "stock": man.get("stock"),
+            "stock_so": man.get("stock_so"),
+            "files": {a: {k: dict(f) for k, f in v.items()} for a, v in (man.get("files") or {}).items()},
+            "label": man["label"], "name": man["name"], "capability": man["capability"],
+            "version": man["version"], "builtin": False}
 
 
 def catalog_dir(app_dir):

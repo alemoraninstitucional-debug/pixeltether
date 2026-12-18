@@ -67,7 +67,19 @@ class App(object):
         self._wifi_repair_offered = False
         self._pending_teardown = 0          # in-flight wifi-direct restore / disconnect from leaving a screen
         self._quit_when_teardown_done = False
+        self.splash_t0 = None               # start-up splash (ui/splash.py): only the real launcher starts it
+        self.splash_until = None
         self.refresh_status()
+
+    def start_splash(self):
+        from . import splash
+        self.splash_t0 = self.now()
+        self.splash_until = self.splash_t0 + splash.DURATION
+
+    def splash_active(self):
+        if self.splash_until is not None and self.now() >= self.splash_until:
+            self.splash_until = None
+        return self.splash_until is not None
 
     # -- helpers ----------------------------------------------------------------------
     def tr(self, key, **kw):
@@ -293,6 +305,9 @@ class App(object):
     # -- input ------------------------------------------------------------------------
     def handle(self, action):
         if self.exit_at is not None or self.quit:
+            return
+        if self.splash_active() and action != inp.QUIT:    # any button skips the splash, and only that
+            self.splash_until = None
             return
         log.debug("input: %s (screen %s%s)", action, type(self.screen).__name__,
                   ", dialog" if self.dialog else "")

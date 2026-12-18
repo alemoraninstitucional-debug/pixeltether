@@ -57,7 +57,7 @@ ACCEPT_API = "application/vnd.github+json"
 ACCEPT_BIN = "application/octet-stream"
 MAX_API_BYTES = 4 << 20
 MAX_PKG_BYTES = 128 << 20
-MAX_CORE_ZIP = 64 << 20
+MAX_CORE_ZIP = 160 << 20     # the neogeo core zip carries FBNeo for aarch64, armhf and Android
 PER_PAGE = 100
 CORE_TAG_RE = re.compile(r"^([a-z0-9][a-z0-9_-]{0,23})-v(\d{1,4}\.\d{1,4}\.\d{1,4})$")
 MAX_PAGES = 5
@@ -705,10 +705,10 @@ def apply(fetcher=None, info=None):
 # -- core-only updates ---------------------------------------------------------------------------
 def verify_core_zip(path, man):
     """Check a core zip against its manifest: zip CRC, safe paths, one top folder, and for every arch the
-    manifest lists the .so (ELF, sha256, size, embedded version) and the .info (sha256, size).
-    Returns {arch: {"so": member, "info": member}}."""
+    manifest lists the .so (ELF, sha256, size, embedded version), the .info (sha256, size), and when declared
+    the pinned stock core (ELF, sha256, size). Returns {arch: {"so": member, "info": member[, "stock": member]}}."""
     name = man["core"]
-    so_fn, info_fn = man["so"], man["info"]
+    so_fn, info_fn, stock_fn = man["so"], man["info"], man.get("stock_so")
     try:
         z = zipfile.ZipFile(path)
     except (zipfile.BadZipFile, OSError) as e:
@@ -738,20 +738,26 @@ def verify_core_zip(path, man):
         out = {}
         for arch, f in sorted(man["files"].items()):
             so_m, info_m = "%s/%s/%s" % (top, arch, so_fn), "%s/%s" % (top, info_fn)
-            for m, want in ((so_m, f["so"]), (info_m, f["info"])):
+            stock_m = ("%s/%s/%s" % (top, arch, stock_fn)) if (stock_fn and "stock" in f) else None
+            checks = [(so_m, f["so"]), (info_m, f["info"])]
+            if stock_m:
+                checks.append((stock_m, f["stock"]))
+            for m, want in checks:
                 if m not in names:
                     raise UpdateError("msg.update_bad_package", "missing %s" % m[:100])
                 data = z.read(m)
                 if len(data) != want["size"] or hashlib.sha256(data).hexdigest() != want["sha256"]:
                     raise UpdateError("msg.update_bad_package", "%s does not match the manifest" % m[:100])
+                if m in (so_m, stock_m) and data[:4] != b"\x7fELF":
+                    raise UpdateError("msg.update_bad_package", "%s is not a shared object" % m[:100])
                 if m == so_m:
-                    if data[:4] != b"\x7fELF":
-                        raise UpdateError("msg.update_bad_package", "%s is not a shared object" % m[:100])
                     got = coreversion.ID_RE.search(data)
                     if not got or got.group(1).decode() != name or got.group(2).decode() != man["version"]:
                         raise UpdateError("msg.update_bad_package", "%s does not carry version %s"
                                           % (m[:100], man["version"]))
             out[arch] = {"so": so_m, "info": info_m}
+            if stock_m:
+                out[arch]["stock"] = stock_m
     return out
 
 
@@ -829,7 +835,10 @@ def apply_cores(info, fetcher=None):
                         _log("core update: the app carries no %s cores: %s skipped" % (arch, arch))
                         continue
                     os.makedirs(dest_dir, exist_ok=True)
-                    for kind, member in (("so", mm["so"]), ("info", mm["info"])):
+                    items = [("so", mm["so"]), ("info", mm["info"])]
+                    if "stock" in mm:
+                        items.append(("stock", mm["stock"]))
+                    for kind, member in items:
                         dest = os.path.join(dest_dir, os.path.basename(member))
                         tmp = os.path.join(dest_dir, ".%s.pt-new%d" % (os.path.basename(member), os.getpid()))
                         with z.open(member) as src, open(tmp, "wb") as dst:

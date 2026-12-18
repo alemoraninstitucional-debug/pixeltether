@@ -1,10 +1,47 @@
 # Changelog
 
+## android-v0.4.24 — 2026-12-17 (PixelTether Room for Android, pre-release, AI-generated, not run on a phone)
+
+CREATE ROOM redesigned (system tiles, name plate, option tiles, lobby slots); rooms for GB/GBC (serial relay), PS1
+(lockstep) and N64 (relay host only); PS1 local play (PCSX-ReARMed e18c5746, pad layout, BIOS picker, JIT fallback to
+interpreter); Neo Geo download skips releases without Android files. Evidence: room / lock suites, APK build, emulator
+screenshots.
+
+## v0.10.16 — 2026-12-17 (pre-release, AI-generated, tested on PC)
+
+Start-up splash (ui/splash.py). Core installer: pinned stock emulator per link core (<id>_pixeltether_stock.so,
+manifest stock_so / files[arch].stock, installed / verified / uninstalled with the core). gpSP unchanged. Evidence:
+backend 1221, UI 396.
+
+## gambatte-v1.4.0 — 2026-12-17 (core release for PixelTether 0.10.x, pre-release, AI-generated, not run on hardware)
+
+pt_host serial relay room mode (peer_kind android_host), direct link unchanged. Evidence: room_serial, t_gambatte 330.
+
+## nes-v1.4.0 — 2026-12-17 (core release, pre-release, AI-generated, not run on hardware)
+
+Pinned FCEUmm fb919fb. Evidence: t_lock.
+
+## snes-v1.4.0 — 2026-12-17 (core release, pre-release, AI-generated, not run on hardware)
+
+Pinned Snes9x 204ea1c. Evidence: t_lock.
+
+## neogeo-v1.4.0 — 2026-12-17 (core release, pre-release, AI-generated, not run on hardware)
+
+Pinned FBNeo 7d4e059; Android files again (PT_NEO_ANDROID=1). Evidence: build.
+
+## psx-v1.4.0 — 2026-12-17 (core release, pre-release, AI-generated, not run on hardware)
+
+New: PCSX-ReARMed e18c5746 lockstep, 2 players, dynarec in the identity. Evidence: t_lock psx.
+
+## n64-v1.4.0 — 2026-12-17 (core release, EXPERIMENTAL, pre-release, AI-generated, not run on hardware)
+
+New: Mupen64Plus-Next 8623e49 lockstep, aarch64 only, 4 players in phone rooms. Evidence: t_lock n64 (x86_64, software RDP).
+
 ## android-v0.4.23 — 2026-12-17 (PixelTether Room for Android, pre-release, AI-generated, not run on a phone)
 
 Multi-system rooms (pt_host PTH_KIND_LOCKSTEP): CREATE ROOM system picker (GBA / NES / SNES / Neo Geo; GB/GBC, PS1,
 N64 coming soon), per-system caps, phone plays in its own lockstep room as a loopback player (pth_host_local_key,
-127.0.0.1 only, static @pixeltether-link), Search room joins console rooms (PixelTether-*). Evidence: room suite
+127.0.0.1 only, static @pixeltether-link), Search room joins console rooms (PixelTether-*); grid v2 (2 / 3 columns, console-style menus). Evidence: room suite
 (room_lockstep incl. localkey), lock suite (lock_room), APK build, emulator screenshots of the room page.
 
 ## v0.10.15 — 2026-12-17 (pre-release, AI-generated, tested on PC)

@@ -28,6 +28,7 @@ object NativeHost {
 
     const val KIND_LINKED = 0
     const val KIND_LOCKSTEP = 1
+    const val KIND_SERIAL = 2          // GB / GBC: serial + IR relay, 2 players
 
     @JvmStatic external fun jitProbe(): Boolean
     @JvmStatic external fun start(cacheDir: String, systemDir: String, name: String, abi: String, trusted: String,

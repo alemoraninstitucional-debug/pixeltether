@@ -164,6 +164,24 @@ GB/GBC multiplayer links **two independent Game Boys** with different ROMs/saves
   - Build Mupen64Plus-Next for Android arm64 (NDK 26.3, GLES3 / GLideN64, on-demand `n64-v*` release) and consoles (`arm64` first; `armhf` gated behind testing).
   - Support N64 structurally in `PTH_KIND_LOCKSTEP` (4 players, 6-byte analog pad, 24 MiB `PTH_MAX_STATE`), **explicitly labeled Experimental**.
   - Default server rule for `n64`: require matching `abi_id` (arm64↔arm64, e.g. phone↔phone or arm64 handheld↔phone) with pinned `mupen64plus-cpucore=cached_interpreter` (or same-build `new_dynarec` once verified), and disable FB-to-RDRAM readbacks where safe. Cross-ABI `armhf`↔`arm64` N64 is refused by default with a clear message (`PTH_R_CORE_MISMATCH: "N64 requires matching 64-bit cores"`) unless an explicit experimental toggle is enabled and tested.
+- **Phase 6a (implemented): consoles only, EXPERIMENTAL.** `n64_pixeltether_libretro.so` (PTL_SYS_N64) wraps the pinned `n64_pixeltether_stock.so`
+  (Mupen64Plus-Next at commit 8623e49, `3.0-GLES3 8623e49` on every arch; arm64 for the consoles, x86_64 = headless test build with angrylion + cxd4;
+  no armhf build exists). What differs from the proposal above:
+  - *Identity instead of forced options.* Mupen64Plus-Next reads its plugin / CPU-core / framebuffer / timing options only while the game loads, so they
+    cannot be forced on a running game. Each device snapshots them at `retro_load_game` and puts `<device>/<cpu core>/<RDP>/<RSP>/<8 hex of the rest>`
+    in the identity (peer `T_IDENT drc=`, room `core_ident " [drc:...]"`); a different device type or option set is refused
+    (`M_DIFF_DRC`, `PTH_R_CORE_MISMATCH` "N64 players need the same kind of device and the same N64 emulation settings"). The host still ships its
+    option list before the state; it forces `mupen64plus-alt-map=False` (see pads).
+  - *Pads (6 bytes).* The wire word is the N64 controller (A B Z START d-pad L R, 4 C buttons) + left stick x / y (s16). The sender translates his own libretro
+    input with his own mapping options (right stick or R2 + face buttons as C buttons, or the "independent C buttons" scheme); every device feeds the stock core
+    the canonical mapping. Link key = R3. Peer mode (2 players) uses `T_INPUT` = frame + 6 bytes; room mode 1-4 players with `pad_bytes=6`.
+  - *States.* ~16.0 MiB (16793412 bytes): fits `PTH_LS_MAX_STATE` (24 MiB, `PTH_MAX_STATE` is the GBA limit and was not touched); the client's upload
+    limit now also covers the inputs queued while a lockstep state drains (`ls_up_busy`). The hash is a 64-bit-word FNV; the event queue (1 KiB of the
+    state, uninitialized after its terminator) is zeroed before hashing, and every state loaded on a link is loaded with all inputs at 0 (the core re-polls
+    the controllers during a load).
+  - *Video.* `SET_HW_RENDER` and the frontend's `get_current_framebuffer` / `get_proc_address` go straight to the stock core (same struct); a frame
+    repeat of a hardware frame is `video_refresh(NULL, w, h, 0)`.
+  - *Phone.* The CREATE ROOM N64 tile hosts a relay-only 4-player room; the phone itself does not play N64 yet.
 
 ---
 

@@ -6,7 +6,12 @@
  * SCENARIO=run (default): B starts later (its own game is behind), both press R2, they link, play FRAMES
  *   linked frames, RAM at one linked frame is compared, A presses R2 to end; B must be back in its own game.
  * SCENARIO=diffrom: ROM_B differs: both press R2 -> both refuse with "different games".
+ * SCENARIO=drcdiff (PS1 / N64): the consoles report different dynarecs (PS1: DRC_A / DRC_B = value of pcsx_rearmed_drc;
+ *   N64: OPTS_A / OPTS_B = "key=value;..." answers of each frontend, e.g. another mupen64plus-cpucore) -> both refuse.
+ *   N64 also: ANALOG=1 (random analog sticks), PAD_SUMS=1 (compare the test ROM's pad sums), RAM_OFF=0x100.
  * Env: CORE, ROM_A, ROM_B, FRAMES, STOCK (dir), RAM_OFF (offset of the test bytes, default 0x10), WORK (dir).
+ *   PS1 (psx_pixeltether_libretro.so): LINK_BIT=15 (the link key is R3 there, R2 elsewhere), PAD_MASK=0x7FFF (random pads),
+ *   NO_SRAM=1 (a memory card does not change by itself), BIOS_FILE=scph1001.bin (BIOS_A / BIOS_B go into that file).
  * Output: "ok:"/"FAIL:" lines and "RESULT <scenario>=PASS|FAIL". */
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -31,7 +36,7 @@ struct con {
   volatile double solo_us_sum, link_us_sum;
   volatile uint32_t solo_n, link_n, stalls;
   uint8_t snap[16], ram[16], sram[2], csram[2], cmagic[2]; volatile int has_sram;
-  volatile int m_p1, m_p2, m_diff, m_ended, m_peer, m_nostock, m_nobios, m_biosdiff;
+  volatile int m_p1, m_p2, m_diff, m_ended, m_peer, m_nostock, m_nobios, m_biosdiff, m_drc;
   char last[200];
 };
 static struct con *C;
@@ -45,17 +50,30 @@ static void on_msg(const char *m)
   if (strstr(m, "Player 1")) c->m_p1++;
   if (strstr(m, "Player 2")) c->m_p2++;
   if (strstr(m, "different games")) c->m_diff++;
-  if (strstr(m, "Link ended (R2)")) c->m_ended++;
+  if (strstr(m, "Link ended (R")) c->m_ended++;
   if (strstr(m, "other console ended")) c->m_peer++;
   if (strstr(m, "stock emulator core")) c->m_nostock++;
   if (strstr(m, "needs neogeo.zip")) c->m_nobios++;
-  if (strstr(m, "BIOS (neogeo.zip) differs")) c->m_biosdiff++;
+  if (strstr(m, "BIOS (neogeo.zip) differs") || strstr(m, "PlayStation BIOS differs")) c->m_biosdiff++;
+  if (strstr(m, "cannot play PS1 together") || strstr(m, "N64 emulation settings")) c->m_drc++;
   if (getenv("PIXELTETHER_DEBUG")) fprintf(stderr, "[%c msg] %s\n", 'A' + me, m);
+}
+
+static void log_cb(enum retro_log_level lv, const char *fmt, ...)
+{
+  va_list ap;
+  (void)lv;
+  if (!getenv("STOCK_LOG")) return;
+  fprintf(stderr, "[%c core] ", 'A' + me);
+  va_start(ap, fmt); vfprintf(stderr, fmt, ap); va_end(ap);
 }
 
 static bool env_cb(unsigned cmd, void *data)
 {
   switch (cmd) {
+  case RETRO_ENVIRONMENT_GET_LOG_INTERFACE:       /* always answered (Mupen64Plus-Next calls its log without a check); STOCK_LOG=1 prints it */
+    ((struct retro_log_callback *)data)->log = log_cb;
+    return true;
   case RETRO_ENVIRONMENT_SET_MESSAGE: on_msg(((struct retro_message *)data)->msg); return true;
   case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
   case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY: *(const char **)data = "."; return true;
@@ -63,6 +81,25 @@ static bool env_cb(unsigned cmd, void *data)
   case RETRO_ENVIRONMENT_GET_CAN_DUPE: *(bool *)data = true; return true;
   case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT: return true;
   case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE: *(bool *)data = false; return true;
+  case RETRO_ENVIRONMENT_GET_VARIABLE: {            /* only the PS1 dynarec option is answered (DRC_A / DRC_B) */
+    struct retro_variable *v = (struct retro_variable *)data;
+    const char *d = getenv(me ? "DRC_B" : "DRC_A");
+    if (v && v->key && d && !strcmp(v->key, "pcsx_rearmed_drc")) { v->value = d; return true; }
+    /* OPTS_A / OPTS_B = "key=value;key=value": the options this console's frontend answers (N64: plugins, CPU core ...) */
+    const char *o = getenv(me ? "OPTS_B" : "OPTS_A");
+    static char val[128];
+    for (size_t kl = v && v->key ? strlen(v->key) : 0; o && kl && *o;) {
+      const char *e = strchr(o, ';');
+      size_t ln = e ? (size_t)(e - o) : strlen(o);
+      if (ln > kl + 1 && !strncmp(o, v->key, kl) && o[kl] == '=') {
+        snprintf(val, sizeof(val), "%.*s", (int)(ln - kl - 1), o + kl + 1);
+        v->value = val;
+        return true;
+      }
+      o += ln + (e ? 1 : 0);
+    }
+    return false;
+  }
   default: return false;
   }
 }
@@ -71,10 +108,11 @@ static void asample(int16_t l, int16_t r) { (void)l; (void)r; }
 static size_t abatch(const int16_t *d, size_t f) { (void)d; return f; }
 static void poll_cb(void) {}
 static uint16_t cur_pad;
+static int16_t cur_an[4];            /* left x, left y, right x, right y (N64: analog sticks) */
 static int16_t input(unsigned port, unsigned dev, unsigned idx, unsigned id)
 {
-  (void)dev; (void)idx;
   if (port) return 0;
+  if ((dev & RETRO_DEVICE_MASK) == RETRO_DEVICE_ANALOG) return id < 2 && idx < 2 ? cur_an[idx * 2 + id] : 0;
   if (id == RETRO_DEVICE_ID_JOYPAD_MASK) return (int16_t)cur_pad;
   return id < 16 ? (cur_pad >> id) & 1 : 0;
 }
@@ -95,9 +133,10 @@ static void child(int i, const char *core, const char *rom, const char *dir)
   setenv("PIXELTETHER_STATUS", st, 1);
   {   /* system directory "." = this console's directory; BIOS_A / BIOS_B: content of its neogeo.zip */
     const char *bios = getenv(i ? "BIOS_B" : "BIOS_A");
+    const char *bfile = getenv("BIOS_FILE") ? getenv("BIOS_FILE") : "neogeo.zip";
     if (chdir(dir)) _exit(2);
-    unlink("neogeo.zip");
-    if (bios) { FILE *bf = fopen("neogeo.zip", "w"); fputs(bios, bf); fclose(bf); }
+    unlink(bfile);
+    if (bios) { FILE *bf = fopen(bfile, "w"); fputs(bios, bf); fclose(bf); }
   }
   void *h = dlopen(core, RTLD_NOW | RTLD_LOCAL);
   if (!h) { fprintf(stderr, "dlopen: %s\n", dlerror()); C[i].load_failed = 1; _exit(2); }
@@ -121,22 +160,31 @@ static void child(int i, const char *core, const char *rom, const char *dir)
   if (!p_retro_load_game(&gi)) { C[i].load_failed = 1; _exit(3); }
   /* like RetroArch: keep the save memory pointer from load time (autosave thread) and load a .srm into it */
   uint8_t *cached = (uint8_t *)p_retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
-  if (cached && p_retro_get_memory_size(RETRO_MEMORY_SAVE_RAM) >= 16) { cached[8] = 0x5a; cached[9] = (uint8_t)(0xa0 + i); C[i].has_sram = 1; }
+  if (cached && !getenv("NO_SRAM") && p_retro_get_memory_size(RETRO_MEMORY_SAVE_RAM) >= 16) { cached[8] = 0x5a; cached[9] = (uint8_t)(0xa0 + i); C[i].has_sram = 1; }
   C[i].loaded = 1;
+  const int ram0 = getenv("RAM_AT_0") != NULL;      /* PS1 / lightrec maps system RAM at address 0: a NULL pointer is valid */
   const unsigned off = getenv("RAM_OFF") ? (unsigned)strtoul(getenv("RAM_OFF"), NULL, 0) : 0x10;
   const int slow_side = getenv("SLOW_SIDE") ? atoi(getenv("SLOW_SIDE")) : -1;
   const int slow_ms = getenv("SLOW_MS") ? atoi(getenv("SLOW_MS")) : 0;
   const int jitter_ms = getenv("JITTER_MS") ? atoi(getenv("JITTER_MS")) : 0;
   const int pace_us = getenv("PACE_US") ? atoi(getenv("PACE_US")) : (getenv("SLOW") ? 16000 : 4000);
+  const int link_bit = getenv("LINK_BIT") ? atoi(getenv("LINK_BIT")) : RETRO_DEVICE_ID_JOYPAD_R2;
+  const unsigned pad_mask = getenv("PAD_MASK") ? (unsigned)strtoul(getenv("PAD_MASK"), NULL, 0) : 0x0FF3u;
   uint32_t jrng = 0x12345678u ^ (uint32_t)(i * 0x9E3779B9u);
   uint32_t prev_lframe = 0;
   int prev_state = 0;
   while (!C[i].quit) {
     if (C[i].hold) { usleep(2000); continue; }
     seed = seed * 1103515245u + 12345u;
-    cur_pad = (uint16_t)((seed >> 16) & 0x0FF3);             /* B, Y, d-pad, A, X, L, R (no START/SELECT/L2/R2) */
+    cur_pad = (uint16_t)((seed >> 16) & pad_mask);           /* NES/SNES: B, Y, d-pad, A, X, L, R (no START/SELECT/L2/R2) */
     if ((seed >> 8) & 1) cur_pad = 0;
-    if (C[i].r2) cur_pad = 1u << RETRO_DEVICE_ID_JOYPAD_R2;
+    if (getenv("ANALOG")) {                                   /* N64: sticks: mostly centered, sometimes pushed (C buttons) */
+      for (int k = 0; k < 4; k++) {
+        seed = seed * 1103515245u + 12345u;
+        cur_an[k] = ((seed >> 20) & 3) == 0 ? (int16_t)(seed >> 8) : (int16_t)(((seed >> 20) & 1) ? 0x7FFF : -0x7FFF) * (int)((seed >> 22) & 1);
+      }
+    }
+    if (C[i].r2) cur_pad = (uint16_t)(1u << link_bit);
     int64_t rt0 = now_us_mono();
     p_retro_run();
     int64_t rt1 = now_us_mono();
@@ -161,10 +209,10 @@ static void child(int i, const char *core, const char *rom, const char *dir)
     C[i].state = stt; C[i].lframe = fr; C[i].hashes = hs;
     uint8_t *ram = (uint8_t *)p_retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
     uint8_t *sr = (uint8_t *)p_retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
-    if (ram) memcpy(C[i].ram, ram + off, 16);
+    if (ram || ram0) memcpy(C[i].ram, ram + off, 16);
     if (sr) memcpy(C[i].sram, sr, 2);
     if (cached) { memcpy(C[i].csram, cached, 2); memcpy(C[i].cmagic, cached + 8, 2); }
-    if (stt == 3 && C[i].snap_at && (int)fr == C[i].snap_at && ram) { memcpy(C[i].snap, ram + off, 16); C[i].snap_done = 1; }
+    if (stt == 3 && C[i].snap_at && (int)fr == C[i].snap_at && (ram || ram0)) { memcpy(C[i].snap, ram + off, 16); C[i].snap_done = 1; }
     if (stt == 3 && slow_ms > 0 && i == slow_side) {
       int extra = 0;
       if (jitter_ms > 0) {
@@ -234,7 +282,7 @@ int main(void)
   C[1].hold = 1;
   pid_t pa = fork(); if (!pa) child(0, core, ra, da);
   pid_t pb = fork(); if (!pb) child(1, core, rb, db);
-  for (int t = 0; t < 500 && !(C[0].loaded && C[1].loaded) && !C[0].load_failed && !C[1].load_failed; t++) usleep(20000);
+  for (int t = 0; t < 1500 && !(C[0].loaded && C[1].loaded) && !C[0].load_failed && !C[1].load_failed; t++) usleep(20000);
   if (!strcmp(sc, "nostock")) {
     CHECK(C[0].load_failed && C[0].m_nostock, "no stock core: load refused with the notice (%s)", C[0].last);
     goto out;
@@ -257,6 +305,12 @@ int main(void)
   if (!strcmp(sc, "biosdiff")) {
     for (int t = 0; t < 750 && !(C[0].m_biosdiff && C[1].m_biosdiff); t++) usleep(20000);
     CHECK(C[0].m_biosdiff && C[1].m_biosdiff, "different neogeo.zip: both refuse ('%s')", C[0].last);
+    goto out;
+  }
+  if (!strcmp(sc, "drcdiff")) {
+    for (int t = 0; t < 750 && !(C[0].m_drc && C[1].m_drc); t++) usleep(20000);
+    CHECK(C[0].m_drc && C[1].m_drc, "different dynarecs / emulation settings: both refuse with the settings message ('%s' / '%s')", C[0].last, C[1].last);
+    CHECK(C[0].state == 0 && C[1].state == 0, "no link, both back to normal play");
     goto out;
   }
   if (!strcmp(sc, "diffrom")) {
@@ -307,11 +361,20 @@ int main(void)
   }
   CHECK(!memcmp(C[0].snap, C[1].snap, 16), "same RAM on both consoles at frame %d (counter %u)", frames,
         C[0].snap[4] | C[0].snap[5] << 8);
+  if (memcmp(C[0].snap, C[1].snap, 16)) {
+    printf("  A:"); for (int k = 0; k < 16; k++) printf(" %02x", C[0].snap[k]);
+    printf("\n  B:"); for (int k = 0; k < 16; k++) printf(" %02x", C[1].snap[k]);
+    printf("\n");
+  }
   CHECK(C[0].snap[6] && C[0].snap[7], "both players' pads reached the game (pad 1 bits %02x, pad 2 bits %02x)",
         C[0].snap[6], C[0].snap[7]);
+  if (getenv("RAM_AT_0") || getenv("PAD_SUMS"))       /* PS1 / N64 test programs: running sums of each player's pad word */
+    CHECK(memcmp(C[0].snap + 8, C[1].snap + 8, 8) == 0 && memcmp(C[0].snap + 8, C[0].snap + 12, 4) != 0,
+          "the pad sums of player 1 and player 2 differ from each other and match on both consoles");
   CHECK(C[0].hashes >= 2 && C[1].hashes >= 2, "state hashes compared and equal (A %u, B %u)", C[0].hashes, C[1].hashes);
   (void)b_sram_pre;
-  CHECK(!memcmp(C[1].sram, b_sr1, 2) && memcmp(C[0].sram, a_sr1, 2),
+  if (!getenv("NO_SRAM"))
+    CHECK(!memcmp(C[1].sram, b_sr1, 2) && memcmp(C[0].sram, a_sr1, 2),
         "B: the frontend sees B's own (frozen) save memory during the link, A's keeps changing (B %02x%02x, A %02x%02x -> %02x%02x)",
         C[1].sram[1], C[1].sram[0], a_sr1[1], a_sr1[0], C[0].sram[1], C[0].sram[0]);
   if (C[0].has_sram) {

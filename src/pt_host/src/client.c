@@ -34,6 +34,7 @@ static void tune_game_socket(int fd)
 }
 
 #define TRING 256
+#define SER_RING 1024
 #define PTH_CLIENT_MAX_IN       ((size_t)PTH_MAX_BODY * 2 + 65536)
 #define PTH_CLIENT_MAX_OUT      ((size_t)40u << 20)
 #define PTH_CLIENT_MAX_OUT_IDLE ((size_t)4u << 20)
@@ -44,8 +45,9 @@ struct pth_client {
   struct pth_chan ch;
   uint8_t *in; size_t in_n, in_cap;
   uint8_t *out; size_t out_n, out_cap;
+  int ls_up_busy;                /* a lockstep state upload is still draining: the (larger) upload limit applies to inputs sent meanwhile */
   uint8_t hello_body[512]; size_t hello_len;
-  uint8_t need_nonce, core_sent, core_have, rom_sent, state_sent;
+  uint8_t connecting, need_nonce, core_sent, core_have, rom_sent, state_sent;
   char err[200];
   unsigned refuse_code;
   int welcome_slot;
@@ -77,6 +79,13 @@ struct pth_client {
   uint8_t ls_m[TRING][4 * PTH_LS_MAX_PAD]; uint32_t ls_mf[TRING];
   uint32_t ls_in_first; uint8_t ls_in_buf[16][PTH_LS_MAX_PAD]; unsigned ls_in_cnt;
   uint8_t ls_hist[64][PTH_LS_MAX_PAD];
+  /* serial relay mode (cfg.serial != 0, GB/GBC) */
+  int ser_mode;
+  uint8_t ser_q[SER_RING][3];  /* {kind, data, flag} */
+  unsigned ser_qh, ser_qt, ser_qn;
+  char ser_ptid[PTH_SER_MAX_DATA + 1];
+  size_t ser_ptid_len;
+  int ser_ptid_ready;
 };
 
 static void fail(struct pth_client *c, const char *fmt, const char *a)
@@ -92,7 +101,7 @@ static int qsend(struct pth_client *c, uint8_t type, const void *b, size_t n)
   if ((type == PTH_INPUT || type == PTH_LS_INPUT) && c->ufd >= 0 && getenv("PTH_TEST_NO_TCP_INPUT")) return 0;   /* tests: inputs by UDP only */
 #endif
   if (c->fd < 0 || c->need_nonce || n > PTH_MAX_BODY) return -1;
-  const size_t lim = (c->phase == PTH_C_UPLOADING || (c->ls_mode && type == PTH_LS_STATE_UP))
+  const size_t lim = (c->phase == PTH_C_UPLOADING || (c->ls_mode && (type == PTH_LS_STATE_UP || c->ls_up_busy)))
                      ? PTH_CLIENT_MAX_OUT : PTH_CLIENT_MAX_OUT_IDLE;
   if (c->out_n > lim || n + PTH_OVERHEAD > lim - c->out_n) return -1;
   size_t need = c->out_n + n + PTH_OVERHEAD;
@@ -118,6 +127,7 @@ static void flush(struct pth_client *c)
     memmove(c->out, c->out + k, c->out_n - (size_t)k);
     c->out_n -= (size_t)k;
   }
+  if (c->out_n == 0) c->ls_up_busy = 0;
   if (c->out_n == 0 && c->out_cap > (1u << 20)) {
     free(c->out);
     c->out = NULL;
@@ -139,18 +149,29 @@ struct pth_client *pth_client_new(const struct pth_client_cfg *cfg)
   c->ufd = -1;
   c->welcome_slot = -1;
   c->ls_mode = cfg->lockstep != 0;
+  c->ser_mode = (!c->ls_mode && cfg->serial != 0);
   c->ls_pad_bytes = cfg->pad_bytes ? cfg->pad_bytes : 2;
+  c->need_nonce = 1;
   for (int i = 0; i < TRING; i++) { c->txf[i] = UINT32_MAX; c->ls_mf[i] = UINT32_MAX; }
   c->fd = socket(AF_INET, SOCK_STREAM, 0);
   if (c->fd < 0) { fail(c, "socket", NULL); return c; }
   tune_game_socket(c->fd);
+  if (c->ser_mode) fcntl(c->fd, F_SETFL, fcntl(c->fd, F_GETFL) | O_NONBLOCK);
   struct sockaddr_in a;
   memset(&a, 0, sizeof(a));
   a.sin_family = AF_INET;
   a.sin_port = htons((uint16_t)(cfg->port ? cfg->port : PTH_PORT));
   a.sin_addr.s_addr = inet_addr(cfg->host);
-  if (connect(c->fd, (struct sockaddr *)&a, sizeof(a))) { fail(c, "cannot reach the phone (%s)", strerror(errno)); return c; }
-  fcntl(c->fd, F_SETFL, fcntl(c->fd, F_GETFL) | O_NONBLOCK);
+  int crc = connect(c->fd, (struct sockaddr *)&a, sizeof(a));
+  if (crc != 0) {
+    if (c->ser_mode && errno == EINPROGRESS) {
+      c->connecting = 1;
+    } else {
+      fail(c, "cannot reach the phone (%s)", strerror(errno));
+      return c;
+    }
+  }
+  if (!c->ser_mode) fcntl(c->fd, F_SETFL, fcntl(c->fd, F_GETFL) | O_NONBLOCK);
   uint8_t sha[32] = { 0 };
   uint64_t csize = 0;
   if (cfg->core_path) {
@@ -161,7 +182,7 @@ struct pth_client *pth_client_new(const struct pth_client_cfg *cfg)
   pth_w_u16(&w, PTH_VERSION); pth_w_str(&w, cfg->name ? cfg->name : "console"); pth_w_str(&w, cfg->build_id ? cfg->build_id : "");
   pth_w_u32(&w, cfg->link_abi); pth_w_bytes(&w, sha, 32); pth_w_u32(&w, (uint32_t)csize);
   /* caps: the console follows pth_client_delay_at every frame (phone_room.c), so the server may change D mid-game */
-  if (c->ls_mode) {
+  if (c->ls_mode || c->ser_mode) {
     uint8_t abi = cfg->abi_id;
     if (!abi) {
 #if defined(__aarch64__)
@@ -172,23 +193,29 @@ struct pth_client *pth_client_new(const struct pth_client_cfg *cfg)
       abi = 3;
 #endif
     }
-    pth_w_u8(&w, PTH_CAP_DYN_DELAY | PTH_CAP_UDP | PTH_CAP_LOCKSTEP);
-    pth_w_str(&w, cfg->sys_id ? cfg->sys_id : "");
+    if (c->ls_mode) {
+      pth_w_u8(&w, PTH_CAP_DYN_DELAY | PTH_CAP_UDP | PTH_CAP_LOCKSTEP);
+      pth_w_str(&w, cfg->sys_id ? cfg->sys_id : "");
+    } else {
+      pth_w_u8(&w, PTH_CAP_SERIAL);
+      pth_w_str(&w, (cfg->sys_id && cfg->sys_id[0]) ? cfg->sys_id : "gb");
+    }
     pth_w_str(&w, cfg->core_ident ? cfg->core_ident : "");
     pth_w_bytes(&w, cfg->rom_sha, 32);
     pth_w_bytes(&w, cfg->bios_sha, 32);
-    pth_w_u8(&w, c->ls_pad_bytes);
+    pth_w_u8(&w, c->ls_mode ? c->ls_pad_bytes : 0);
     pth_w_u8(&w, abi);
   } else {
     pth_w_u8(&w, PTH_CAP_DYN_DELAY | PTH_CAP_UDP);
   }
   if (w.err) { fail(c, "bad hello%s", NULL); return c; }
   c->hello_len = w.n;
-  uint8_t pre[12];
-  memcpy(pre, "PTH2", 4);
-  memcpy(pre + 4, cfg->sid, 8);
-  if (send(c->fd, pre, 12, MSG_NOSIGNAL) != 12) { fail(c, "send", NULL); return c; }
-  c->need_nonce = 1;
+  if (!c->connecting) {
+    uint8_t pre[12];
+    memcpy(pre, "PTH2", 4);
+    memcpy(pre + 4, cfg->sid, 8);
+    if (send(c->fd, pre, 12, MSG_NOSIGNAL) != 12) { fail(c, "send", NULL); return c; }
+  }
   c->phase = PTH_C_CONNECTING;
   return c;
 }
@@ -395,7 +422,7 @@ static void on_msg(struct pth_client *c, uint8_t t, const uint8_t *b, size_t n)
     unsigned maxp = pth_r_u8(&r);
     (void)ver; (void)maxp;
     if (!r.err) c->welcome_slot = (int)slot;
-    if (c->ls_mode) {
+    if (c->ls_mode || c->ser_mode) {
       if (qsend(c, PTH_READY, NULL, 0)) { fail(c, "output overflow%s", NULL); return; }
       c->pct = 100;
       c->up_total = 0;
@@ -457,6 +484,8 @@ static void on_msg(struct pth_client *c, uint8_t t, const uint8_t *b, size_t n)
     for (int i = 0; i < TRING; i++) { c->txn[i] = 0; c->txf[i] = UINT32_MAX; c->ls_mf[i] = UINT32_MAX; }
     c->pend_delay = 0; c->pend_delay_frame = 0;
     c->ls_in_cnt = 0;
+    c->ser_qh = c->ser_qt = c->ser_qn = 0;
+    c->ser_ptid_len = 0; c->ser_ptid_ready = 0;
     c->phase = PTH_C_PLAYING;
     c->in_next = c->delay;                  /* frames 0..delay-1 have no buttons on both sides */
     c->hist_first = c->hist_upto = c->delay;
@@ -562,6 +591,31 @@ static void on_msg(struct pth_client *c, uint8_t t, const uint8_t *b, size_t n)
     if (!r.err && np <= 4 && pb <= PTH_LS_MAX_PAD) store_ls_inputs(c, f, np, pb, d);
     return;
   }
+  case PTH_SER_RELAY: {
+    if (!c->ser_mode || c->phase != PTH_C_PLAYING || n < 1) return;
+    uint8_t kind = b[0];
+    const uint8_t *d = b + 1;
+    size_t dn = n - 1;
+    if (dn > PTH_SER_MAX_DATA) return;
+    if (kind == PTH_SER_PTID) {
+      if (dn > 0) memcpy(c->ser_ptid, d, dn);
+      c->ser_ptid[dn] = 0;
+      c->ser_ptid_len = dn;
+      c->ser_ptid_ready = 1;
+      return;
+    }
+    if ((kind == PTH_SER_CABLE || kind == PTH_SER_IR) && dn >= 2 && (dn & 1u) == 0) {
+      for (size_t i = 0; i < dn; i += 2) {
+        if (c->ser_qn >= SER_RING) { fail(c, "serial queue overflow%s", NULL); return; }
+        c->ser_q[c->ser_qt][0] = kind;
+        c->ser_q[c->ser_qt][1] = d[i];
+        c->ser_q[c->ser_qt][2] = d[i + 1];
+        c->ser_qt = (c->ser_qt + 1) % SER_RING;
+        c->ser_qn++;
+      }
+    }
+    return;
+  }
   case PTH_REFUSE: {
     char text[200];
     c->refuse_code = pth_r_u16(&r);
@@ -584,6 +638,21 @@ static void on_msg(struct pth_client *c, uint8_t t, const uint8_t *b, size_t n)
 int pth_client_poll(struct pth_client *c, int timeout_ms)
 {
   if (c->fd < 0) return c->phase;
+  if (c->connecting) {
+    struct pollfd pf = { c->fd, POLLOUT, 0 };
+    if (poll(&pf, 1, timeout_ms) <= 0) return c->phase;
+    int err = 0; socklen_t el = sizeof(err);
+    if (getsockopt(c->fd, SOL_SOCKET, SO_ERROR, &err, &el) || err) {
+      fail(c, "cannot reach the phone (%s)", strerror(err ? err : ECONNREFUSED));
+      return c->phase;
+    }
+    uint8_t pre[12];
+    memcpy(pre, "PTH2", 4);
+    memcpy(pre + 4, c->c.sid, 8);
+    if (send(c->fd, pre, 12, MSG_NOSIGNAL) != 12) { fail(c, "send%s", NULL); return c->phase; }
+    c->connecting = 0;
+    timeout_ms = 0;
+  }
   if (c->ufd >= 0) {
     udp_rx(c);
     struct timespec ts;
@@ -807,6 +876,7 @@ int pth_client_ls_upload_state(struct pth_client *c, uint32_t frame, const void 
   if (!b) return -1;
   int rc = 0;
   const uint8_t *d = (const uint8_t *)state;
+  c->ls_up_busy = 1;      /* an N64 state is ~16 MiB: it drains over many polls while the inputs of the running game keep being queued */
   for (size_t off = 0; off < len; off += PTH_CHUNK) {
     size_t k = len - off < PTH_CHUNK ? len - off : PTH_CHUNK;
     struct pth_w w = { b, 0, PTH_CHUNK + 12, 0 };
@@ -889,6 +959,50 @@ int pth_client_ls_inputs(struct pth_client *c, uint32_t f, const uint8_t **pads,
   if (nplayers) *nplayers = c->players;
   if (pad_bytes) *pad_bytes = c->ls_pad_bytes;
   return 1;
+}
+
+int pth_client_ser_send(struct pth_client *c, uint8_t kind, const void *data, size_t len)
+{
+  if (!c || !c->ser_mode || c->phase != PTH_C_PLAYING || c->fd < 0) return -1;
+  if (len > PTH_SER_MAX_DATA || (len && !data)) return -1;
+  if (kind == PTH_SER_CABLE || kind == PTH_SER_IR) {
+    if (len < 2 || (len & 1u) != 0) return -1;
+  } else if (kind != PTH_SER_PTID) {
+    return -1;
+  }
+  uint8_t b[1 + PTH_SER_MAX_DATA];
+  b[0] = kind;
+  if (len) memcpy(b + 1, data, len);
+  if (qsend(c, PTH_SER_DATA, b, 1 + len)) return -1;
+  flush(c);
+  return 0;
+}
+
+int pth_client_ser_recv(struct pth_client *c, uint8_t *kind, uint8_t frame[2])
+{
+  if (!c || !c->ser_mode || !c->ser_qn) return 0;
+  if (kind) *kind = c->ser_q[c->ser_qh][0];
+  if (frame) {
+    frame[0] = c->ser_q[c->ser_qh][1];
+    frame[1] = c->ser_q[c->ser_qh][2];
+  }
+  c->ser_qh = (c->ser_qh + 1) % SER_RING;
+  c->ser_qn--;
+  return 1;
+}
+
+int pth_client_ser_ptid(struct pth_client *c, const char **text, size_t *len)
+{
+  if (!c || !c->ser_mode || !c->ser_ptid_ready) return 0;
+  c->ser_ptid_ready = 0;
+  if (text) *text = c->ser_ptid;
+  if (len) *len = c->ser_ptid_len;
+  return 1;
+}
+
+int pth_client_fd(const struct pth_client *c)
+{
+  return c ? c->fd : -1;
 }
 
 void pth_client_free(struct pth_client *c)

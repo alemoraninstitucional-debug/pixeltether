@@ -28,6 +28,7 @@ object Focus {
     /** marks the focusable views below [root] that have not been marked yet */
     fun apply(root: View) {
         if (root is ViewGroup) for (i in 0 until root.childCount) apply(root.getChildAt(i))
+        if (root.parent is TileGrid) return                   // tiles draw their own console focus look
         if (root.getTag(R.id.focus_marker) != null || !root.isFocusable) return
         if (root is AbsListView) return                       // list rows already show their own selector
         if (root is android.widget.ScrollView || root is android.widget.HorizontalScrollView) {

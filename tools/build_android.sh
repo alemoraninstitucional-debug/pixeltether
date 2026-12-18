@@ -62,9 +62,10 @@ addplay() { # source name
 }
 addplay $CORE libgpsp_pt_${BUILD##*src:}.so
 addplay $V/build/gambatte-android-arm64/gambatte_pixeltether_libretro.so libgambatte_pixeltether_libretro.so
-for sy in nes snes neogeo; do addplay $V/build/ptlock-android-arm64/${sy}_pixeltether_libretro.so lib${sy}_pixeltether_libretro.so; done
+for sy in nes snes neogeo psx; do addplay $V/build/ptlock-android-arm64/${sy}_pixeltether_libretro.so lib${sy}_pixeltether_libretro.so; done
 addplay $V/build/ptlock-android-arm64/fceumm_libretro.so libfceumm_libretro.so
 addplay $V/build/ptlock-android-arm64/snes9x_libretro.so libsnes9x_libretro.so
+addplay $V/build/ptlock-android-arm64/pcsx_rearmed_libretro.so libpcsx_rearmed_libretro.so
 cd $W/android
 # release build signed with the private key (outside the tree) when present; else debug
 PROPS=${PT_SIGNING_PROPS:-/root/gbl/private/android-signing/signing.properties}

@@ -304,6 +304,10 @@ object TrustList {
                 val tag = optStr(r, "tag_name").trim()
                 if (!tag.startsWith(NEO_TAG_PREFIX)) continue
                 val ver = Updater.SemVer.parse(tag.removePrefix(NEO_TAG_PREFIX)) ?: continue
+                // only releases that carry the Android files (pt-trust block with both arm64 entries): neogeo-v1.3.0
+                // shipped without them, and the newest release must not hide an older one the phone can install
+                val blk = PT_TRUST_RE.find(optStr(r, "body"))?.groupValues?.get(1) ?: continue
+                if (parse(blk).count { it.abi == ABI && it.size in 1..MAX_NEO_ENTRY } < 2) continue
                 if (bestVer == null || ver > bestVer) {
                     bestVer = ver; bestRel = r; bestTag = tag
                 }

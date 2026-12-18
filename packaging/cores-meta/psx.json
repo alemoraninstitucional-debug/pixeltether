@@ -1,0 +1,23 @@
+{
+ "capability": "link-serial",
+ "es_ext": {
+  "psx": ".chd"
+ },
+ "label": "PixelTether Link (PCSX-ReARMed)",
+ "muos_folders": {
+  "psx": [
+   "Sony PlayStation",
+   "Sony - PlayStation",
+   "PSX",
+   "PS1"
+  ]
+ },
+ "name": "PCSX-ReARMed",
+ "playlists": {
+  "psx": "Sony - PlayStation.lpl"
+ },
+ "stock": "pcsx_rearmed_libretro.so",
+ "systems": [
+  "psx"
+ ]
+}

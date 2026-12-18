@@ -47,7 +47,7 @@ fun AlertDialog.Builder.showPad(): AlertDialog {
 data class GridItem(val iconRes: Int, val title: String, val onClick: () -> Unit)
 
 /**
- * Shows a dialog containing a compact [TileGrid] (32dp icon, title only, 120dp min cell) instead of a plain list.
+ * Shows a dialog containing a compact [TileGrid] (2 cols portrait / 3 cols landscape, 32dp icon, title only).
  * Clicking any tile dismisses the dialog and runs its handler; B closes it and the first tile receives focus.
  */
 fun AlertDialog.Builder.showGrid(items: List<GridItem>): AlertDialog {
@@ -55,7 +55,6 @@ fun AlertDialog.Builder.showGrid(items: List<GridItem>): AlertDialog {
     val dp = ctx.resources.displayMetrics.density
     val pad = (16 * dp).toInt()
     val grid = TileGrid(ctx).apply {
-        minCellDp = 120
         setPadding(pad, (12 * dp).toInt(), pad, pad)
     }
     var dialog: AlertDialog? = null
@@ -70,6 +69,8 @@ fun AlertDialog.Builder.showGrid(items: List<GridItem>): AlertDialog {
     }
     val scroll = ScrollView(ctx).apply {
         isFillViewport = true
+        clipChildren = false
+        clipToPadding = false
         addView(grid, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
     }
     setView(scroll)

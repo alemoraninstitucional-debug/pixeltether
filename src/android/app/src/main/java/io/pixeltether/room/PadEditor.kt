@@ -440,7 +440,7 @@ class PadEditorController(
 
     private fun pickSystem() {
         pad.commitEdits()
-        val all = Sys.values()
+        val all = Sys.values().filter { it.playsOnPhone }.toTypedArray()
         val names = all.map { activity.getString(it.nameRes) }.toTypedArray()
         val cur = all.indexOf(pad.sys)
         activeDialog?.dismiss()
@@ -536,7 +536,7 @@ private class PreviewFrameView(c: Context) : View(c) {
     private fun aspectFor(s: Sys): Float = when (s) {
         Sys.GBA -> 240f / 160f
         Sys.GB -> 160f / 144f
-        Sys.NES, Sys.SNES, Sys.NEOGEO -> 4f / 3f
+        Sys.NES, Sys.SNES, Sys.NEOGEO, Sys.PSX, Sys.N64 -> 4f / 3f
     }
 
     override fun onDraw(c: Canvas) {

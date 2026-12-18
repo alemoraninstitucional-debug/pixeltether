@@ -19,11 +19,16 @@
 #include "pt_link_port.h"
 #include "pth_proto.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #define PTH_MAX_PLAYERS 4
 
 enum pth_kind {
-  PTH_KIND_LINKED = 0,     /* GBA cable link (default when cfg is zero-initialized) */
-  PTH_KIND_LOCKSTEP = 1,   /* NES / SNES / Neo Geo / PS1 / N64 star lockstep relay */
+  PTH_KIND_LINKED = 0,       /* GBA cable link (default when cfg is zero-initialized) */
+  PTH_KIND_LOCKSTEP = 1,     /* NES / SNES / Neo Geo / PS1 / N64 star lockstep relay */
+  PTH_KIND_SERIAL_RELAY = 2, /* GB / GBC 2-player serial + IR frame relay */
 };
 
 /* ---------------------------------------------------------------- emulator backend (adapter) */
@@ -132,9 +137,9 @@ struct pth_host_cfg {
   const char *(*bundled_core)(void *ctx, const char *build_id);
   void (*event)(void *ctx, int ev, int slot, int value, const char *text);
   void *ctx;
-  /* lockstep room configuration (leave zeroed for GBA PTH_KIND_LINKED) */
-  int kind;                    /* PTH_KIND_LINKED (0) or PTH_KIND_LOCKSTEP (1) */
-  const char *sys_id;          /* lockstep system id: "nes", "snes", "neogeo", "psx", "n64" */
+  /* lockstep / serial relay room configuration (leave zeroed for GBA PTH_KIND_LINKED) */
+  int kind;                    /* PTH_KIND_LINKED (0), PTH_KIND_LOCKSTEP (1), or PTH_KIND_SERIAL_RELAY (2) */
+  const char *sys_id;          /* system id: "nes", "snes", "neogeo", "psx", "n64", or "gb" */
   double fps;                  /* lockstep frame rate in Hz (0 = default 60.0) */
 };
 
@@ -262,5 +267,9 @@ void pth_host_set_delay(struct pth_host *h, int delay);   /* input delay D: 0 = 
 int pth_host_thread_id(const struct pth_host *h);         /* Linux tid of pth_host_run thread, 0 if not running */
 /* parse "sha256hex size link_abi abi build id..." lines (# comments); returns entries read */
 unsigned pth_trust_parse(const char *text, struct pth_trusted_core *out, unsigned max);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif
