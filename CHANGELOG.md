@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.10.17 — 2026-12-18 (pre-release, AI-generated, tested on PC)
+
+cores.RA_CORE_OPTS: <config>/<library_name>/<library_name>.opt for the link cores, from MustardOS/internal
+share/info/config (Mupen64Plus-Next: 43screensize 320x240, ThreadedRenderer, dynamic_recompiler, HLE RSP, FrameDuping...;
+PCSX-ReARMed speed values without the keys the link core forces; FBNeo audio), missing keys only, undone on uninstall.
+Field: N64 link core very slow on an RG34XXSP. Cores unchanged. Evidence: backend 1226.
+
 ## android-v0.4.24 — 2026-12-17 (PixelTether Room for Android, pre-release, AI-generated, not run on a phone)
 
 CREATE ROOM redesigned (system tiles, name plate, option tiles, lobby slots); rooms for GB/GBC (serial relay), PS1

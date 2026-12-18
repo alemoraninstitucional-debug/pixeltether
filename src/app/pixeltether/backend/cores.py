@@ -930,9 +930,17 @@ def check(ctx, keys=None):
                 item["registration"] = "missing" if reg.plan(ctx, [key], man) else "ok"
             except (CoreError, OSError):
                 item["registration"] = None
+        lib = spec.get("label")
+        if core_e and item["state"] == "ok" and lib in RA_CORE_OPTS:
+            # v0.10.17: cores installed before their handheld options existed (N64 ran very slowly): Repair adds them
+            try:
+                item["core_options"] = "missing" if any(p["target"].endswith(".opt")
+                                                        for p in _ra_tune_plan(ctx, {lib})) else "ok"
+            except (CoreError, OSError):
+                item["core_options"] = None
         item["duplicates"] = sorted(x["path"] for x in cen["leftovers"] if x["core"] == key)
         item["needs_repair"] = (item["state"] in CHECK_REPAIR or bool(item["duplicates"])
-                                or item.get("registration") == "missing")
+                                or item.get("registration") == "missing" or item.get("core_options") == "missing")
         out[key] = item
     res = {"cores": out, "needs_repair": any(i["needs_repair"] for i in out.values()),
            "bak_cores": cen["bak_cores"], "count": cen["count"]}
@@ -1269,6 +1277,53 @@ def cmd_uninstall(ctx, name=None):
 RA_TUNE = (("audio_latency", "64"), ("video_threaded", "false"))
 RA_ROOTS = ("/home", "/root/.config", "/userdata/system/configs", "/userdata/system/.config", "/storage/.config",
             "/opt/muos/share/info/config", "/mnt/mmc/MUOS", "/etc/retroarch")
+# Core options (<config dir>/<library_name>/<library_name>.opt) some link cores need to be playable on handhelds,
+# added only for keys the file does not set already and undone on uninstall like RA_TUNE. N64: the values muOS ships for
+# Mupen64Plus-Next on its H700 handhelds (MustardOS/internal share/info/config/Mupen64Plus-Next/Mupen64Plus-Next.opt):
+# 320x240 internal resolution, GLideN64 threaded renderer, dynarec + HLE RSP, frame duping. Our link core has its own
+# library name, so it never saw muOS's file and ran with the slow defaults (640x480, no threaded renderer). Every
+# console gets the same values, which the N64 link identity also needs (load-time options must match).
+RA_CORE_OPTS = {
+    "PixelTether Link (Mupen64Plus-Next)": (
+        ("mupen64plus-43screensize", "320x240"), ("mupen64plus-169screensize", "640x360"),
+        ("mupen64plus-aspect", "4:3"), ("mupen64plus-cpucore", "dynamic_recompiler"),
+        ("mupen64plus-rdp-plugin", "gliden64"), ("mupen64plus-rsp-plugin", "hle"),
+        ("mupen64plus-ThreadedRenderer", "True"), ("mupen64plus-FrameDuping", "True"),
+        ("mupen64plus-Framerate", "Original"), ("mupen64plus-virefresh", "Auto"),
+        ("mupen64plus-CountPerOp", "0"), ("mupen64plus-CountPerOpDenomPot", "0"),
+        ("mupen64plus-BilinearMode", "standard"), ("mupen64plus-HybridFilter", "False"),
+        ("mupen64plus-MultiSampling", "0"), ("mupen64plus-FXAA", "0"),
+        ("mupen64plus-EnableNativeResFactor", "0"), ("mupen64plus-EnableNativeResTexrects", "Disabled"),
+        ("mupen64plus-EnableFBEmulation", "True"), ("mupen64plus-EnableCopyColorToRDRAM", "Sync"),
+        ("mupen64plus-EnableCopyDepthToRDRAM", "Software"), ("mupen64plus-EnableCopyAuxToRDRAM", "False"),
+        ("mupen64plus-EnableLegacyBlending", "True"), ("mupen64plus-EnableLODEmulation", "True"),
+        ("mupen64plus-EnableN64DepthCompare", "False"), ("mupen64plus-EnableHWLighting", "False"),
+        ("mupen64plus-EnableFragmentDepthWrite", "False"), ("mupen64plus-EnableShadersStorage", "True"),
+        ("mupen64plus-EnableTextureCache", "True"), ("mupen64plus-EnableEnhancedTextureStorage", "True"),
+        ("mupen64plus-MaxTxCacheSize", "8000"), ("mupen64plus-txFilterMode", "None"),
+        ("mupen64plus-txEnhancementMode", "None"), ("mupen64plus-txHiresEnable", "False"),
+        ("mupen64plus-DitheringPattern", "False"), ("mupen64plus-DitheringQuantization", "False"),
+        ("mupen64plus-RDRAMImageDitheringMode", "False"), ("mupen64plus-BackgroundMode", "OnePiece"),
+        ("mupen64plus-CorrectTexrectCoords", "Off"), ("mupen64plus-EnableOverscan", "Enabled"),
+        ("mupen64plus-GLideN64IniBehaviour", "late"), ("mupen64plus-alt-map", "False"),
+        ("mupen64plus-pak1", "rumble"), ("mupen64plus-astick-deadzone", "15"),
+        ("mupen64plus-astick-sensitivity", "100")),
+    # PlayStation: muOS's PCSX-ReARMed speed values (dynarec, frame duping, 57% CPU clock, simple SPU interpolation,
+    # no NEON enhancement). Not the keys the link core forces for determinism (cd_readahead, spu_thread, drc_thread,
+    # gpu_thread_rendering, frameskip_type, multitap): those stay the link core's own.
+    "PixelTether Link (PCSX-ReARMed)": (
+        ("pcsx_rearmed_drc", "enabled"), ("pcsx_rearmed_duping_enable", "enabled"),
+        ("pcsx_rearmed_psxclock", "57"), ("pcsx_rearmed_spu_interpolation", "simple"),
+        ("pcsx_rearmed_neon_enhancement_enable", "disabled"), ("pcsx_rearmed_neon_interlace_enable_v2", "auto"),
+        ("pcsx_rearmed_gpu_slow_llists", "auto"), ("pcsx_rearmed_dithering", "enabled"),
+        ("pcsx_rearmed_icache_emulation", "disabled"), ("pcsx_rearmed_show_bios_bootlogo", "disabled")),
+    # Neo Geo: muOS's FBNeo audio values (44.1 kHz, 4-point interpolation) and no frameskip (it would break lockstep
+    # timing anyway). Not the UNIBIOS mode muOS picks: it needs a UniBIOS inside the user's neogeo.zip.
+    "PixelTether Link (FBNeo)": (
+        ("fbneo-samplerate", "44100"), ("fbneo-sample-interpolation", "4-point 3rd order"),
+        ("fbneo-fm-interpolation", "4-point 3rd order"), ("fbneo-frameskip-type", "disabled"),
+        ("fbneo-fixed-frameskip", "0"), ("fbneo-cpu-speed-adjust", "100%"), ("fbneo-lowpass-filter", "disabled")),
+}
 RA_SKIP_DIRS = {"cores", "assets", "shaders", "overlays", "playlists", "thumbnails", "database", "saves", "states",
                 "cheats", "filters", "autoconfig", "system", "downloads", "logs", "screenshots", "records"}
 
@@ -1322,15 +1377,20 @@ def _ra_tune_plan(ctx, names):
         for n in sorted(names):
             if not n or "/" in n or n in (".", ".."):
                 continue
-            target = os.path.join(odir, n, n + ".cfg")
-            old = _read_text(target) if os.path.isfile(target) else ""
-            have = set(re.findall(r'^\s*([A-Za-z0-9_]+)\s*=', old, re.M))
-            add = ["%s = \"%s\"" % (k, v) for k, v in RA_TUNE if k not in have]
-            if not add:
-                continue
-            head = "" if old else "# PixelTether: lower input lag for this core only (remove the file to undo)\n"
-            new = old + ("" if not old or old.endswith("\n") else "\n") + head + "\n".join(add) + "\n"
-            plans.append({"type": "file", "target": target, "new": _enc(new), "mode": 0o644, "core_name": n})
+            for ext, pairs, note in ((".cfg", RA_TUNE, "lower input lag for this core only"),
+                                     (".opt", RA_CORE_OPTS.get(n, ()), "core options for handhelds (muOS values)")):
+                if not pairs:
+                    continue
+                target = os.path.join(odir, n, n + ext)
+                old = _read_text(target) if os.path.isfile(target) else ""
+                have = set(re.findall(r'^\s*([A-Za-z0-9_.-]+)\s*=', old, re.M))
+                add = ["%s = \"%s\"" % (k, v) for k, v in pairs if k not in have]
+                if not add:
+                    continue
+                # .opt files are rewritten by RetroArch with key = "value" lines only: no comment line there
+                head = "" if old or ext == ".opt" else "# PixelTether: %s (remove the file to undo)\n" % note
+                new = old + ("" if not old or old.endswith("\n") else "\n") + head + "\n".join(add) + "\n"
+                plans.append({"type": "file", "target": target, "new": _enc(new), "mode": 0o644, "core_name": n})
     return plans
 
 
