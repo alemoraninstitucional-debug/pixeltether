@@ -1,5 +1,11 @@
 # Changelog
 
+## n64-v1.4.1 — 2026-12-18 (core release, EXPERIMENTAL, pre-release, AI-generated, not run on hardware)
+
+Pinned Mupen64Plus-Next 8623e49 rebuilt with platform=arm64_cortex_a53_gles3 WITH_DYNAREC=aarch64 HAVE_LTCG=1 (muOS
+H700 recipe, MustardOS/roux), asm_defines generated before LTO; library_version unchanged. Evidence: arm64 build, loads
+under qemu with the same identity.
+
 ## v0.10.17 — 2026-12-18 (pre-release, AI-generated, tested on PC)
 
 cores.RA_CORE_OPTS: <config>/<library_name>/<library_name>.opt for the link cores, from MustardOS/internal

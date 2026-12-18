@@ -43,7 +43,7 @@ for c in $want; do
              mupen64plus_next) id=n64; sub=.; mk=""; so=mupen64plus_next_libretro.so ;;
              *) echo "unknown core $c"; continue ;; esac
   if [ $c = mupen64plus_next ] && [ $arch = armhf ]; then echo "SKIP $c (armhf): N64 lockstep is only supported between matching 64-bit devices"; continue; fi
-  ex=""; pre=""
+  ex=""; pre=""; plat=unix
   if [ $c = mupen64plus_next ]; then
     # GLES3 headers for the chroot (the same on every arch). The arm64 core is linked against stand-ins of libGLESv2 / libEGL
     # (same sonames as the console's real ones, so DT_NEEDED is right) that only define the symbols the link needs: the real
@@ -52,7 +52,11 @@ for c in $want; do
     case $arch in
       arm64) mkdir -p $V/tmp/gl-stub-arm64; rm -f $V/tmp/gl-stub-arm64/*
              mkstubs
-             ex="FORCE_GLES3=1 ARCH=aarch64 GL_LIB='-L$W/tmp/gl-stub-arm64 -lGLESv2' EGL_LIB='-L$W/tmp/gl-stub-arm64 -lEGL'"
+             # the profile muOS ships on its H700 handhelds (MustardOS/roux libretro-mupen64plus_next.roux): Cortex-A53
+             # tuning, aarch64 dynarec, link-time optimisation (NEON is always on in aarch64; HAVE_NEON only adds an armhf flag). RK3326 (Cortex-A35) has the same ARMv8.0 ISA and a
+             # similar in-order core, so one build serves both (and every console must run the same build for the link)
+             plat=arm64_cortex_a53_gles3
+             ex="FORCE_GLES3=1 ARCH=aarch64 WITH_DYNAREC=aarch64 HAVE_LTCG=1 GL_LIB='-L$W/tmp/gl-stub-arm64 -lGLESv2' EGL_LIB='-L$W/tmp/gl-stub-arm64 -lEGL'"
              pre="export CPATH=$W/tmp/gl-inc; " ;;
       x86_64) ex="FORCE_GLES3=1 ARCH=x86_64 HAVE_THR_AL=1 LLE=1" ;;
     esac
@@ -67,12 +71,18 @@ for c in $want; do
   else
     gv="GIT_VERSION='\" $h\"'"
   fi
-  $run "${pre}cd $W/tmp/stk-$arch-$c/$sub && make $mk platform=unix CC=$cc CXX=$cxx $gv $ex -j$(nproc)" > $log 2>&1
+  : > $log
+  if [ $c = mupen64plus_next ] && [ $arch = arm64 ]; then
+    # with LTO asm_defines.o holds bytecode, so the constants the dynarec's assembly needs (asm_defines_gas.h, read from
+    # that object with strings) come out empty: make them first without LTO, then build everything with it
+    $run "${pre}cd $W/tmp/stk-$arch-$c/$sub && make $mk platform=$plat CC=$cc CXX=$cxx $gv ${ex/HAVE_LTCG=1/HAVE_LTCG=0} mupen64plus-core/src/asm_defines/asm_defines_gas.h" >> $log 2>&1
+  fi
+  $run "${pre}cd $W/tmp/stk-$arch-$c/$sub && make $mk platform=$plat CC=$cc CXX=$cxx $gv $ex -j$(nproc)" >> $log 2>&1
   if [ ! -f $d/$sub/$so ] && [ $c = mupen64plus_next ] && [ $arch = arm64 ]; then
     # second pass: define exactly the GL / EGL entry points the first link reported as undefined, then relink
     grep -o "undefined reference to \`[A-Za-z0-9_]*'" $log | sed "s/.*\`//; s/'//" | sort -u > $V/tmp/gl-stub-arm64/undef.txt
     mkstubs $W/tmp/gl-stub-arm64/undef.txt
-    $run "${pre}cd $W/tmp/stk-$arch-$c/$sub && make $mk platform=unix CC=$cc CXX=$cxx $gv $ex -j$(nproc)" >> $log 2>&1
+    $run "${pre}cd $W/tmp/stk-$arch-$c/$sub && make $mk platform=$plat CC=$cc CXX=$cxx $gv $ex -j$(nproc)" >> $log 2>&1
   fi
   if [ -f $d/$sub/$so ]; then
     cp $d/$sub/$so $out/${id}_pixeltether_stock.so
