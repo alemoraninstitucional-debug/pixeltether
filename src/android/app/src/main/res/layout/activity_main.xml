@@ -532,6 +532,20 @@
                             </LinearLayout>
                         </com.google.android.material.card.MaterialCardView>
                     </io.pixeltether.room.TileGrid>
+
+                    <TextView
+                        android:id="@+id/nativeGamesHeader"
+                        style="@style/PT.SectionLabel"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="18dp"
+                        android:text="@string/native_games_section" />
+
+                    <io.pixeltether.room.TileGrid
+                        android:id="@+id/nativeGamesGrid"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp" />
                 </LinearLayout>
 
                 <!-- MULTIPLAYER -->
@@ -1299,6 +1313,83 @@
 
                             <TextView
                                 android:id="@+id/sysN64Cap"
+                                style="@style/PT.CapBadge"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_gravity="top|end"
+                                android:layout_marginTop="8dp"
+                                android:layout_marginEnd="8dp"
+                                android:importantForAccessibility="no" />
+                        </FrameLayout>
+                    </com.google.android.material.card.MaterialCardView>
+
+                    <!-- Game room (open lockstep room, 4P, inputs only / no ROM) -->
+                    <com.google.android.material.card.MaterialCardView
+                        android:id="@+id/sysGeneric"
+                        style="@style/PT.Tile"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content">
+
+                        <FrameLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="match_parent"
+                            android:background="@drawable/bg_tile"
+                            android:duplicateParentState="true">
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="match_parent"
+                                android:duplicateParentState="true"
+                                android:gravity="center"
+                                android:orientation="vertical"
+                                android:padding="12dp">
+
+                                <FrameLayout
+                                    style="@style/PT.TileIconBox"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content">
+
+                                    <ImageView
+                                        android:layout_width="48dp"
+                                        android:layout_height="48dp"
+                                        android:importantForAccessibility="no"
+                                        android:scaleType="fitCenter"
+                                        android:src="@drawable/ic_sys_generic"
+                                        android:tag="tileIcon" />
+                                </FrameLayout>
+
+                                <LinearLayout
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="8dp"
+                                    android:duplicateParentState="true"
+                                    android:gravity="center"
+                                    android:orientation="horizontal">
+
+                                    <TextView
+                                        style="@style/PT.TileCursor"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:tag="tileCursor" />
+
+                                    <TextView
+                                        style="@style/PT.TileTitle"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:tag="tileTitle"
+                                        android:text="@string/sys_generic" />
+                                </LinearLayout>
+
+                                <TextView
+                                    style="@style/PT.TileSub"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:tag="tileSub"
+                                    android:text="@string/sys_generic_sub" />
+                            </LinearLayout>
+
+                            <TextView
+                                android:id="@+id/sysGenericCap"
                                 style="@style/PT.CapBadge"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
@@ -2547,6 +2638,14 @@
                         android:layout_height="wrap_content"
                         android:layout_marginTop="10dp"
                         android:text="@string/join_play" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/joinPlayNative"
+                        style="@style/Widget.Material3.Button.TonalButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:text="@string/join_play_native" />
 
                     <com.google.android.material.button.MaterialButton
                         android:id="@+id/joinLeave"

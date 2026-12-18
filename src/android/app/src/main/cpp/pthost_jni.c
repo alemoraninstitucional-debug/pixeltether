@@ -250,14 +250,14 @@ JNIEXPORT jboolean JNICALL Java_io_pixeltether_room_NativeHost_jitProbe(JNIEnv *
 }
 
 /* start(cacheDir, systemDir, name, abi, trustedText, bundledCorePaths, bundledBuildIds, bindIp, maxPlayers,
- *       interpreter, delay, kind, sysId, fps): 0 = running, <0 = error.
+ *       interpreter, delay, kind, sysId, fps, noResync): 0 = running, <0 = error.
  * kind = PTH_KIND_LINKED (0) starts the GBA gpSP twin host byte-identically;
- * kind = PTH_KIND_LOCKSTEP (1) starts a relay-only lockstep room for sysId with 0 local emulators. */
+ * kind = PTH_KIND_LOCKSTEP (1) starts a relay-only lockstep room for sysId ("" = generic) with 0 local emulators. */
 JNIEXPORT jint JNICALL Java_io_pixeltether_room_NativeHost_start(JNIEnv *e, jclass c, jstring jcache, jstring jsys,
     jstring jname, jstring jabi, jstring jtrust, jstring jbpath, jstring jbbuild, jstring jbind, jint maxp,
-    jint interp, jint delay, jint kind, jstring jsysid, jdouble fps)
+    jint interp, jint delay, jint kind, jstring jsysid, jdouble fps, jboolean noResync)
 {
-  static char abi[16], bind[64], room_sys[16];
+  static char abi[16], bind[64], room_sys[32];
   cache_nh_jni(e, c);
   pthread_mutex_lock(&hmu);
   if (running || h_closing) { pthread_mutex_unlock(&hmu); return -1; }
@@ -285,6 +285,7 @@ JNIEXPORT jint JNICALL Java_io_pixeltether_room_NativeHost_start(JNIEnv *e, jcla
     hc.sys_id = room_sys[0] ? room_sys : NULL;
     hc.fps = fps > 0.0 ? (double)fps : 0.0;
     hc.max_players = maxp;
+    hc.no_resync = noResync ? 1 : 0;
   } else {
     nbundled = 0;
     {
@@ -332,7 +333,8 @@ JNIEXPORT jint JNICALL Java_io_pixeltether_room_NativeHost_start(JNIEnv *e, jcla
   }
   char msg[160];
   if (kind == PTH_KIND_LOCKSTEP || kind == PTH_KIND_SERIAL_RELAY)
-    snprintf(msg, sizeof(msg), "1|-1|0|lockstep room server running (%s, max %d)", room_sys[0] ? room_sys : "?", (int)maxp);
+    snprintf(msg, sizeof(msg), "1|-1|0|lockstep room server running (%s, max %d%s)",
+             room_sys[0] ? room_sys : "any", (int)maxp, noResync ? ", no_resync" : "");
   else
     snprintf(msg, sizeof(msg), "1|-1|%u|room server running (%u trusted core builds)", ntrusted, ntrusted);
   push(msg);
@@ -442,6 +444,15 @@ JNIEXPORT jstring JNICALL Java_io_pixeltether_room_NativeHost_roomGameSha(JNIEnv
     for (int i = 0; i < 32; i++) snprintf(hex + i * 2, 3, "%02x", sha[i]);
   if (h) h_release();
   return (*e)->NewStringUTF(e, hex);
+}
+
+/* active system id of the room (e.g. "melee" once Player 1 joins a generic room, "" before) */
+JNIEXPORT jstring JNICALL Java_io_pixeltether_room_NativeHost_roomSys(JNIEnv *e, jclass c)
+{
+  char sys[32] = "";
+  struct pth_host *h = h_acquire();
+  if (h) { pth_host_room_sys(h, sys, sizeof(sys)); h_release(); }
+  return safe_utf(e, sys);
 }
 
 /* next queued event "ev|slot|value|text" or null */

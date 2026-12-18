@@ -1,5 +1,6 @@
 package io.pixeltether.room
 
+import android.app.Activity
 import android.content.Context
 import android.content.pm.ActivityInfo
 import android.content.res.ColorStateList
@@ -21,7 +22,6 @@ import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
-import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -36,12 +36,13 @@ import kotlin.math.roundToInt
  * Settings ([PadEditorActivity]).
  */
 class PadEditorController(
-    private val activity: AppCompatActivity,
+    private val activity: Activity,
     private val root: FrameLayout,
     private val pad: EmuPadView,
     private val allowSystemSwitch: Boolean = false,
     private val onToggleOrientation: (() -> Unit)? = null,
     private val onSysChanged: ((Sys) -> Unit)? = null,
+    private val onLayoutChanged: ((String?, Sys) -> Unit)? = null,
     private val onClosed: () -> Unit,
 ) {
     var isOpen: Boolean = false
@@ -54,6 +55,7 @@ class PadEditorController(
     private var orientBtn: MaterialButton? = null
     private var layoutBtn: MaterialButton? = null
     private var controlBtn: MaterialButton? = null
+    private var dpadBtn: MaterialButton? = null
     private var resetBtn: MaterialButton? = null
     private var doneBtn: MaterialButton? = null
     private var sizeLabel: TextView? = null
@@ -276,6 +278,12 @@ class PadEditorController(
         // Action buttons: 1 row in landscape / wide screens, 2 rows in narrow portrait
         layoutBtn = compactBtn("") { pickPreset() }.apply { tag = "layout" }
         controlBtn = compactBtn("") { pickControl() }.apply { tag = "control" }
+        dpadBtn = if (pad.isGameCube) {
+            compactBtn("") {
+                pad.updateOptionalDpad(!pad.showOptionalDpad)
+                refresh()
+            }.apply { tag = "dpad" }
+        } else null
         resetBtn = compactBtn(activity.getString(R.string.pad_edit_reset)) { confirmReset() }.apply { tag = "reset" }
         doneBtn = compactBtn(activity.getString(R.string.pad_edit_done), primary = true) { close() }.apply { tag = "done" }
 
@@ -283,6 +291,7 @@ class PadEditorController(
             val row = makeRow(6)
             addWeighted(row, layoutBtn!!, true)
             addWeighted(row, controlBtn!!, false)
+            dpadBtn?.let { addWeighted(row, it, false) }
             addWeighted(row, resetBtn!!, false)
             addWeighted(row, doneBtn!!, false)
             card.addView(row)
@@ -292,7 +301,8 @@ class PadEditorController(
             addWeighted(row1, controlBtn!!, false)
             card.addView(row1)
             val row2 = makeRow(6)
-            addWeighted(row2, resetBtn!!, true)
+            dpadBtn?.let { addWeighted(row2, it, true) }
+            addWeighted(row2, resetBtn!!, dpadBtn == null)
             addWeighted(row2, doneBtn!!, false)
             card.addView(row2)
         }
@@ -406,28 +416,30 @@ class PadEditorController(
 
     private fun refresh() {
         if (!isOpen) return
-        if (isWide() != builtWide) {
+        val needDpadBtn = pad.isGameCube
+        if (isWide() != builtWide || (dpadBtn != null) != needDpadBtn) {
             root.post {
-                if (isOpen && isWide() != builtWide) {
+                if (isOpen && (isWide() != builtWide || (dpadBtn != null) != pad.isGameCube)) {
                     rebuildPanel(keepFocus = true)
                     refresh()
                 }
             }
             return
         }
-        val sysShort = PadLayouts.shortSysName(pad.sys)
+        val sysShort = PadLayouts.shortLayoutName(pad.layoutId, pad.sys)
         val orient = orientationName()
         titleText?.text = activity.getString(R.string.pad_edit_title, sysShort, orient)
         sysBtn?.text = activity.getString(R.string.pad_edit_sys, sysShort)
         orientBtn?.text = activity.getString(R.string.pad_edit_rotate)
         layoutBtn?.text = activity.getString(R.string.pad_edit_layout, PadLayouts.presetName(activity, pad.currentPreset))
-        val ctrlName = PadLayouts.controlName(activity, pad.sys, pad.selectedId)
+        val ctrlName = PadLayouts.controlNameFor(activity, pad.layoutId, pad.sys, pad.selectedId)
         controlBtn?.text = activity.getString(R.string.pad_edit_button, ctrlName)
+        dpadBtn?.text = activity.getString(if (pad.showOptionalDpad) R.string.pad_edit_dpad_on else R.string.pad_edit_dpad_off)
         updateSliderTexts()
     }
 
     private fun updateSliderTexts() {
-        val ctrlName = PadLayouts.controlName(activity, pad.sys, pad.selectedId)
+        val ctrlName = PadLayouts.controlNameFor(activity, pad.layoutId, pad.sys, pad.selectedId)
         val sizePct = (pad.selectedScale() * 100f).roundToInt().coerceIn(50, 200)
         val opPct = (pad.padOpacity * 100f).roundToInt().coerceIn(15, 100)
         sizeLabel?.text = activity.getString(R.string.pad_edit_size, ctrlName, sizePct)
@@ -440,16 +452,22 @@ class PadEditorController(
 
     private fun pickSystem() {
         pad.commitEdits()
-        val all = Sys.values().filter { it.playsOnPhone }.toTypedArray()
-        val names = all.map { activity.getString(it.nameRes) }.toTypedArray()
-        val cur = all.indexOf(pad.sys)
+        val emuSystems = Sys.values().filter { it.playsOnPhone }
+        val names = (emuSystems.map { activity.getString(it.nameRes) } + activity.getString(R.string.pad_layout_gamecube)).toTypedArray()
+        val cur = if (pad.isGameCube) emuSystems.size else emuSystems.indexOf(pad.sys)
         activeDialog?.dismiss()
         activeDialog = MaterialAlertDialogBuilder(activity)
             .setTitle(R.string.pad_edit_pick_sys)
             .setSingleChoiceItems(names, cur) { d, which ->
-                val chosen = all[which]
-                pad.sys = chosen
-                onSysChanged?.invoke(chosen)
+                if (which == emuSystems.size) {
+                    pad.setLayoutProfile(PadLayouts.LAYOUT_GAMECUBE)
+                    onLayoutChanged?.invoke(PadLayouts.LAYOUT_GAMECUBE, pad.sys)
+                } else {
+                    val chosen = emuSystems[which]
+                    pad.sys = chosen
+                    onSysChanged?.invoke(chosen)
+                    onLayoutChanged?.invoke(null, chosen)
+                }
                 refresh()
                 d.dismiss()
             }
@@ -477,7 +495,7 @@ class PadEditorController(
 
     private fun pickControl() {
         val specs = pad.specs()
-        val names = specs.map { PadLayouts.controlName(activity, pad.sys, it.id) }.toTypedArray()
+        val names = specs.map { PadLayouts.controlNameFor(activity, pad.layoutId, pad.sys, it.id) }.toTypedArray()
         val cur = specs.indexOfFirst { it.id == pad.selectedId }
         activeDialog?.dismiss()
         activeDialog = MaterialAlertDialogBuilder(activity)
@@ -493,7 +511,7 @@ class PadEditorController(
     }
 
     private fun confirmReset() {
-        val sysName = activity.getString(pad.sys.nameRes)
+        val sysName = if (pad.isGameCube) activity.getString(R.string.pad_layout_gamecube) else activity.getString(pad.sys.nameRes)
         val orient = orientationName()
         activeDialog?.dismiss()
         activeDialog = MaterialAlertDialogBuilder(activity)
@@ -517,6 +535,8 @@ class PadEditorController(
 private class PreviewFrameView(c: Context) : View(c) {
     var sys: Sys = Sys.GBA
         set(v) { field = v; invalidate() }
+    var layoutId: String? = null
+        set(v) { field = v; invalidate() }
 
     private val boxFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF121220.toInt() }
     private val boxStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -536,7 +556,7 @@ private class PreviewFrameView(c: Context) : View(c) {
     private fun aspectFor(s: Sys): Float = when (s) {
         Sys.GBA -> 240f / 160f
         Sys.GB -> 160f / 144f
-        Sys.NES, Sys.SNES, Sys.NEOGEO, Sys.PSX, Sys.N64 -> 4f / 3f
+        Sys.NES, Sys.SNES, Sys.NEOGEO, Sys.PSX, Sys.N64, Sys.GENERIC -> 4f / 3f
     }
 
     override fun onDraw(c: Canvas) {
@@ -544,7 +564,7 @@ private class PreviewFrameView(c: Context) : View(c) {
         if (w <= 0f || h <= 0f) return
         val portrait = h > w
         val availH = if (portrait) h * (1f - 0.42f) else h
-        val asp = aspectFor(sys)
+        val asp = if (layoutId == PadLayouts.LAYOUT_GAMECUBE) 4f / 3f else aspectFor(sys)
         val dh = min(availH, w / asp)
         val dw = dh * asp
         val x = (w - dw) / 2f
@@ -552,18 +572,19 @@ private class PreviewFrameView(c: Context) : View(c) {
         rect.set(x, y, x + dw, y + dh)
         c.drawRect(rect, boxFill)
         c.drawRect(rect, boxStroke)
-        val title = context.getString(sys.nameRes)
+        val title = if (layoutId == PadLayouts.LAYOUT_GAMECUBE) context.getString(R.string.pad_layout_gamecube) else context.getString(sys.nameRes)
         c.drawText(title, rect.centerX(), rect.centerY() - (labelPaint.descent() + labelPaint.ascent()) / 2f, labelPaint)
     }
 }
 
 /**
- * Standalone full-screen on-screen controls editor launched from [SettingsActivity].
- * Supports switching among all 5 systems and toggling between portrait and landscape orientations.
+ * Standalone full-screen on-screen controls editor launched from [SettingsActivity] or a native game menu.
+ * Supports switching among all emulated systems + GameCube layout and toggling between portrait and landscape.
  */
 class PadEditorActivity : PadActivity() {
     companion object {
         const val EXTRA_SYS = "sys"
+        const val EXTRA_LAYOUT = "layout"
     }
 
     private lateinit var root: FrameLayout
@@ -574,9 +595,16 @@ class PadEditorActivity : PadActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         root = FrameLayout(this).apply { setBackgroundColor(0xFF000000.toInt()) }
+        val initialLayout = intent.getStringExtra(EXTRA_LAYOUT)
         val initialSys = Sys.of(intent.getStringExtra(EXTRA_SYS)) ?: Sys.GBA
-        preview = PreviewFrameView(this).apply { sys = initialSys }
-        pad = EmuPadView(this).apply { sys = initialSys }
+        preview = PreviewFrameView(this).apply {
+            sys = initialSys
+            layoutId = initialLayout
+        }
+        pad = EmuPadView(this).apply {
+            sys = initialSys
+            if (!initialLayout.isNullOrEmpty()) setLayoutProfile(initialLayout)
+        }
         val match = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         root.addView(preview, match)
         root.addView(pad, match)
@@ -599,7 +627,8 @@ class PadEditorActivity : PadActivity() {
                 else
                     ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             },
-            onSysChanged = { s -> preview.sys = s },
+            onSysChanged = { s -> preview.sys = s; preview.layoutId = null },
+            onLayoutChanged = { lid, s -> preview.layoutId = lid; preview.sys = s },
             onClosed = { finish() },
         ).also { it.open() }
     }

@@ -351,7 +351,85 @@ def scenes():
             app.splash_until = app.splash_t0 + 1.4
         return setup
 
-    return [("splash_drop", splash_at(0.2), None, None), ("splash_name", splash_at(0.7), None, None),
+    # -- v0.11 Super Smash Bros. Melee: the patch manager and the pre-launch menu --------------------------------------
+    from ui import melee_menu as MM
+    from ui import melee_screens as MS
+    os.environ.setdefault("PT_MELEE_MODEL", "Preview console")
+    ENV_FILE = os.path.join(tempfile.gettempdir(), "pixeltether-preview-melee.env")
+    MELEE_NONE = {"melee status": {"reply": {
+        "component": "melee", "installed": False, "state": "not_installed", "port": None, "assets_path": None,
+        "disc": {"present": False, "names": [], "name": "Melee"}, "tag": None, "orig_known": True, "patch": None,
+        "hook": False, "backup": False, "available": None, "update_available": False, "check_error": None}}}
+    MELEE_PATCHED = {"melee status": {"reply": {
+        "component": "melee", "installed": True, "state": "patched", "tag": "portmaster-20261022-f95da42",
+        "orig_known": True, "port": {"root": "/roms/ports", "gamedir": "/roms/ports/melee",
+                                     "launcher": "/roms/ports/Melee.sh", "version": "1.0.3"},
+        "assets_path": "/roms/ports/melee/assets", "disc": {"present": True, "names": ["Melee.iso"], "name": "Melee"},
+        "patch": {"version": "1.0.0", "upstream_tag": "portmaster-20261022-f95da42"}, "hook": True, "backup": True,
+        "update_available": True, "check_error": None,
+        "available": {"version": "1.0.1", "upstream_tag": "portmaster-20261022-f95da42", "name": "melee",
+                      "matches_installed": True}}}}
+    MELEE_OUTDATED = {"melee status": {"reply": dict(MELEE_PATCHED["melee status"]["reply"], state="patch_outdated",
+                                                      patch=None, hook=False, update_available=False, available=None)}}
+
+    def melee_patch(app):
+        app.push(MS.MeleePatchScreen())
+
+    def melee_pre(setup=None):
+        def go(app):
+            scr = app.start_melee_prelaunch(ENV_FILE)
+            if setup:
+                setup(app, scr)
+        return go
+
+    def melee_sub(cls, setup=None, stop=True):
+        def go(app):
+            scr = app.start_melee_prelaunch(ENV_FILE)
+            scr.countdown.stop()
+            sub = cls(scr)
+            app.push(sub)
+            if setup:
+                setup(app, scr, sub)
+        return go
+
+    def pre_adaptive(app, scr):
+        scr.store.choices["screen"] = "adaptive"          # not saved: the scenes share one settings file
+        scr.countdown.stop()
+
+    def pad_events(app, scr, sub):
+        for ev in (("cbutton", 0, True), ("cbutton", 10, True), ("caxis", 0, 21000), ("caxis", 1, -30000),
+                   ("caxis", 5, 18000)):
+            app.feed_raw(ev)
+
+    def cal_events(app, scr, sub):
+        for ev in (("caxis", 0, 20000), ("caxis", 1, 9000)):
+            app.feed_raw(ev)
+
+    def remap_events(app, scr, sub):
+        for ev in (("cbutton", 0, True), ("cbutton", 1, True), ("cbutton", 2, True)):
+            app.feed_raw(ev)
+
+    def light_trigger(app, scr, sub):
+        scr.store.controls["trigger"] = "light"
+        pad_events(app, scr, sub)
+
+    return [("melee_patch_missing", melee_patch, MELEE_NONE, None),
+            ("melee_patch_original", melee_patch, None, None),
+            ("melee_patch_patched", melee_patch, MELEE_PATCHED, None),
+            ("melee_patch_outdated", melee_patch, MELEE_OUTDATED, None),
+            ("melee_prelaunch", melee_pre(), None, None),
+            ("melee_prelaunch_adaptive", melee_pre(pre_adaptive), None, CONNECTED),
+            ("melee_mode_alone", melee_sub(MS.MeleeModeScreen), None, None),
+            ("melee_mode_linked", melee_sub(MS.MeleeModeScreen), None, CONNECTED),
+            ("melee_mode_phone", melee_sub(MS.MeleeModeScreen), None, dict(CONNECTED, peer_kind="android_host")),
+            ("melee_controls", melee_sub(MS.MeleeControlsScreen), None, None),
+            ("melee_sticks", melee_sub(MS.MeleeSticksScreen), None, None),
+            ("melee_options", melee_sub(MS.MeleeOptionsScreen), None, None),
+            ("melee_padtest", melee_sub(MS.MeleePadTestScreen, pad_events), None, None),
+            ("melee_padtest_light", melee_sub(MS.MeleePadTestScreen, light_trigger), None, None),
+            ("melee_calibrate", melee_sub(MS.MeleeCalibrateScreen, cal_events), None, None),
+            ("melee_remap", melee_sub(MS.MeleeRemapScreen, remap_events), None, None),
+            ("splash_drop", splash_at(0.2), None, None), ("splash_name", splash_at(0.7), None, None),
             ("splash_done", splash_at(1.3), None, None),
             ("main", main, None, None), ("main_status_selected", main_sel, None, None),
             ("main_end", main_end, None, None),

@@ -1,0 +1,10 @@
+{
+ "id": "melee",
+ "name": "Melee",
+ "label": "Super Smash Bros. Melee (PortMaster port)",
+ "version": "1.0.0",
+ "binary": "melee.aarch64",
+ "upstream_tag": "portmaster-20261022-f95da42",
+ "orig_sha256": "3cbff93295c385747c7999fa9f2562de3c8cb6100bef02f7b04ef2ff408581c4",
+ "orig_size": 18770888
+}

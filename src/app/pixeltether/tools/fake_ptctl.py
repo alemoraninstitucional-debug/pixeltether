@@ -32,7 +32,21 @@ def profile_set(args):
             "failed": []}
 
 
+MELEE_ORIGINAL = {"component": "melee", "installed": True, "state": "original", "tag": "portmaster-20261022-f95da42",
+                  "orig_known": True, "port": {"root": "/roms/ports", "gamedir": "/roms/ports/melee",
+                                               "launcher": "/roms/ports/Melee.sh", "version": "1.0.3"},
+                  "assets_path": "/roms/ports/melee/assets", "disc": {"present": False, "names": [], "name": "Melee"},
+                  "patch": None, "hook": False, "backup": False, "update_available": False, "check_error": None,
+                  "available": {"version": "1.0.0", "upstream_tag": "portmaster-20261022-f95da42", "name": "melee",
+                                "matches_installed": True}}
+MELEE_PATCHED = dict(MELEE_ORIGINAL, state="patched", hook=True, backup=True,
+                     patch={"version": "1.0.0", "upstream_tag": "portmaster-20261022-f95da42"},
+                     disc={"present": True, "names": ["Melee.iso"], "name": "Melee"})
+
 DEFAULT = {
+    "melee status": MELEE_ORIGINAL,
+    "melee apply": dict(MELEE_PATCHED, applied=True),
+    "melee remove": dict(MELEE_ORIGINAL, removed=True, restored=True),
     "caps": {"root": True, "sudo": False, "wifi_p2p": True, "softap": True, "usb_gadget": True,
              "usb_host_net": False, "lan": True, "firmware": "muos", "notes": []},
     "wifi-direct scan": {"peers": [{"addr": "aa:bb:cc:00:11:22", "name": "Console-Blue"},

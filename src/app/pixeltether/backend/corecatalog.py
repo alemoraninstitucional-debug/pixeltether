@@ -225,3 +225,36 @@ def merge_into(mod, app_dir):
             mod.MUOS_FOLDER_RE[s] = "^(%s)$" % "|".join(re.escape(x) for x in folders)
         added.append(cid)
     return added
+
+
+# ------------------------------------------------------------------ patch components (v0.11): Melee
+# A "patch" release (<id>-vX.Y.Z, kind "patch") does not install a libretro core: it carries one replacement
+# binary for a PortMaster port. Fields: schema 1, kind "patch", core (id: PATCH_IDS), name, version, min_app,
+# asset (zip), upstream_tag (the PortMaster tag the patch was built from), orig_sha256 / orig_size (the official
+# binary of that tag), binary (the file name inside the zip), files {name: {sha256, size}} (the replacement).
+# Nothing in it is executed. core_updates() in updater.py never treats it as a core (kind != "core").
+PATCH_IDS = ("melee",)
+PATCH_BINARIES = {"melee": "melee.aarch64"}
+TAG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+def validate_patch(m, raw_len=0):
+    """A patch-release manifest -> normalized dict; ManifestError on anything off."""
+    _need(raw_len <= MAX_MANIFEST, "manifest too large")
+    _need(isinstance(m, dict) and m.get("schema") == SCHEMA and m.get("kind") == "patch", "not a patch manifest")
+    cid = _str(m, "core", ID_RE, "bad patch id")
+    _need(cid in PATCH_IDS, "unknown patch id")
+    binary = PATCH_BINARIES[cid]
+    out = {"schema": SCHEMA, "kind": "patch", "core": cid, "version": _str(m, "version", VER_RE),
+           "min_app": _str(m, "min_app", VER_RE), "asset": _str(m, "asset", ASSET_RE),
+           "upstream_tag": _str(m, "upstream_tag", TAG_RE, "bad upstream_tag"),
+           "orig_sha256": _str(m, "orig_sha256", SHA_RE, "bad orig_sha256"),
+           "name": _str(m, "name", NAME_TEXT_RE) if "name" in m else cid, "binary": binary}
+    size = m.get("orig_size")
+    _need(isinstance(size, int) and not isinstance(size, bool) and 0 < size <= MAX_FILE, "bad orig_size")
+    out["orig_size"] = size
+    _need(m.get("binary", binary) == binary, "binary must be %s" % binary)
+    files = m.get("files")
+    _need(isinstance(files, dict) and list(files) == [binary], "files must list only %s" % binary)
+    out["files"] = {binary: _file_entry(files[binary], "patch", binary)}
+    return out

@@ -23,8 +23,8 @@ android {
         applicationId = "io.pixeltether.room"
         minSdk = 29
         targetSdk = 34
-        versionCode = 31
-        versionName = "0.4.24"
+        versionCode = 32
+        versionName = "0.4.25"
         ndk { abiFilters += listOf("arm64-v8a") }
         externalNativeBuild { cmake { arguments += listOf("-DANDROID_STL=none") } }
     }
@@ -63,6 +63,8 @@ android {
             keepDebugSymbols += "**/libgpsp_pt_*.so"
             // every core the Play screen loads is verified by sha256 (assets/play_cores.txt): keep the bytes
             keepDebugSymbols += "**/lib*_libretro.so"
+            // Melee ships inside the APK (tools/build_android.sh checks the packaged bytes against the port build)
+            keepDebugSymbols += "**/libmelee.so"
         }
     }
     compileOptions {
@@ -70,9 +72,13 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
+    lint {
+        lintConfig = file("lint.xml")
+    }
 }
 
 dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("com.google.android.material:material:1.12.0")
+    testImplementation("junit:junit:4.13.2")
 }

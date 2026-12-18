@@ -66,6 +66,18 @@ for sy in nes snes neogeo psx; do addplay $V/build/ptlock-android-arm64/${sy}_pi
 addplay $V/build/ptlock-android-arm64/fceumm_libretro.so libfceumm_libretro.so
 addplay $V/build/ptlock-android-arm64/snes9x_libretro.so libsnes9x_libretro.so
 addplay $V/build/ptlock-android-arm64/pcsx_rearmed_libretro.so libpcsx_rearmed_libretro.so
+# Melee (native game, v0.4.25+): libmelee.so ships INSIDE the APK as a normal jniLib (SDL3 and Aurora are linked into it);
+# the app loads it by name from its native library directory, never from writable storage. Source of the file:
+# the Melee port build (melee-pt: bash native/platform/android/build.sh -> dist/android/libmelee.so; on this machine
+# /root/gbl/melee/pt_melee.sh android leaves it in /root/gbl/melee/src/dist/android). PT_MELEE_SO overrides the path.
+# The packaged bytes are checked against the input below; the library is never stripped again (see build.gradle.kts).
+MELEE_SO=${PT_MELEE_SO:-/root/gbl/melee/src/dist/android/libmelee.so}
+[ -f "$MELEE_SO" ] || { echo "no $MELEE_SO: build the Melee port first (pt_melee.sh android)"; exit 1; }
+case "$(file -b "$MELEE_SO")" in *"ELF 64-bit"*"ARM aarch64"*) ;; *) echo "$MELEE_SO is not an aarch64 ELF"; exit 1;; esac
+readelf -d "$MELEE_SO" | grep -q 'SONAME.*\[libmelee.so\]' || { echo "$MELEE_SO has no SONAME libmelee.so"; exit 1; }
+cp "$MELEE_SO" $A/jniLibs/arm64-v8a/libmelee.so
+MELEE_SHA=$(sha256sum "$MELEE_SO" | cut -c1-64)
+echo "bundled melee: libmelee.so sha256=$MELEE_SHA $(stat -c %s "$MELEE_SO") bytes"
 cd $W/android
 # release build signed with the private key (outside the tree) when present; else debug
 PROPS=${PT_SIGNING_PROPS:-/root/gbl/private/android-signing/signing.properties}
@@ -97,9 +109,12 @@ while read -r sha name; do
   GOT=$(sha256sum $CHK/lib/arm64-v8a/$name 2>/dev/null | cut -c1-64)
   if [ "$GOT" != "$sha" ]; then echo "APK PLAY CORE MISMATCH: $name in the APK is $GOT, play_cores.txt says $sha"; BAD=1; fi
 done < $A/assets/play_cores.txt
+GOT=$(cd $CHK && unzip -q -o $OUT 'lib/arm64-v8a/libmelee.so' && sha256sum lib/arm64-v8a/libmelee.so | cut -c1-64)
+if [ "$GOT" != "$MELEE_SHA" ]; then echo "APK MELEE MISMATCH: libmelee.so in the APK is $GOT, input is $MELEE_SHA"; BAD=1; fi
 rm -rf $CHK
 [ $BAD = 0 ] || { echo "APK BUILD FAILED (bundled cores differ from the trusted list)"; exit 1; }
 echo "bundled cores in the APK match the trusted list byte for byte"
+echo "libmelee.so in the APK matches the Melee port build byte for byte (sha256 $MELEE_SHA)"
 echo "play cores in the APK match assets/play_cores.txt byte for byte: $(grep -vc "^#" $A/assets/play_cores.txt) files"
 $ANDROID_HOME/build-tools/34.0.0/apksigner verify --print-certs $OUT | head -3
 unzip -l $OUT | grep -E '\.so$|assets/(trusted|bundled)'

@@ -32,8 +32,8 @@ extern "C" {
 #define PTH_MAX_CORE (16u << 20)
 #define PTH_MAX_STATE (2u << 20)
 #define PTH_LS_MAX_STATE (24u << 20)
-#define PTH_LS_MAX_OPTS (64u << 10)
-#define PTH_LS_MAX_PAD 10u
+#define PTH_LS_MAX_OPTS (256u << 10)
+#define PTH_LS_MAX_PAD 16u
 #define PTH_CHUNK 65536
 
 enum pth_type {
@@ -123,6 +123,7 @@ enum pth_notice {
   PTH_N_RESYNC = 3,            /* your game was resynchronized */
   PTH_N_PLAYER_LEFT = 4,       /* text = name */
   PTH_N_WAITING = 5,           /* text = name of slower player everyone is waiting for */
+  PTH_N_DESYNC = 6,            /* hash mismatch reported without resync (no_resync lockstep) */
 };
 enum pth_refuse { PTH_R_FULL = 1, PTH_R_VERSION = 2, PTH_R_BAD_ROM = 3, PTH_R_TOO_BIG = 4, PTH_R_STARTED = 5,
                   PTH_R_CORE = 6, PTH_R_LINK_ABI = 7, PTH_R_BAD_STATE = 8, PTH_R_DECLINED = 9, PTH_R_TIMEOUT = 10,

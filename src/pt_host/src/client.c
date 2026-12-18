@@ -478,7 +478,7 @@ static void on_msg(struct pth_client *c, uint8_t t, const uint8_t *b, size_t n)
       c->ls_fps_x100 = (uint16_t)pth_r_u16(&r);
     }
     if (r.err || c->players < 1 || c->players > 4 || c->delay < 1 || c->delay > 8) { fail(c, "bad start%s", NULL); return; }
-    if (c->ls_mode && c->ls_pad_bytes != 2 && c->ls_pad_bytes != 6 && c->ls_pad_bytes != 10) {
+    if (c->ls_mode && (c->ls_pad_bytes < 1 || c->ls_pad_bytes > PTH_LS_MAX_PAD)) {
       fail(c, "bad start pad_bytes%s", NULL); return;
     }
     for (int i = 0; i < TRING; i++) { c->txn[i] = 0; c->txf[i] = UINT32_MAX; c->ls_mf[i] = UINT32_MAX; }

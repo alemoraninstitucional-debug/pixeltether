@@ -30,6 +30,7 @@ import android.widget.Toast
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
@@ -106,6 +107,7 @@ class MainActivity : PadActivity() {
     private lateinit var sysGb: MaterialCardView
     private lateinit var sysPsx: MaterialCardView
     private lateinit var sysN64: MaterialCardView
+    private lateinit var sysGeneric: MaterialCardView
     private lateinit var roomCapText: TextView
     private lateinit var extraOptsGrid: TileGrid
     private lateinit var bgOff: MaterialCardView
@@ -120,9 +122,24 @@ class MainActivity : PadActivity() {
     private lateinit var saveText: TextView
     private lateinit var gameScreen: MaterialCardView
     private lateinit var lobbyCoreOpts: MaterialCardView
+    private lateinit var nativeGamesGrid: TileGrid
+    private val nativeGameTiles = HashMap<String, MaterialCardView>()
+    private var pendingNativeGame: NativeGameSpec? = null
+    private var nativeDialog: AlertDialog? = null
+    private var nativeCopyDialog: AlertDialog? = null
+    private var nativeCopyCancel: AtomicBoolean? = null
+    private var relaunchingNative = false
+    private var pendingNativeRelaunch: Runnable? = null
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var launchBusy: AlertDialog? = null
     private var nameDialog: AlertDialog? = null
     private val romDoc = OpenDoc()
+    private val nativeDiscDoc = OpenDoc()
+    private val nativeDiscPicker = registerForActivityResult(nativeDiscDoc) { u ->
+        val g = pendingNativeGame
+        pendingNativeGame = null
+        if (u != null && g != null) onNativeDiscPicked(g, u)
+    }
     private val romPicker = registerForActivityResult(romDoc) { u -> if (u != null) {
         val sys = selectedSys()
         val n = displayName(u)
@@ -235,6 +252,7 @@ class MainActivity : PadActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingNativeGame = NativeGames.of(savedInstanceState?.getString("pending_native_game"))
         setContentView(R.layout.activity_main)
         buddy = findViewById(R.id.buddy); status = findViewById(R.id.status); hint = findViewById(R.id.hint)
         createClosedBox = findViewById(R.id.createClosedBox)
@@ -269,6 +287,7 @@ class MainActivity : PadActivity() {
         sysGba = findViewById(R.id.sysGba); sysNes = findViewById(R.id.sysNes)
         sysSnes = findViewById(R.id.sysSnes); sysNeo = findViewById(R.id.sysNeo)
         sysGb = findViewById(R.id.sysGb); sysPsx = findViewById(R.id.sysPsx); sysN64 = findViewById(R.id.sysN64)
+        sysGeneric = findViewById(R.id.sysGeneric)
         roomCapText = findViewById(R.id.roomCapText)
         extraOptsGrid = findViewById(R.id.extraOptsGrid)
         bgOff = findViewById(R.id.bgOff); bgOffState = findViewById(R.id.bgOffState)
@@ -279,9 +298,11 @@ class MainActivity : PadActivity() {
         romText = findViewById(R.id.romText); folderText = findViewById(R.id.folderText); saveText = findViewById(R.id.saveText)
         gameScreen = findViewById(R.id.gameScreen)
         lobbyCoreOpts = findViewById(R.id.lobbyCoreOpts)
+        nativeGamesGrid = findViewById(R.id.nativeGamesGrid)
+        buildNativeGamesGrid()
 
-        // Option and lobby action grids hug their tiles' natural height so 1-2 tile rows stay compact on wide screens.
-        for (grid in listOf(bandGroup, qualityGroup, localBox, extraOptsGrid, lobbyActions)) grid.compact = true
+        // Option, lobby action, and native games grids hug their tiles' natural height so 1-2 tile rows stay compact on wide screens.
+        for (grid in listOf(bandGroup, qualityGroup, localBox, extraOptsGrid, lobbyActions, nativeGamesGrid)) grid.compact = true
 
         // Pixel player-cap badges ("4P" / "2P") on every system tile.
         findViewById<TextView>(R.id.sysGbaCap).text = getString(R.string.cap_badge, 4)
@@ -291,6 +312,7 @@ class MainActivity : PadActivity() {
         findViewById<TextView>(R.id.sysGbCap).text = getString(R.string.cap_badge, 2)
         findViewById<TextView>(R.id.sysPsxCap).text = getString(R.string.cap_badge, 2)
         findViewById<TextView>(R.id.sysN64Cap).text = getString(R.string.cap_badge, 4)
+        findViewById<TextView>(R.id.sysGenericCap).text = getString(R.string.cap_badge, 4)
 
         val prefs = getSharedPreferences("room", MODE_PRIVATE)
         roomNameVal = prefs.getString("name", Build.MODEL.take(22)).orEmpty().ifEmpty { Build.MODEL.take(22) }
@@ -320,12 +342,17 @@ class MainActivity : PadActivity() {
         sysGb.setOnClickListener { RoomPrefs.setRoomSys(this, Sys.GB); render() }
         sysPsx.setOnClickListener { RoomPrefs.setRoomSys(this, Sys.PSX); render() }
         sysN64.setOnClickListener { RoomPrefs.setRoomSys(this, Sys.N64); render() }
+        sysGeneric.setOnClickListener { RoomPrefs.setRoomSys(this, Sys.GENERIC); render() }
         sysNeo.setOnClickListener {
             if (Cores.neoGeoAvailable(this)) { RoomPrefs.setRoomSys(this, Sys.NEOGEO); render() }
         }
 
         playLocal.setOnClickListener {
-            RoomPrefs.setPlayLocal(this, !RoomPrefs.playLocal(this))
+            if (selectedSys().isGeneric) {
+                RoomPrefs.setPlayLocalNative(this, !RoomPrefs.playLocalNative(this))
+            } else {
+                RoomPrefs.setPlayLocal(this, !RoomPrefs.playLocal(this))
+            }
             renderOptions()
         }
         keep.setOnClickListener {
@@ -338,7 +365,11 @@ class MainActivity : PadActivity() {
         }
         pickFolder.setOnClickListener { folderPicker.launch(RoomPrefs.folderUri(this)) }
         pickRom.setOnClickListener {
-            romDoc.initial = SaveFolder.romsDir(this); romPicker.launch(arrayOf("*/*"))
+            if (selectedSys().isGeneric) {
+                pickRoomNativeGame()
+            } else {
+                romDoc.initial = SaveFolder.romsDir(this); romPicker.launch(arrayOf("*/*"))
+            }
         }
 
         // Cartridge-style player slots (P1..P4) shown in Stage 3 (Lobby).
@@ -406,12 +437,98 @@ class MainActivity : PadActivity() {
             checkForUpdates(manual = false)
         }
         focusPage()
-        if (savedInstanceState == null && !introShown && IntroView.animationsOn(this)) {
+        val restartedNative = savedInstanceState == null && handleNativeGameIntent(intent)
+        if (savedInstanceState == null && !restartedNative && !introShown && IntroView.animationsOn(this)) {
             introShown = true
             val v = IntroView(this) { intro = null; focusPage() }
             intro = v
             findViewById<ViewGroup>(android.R.id.content).addView(v, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleNativeGameIntent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (relaunchingNative) {
+            relaunchingNative = false
+        } else if (NativeGameSession.activeParams != null) {
+            // Returned to MainActivity normally (game quit without requesting a restart).
+            NativeGameSession.clear()
+        }
+    }
+
+    private fun isNativeGameProcessAlive(): Boolean {
+        val target = "$packageName:nativegame"
+        val am = getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager ?: return false
+        return am.runningAppProcesses?.any { it.processName == target } == true
+    }
+
+    private fun scheduleNativeRelaunch(params: NativeGameLaunchParams, roomNetwork: android.net.Network?) {
+        pendingNativeRelaunch?.let { mainHandler.removeCallbacks(it) }
+        relaunchingNative = true
+        NativeGameSession.markLaunched(params, roomNetwork)
+        var attempts = 0
+        val task = object : Runnable {
+            override fun run() {
+                if (isFinishing || isDestroyed) return
+                if (isNativeGameProcessAlive() && attempts++ < 15) {
+                    mainHandler.postDelayed(this, 40L)
+                    return
+                }
+                pendingNativeRelaunch = null
+                NativeGameActivity.launchFromParams(this@MainActivity, params, roomNetwork)
+            }
+        }
+        pendingNativeRelaunch = task
+        if (isNativeGameProcessAlive()) {
+            mainHandler.postDelayed(task, 40L)
+        } else {
+            task.run()
+        }
+    }
+
+    /**
+     * Handles restarts handed to this launch activity by libmelee.so (re-sending the exact same
+     * solo or room extras so room mode survives) and explicit exits back to MainActivity.
+     */
+    private fun handleNativeGameIntent(i: Intent?): Boolean {
+        if (i == null) return false
+        if (i.getBooleanExtra(NativeGameActivity.EXTRA_NATIVE_GAME_EXIT, false)) {
+            pendingNativeRelaunch?.let { mainHandler.removeCallbacks(it) }
+            pendingNativeRelaunch = null
+            relaunchingNative = false
+            NativeGameSession.clear()
+            return false
+        }
+        val explicitRestart = i.getBooleanExtra(NativeGameActivity.EXTRA_NATIVE_GAME_RESTART, false)
+        val launcherAction = i.action == Intent.ACTION_MAIN && i.hasCategory(Intent.CATEGORY_LAUNCHER)
+        val params = when {
+            explicitRestart -> NativeGameActivity.readLaunchParams(i) ?: NativeGameSession.activeParams
+            launcherAction -> NativeGameSession.activeParams
+            else -> null
+        } ?: return false
+
+        if (params.roomMode) {
+            val hasExplicitCreds = params.extraEnv.any { it.startsWith("PT_MELEE_ROOM_SID=") }
+            val stillInRoom = if (params.localHost) RoomState.isLocalLockstep else RoomJoin.isJoined
+            if (!stillInRoom && !hasExplicitCreds) {
+                NativeGameSession.clear()
+                return false
+            }
+        }
+        val roomNet = if (params.roomMode && !params.localHost) {
+            RoomJoin.activeNetwork ?: NativeGameSession.activeRoomNetwork
+        } else {
+            null
+        }
+        RoomLog.add(this, "native ${params.gameId}: relaunching after self-restart (room=${params.roomMode})")
+        scheduleNativeRelaunch(params, roomNet)
+        return true
     }
 
     /** any key or gamepad button skips the intro */
@@ -431,6 +548,10 @@ class MainActivity : PadActivity() {
     }
 
     private fun doExit() {
+        pendingNativeRelaunch?.let { mainHandler.removeCallbacks(it) }
+        pendingNativeRelaunch = null
+        relaunchingNative = false
+        NativeGameSession.clear()
         // close the room first (saves the phone game, releases the Wi-Fi Direct group and the wake / Wi-Fi locks),
         // then stop the service and remove the task
         if (RoomState.phase != RoomState.Phase.CLOSED && RoomState.phase != RoomState.Phase.FAILED)
@@ -465,6 +586,7 @@ class MainActivity : PadActivity() {
     override fun onSaveInstanceState(out: Bundle) {
         super.onSaveInstanceState(out)
         out.putString("page", page.name)
+        pendingNativeGame?.let { out.putString("pending_native_game", it.id) }
     }
 
     /* ---------------------------------------------------------------- pages */
@@ -484,6 +606,7 @@ class MainActivity : PadActivity() {
         findViewById<View>(R.id.back).setOnClickListener { goUp() }
         findViewById<View>(R.id.searchScan).setOnClickListener { startSearch() }
         findViewById<View>(R.id.joinPlay).setOnClickListener { startActivity(Intent(this, PlayActivity::class.java)) }
+        findViewById<View>(R.id.joinPlayNative).setOnClickListener { openJoinedNativeGamePicker() }
         findViewById<View>(R.id.joinLeave).setOnClickListener { RoomJoin.leave(this); render() }
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -535,6 +658,7 @@ class MainActivity : PadActivity() {
         Sys.GB -> sysGb
         Sys.PSX -> sysPsx
         Sys.N64 -> sysN64
+        Sys.GENERIC -> sysGeneric
         else -> sysGba
     }
 
@@ -571,6 +695,7 @@ class MainActivity : PadActivity() {
         val cfg = resources.configuration
         val dp = resources.displayMetrics.density
         Tiles.fitIcons(findViewById(R.id.homeTiles))
+        Tiles.fitIcons(nativeGamesGrid)
         Tiles.fitIcons(findViewById(R.id.multiTiles))
         Tiles.fitIcons(systemGroup)
         applyBuddyHeight()
@@ -746,9 +871,14 @@ class MainActivity : PadActivity() {
     }
 
     override fun onDestroy() {
+        pendingNativeRelaunch?.let { mainHandler.removeCallbacks(it) }
+        pendingNativeRelaunch = null
         stopSearch()
         stopAnimations()
         downloadCancel?.set(true)
+        nativeCopyCancel?.set(true); nativeCopyCancel = null
+        nativeDialog?.dismiss(); nativeDialog = null
+        nativeCopyDialog?.dismiss(); nativeCopyDialog = null
         nameDialog?.dismiss(); nameDialog = null
         updateDialog?.dismiss(); updateDialog = null
         downloadDialog?.dismiss(); downloadDialog = null
@@ -813,6 +943,7 @@ class MainActivity : PadActivity() {
         Sys.NEOGEO -> R.drawable.ic_sys_neogeo
         Sys.PSX -> R.drawable.ic_sys_psx
         Sys.N64 -> R.drawable.ic_sys_n64
+        Sys.GENERIC -> R.drawable.ic_sys_generic
     }
 
     private fun setTileActive(card: MaterialCardView, enabled: Boolean) {
@@ -923,6 +1054,18 @@ class MainActivity : PadActivity() {
 
     private fun openLocalLockstepGame() {
         val sys = RoomState.roomSys
+        if (sys.isGeneric && RoomState.localNativeGameId.isNotEmpty()) {
+            NativeGameActivity.launchRoom(
+                ctx = this,
+                gameId = RoomState.localNativeGameId,
+                localHost = true,
+                roomHost = "127.0.0.1",
+                roomPort = MeleeSettings.DEFAULT_ROOM_PORT,
+                roomName = RoomState.roomName.ifEmpty { currentRoomName() },
+                playerName = currentRoomName(),
+            )
+            return
+        }
         val uri = RoomPrefs.romUri(this, sys)
         if (uri != null) {
             PlayActivity.launchGame(this, sys, uri, onDialog = { launchBusy?.dismiss(); launchBusy = it })
@@ -948,6 +1091,8 @@ class MainActivity : PadActivity() {
         Tiles.setSub(sysPsx, getString(R.string.sys_psx_sub))
         setChoiceTile(sysN64, getString(R.string.sys_n64_short), sys == Sys.N64, !busy)
         Tiles.setSub(sysN64, getString(R.string.sys_n64_sub))
+        setChoiceTile(sysGeneric, getString(R.string.sys_generic), sys == Sys.GENERIC, !busy)
+        Tiles.setSub(sysGeneric, getString(R.string.sys_generic_sub))
         Tiles.setSub(sysNeo, if (neoReady) null else getString(R.string.sys_neo_need_core))
         roomCapText.text = getString(R.string.room_cap_note, getString(sys.nameRes), sys.maxPlayers)
 
@@ -971,25 +1116,47 @@ class MainActivity : PadActivity() {
             else -> R.string.q_desc_opt
         })
 
-        val localOn = RoomPrefs.playLocal(this)
         val n64Host = sys == Sys.N64                       // the phone cannot play N64 yet: it only hosts that room
-        setTogglePill(playLocal, playLocalState, localOn, !busy)
-        pickRom.visibility = if (localOn && !n64Host) View.VISIBLE else View.GONE
-        pickFolder.visibility = if (localOn && !n64Host) View.VISIBLE else View.GONE
-        saveText.visibility = if (localOn) View.VISIBLE else View.GONE
-        setTileActive(pickRom, !busy)
-        setTileActive(pickFolder, !busy)
-        pickRomIcon.setImageResource(sysIcon(sys))
+        val generic = sys == Sys.GENERIC                   // Game room: optional native-game play on this phone
+        localBox.visibility = View.VISIBLE
+        playLocal.visibility = View.VISIBLE
+        if (generic) {
+            val nativeLocalOn = RoomPrefs.playLocalNative(this)
+            setTogglePill(playLocal, playLocalState, nativeLocalOn, !busy)
+            val readyNative = NativeGames.readyGames(this)
+            val chosen = NativeGames.readyGameById(this, RoomPrefs.localNativeGameId(this))
+                ?: readyNative.firstOrNull()?.also { RoomPrefs.setLocalNativeGameId(this, it.id) }
+            pickRom.visibility = if (nativeLocalOn) View.VISIBLE else View.GONE
+            pickFolder.visibility = View.GONE
+            saveText.visibility = if (nativeLocalOn) View.VISIBLE else View.GONE
+            setTileActive(pickRom, !busy)
+            Tiles.setTitle(pickRom, getString(R.string.ng_room_pick_game))
+            pickRomIcon.setImageResource(chosen?.iconRes ?: R.drawable.ic_sys_generic)
+            romText.text = chosen?.let { getString(it.nameRes) } ?: getString(R.string.ng_room_none_ready)
+            saveText.text = getString(
+                if (chosen != null) R.string.ng_room_ready_hint else R.string.ng_room_need_ready_hint
+            )
+        } else {
+            val localOn = RoomPrefs.playLocal(this)
+            setTogglePill(playLocal, playLocalState, localOn, !busy)
+            pickRom.visibility = if (localOn && !n64Host) View.VISIBLE else View.GONE
+            pickFolder.visibility = if (localOn && !n64Host) View.VISIBLE else View.GONE
+            saveText.visibility = if (localOn) View.VISIBLE else View.GONE
+            setTileActive(pickRom, !busy)
+            setTileActive(pickFolder, !busy)
+            Tiles.setTitle(pickRom, getString(R.string.tile_pick_game))
+            pickRomIcon.setImageResource(sysIcon(sys))
 
-        val rom = RoomPrefs.romName(this, sys)
-        romText.text = rom.ifEmpty { getString(R.string.rom_none_short) }
-        val folder = SaveFolder.label(this)
-        folderText.text = folder ?: getString(R.string.folder_none_short)
-        saveText.text = when {
-            n64Host -> getString(R.string.n64_no_local)
-            folder != null && rom.isNotEmpty() -> getString(R.string.save_at_folder, SaveFolder.saveName(rom))
-            folder != null -> getString(R.string.save_none_folder)
-            else -> getString(R.string.save_none)
+            val rom = RoomPrefs.romName(this, sys)
+            romText.text = rom.ifEmpty { getString(R.string.rom_none_short) }
+            val folder = SaveFolder.label(this)
+            folderText.text = folder ?: getString(R.string.folder_none_short)
+            saveText.text = when {
+                n64Host -> getString(R.string.n64_no_local)
+                folder != null && rom.isNotEmpty() -> getString(R.string.save_at_folder, SaveFolder.saveName(rom))
+                folder != null -> getString(R.string.save_none_folder)
+                else -> getString(R.string.save_none)
+            }
         }
 
         val gba = sys == Sys.GBA
@@ -1009,6 +1176,15 @@ class MainActivity : PadActivity() {
             }
             Preflight.capabilityStep(this) { Preflight.batteryStep(this, false) { openRoom() } }
             return
+        }
+        if (sys.isGeneric && RoomPrefs.playLocalNative(this)) {
+            val ng = NativeGames.readyGameById(this, RoomPrefs.localNativeGameId(this))
+                ?: NativeGames.readyGames(this).firstOrNull()
+            if (ng == null) {
+                Toast.makeText(this, R.string.ng_room_need_ready, Toast.LENGTH_LONG).show()
+                return
+            }
+            RoomPrefs.setLocalNativeGameId(this, ng.id)
         }
         Preflight.batteryStep(this, false) { openRoom() }
     }
@@ -1087,6 +1263,12 @@ class MainActivity : PadActivity() {
         val hintStr = when {
             consoleOn && s.isConsoleLinked -> getString(R.string.console_hint_linked, peerLabel, s.peerIp)
             consoleOn && s.phase == RoomState.Phase.OPEN -> getString(R.string.console_hint_join, s.ssid.removePrefix("DIRECT-PT-"))
+            serverOpen && s.isLocalLockstep && s.roomSys.isGeneric -> {
+                val ngLabel = NativeGames.of(s.localNativeGameId)?.let { getString(it.nameRes) }
+                    ?: getString(s.roomSys.nameRes)
+                getString(R.string.hint_console_local_native, s.ssid.removePrefix("DIRECT-PT-"), ngLabel) +
+                    (if (s.lastIssue.isNotEmpty()) "\n" + s.lastIssue else "")
+            }
             serverOpen && s.isLocalLockstep -> getString(R.string.hint_console_local_ls, s.ssid.removePrefix("DIRECT-PT-"), getString(s.roomSys.nameRes)) +
                 (if (s.lastIssue.isNotEmpty()) "\n" + s.lastIssue else "")
             serverOpen -> getString(R.string.hint_console, s.ssid.removePrefix("DIRECT-PT-")) +
@@ -1175,6 +1357,7 @@ class MainActivity : PadActivity() {
         start.contentDescription = startText.text
 
         renderOptions()
+        renderNativeGames()
 
         if (serverOpen && s.isLocalLockstep) {
             setTileActive(gameScreen, true)
@@ -1199,7 +1382,9 @@ class MainActivity : PadActivity() {
         if (serverOn) {
             lobbySysIcon.setImageResource(sysIcon(s.roomSys))
             lobbyRoomName.text = s.roomName.ifEmpty { currentRoomName() }
-            lobbySysBadge.text = getString(R.string.lobby_sys_cap, getString(s.roomSys.nameRes), cap)
+            val lobbySysName = if (s.roomSys.isGeneric && s.detectedSys.isNotEmpty()) s.detectedSys
+                               else getString(s.roomSys.nameRes)
+            lobbySysBadge.text = getString(R.string.lobby_sys_cap, lobbySysName, cap)
             val (liveRes, liveCol, liveBg) = when {
                 s.paused -> Triple(R.string.lobby_live_paused, 0xFFFFCF5A.toInt(), R.drawable.bg_badge_cap)
                 s.phase == RoomState.Phase.PLAYING -> Triple(R.string.lobby_live_playing, 0xFF43D1C0.toInt(), R.drawable.bg_toggle_on)
@@ -1686,6 +1871,425 @@ class MainActivity : PadActivity() {
         dlg = MaterialAlertDialogBuilder(this).setTitle(R.string.menu_core).setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton(android.R.string.ok, null).showPad()
         coreOptsDialog = dlg
+    }
+
+    /* ---------------------------------------------------------------- Native games */
+
+    private fun buildNativeGamesGrid() {
+        nativeGamesGrid.removeAllViews()
+        nativeGameTiles.clear()
+        for (game in NativeGames.all) {
+            val tile = Tiles.make(this, game.iconRes, getString(game.nameRes), nativeGameSubtitle(game)) {
+                openNativeGameMenu(game)
+            }
+            nativeGameTiles[game.id] = tile
+            nativeGamesGrid.addView(tile)
+        }
+        Tiles.fitIcons(nativeGamesGrid)
+    }
+
+    private fun nativeFileStatusLabel(game: NativeGameSpec): String {
+        val name = NativeGames.fileName(this, game.id)
+        val local = NativeGames.localCopyFile(this, game.id)
+        val uri = NativeGames.fileUri(this, game.id)
+        return when {
+            local != null -> getString(R.string.ng_state_file_copied, name.ifEmpty { local.name })
+            uri != null && NativeGames.isFileDeferred(this, game.id) -> getString(R.string.ng_state_file_deferred, name)
+            uri != null -> getString(R.string.ng_state_file_set, name)
+            else -> getString(R.string.ng_state_file_missing)
+        }
+    }
+
+    private fun nativeModuleStatusLabel(game: NativeGameSpec): String =
+        getString(if (NativeGames.isModuleInstalled(this, game)) R.string.ng_state_module_ok else R.string.ng_state_module_missing)
+
+    private fun nativeGameSubtitle(game: NativeGameSpec): String =
+        getString(R.string.ng_tile_sub, nativeFileStatusLabel(game), nativeModuleStatusLabel(game))
+
+    private fun renderNativeGames() {
+        for (game in NativeGames.all) {
+            val tile = nativeGameTiles[game.id] ?: continue
+            Tiles.setSub(tile, nativeGameSubtitle(game))
+        }
+    }
+
+    private fun openNativeGameMenu(game: NativeGameSpec) {
+        val items = ArrayList<GridItem>()
+        items += GridItem(R.drawable.ic_tile_play, getString(R.string.ng_action_play_solo)) {
+            if (!NativeGames.isFileSet(this, game.id)) {
+                Toast.makeText(this, getString(R.string.ng_file_missing_toast, getString(game.nameRes)), Toast.LENGTH_LONG).show()
+            } else {
+                NativeGameActivity.launchSolo(this, game.id)
+            }
+        }
+        items += GridItem(R.drawable.ic_tile_search, getString(R.string.ng_action_choose_disc)) {
+            pendingNativeGame = game
+            nativeDiscDoc.initial = SaveFolder.romsDir(this)
+            nativeDiscPicker.launch(arrayOf("*/*"))
+        }
+        val uri = NativeGames.fileUri(this, game.id)
+        val hasCopy = NativeGames.localCopyFile(this, game.id) != null
+        if (hasCopy) {
+            items += GridItem(R.drawable.ic_tile_exit, getString(R.string.ng_action_remove_copy)) {
+                NativeGames.clearLocalCopy(this, game.id)
+                renderNativeGames()
+                renderOptions()
+                Toast.makeText(this, R.string.ng_copy_removed, Toast.LENGTH_SHORT).show()
+            }
+        } else if (uri != null) {
+            items += GridItem(R.drawable.ic_tile_save, getString(R.string.ng_action_copy_app)) {
+                confirmCopyNativeDisc(game, uri, NativeGames.fileName(this, game.id))
+            }
+        }
+        items += GridItem(R.drawable.ic_tile_gamepad, getString(R.string.menu_controls)) {
+            openNativeControlsMenu(game)
+        }
+        items += GridItem(R.drawable.ic_tile_settings, getString(R.string.ng_action_settings)) {
+            openNativeSettingsDialog(game)
+        }
+        items += GridItem(R.drawable.ic_tile_exit, getString(android.R.string.cancel)) {}
+        nativeDialog?.dismiss()
+        nativeDialog = MaterialAlertDialogBuilder(this)
+            .setTitle(getString(R.string.ng_menu_title, getString(game.nameRes), nativeModuleStatusLabel(game)))
+            .showGrid(items)
+    }
+
+    private fun onNativeDiscPicked(game: NativeGameSpec, uri: Uri) {
+        val name = displayName(uri)
+        val dlg = MaterialAlertDialogBuilder(this)
+            .setMessage(R.string.ng_validating)
+            .setCancelable(false)
+            .create()
+            .also { it.show() }
+        val app = applicationContext
+        Thread {
+            val res = NativeGames.validateUri(app, game, uri, name)
+            runOnUiThread {
+                try { dlg.dismiss() } catch (_: Exception) {}
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                when (res) {
+                    NativeFileValidation.Valid -> {
+                        persist(uri, false)
+                        NativeGames.setPickedFile(this, game.id, uri, name, deferred = false)
+                        renderNativeGames()
+                        renderOptions()
+                        Toast.makeText(this, getString(R.string.ng_disc_ok, name), Toast.LENGTH_LONG).show()
+                    }
+                    NativeFileValidation.Deferred -> {
+                        persist(uri, false)
+                        NativeGames.setPickedFile(this, game.id, uri, name, deferred = true)
+                        renderNativeGames()
+                        renderOptions()
+                        showMessage(game.nameRes, getString(R.string.ng_disc_deferred, name))
+                    }
+                    is NativeFileValidation.InvalidExtension -> {
+                        showMessage(game.nameRes, getString(R.string.ng_disc_err_ext, res.allowed.joinToString(", ") { ".$it" }))
+                    }
+                    is NativeFileValidation.WrongHeader -> {
+                        showMessage(game.nameRes, getString(R.string.ng_disc_err_header, res.foundId))
+                    }
+                    is NativeFileValidation.WrongVersion -> {
+                        showMessage(game.nameRes, getString(R.string.ng_disc_err_version, res.foundVersion))
+                    }
+                    NativeFileValidation.TooShort -> {
+                        showMessage(game.nameRes, getString(R.string.ng_disc_err_short))
+                    }
+                    is NativeFileValidation.Unreadable -> {
+                        showMessage(game.nameRes, getString(R.string.ng_disc_err_read, res.detail))
+                    }
+                }
+            }
+        }.start()
+    }
+
+    private fun confirmCopyNativeDisc(game: NativeGameSpec, uri: Uri, name: String) {
+        nativeDialog?.dismiss()
+        nativeDialog = MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.ng_copy_title)
+            .setMessage(getString(R.string.ng_copy_confirm, name))
+            .setPositiveButton(R.string.ng_action_copy_app) { _, _ -> startCopyNativeDisc(game, uri, name) }
+            .setNegativeButton(android.R.string.cancel, null)
+            .showPad()
+    }
+
+    private fun startCopyNativeDisc(game: NativeGameSpec, uri: Uri, name: String) {
+        val dp = resources.displayMetrics.density
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((24 * dp).toInt(), (16 * dp).toInt(), (24 * dp).toInt(), (8 * dp).toInt())
+        }
+        val label = TextView(this).apply { text = getString(R.string.ng_copy_progress_unknown, 0) }
+        val bar = LinearProgressIndicator(this).apply {
+            max = 100
+            isIndeterminate = true
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                .apply { topMargin = (16 * dp).toInt() }
+        }
+        box.addView(label)
+        box.addView(bar)
+        val cancel = AtomicBoolean(false)
+        nativeCopyCancel = cancel
+        nativeCopyDialog?.dismiss()
+        val dlg = MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.ng_copy_title)
+            .setView(box)
+            .setCancelable(false)
+            .setNegativeButton(android.R.string.cancel) { _, _ -> cancel.set(true) }
+            .showPad()
+        nativeCopyDialog = dlg
+        val app = applicationContext
+        Thread {
+            val res = NativeGames.copyDiscToApp(app, game.id, uri, name, cancel) { copied, total ->
+                runOnUiThread {
+                    if (isFinishing || isDestroyed || nativeCopyDialog !== dlg) return@runOnUiThread
+                    val copiedMb = (copied / (1024L * 1024L)).toInt()
+                    if (total > 0L) {
+                        val pct = ((copied * 100L) / total).toInt().coerceIn(0, 100)
+                        val totalMb = (total / (1024L * 1024L)).toInt().coerceAtLeast(1)
+                        bar.isIndeterminate = false
+                        bar.setProgressCompat(pct, true)
+                        label.text = getString(R.string.ng_copy_progress, pct, copiedMb, totalMb)
+                    } else {
+                        bar.isIndeterminate = true
+                        label.text = getString(R.string.ng_copy_progress_unknown, copiedMb)
+                    }
+                }
+            }
+            runOnUiThread {
+                if (nativeCopyCancel === cancel) nativeCopyCancel = null
+                try { dlg.dismiss() } catch (_: Exception) {}
+                if (nativeCopyDialog === dlg) nativeCopyDialog = null
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                renderNativeGames()
+                renderOptions()
+                when (res) {
+                    is NativeGames.CopyResult.Success ->
+                        Toast.makeText(this, R.string.ng_copy_done, Toast.LENGTH_LONG).show()
+                    NativeGames.CopyResult.Cancelled ->
+                        Toast.makeText(this, R.string.ng_copy_cancelled, Toast.LENGTH_SHORT).show()
+                    is NativeGames.CopyResult.InsufficientSpace -> {
+                        val needMb = (res.neededBytes / (1024L * 1024L)).toInt().coerceAtLeast(1)
+                        val availMb = (res.availableBytes / (1024L * 1024L)).toInt().coerceAtLeast(0)
+                        showMessage(R.string.ng_copy_title, getString(R.string.ng_copy_no_space, needMb, availMb))
+                    }
+                    is NativeGames.CopyResult.Failed ->
+                        showMessage(R.string.ng_copy_title, getString(R.string.ng_copy_failed, res.detail))
+                }
+            }
+        }.start()
+    }
+
+    private fun openNativeControlsMenu(game: NativeGameSpec) {
+        val curInput = NativeGames.inputMode(this, game.id)
+        fun mark(mode: Int, resId: Int): String {
+            val s = getString(resId)
+            return if (curInput == mode) "✓ $s" else s
+        }
+        val dpadShown = PadLayouts.showDpad(this, game.padLayoutId)
+        val items = ArrayList<GridItem>()
+        items += GridItem(R.drawable.ic_tile_touch, mark(RoomPrefs.IN_ONSCREEN, R.string.input_onscreen)) {
+            NativeGames.setInputMode(this, game.id, RoomPrefs.IN_ONSCREEN)
+            openNativeControlsMenu(game)
+        }
+        items += GridItem(R.drawable.ic_tile_gamepad, mark(RoomPrefs.IN_PAD, R.string.input_pad)) {
+            NativeGames.setInputMode(this, game.id, RoomPrefs.IN_PAD)
+            openNativeControlsMenu(game)
+        }
+        items += GridItem(R.drawable.ic_tile_settings, mark(RoomPrefs.IN_AUTO, R.string.input_auto)) {
+            NativeGames.setInputMode(this, game.id, RoomPrefs.IN_AUTO)
+            openNativeControlsMenu(game)
+        }
+        items += GridItem(R.drawable.ic_tile_touch, getString(R.string.ng_controls_edit_gc)) {
+            startActivity(
+                Intent(this, PadEditorActivity::class.java)
+                    .putExtra(PadEditorActivity.EXTRA_LAYOUT, game.padLayoutId)
+            )
+        }
+        items += GridItem(
+            R.drawable.ic_tile_gamepad,
+            getString(if (dpadShown) R.string.ng_controls_dpad_shown else R.string.ng_controls_dpad_hidden)
+        ) {
+            PadLayouts.setShowDpad(this, game.padLayoutId, !dpadShown)
+            openNativeControlsMenu(game)
+        }
+        items += GridItem(R.drawable.ic_tile_search, getString(R.string.ng_controls_phys_info)) {
+            val devs = GamepadMap.devices().joinToString(", ") { it.name }
+                .ifEmpty { getString(R.string.ng_controls_none_connected) }
+            showMessage(R.string.ng_controls_phys_info, getString(R.string.ng_controls_phys_detail, devs))
+        }
+        items += GridItem(R.drawable.ic_tile_exit, getString(android.R.string.cancel)) {}
+        nativeDialog?.dismiss()
+        nativeDialog = MaterialAlertDialogBuilder(this)
+            .setTitle(getString(R.string.ng_controls_title, getString(game.nameRes)))
+            .showGrid(items)
+    }
+
+    private fun openNativeSettingsDialog(game: NativeGameSpec) {
+        var cur = NativeGames.loadMeleeSettings(this)
+        val dp = resources.displayMetrics.density
+        val padPx = (20 * dp).toInt()
+        val rootBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(padPx, (12 * dp).toInt(), padPx, (8 * dp).toInt())
+        }
+
+        fun section(titleRes: Int, topDp: Int = 12) {
+            rootBox.addView(TextView(this).apply {
+                setText(titleRes)
+                typeface = android.graphics.Typeface.create(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.BOLD)
+                textSize = 13f
+                setTextColor(0xFF9EE2D8.toInt())
+                setPadding(0, (topDp * dp).toInt(), 0, (6 * dp).toInt())
+            })
+        }
+
+        fun optBtn(text: String, onClick: () -> Unit) =
+            MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+                this.text = text
+                isAllCaps = false
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                    .apply { topMargin = (4 * dp).toInt() }
+                setOnClickListener { onClick() }
+            }
+
+        section(R.string.ng_set_screen, topDp = 0)
+        val btnScreenOrig = optBtn("") {}
+        val btnScreenAdapt = optBtn("") {}
+        rootBox.addView(btnScreenOrig)
+        rootBox.addView(btnScreenAdapt)
+        rootBox.addView(TextView(this).apply {
+            setText(R.string.ng_set_screen_note)
+            textSize = 12f
+            setTextColor(0xFFC9C3E8.toInt())
+            setPadding(0, (4 * dp).toInt(), 0, 0)
+        })
+
+        section(R.string.ng_set_perf)
+        val btnPerfAuto = optBtn("") {}
+        val btnPerfQual = optBtn("") {}
+        val btnPerfPerf = optBtn("") {}
+        rootBox.addView(btnPerfAuto)
+        rootBox.addView(btnPerfQual)
+        rootBox.addView(btnPerfPerf)
+
+        val dzLabel = TextView(this).apply {
+            typeface = android.graphics.Typeface.create(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.BOLD)
+            textSize = 13f
+            setTextColor(0xFF9EE2D8.toInt())
+            setPadding(0, (14 * dp).toInt(), 0, (4 * dp).toInt())
+        }
+        val dzSeek = SeekBar(this).apply {
+            max = MeleeSettings.MAX_DEADZONE
+            keyProgressIncrement = 5
+            progress = cur.deadzone
+            isFocusable = true
+            isFocusableInTouchMode = false
+        }
+        rootBox.addView(dzLabel)
+        rootBox.addView(dzSeek)
+
+        section(R.string.ng_set_show_fps)
+        val btnFps = optBtn("") {}
+        rootBox.addView(btnFps)
+
+        fun refresh() {
+            fun label(sel: Boolean, resId: Int) = (if (sel) "✓ " else "") + getString(resId)
+            btnScreenOrig.text = label(cur.screen == MeleeSettings.SCREEN_ORIGINAL, R.string.ng_set_screen_orig)
+            btnScreenAdapt.text = label(cur.screen == MeleeSettings.SCREEN_ADAPTIVE, R.string.ng_set_screen_adapt)
+            btnPerfAuto.text = label(cur.perf == MeleeSettings.PERF_AUTO, R.string.ng_set_perf_auto)
+            btnPerfQual.text = label(cur.perf == MeleeSettings.PERF_QUALITY, R.string.ng_set_perf_quality)
+            btnPerfPerf.text = label(cur.perf == MeleeSettings.PERF_PERFORMANCE, R.string.ng_set_perf_perf)
+            dzLabel.text = getString(R.string.ng_set_deadzone, cur.deadzone)
+            btnFps.text = getString(
+                R.string.ng_set_show_fps_row,
+                getString(if (cur.showFps) R.string.toggle_on else R.string.toggle_off)
+            )
+        }
+
+        fun update(next: MeleeSettings) {
+            cur = next.sanitized()
+            NativeGames.saveMeleeSettings(this, cur)
+            refresh()
+        }
+
+        btnScreenOrig.setOnClickListener { update(cur.copy(screen = MeleeSettings.SCREEN_ORIGINAL)) }
+        btnScreenAdapt.setOnClickListener { update(cur.copy(screen = MeleeSettings.SCREEN_ADAPTIVE)) }
+        btnPerfAuto.setOnClickListener { update(cur.copy(perf = MeleeSettings.PERF_AUTO)) }
+        btnPerfQual.setOnClickListener { update(cur.copy(perf = MeleeSettings.PERF_QUALITY)) }
+        btnPerfPerf.setOnClickListener { update(cur.copy(perf = MeleeSettings.PERF_PERFORMANCE)) }
+        btnFps.setOnClickListener { update(cur.copy(showFps = !cur.showFps)) }
+        dzSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (fromUser) update(cur.copy(deadzone = progress))
+            }
+            override fun onStartTrackingTouch(sb: SeekBar?) {}
+            override fun onStopTrackingTouch(sb: SeekBar?) {}
+        })
+        refresh()
+
+        nativeDialog?.dismiss()
+        nativeDialog = MaterialAlertDialogBuilder(this)
+            .setTitle(getString(R.string.ng_settings_title, getString(game.nameRes)))
+            .setView(ScrollView(this).apply { addView(rootBox) })
+            .setPositiveButton(android.R.string.ok, null)
+            .showPad()
+    }
+
+    private fun pickRoomNativeGame() {
+        val ready = NativeGames.readyGames(this)
+        if (ready.isEmpty()) {
+            showMessage(R.string.ng_room_pick_title, getString(R.string.ng_room_need_ready_hint))
+            return
+        }
+        val names = ready.map { getString(it.nameRes) }.toTypedArray()
+        val curId = RoomPrefs.localNativeGameId(this)
+        val curIdx = ready.indexOfFirst { it.id == curId }.coerceAtLeast(0)
+        nativeDialog?.dismiss()
+        nativeDialog = MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.ng_room_pick_title)
+            .setSingleChoiceItems(names, curIdx) { d, which ->
+                RoomPrefs.setLocalNativeGameId(this, ready[which].id)
+                renderOptions()
+                d.dismiss()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .showPad()
+    }
+
+    private fun openJoinedNativeGamePicker() {
+        val room = RoomJoin.joinedRoom ?: return
+        val items = ArrayList<GridItem>()
+        for (game in NativeGames.all) {
+            val status = if (NativeGames.isReady(this, game)) {
+                getString(R.string.ng_state_module_ok)
+            } else if (!NativeGames.isFileSet(this, game.id)) {
+                getString(R.string.ng_state_file_missing)
+            } else {
+                getString(R.string.ng_state_module_missing)
+            }
+            val label = getString(R.string.join_native_row, getString(game.nameRes), status)
+            items += GridItem(game.iconRes, label) {
+                if (!NativeGames.isFileSet(this, game.id)) {
+                    Toast.makeText(this, getString(R.string.ng_file_missing_toast, getString(game.nameRes)), Toast.LENGTH_LONG).show()
+                    openNativeGameMenu(game)
+                } else {
+                    NativeGameActivity.launchRoom(
+                        ctx = this,
+                        gameId = game.id,
+                        localHost = false,
+                        roomHost = RoomJoin.hostIp,
+                        roomPort = MeleeSettings.DEFAULT_ROOM_PORT,
+                        roomName = room,
+                        playerName = currentRoomName(),
+                    )
+                }
+            }
+        }
+        items += GridItem(R.drawable.ic_tile_exit, getString(android.R.string.cancel)) {}
+        nativeDialog?.dismiss()
+        nativeDialog = MaterialAlertDialogBuilder(this)
+            .setTitle(getString(R.string.join_native_title, room))
+            .showGrid(items)
     }
 
     private fun showMessage(titleRes: Int, message: String) {

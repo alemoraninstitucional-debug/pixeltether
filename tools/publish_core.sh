@@ -5,6 +5,8 @@
 # App releases (v*) are never touched; an existing tag is never replaced. Requires a CHANGELOG.md section
 # "## <id>-vX.Y.Z", packaging/RELEASE-NOTES-<id>-vX.Y.Z.md and packaging/COMMIT-MSG-<id>-vX.Y.Z.txt.
 # The source repository export is pushed first (same as publish_release.sh), so the tag's source is public.
+# A patch release (components.json kind "patch": melee, scripts/package_patch.sh) uses the same layout: tag melee-vX.Y.Z, two
+# assets (the patch zip named in its manifest and the Source zip), title "<Name> X.Y.Z — patch for PixelTether <series>.x".
 # Usage: publish_core.sh <id> [owner/repo]
 set -eu
 V=/root/gbl/v07; RP=/root/gbl/repo-v07
@@ -17,6 +19,10 @@ TAG=$(basename "$D"); CV=${TAG#"$ID"-v}; A=$D/release
 NAME=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['name'])" "$D/components.json")
 MIN=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['min_app'])" "$D/components.json")
 SERIES=$(echo "$MIN" | cut -d. -f1-2)
+KIND=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1])).get('kind','core'))" "$D/components.json")
+if [ "$KIND" = patch ]; then
+  PASSET=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['asset'])" "$D/components.json"); WHAT=patch
+else PASSET=PixelTether-$TAG-core.zip; WHAT=core; fi
 gh auth status >/dev/null 2>&1 || { echo "NOT LOGGED IN: run gh auth login first"; exit 2; }
 if gh release view "$TAG" -R "$REPO" >/dev/null 2>&1 || gh api "repos/$REPO/git/ref/tags/$TAG" >/dev/null 2>&1; then
   echo "REFUSED: $TAG already exists on $REPO. Releases are never replaced: bump the core version."; exit 3
@@ -24,9 +30,9 @@ fi
 grep -qE "^## $TAG\b" "$V/CHANGELOG.md" || { echo "CHANGELOG.md has no '## $TAG' section"; exit 1; }
 for f in "$V/packaging/RELEASE-NOTES-$TAG.md" "$V/packaging/COMMIT-MSG-$TAG.txt"; do
   [ -f "$f" ] || { echo "missing $f"; exit 1; }; done
-ASSETS="PixelTether-$TAG-core.zip PixelTether-$TAG-Source.zip"
+ASSETS="$PASSET PixelTether-$TAG-Source.zip"
 for f in $ASSETS; do [ -f "$A/$f" ] || { echo "missing $A/$f"; exit 1; }; done
-[ "$(ls "$A" | wc -l)" -eq 2 ] || { echo "core release dir must hold exactly 2 files"; ls "$A"; exit 1; }
+[ "$(ls "$A" | wc -l)" -eq 2 ] || { echo "$WHAT release dir must hold exactly 2 files"; ls "$A"; exit 1; }
 (cd "$A" && sha256sum -c --quiet "$D/SHA256SUMS")
 # --- repository export (history kept)
 if [ -d "$RP/.git" ]; then mv "$RP/.git" /root/gbl/repo-git-keep; fi
@@ -49,7 +55,7 @@ NOTES=$V/tmp/release-notes-$TAG.md
   if [ -f "$D/pt-trust.txt" ]; then printf '\n```pt-trust\n'; cat "$D/pt-trust.txt"; printf '```\n'; fi; } > "$NOTES"
 cd "$A"
 gh release create "$TAG" -R "$REPO" --prerelease --latest=false \
-  --title "$NAME $CV — core for PixelTether $SERIES.x" --notes-file "$NOTES" $ASSETS
+  --title "$NAME $CV — $WHAT for PixelTether $SERIES.x" --notes-file "$NOTES" $ASSETS
 gh release view "$TAG" -R "$REPO" --json url,isPrerelease,assets --jq '.url, .isPrerelease, (.assets[] | "\(.name) \(.size)")'
 rm -rf /tmp/rv; mkdir /tmp/rv; cd /tmp/rv
 gh release download "$TAG" -R "$REPO"

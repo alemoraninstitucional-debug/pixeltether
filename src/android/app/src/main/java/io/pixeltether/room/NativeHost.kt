@@ -34,7 +34,7 @@ object NativeHost {
     @JvmStatic external fun start(cacheDir: String, systemDir: String, name: String, abi: String, trusted: String,
                                   bundledCorePaths: String, bundledBuildIds: String, bindIp: String,
                                   maxPlayers: Int, interpreter: Int, delay: Int,
-                                  kind: Int, sysId: String, fps: Double): Int
+                                  kind: Int, sysId: String, fps: Double, noResync: Boolean): Int
     @JvmStatic external fun stop()
     @JvmStatic external fun answer(sid: String, accept: Boolean): Int
     @JvmStatic external fun startGame(): Int
@@ -47,6 +47,8 @@ object NativeHost {
     @JvmStatic external fun soloState(save: Boolean, path: String): Int
     /** SHA-256 hex of the room's game ("" when none) */
     @JvmStatic external fun roomGameSha(): String
+    /** active system id of the room (e.g. "melee" once Player 1 joins a generic room, "" before) */
+    @JvmStatic external fun roomSys(): String
     const val SOLO_QUERY = 0; const val SOLO_PAUSE = 1; const val SOLO_SPEED = 2; const val SOLO_RESET = 3
     const val SOLO_FF_SPEED = 4
     @JvmStatic external fun nextEvent(): String?

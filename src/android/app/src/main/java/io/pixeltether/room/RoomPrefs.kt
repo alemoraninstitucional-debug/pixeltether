@@ -16,6 +16,11 @@ object RoomPrefs {
     fun setQuality(c: Context, v: Int) = p(c).edit().putInt("quality", v).apply()
     fun playLocal(c: Context) = p(c).getBoolean("playLocal", false)
     fun setPlayLocal(c: Context, v: Boolean) = p(c).edit().putBoolean("playLocal", v).apply()
+    /** Game room ("Play on this phone" for native games): off by default, kept separate from emulated rooms. */
+    fun playLocalNative(c: Context) = p(c).getBoolean("playLocalNative", false)
+    fun setPlayLocalNative(c: Context, v: Boolean) = p(c).edit().putBoolean("playLocalNative", v).apply()
+    fun localNativeGameId(c: Context) = p(c).getString("localNativeGameId", "") ?: ""
+    fun setLocalNativeGameId(c: Context, id: String) = p(c).edit().putString("localNativeGameId", id).apply()
     /** "Turn off video and audio of the background players": ON by default */
     fun bgOff(c: Context) = p(c).getBoolean("bgOff", true)
     fun setBgOff(c: Context, v: Boolean) = p(c).edit().putBoolean("bgOff", v).apply()

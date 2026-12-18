@@ -12,8 +12,10 @@ object RoomState {
     var mode = Mode.NONE
     var roomName = ""
     var roomSys = Sys.GBA
+    var detectedSys = ""        // generic Game room: system id reported by the first seated player (e.g. "melee")
     var maxPlayers = 4
     var localLockstep = false   // lockstep room with "Play on this phone" enabled (@pixeltether-link -> 127.0.0.1)
+    var localNativeGameId = ""  // Game room with "Play on this phone": selected native game id (e.g. "melee")
     var ssid = ""
     var ownerIp = ""
     var message = ""            // last status / error line, already localized
@@ -54,7 +56,7 @@ object RoomState {
 
     fun reset() {
         lastIssue = ""; localSlot = -1; phase = Phase.CLOSED; mode = Mode.NONE
-        roomName = ""; roomSys = Sys.GBA; maxPlayers = 4; localLockstep = false
+        roomName = ""; roomSys = Sys.GBA; detectedSys = ""; maxPlayers = 4; localLockstep = false; localNativeGameId = ""
         ssid = ""; ownerIp = ""; stationLost = false; paused = false
         linkState = ""; linkMessage = ""; pairCode = ""; peerName = ""; peerIp = ""
         localConfirmed = false; peerConfirmed = false; rttMs = null

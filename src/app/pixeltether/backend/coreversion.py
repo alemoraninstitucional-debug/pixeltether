@@ -84,6 +84,11 @@ def validate(m, raw_len=0):
             return corecatalog.validate_core(m, raw_len)
         except corecatalog.ManifestError:
             return None
+    if m.get("kind") == "patch":                  # v0.11: Melee patch release (melee.py)
+        try:
+            return corecatalog.validate_patch(m, raw_len)
+        except corecatalog.ManifestError:
+            return None
     if m.get("kind") == "app":
         cores = m.get("cores")
         if not parse(m.get("app")) or not isinstance(cores, dict) or len(cores) > corecatalog.MAX_LIST:

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<lint>
+    <!-- Unmodified upstream SDL 3.4.10 Java bindings (org.libsdl.app) -->
+    <issue id="all">
+        <ignore regexp=".*org[/\\]libsdl[/\\]app[/\\].*" />
+    </issue>
+</lint>

@@ -27,7 +27,7 @@ struct pth_client_cfg {
   const char *core_ident;      /* "<library_name> <library_version>" */
   uint8_t rom_sha[32];
   uint8_t bios_sha[32];        /* all-zero when system has no BIOS */
-  uint8_t pad_bytes;           /* 2, 6, or 10 (0 defaults to 2) */
+  uint8_t pad_bytes;           /* 1..PTH_LS_MAX_PAD (16); 0 defaults to 2 */
   uint8_t abi_id;              /* 0 = auto host ABI, 1 = aarch64, 2 = armhf, 3 = x86_64 */
   /* serial relay mode (set serial = 1 for GB/GBC; sys_id defaults to "gb"; uses core_ident/rom_sha/abi_id) */
   int serial;

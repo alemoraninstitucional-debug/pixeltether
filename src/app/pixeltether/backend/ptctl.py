@@ -14,6 +14,8 @@
   lan start [--peer IP] | lan peers
   cores <sub> ...   (forwarded to cores.main(argv), imported lazily)
   update check [--quick] | update apply   (in-app updater, updater.py; runs as the app's user)
+  melee status [--check] | melee apply | melee remove   (Melee PortMaster port + PixelTether patch, melee.py)
+  melee-prelaunch --env-file F   (pre-launch menu of the patched port; exit 0 start, 1 back to Ports, 3 menu failed)
 
 Errors: exit != 0 and {"error": "msg.key", "detail": "..."}.
 Network-changing commands need root: euid 0 -> direct; else the PortMaster launcher's PT_ESUDO
@@ -857,7 +859,30 @@ def cmd_update(args):
     return out, code
 
 
-COMMANDS = {"status": cmd_status, "caps": cmd_caps, "board": cmd_board, "diag": cmd_diag, "pair": cmd_pair, "profile": cmd_profile,
+def cmd_melee(args):
+    """melee status [--check] | apply | remove: the Melee PortMaster port + the PixelTether patch (melee.py)."""
+    try:
+        import melee
+    except Exception as e:
+        return err("msg.internal", "melee: %s" % e)
+    return melee.main(list(args))
+
+
+def cmd_melee_prelaunch(args):
+    """melee-prelaunch --env-file F: the pre-launch menu (UI) before the game starts. Exit 0 start, 1 back to
+    Ports, 3 the menu could not run (the launcher then starts the game as stock)."""
+    args = list(args)
+    f = take(args, "--env-file")
+    if not f or args:
+        raise Usage("melee-prelaunch --env-file F")
+    try:
+        import melee
+    except Exception as e:
+        return err("msg.internal", "melee: %s" % e, 3)
+    return melee.prelaunch(f)
+
+
+COMMANDS = {"melee": cmd_melee, "melee-prelaunch": cmd_melee_prelaunch, "status": cmd_status, "caps": cmd_caps, "board": cmd_board, "diag": cmd_diag, "pair": cmd_pair, "profile": cmd_profile,
             "perms": cmd_perms, "protection": cmd_protection, "disconnect": cmd_disconnect,
             "rom-share": cmd_rom_share, "name": cmd_name, "wifi-direct": cmd_wifi_direct, "wifi": cmd_wifi, "usb": cmd_usb,
             "hotspot": cmd_hotspot, "lan": cmd_lan, "cores": cmd_cores, "update": cmd_update, "_test-loopback": cmd_test_loopback}

@@ -1,5 +1,31 @@
 # Changelog
 
+## v0.10.18 — 2026-12-18 (pre-release, AI-generated, tested on PC)
+
+Melee (PortMaster port, EXPERIMENTAL): patch manager under Cores (find the port, list the disc by name only, apply /
+re-apply / remove the `melee-vX.Y.Z` patch release, `Melee.sh` hook, original kept as melee.aarch64.orig), pre-launch
+menu (mode, screen format, controls, sticks, triggers, volume, performance, 8 s auto-start; link mode points to the
+port's own lobby). Generic Game room in pt_host (inputs only, up to 4 players) with desync notices to the players.
+Cores unchanged (gpSP 2.3.13, Gambatte 1.4.0). Evidence: backend 1270, UI 459, room suite 47 results (45 PASS, untrusted
+core refused as designed, relisten OK), packaging check. Repair for cores without their handheld options was already in
+v0.10.17.
+
+## android-v0.4.25 — 2026-12-18 (PixelTether Room for Android, pre-release, AI-generated, not run on a phone)
+
+Game room system in CREATE ROOM; Super Smash Bros. Melee on the phone (EXPERIMENTAL): disc via SAF (header check only),
+GameCube on-screen / physical pad, GPU always. libmelee.so now ships INSIDE the APK as a jniLib (arm64-v8a, loaded by
+name through SDLActivity; the writable-folder loading path is gone), +12 MB. Lint: room snapshot receiver registered
+NOT_EXPORTED. Evidence: unit tests 17, lint 0 errors, release-signed APK (apksigner), libmelee.so byte-checked in the APK.
+
+## melee-v1.0.0 — 2026-12-18 (patch release for the PortMaster Melee port, EXPERIMENTAL, pre-release, AI-generated, not run on hardware)
+
+First patch release: PixelTether build of melee.aarch64 for portmaster-20261022-f95da42 (sources: Melee port commit
+90bdaf9): options module (pad processing, dead zone, rumble, volume), adaptive screen format (EXPERIMENTAL), Game room
+transport (up to 4 consoles through the phone), one portable math library and a simulation independent of render timing.
+Needs the PortMaster port and the user's own disc; no game data. Evidence: host tests 39/39 (render-stall test with a
+real disc on PC), Android and PortMaster builds, PortMaster package test 34, app-side check of the real zip (manifest in
+the notes, verify_zip, min_app, apply / remove on a fake PortMaster folder).
+
 ## n64-v1.4.1 — 2026-12-18 (core release, EXPERIMENTAL, pre-release, AI-generated, not run on hardware)
 
 Pinned Mupen64Plus-Next 8623e49 rebuilt with platform=arm64_cortex_a53_gles3 WITH_DYNAREC=aarch64 HAVE_LTCG=1 (muOS

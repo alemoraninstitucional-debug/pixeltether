@@ -13,4 +13,4 @@ add_library(pthost_jni SHARED
 target_include_directories(pthost_jni PRIVATE ${PTH}/include ${PTH}/adapters/libretro)
 target_compile_options(pthost_jni PRIVATE -O2 -Wall -Wno-unused-parameter -std=gnu11)
 target_link_options(pthost_jni PRIVATE -Wl,-z,max-page-size=16384)
-target_link_libraries(pthost_jni dl log)
+target_link_libraries(pthost_jni dl log android)

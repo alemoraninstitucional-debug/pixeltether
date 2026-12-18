@@ -138,9 +138,10 @@ struct pth_host_cfg {
   void (*event)(void *ctx, int ev, int slot, int value, const char *text);
   void *ctx;
   /* lockstep / serial relay room configuration (leave zeroed for GBA PTH_KIND_LINKED) */
-  int kind;                    /* PTH_KIND_LINKED (0), PTH_KIND_LOCKSTEP (1), or PTH_KIND_SERIAL_RELAY (2) */
-  const char *sys_id;          /* system id: "nes", "snes", "neogeo", "psx", "n64", or "gb" */
+  int kind;                    /* PTH_KIND_LOCKSTEP (1), PTH_KIND_SERIAL_RELAY (2), or PTH_KIND_LINKED (0) */
+  const char *sys_id;          /* "nes", "snes", "neogeo", "psx", "n64", "gb", or NULL/"any" for generic lockstep */
   double fps;                  /* lockstep frame rate in Hz (0 = default 60.0) */
+  int no_resync;               /* lockstep: no savestate upload / no PTH_LS_STATE_REQ; hash mismatch logs/events only */
 };
 
 /* ---------------------------------------------------------------- local player (the phone itself)
@@ -243,6 +244,8 @@ void pth_host_local_pad(struct pth_host *h, uint32_t buttons);  /* paced mode: c
 size_t pth_host_local_save(struct pth_host *h, void *buf, size_t cap);
 /* sha256 of the room's game (local one, else the first console's); 0 = known, -1 = none yet */
 int pth_host_room_game(struct pth_host *h, uint8_t sha[32]);
+/* active system id of the room (e.g. "gba", "nes", or the first player's sys_id in a generic room; "" if unset) */
+int pth_host_room_sys(struct pth_host *h, char *out, size_t cap);
 /* --- video / audio taps */
 int pth_host_set_tap(struct pth_host *h, int slot, int mode);   /* the local slot is always tapped; resets at game end */
 /* optional callback invoked on the server thread when a new tapped video frame is published to the triple buffer */

@@ -102,11 +102,12 @@ struct conn {
   uint32_t utf[UTR]; uint16_t utn[UTR]; uint8_t ut[UTR][UTMAX];   /* last transcripts, repeated in each datagram */
   uint32_t ulast; double ulast_t;                                   /* newest transcript sent and when */
   /* lockstep identity & PTU1 merged-input window */
-  char ls_sys[16];
+  char ls_sys[32];
   char ls_core[160];
   uint8_t ls_bios_sha[32];
   uint8_t ls_pad_bytes;
   uint8_t ls_abi_id;
+  uint32_t ls_opts_ver;
   uint32_t ulsf[ULS_WIN];
   uint8_t uls[ULS_WIN][PTH_MAX_PLAYERS * PTH_LS_MAX_PAD];
 };
@@ -164,6 +165,8 @@ struct vframe {
 };
 
 struct lockstep {
+  /* 1 when cfg.sys_id is NULL / "" / "any": take system & identity from first seated player, cap 4 */
+  int generic;
   /* room identity established by the first seated player */
   int ident_set;
   char core_ident[160];
@@ -174,6 +177,7 @@ struct lockstep {
   int starting;
   double start_t;
   uint8_t *opts; uint32_t opts_total, opts_got; int opts_done;
+  uint32_t opts_ver;
   uint8_t *st;   uint32_t st_total, st_got, st_frame; int st_done;
   unsigned ack_need_mask, ack_got_mask;
   /* running star relay */
@@ -258,7 +262,7 @@ struct pth_host {
   int delay_up_streak, delay_dn_streak;
   uint32_t last_stall_sum;
   int thread_tid;
-  char sys_id[16];
+  char sys_id[32];
   struct lockstep ls;
 };
 
@@ -437,7 +441,7 @@ static const char *slot_name(const struct pth_host *h, unsigned s)
 static int room_max_players(const struct pth_host *h)
 {
   if (h->c.kind == PTH_KIND_LOCKSTEP) {
-    int cap = pth_sys_max_players(h->sys_id, NULL);
+    int cap = h->ls.generic ? PTH_MAX_PLAYERS : pth_sys_max_players(h->sys_id, NULL);
     if (h->c.max_players > 0 && h->c.max_players < cap) return h->c.max_players;
     return cap;
   }
@@ -921,6 +925,33 @@ static void ls_send_opts(struct pth_host *h, struct conn *c)
   free(b);
 }
 
+static void ls_broadcast_lobby_opts(struct pth_host *h)
+{
+  if (!h->ls.opts_done) return;
+  h->ls.opts_ver++;
+  for (int i = 0; i < MAXC; i++) {
+    struct conn *o = &h->cn[i];
+    if ((o->st == C_LS_WAIT || o->st == C_READY) && o->slot > 0 && o->ls_opts_ver != h->ls.opts_ver) {
+      ls_send_opts(h, o);
+      flush(o);
+      o->ls_opts_ver = h->ls.opts_ver;
+    }
+  }
+}
+
+static void ls_check_empty_reset(struct pth_host *h)
+{
+  if (h->started || h->ls.starting) return;
+  int seated = 0;
+  for (int i = 0; i < MAXC; i++)
+    if (h->cn[i].st > C_HELLO && h->cn[i].slot >= 0) seated++;
+  if (seated == 0) {
+    h->ls.ident_set = 0;
+    if (h->ls.generic) h->sys_id[0] = 0;
+    ls_reset_xfer(h);
+  }
+}
+
 static void ls_send_state(struct pth_host *h, struct conn *c, uint32_t frame)
 {
   if (!h->ls.st || !h->ls.st_total) return;
@@ -1051,6 +1082,7 @@ static void ls_finish_start(struct pth_host *h)
   for (unsigned s = 0; s < h->n; s++) {
     if (!(h->ls.active_mask & (1u << s)) || h->slot_conn[s] < 0) continue;
     struct conn *c = &h->cn[h->slot_conn[s]];
+    c->ls_opts_ver = 0;
     uint8_t b[12];
     struct pth_w w = { b, 0, sizeof(b), 0 };
     pth_w_u8(&w, h->n);
@@ -1092,6 +1124,23 @@ static int ls_start_game(struct pth_host *h)
 {
   int order[PTH_MAX_PLAYERS], n = 0;
   const int max = room_max_players(h);
+  if (h->c.no_resync) {
+    int waiting = 0, seated = 0;
+    for (int i = 0; i < MAXC; i++) {
+      if (h->cn[i].slot < 0) continue;
+      if (h->cn[i].st == C_LS_WAIT) { waiting++; seated++; }
+      else if (h->cn[i].st == C_READY) seated++;
+    }
+    if (seated < 1) {
+      SFAIL(h, "start: no player is ready");
+      return -1;
+    }
+    if (waiting > 0) {
+      h->ls.starting = 1;
+      h->ls.start_t = now_s();
+      return 0;
+    }
+  }
   for (int s = 0; s < max && s < PTH_MAX_PLAYERS; s++) {
     for (int i = 0; i < MAXC; i++)
       if (h->cn[i].st == C_READY && h->cn[i].slot == s && n < max) order[n++] = i;
@@ -1110,13 +1159,31 @@ static int ls_start_game(struct pth_host *h)
     h->delay_up_streak = 0;
     h->delay_dn_streak = 0;
     h->last_stall_sum = 0;
-    LOG(h, "lockstep start: sys=%s players=%u delay=%d (%s, worst_rtt=%.1f ms jitter=%.1f ms)",
-        h->sys_id, h->n, h->delay, h->delay_auto ? "auto" : "fixed", wrtt, wjit);
+    LOG(h, "lockstep start: sys=%s players=%u pad=%u delay=%d (%s, worst_rtt=%.1f ms jitter=%.1f ms)%s",
+        h->sys_id[0] ? h->sys_id : "any", h->n, (unsigned)h->ls.pad_bytes, h->delay,
+        h->delay_auto ? "auto" : "fixed", wrtt, wjit, h->c.no_resync ? " no_resync" : "");
   }
   for (int k = 0; k < PTH_MAX_PLAYERS; k++) h->slot_conn[k] = -1;
   for (int k = 0; k < n; k++) {
     h->slot_conn[k] = order[k];
     h->cn[order[k]].slot = k;
+  }
+  if (h->c.no_resync) {
+    /* Games that do their own emulation cannot upload savestates: never send PTH_LS_STATE_REQ.
+     * Forward any pre-START options blob from Player 1 that a player has not received yet, then START. */
+    if (h->ls.opts_done) {
+      for (unsigned s = 1; s < h->n; s++) {
+        if (h->slot_conn[s] < 0) continue;
+        struct conn *cs = &h->cn[h->slot_conn[s]];
+        if (cs->ls_opts_ver != h->ls.opts_ver) {
+          ls_send_opts(h, cs);
+          cs->ls_opts_ver = h->ls.opts_ver;
+        }
+      }
+    }
+    h->ls.active_mask = (1u << h->n) - 1;
+    ls_finish_start(h);
+    return 0;
   }
   h->ls.starting = 1;
   h->ls.start_t = now_s();
@@ -1161,6 +1228,18 @@ static void ls_check_hash(struct pth_host *h, unsigned j, uint32_t f, unsigned k
   if (!h->started || j == 0 || j >= h->n || !(h->ls.active_mask & (1u << j))) return;
   if (h->hf[0][k] != f || h->hf[j][k] != f) return;
   if (h->hh[j][k] == h->hh[0][k]) return;
+  if (h->c.no_resync) {
+    LOG(h, "slot %u (%s): hash mismatch at frame %u (%016llx != %016llx): no resync",
+        j, slot_name(h, j), f, (unsigned long long)h->hh[j][k], (unsigned long long)h->hh[0][k]);
+    ev(h, PTH_EV_NOTICE, (int)j, PTH_N_DESYNC, "%s: hash mismatch at frame %u", slot_name(h, j), f);
+    /* native games show the desync on screen themselves: tell every player (no resync in this mode) */
+    {
+      char t[96];
+      snprintf(t, sizeof t, "%s: desync at frame %u", slot_name(h, j), f);
+      for (int i = 0; i < MAXC; i++) if (h->cn[i].st == C_PLAY) send_str(h, &h->cn[i], PTH_NOTICE, PTH_N_DESYNC, t);
+    }
+    return;
+  }
   if (h->ls.last_resync_frame[j] != UINT32_MAX && f <= h->ls.last_resync_frame[j]) return;
   if (h->resyncs[j] >= PTH_LS_MAX_RESYNCS) {
     LOG(h, "slot %u (%s): persistent desync at frame %u after %u resyncs: ending game",
@@ -1678,7 +1757,7 @@ static void drop_conn(struct pth_host *h, struct conn *c, const char *why)
       for (int i = 0; i < MAXC; i++)
         if (&h->cn[i] != c && h->cn[i].st == C_PLAY)
           send_str(h, &h->cn[i], PTH_NOTICE, PTH_N_PLAYER_LEFT, was_name);
-    } else if (h->ls.starting && was_slot >= 0 && was_slot < (int)h->n) {
+    } else if (h->ls.starting && !h->c.no_resync && was_slot >= 0 && was_slot < (int)h->n) {
       h->slot_conn[was_slot] = -1;
       h->ls.active_mask &= ~(1u << (unsigned)was_slot);
       h->ls.ack_need_mask &= ~(1u << (unsigned)was_slot);
@@ -1692,25 +1771,45 @@ static void drop_conn(struct pth_host *h, struct conn *c, const char *why)
     if (h->started && was_st == C_PLAY && was_slot >= 0 && was_slot < (int)h->n) {
       if (was_slot == 0) {
         end_game(h, PTH_E_HOST);
+        ls_check_empty_reset(h);
       } else {
         if (h->ls.resync_phase == LS_RS_WAIT_ACK &&
             (h->ls.resync_ack_mask & h->ls.resync_mask) == h->ls.resync_mask)
           ls_finish_resync(h);
         ls_advance(h);
       }
-    } else if (h->ls.starting && was_slot >= 0 && was_slot < (int)h->n) {
-      if (was_slot == 0) {
-        h->ls.starting = 0;
-        ls_reset_xfer(h);
-        SFAIL(h, "start aborted: Player 1 left");
-      } else if (h->ls.opts_done && h->ls.st_done &&
-                 (h->ls.ack_got_mask & h->ls.ack_need_mask) == h->ls.ack_need_mask) {
-        ls_finish_start(h);
+    } else if (h->ls.starting) {
+      if (h->c.no_resync) {
+        if (was_slot == 0) {
+          h->ls.starting = 0;
+          ls_reset_xfer(h);
+          ls_check_empty_reset(h);
+          SFAIL(h, "start aborted: Player 1 left");
+        } else {
+          int waiting = 0, ready = 0;
+          for (int i = 0; i < MAXC; i++) {
+            if (h->cn[i].st == C_LS_WAIT && h->cn[i].slot >= 0) waiting++;
+            else if (h->cn[i].st == C_READY && h->cn[i].slot >= 0) ready++;
+          }
+          if (waiting == 0) {
+            if (ready > 0) ls_start_game(h);
+            else { h->ls.starting = 0; ls_reset_xfer(h); ls_check_empty_reset(h); }
+          }
+        }
+      } else if (was_slot >= 0 && was_slot < (int)h->n) {
+        if (was_slot == 0) {
+          h->ls.starting = 0;
+          ls_reset_xfer(h);
+          ls_check_empty_reset(h);
+          SFAIL(h, "start aborted: Player 1 left");
+        } else if (h->ls.opts_done && h->ls.st_done &&
+                   (h->ls.ack_got_mask & h->ls.ack_need_mask) == h->ls.ack_need_mask) {
+          ls_finish_start(h);
+        }
       }
     } else if (!h->started && !h->ls.starting) {
-      int seated = 0;
-      for (int i = 0; i < MAXC; i++) if (h->cn[i].st > C_HELLO && h->cn[i].slot >= 0) seated++;
-      if (seated == 0) h->ls.ident_set = 0;
+      if (was_slot == 0) ls_reset_xfer(h);
+      ls_check_empty_reset(h);
     }
     roster(h);
     return;
@@ -1880,12 +1979,12 @@ static void on_msg(struct pth_host *h, struct conn *c, uint8_t t, const uint8_t 
         snprintf(msg, sizeof(msg), "wrong system: this room is for %s", slabel);
         return refuse(h, c, PTH_R_SYSTEM, msg);
       }
-      if (h->sys_id[0] && strcmp(c->ls_sys, h->sys_id) != 0) {
+      if ((h->sys_id[0] || h->ls.ident_set) && strcmp(c->ls_sys, h->sys_id) != 0) {
         char msg[128];
         snprintf(msg, sizeof(msg), "wrong system: this room is for %s", slabel);
         return refuse(h, c, PTH_R_SYSTEM, msg);
       }
-      if (c->ls_pad_bytes != 2 && c->ls_pad_bytes != 6 && c->ls_pad_bytes != 10)
+      if (c->ls_pad_bytes < 1 || c->ls_pad_bytes > PTH_LS_MAX_PAD)
         return refuse(h, c, PTH_R_VERSION, "unsupported controller pad size");
       if (h->started || h->ls.starting) {
         int seated = 0, same_sid = 0;
@@ -1941,9 +2040,12 @@ static void on_msg(struct pth_host *h, struct conn *c, uint8_t t, const uint8_t 
         memcpy(h->ls.bios_sha, c->ls_bios_sha, 32);
         h->ls.pad_bytes = c->ls_pad_bytes;
         if (!h->sys_id[0]) snprintf(h->sys_id, sizeof(h->sys_id), "%s", c->ls_sys);
+        if (h->ls.generic && h->sys_id[0])
+          LOG(h, "lockstep room identity set by %s: sys=%s pad=%u", c->name, h->sys_id, (unsigned)h->ls.pad_bytes);
       }
       snprintf(c->build, sizeof(c->build), "%.*s", (int)sizeof(c->build) - 1, c->ls_core);
       c->slot = slot;
+      c->ls_opts_ver = 0;
       uint8_t wb[64];
       struct pth_w w = { wb, 0, sizeof(wb), 0 };
       pth_w_u16(&w, PTH_VERSION); pth_w_u8(&w, (unsigned)c->slot); pth_w_u8(&w, (unsigned)eff_max);
@@ -1965,6 +2067,11 @@ static void on_msg(struct pth_host *h, struct conn *c, uint8_t t, const uint8_t 
       send_ping(h, c);
       c->st = C_LS_WAIT;
       roster(h);
+      if (h->c.no_resync && h->ls.opts_done && c->slot > 0) {
+        ls_send_opts(h, c);
+        c->ls_opts_ver = h->ls.opts_ver;
+      }
+      flush(c);
       return;
     }
     if (h->c.kind == PTH_KIND_SERIAL_RELAY) {
@@ -2225,6 +2332,15 @@ static void on_msg(struct pth_host *h, struct conn *c, uint8_t t, const uint8_t 
       c->st = C_READY;
       send_ping(h, c);
       roster(h);
+      if (h->c.no_resync && h->ls.starting && !h->started) {
+        int waiting = 0;
+        for (int i = 0; i < MAXC; i++)
+          if (h->cn[i].st == C_LS_WAIT && h->cn[i].slot >= 0) waiting++;
+        if (waiting == 0) {
+          ls_start_game(h);
+          return;
+        }
+      }
       int ready = 0;
       for (int i = 0; i < MAXC; i++) if (h->cn[i].st == C_READY) ready++;
       if (h->c.auto_accept && h->c.max_players && !h->started && !h->ls.starting && ready >= room_max_players(h))
@@ -2265,17 +2381,24 @@ static void on_msg(struct pth_host *h, struct conn *c, uint8_t t, const uint8_t 
     return;
   }
   case PTH_LS_OPTS_UP: {
-    if (h->c.kind != PTH_KIND_LOCKSTEP || !h->ls.starting || h->ls.opts_done) return;
-    if (c->slot != 0 || h->slot_conn[0] != (int)(c - h->cn)) return;
+    if (h->c.kind != PTH_KIND_LOCKSTEP) return;
+    const int lobby_opts = h->c.no_resync && !h->started &&
+                           c->slot == 0 && (c->st == C_LS_WAIT || c->st == C_READY);
+    const int start_opts = !h->c.no_resync && h->ls.starting && !h->ls.opts_done &&
+                           c->slot == 0 && h->slot_conn[0] == (int)(c - h->cn);
+    if (!lobby_opts && !start_opts) return;
     uint32_t total = pth_r_u32(&r), off = pth_r_u32(&r);
     size_t k = n >= 8 ? n - 8 : 0;
     if (r.err || total > PTH_LS_MAX_OPTS) return refuse(h, c, PTH_R_BAD_STATE, "bad lockstep options");
     if (total == 0) {
       if (off != 0 || k != 0) return refuse(h, c, PTH_R_BAD_STATE, "bad lockstep options");
+      free(h->ls.opts); h->ls.opts = NULL;
       h->ls.opts_total = 0; h->ls.opts_got = 0; h->ls.opts_done = 1;
-      ls_start_forward(h);
+      if (lobby_opts) ls_broadcast_lobby_opts(h);
+      else ls_start_forward(h);
       return;
     }
+    if (off == 0 && lobby_opts) { h->ls.opts_done = 0; h->ls.opts_got = 0; }
     if (!k || off != h->ls.opts_got || (uint64_t)off + k > total)
       return refuse(h, c, PTH_R_BAD_STATE, "bad lockstep options chunk");
     if (off == 0) {
@@ -2290,12 +2413,13 @@ static void on_msg(struct pth_host *h, struct conn *c, uint8_t t, const uint8_t 
     h->ls.opts_got += (uint32_t)k;
     if (h->ls.opts_got == h->ls.opts_total) {
       h->ls.opts_done = 1;
-      ls_start_forward(h);
+      if (lobby_opts) ls_broadcast_lobby_opts(h);
+      else ls_start_forward(h);
     }
     return;
   }
   case PTH_LS_STATE_UP: {
-    if (h->c.kind != PTH_KIND_LOCKSTEP || c->slot != 0 || h->slot_conn[0] != (int)(c - h->cn)) return;
+    if (h->c.kind != PTH_KIND_LOCKSTEP || h->c.no_resync || c->slot != 0 || h->slot_conn[0] != (int)(c - h->cn)) return;
     uint32_t frame = pth_r_u32(&r), total = pth_r_u32(&r), off = pth_r_u32(&r);
     size_t k = n >= 12 ? n - 12 : 0;
     const int for_start = h->ls.starting && !h->ls.st_done && frame == 0;
@@ -2347,7 +2471,7 @@ static void on_msg(struct pth_host *h, struct conn *c, uint8_t t, const uint8_t 
     return;
   }
   case PTH_LS_STATE_ACK: {
-    if (h->c.kind != PTH_KIND_LOCKSTEP || c->slot < 1 || c->slot >= (int)h->n) return;
+    if (h->c.kind != PTH_KIND_LOCKSTEP || h->c.no_resync || c->slot < 1 || c->slot >= (int)h->n) return;
     uint32_t frame = pth_r_u32(&r);
     if (r.err) return;
     const unsigned bit = 1u << (unsigned)c->slot;
@@ -2659,9 +2783,16 @@ struct pth_host *pth_host_new(const struct pth_host_cfg *cfg)
   struct pth_host *h = calloc(1, sizeof(*h));
   if (!h) return NULL;
   h->c = *cfg;
-  if (cfg->sys_id && *cfg->sys_id) snprintf(h->sys_id, sizeof(h->sys_id), "%s", cfg->sys_id);
-  else if (cfg->kind == PTH_KIND_LINKED) snprintf(h->sys_id, sizeof(h->sys_id), "gba");
-  else if (cfg->kind == PTH_KIND_SERIAL_RELAY) snprintf(h->sys_id, sizeof(h->sys_id), "gb");
+  if (cfg->kind == PTH_KIND_LOCKSTEP && (!cfg->sys_id || !cfg->sys_id[0] || !strcmp(cfg->sys_id, "any"))) {
+    h->ls.generic = 1;
+    h->sys_id[0] = 0;
+  } else if (cfg->sys_id && *cfg->sys_id) {
+    snprintf(h->sys_id, sizeof(h->sys_id), "%s", cfg->sys_id);
+  } else if (cfg->kind == PTH_KIND_LINKED) {
+    snprintf(h->sys_id, sizeof(h->sys_id), "gba");
+  } else if (cfg->kind == PTH_KIND_SERIAL_RELAY) {
+    snprintf(h->sys_id, sizeof(h->sys_id), "gb");
+  }
   h->delay_auto = 1;
   h->delay = 0;
   h->ufd = h->lfd = h->gfd = h->lfd_lo = h->gfd_lo = -1;
@@ -2873,8 +3004,9 @@ int pth_host_run(struct pth_host *h)
     if (h->c.kind == PTH_KIND_LOCKSTEP) {
       if (h->ls.starting && t - h->ls.start_t > 30.0) {
         h->ls.starting = 0;
-        ls_reset_xfer(h);
-        SFAIL(h, "lockstep start timed out waiting for options/state/ack");
+        if (!h->c.no_resync) ls_reset_xfer(h);
+        SFAIL(h, h->c.no_resync ? "lockstep start timed out waiting for players to be ready"
+                                : "lockstep start timed out waiting for options/state/ack");
       }
       if (h->started && h->ls.resync_phase != LS_RS_IDLE && t - h->ls.resync_t > 30.0) {
         LOG(h, "lockstep resync timed out at frame %u", h->ls.resync_frame);
@@ -3308,6 +3440,16 @@ int pth_host_room_game(struct pth_host *h, uint8_t sha[32])
   }
   pthread_mutex_unlock(&h->mu);
   return rc;
+}
+
+int pth_host_room_sys(struct pth_host *h, char *out, size_t cap)
+{
+  if (!h || !out || !cap) return 0;
+  pthread_mutex_lock(&h->mu);
+  int n = snprintf(out, cap, "%s", h->sys_id);
+  pthread_mutex_unlock(&h->mu);
+  if (n < 0) { out[0] = 0; return 0; }
+  return (size_t)n < cap ? n : (int)(cap - 1);
 }
 
 int pth_host_set_tap(struct pth_host *h, int slot, int mode)

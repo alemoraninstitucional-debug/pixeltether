@@ -559,12 +559,17 @@ class UpdateScreen(Screen):
 class CoresMenu(ListMenu):
     title_key = "tile.cores"
     ITEMS = [("install-cores", "cores.menu_install_update", "install-cores"),
-             ("restore-cores", "menu.restore_cores", "restore-cores")]
+             ("restore-cores", "menu.restore_cores", "restore-cores"),
+             ("melee", "melee.menu", "default-cores")]       # a separate option: the Melee port patch (v0.11)
 
     def rows(self, app):
         return ListMenu.rows(self, app) + cores_rows(app)
 
     def on_accept(self, app, row):
+        if row.id == "melee":
+            from .melee_screens import MeleePatchScreen      # imported here: melee_screens needs this module
+            app.push(MeleePatchScreen())
+            return
         app.push(CoresActionScreen("restore" if row.id == "restore-cores" else "install"))
 
 
@@ -572,7 +577,7 @@ def menu_labels(i18n):
     """Every label of the grid and its submenus, in all languages (sizes the layout)."""
     keys = [k for _, k in MainMenu.TILES]
     for m in (ApLanMenu, ToolsMenu, CoresMenu):
-        keys += [k for _, k, _ in m.ITEMS]
+        keys += [k for i, k, _ in m.ITEMS if i != "melee"]      # the long Melee row wraps; it must not shrink the layout
     out = []
     for code in i18n.LANGS:
         out += [i18n.tables[code].get(k, "") for k in keys]

@@ -186,6 +186,7 @@ class PlayActivity : PadActivity() {
         Sys.NEOGEO -> R.drawable.ic_sys_neogeo
         Sys.PSX -> R.drawable.ic_sys_psx
         Sys.N64 -> R.drawable.ic_sys_n64
+        Sys.GENERIC -> R.drawable.ic_sys_generic
     }
 
     private fun note(text: String) = TextView(this).apply {

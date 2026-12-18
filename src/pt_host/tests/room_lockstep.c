@@ -12,7 +12,8 @@
  *   e) lockstep_resync       : deliberate RAM corruption in slot 1 at frame 200 -> detected, resynced, equal at end
  *   f) lockstep_n64_cap      : 4-player cap with sys_id "n64" (no core): seat 4, refuse 5th with PTH_R_FULL
  *   g) lockstep_leave        : non-slot-0 leave -> neutral pads & continue; slot-0 leave -> session ends; GBA cross-refusal
- *   h) lockstep_localkey     : pth_host_local_key (127.0.0.1 ok + 300 frames with paired peer; non-127.0.0.1 / zero key / closed room refused; static link-info) */
+ *   h) lockstep_localkey     : pth_host_local_key (127.0.0.1 ok + 300 frames with paired peer; non-127.0.0.1 / zero key / closed room refused; static link-info)
+ *   i) lockstep_generic      : generic room (sys_id NULL/"any", no_resync, cap 4, pad_bytes 8 & 16, pre-START opts blob, 300 frames, 5th refused, wrong sys refused, hash mismatch reports without resync) */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <dlfcn.h>
@@ -404,8 +405,8 @@ struct srv {
   int pair_port, tcp_port;
 };
 
-static int srv_start(struct srv *s, int kind, const char *sys_id, int max_players, double fps,
-                     int pair_port, int tcp_port, const char *cache_dir)
+static int srv_start_ex(struct srv *s, int kind, const char *sys_id, int max_players, double fps,
+                        int no_resync, int pair_port, int tcp_port, const char *cache_dir)
 {
   memset(s, 0, sizeof(*s));
   evlog_init(&s->el);
@@ -427,12 +428,19 @@ static int srv_start(struct srv *s, int kind, const char *sys_id, int max_player
   hc.kind = kind;
   hc.sys_id = sys_id;
   hc.fps = fps;
+  hc.no_resync = no_resync;
   s->h = pth_host_new(&hc);
   if (!s->h) return -1;
   pth_host_set_delay(s->h, 2);
   int mk = ev_mark(&s->el);
   if (pthread_create(&s->th, NULL, server_main, s->h)) return -1;
   return ev_wait(&s->el, mk, PTH_EV_LOG, -1, "room open:", 5.0) >= 1 ? 0 : -1;
+}
+
+static int srv_start(struct srv *s, int kind, const char *sys_id, int max_players, double fps,
+                     int pair_port, int tcp_port, const char *cache_dir)
+{
+  return srv_start_ex(s, kind, sys_id, max_players, fps, 0, pair_port, tcp_port, cache_dir);
 }
 
 static void srv_stop(struct srv *s)
@@ -1377,6 +1385,391 @@ static int test_localkey(const char *core_so, const char *rom_path, const uint8_
   return fail;
 }
 
+static void make_gc_pad(unsigned slot, uint32_t f, uint8_t out[8])
+{
+  uint32_t x = (f * 2654435761u) ^ ((slot + 1u) * 0x9E3779B9u);
+  x ^= x >> 13; x *= 0x2c1b3c6du; x ^= x >> 15;
+  out[0] = (uint8_t)(x >> 24);
+  out[1] = (uint8_t)(x >> 16);
+  out[2] = (uint8_t)(x >> 8);
+  out[3] = (uint8_t)x;
+  out[4] = (uint8_t)((f + slot * 17u) & 0xFFu);
+  out[5] = (uint8_t)((f * 3u + slot * 31u) & 0xFFu);
+  out[6] = (uint8_t)((f * 5u + slot * 7u) & 0xFFu);
+  out[7] = (uint8_t)((0x80u ^ (f + slot)) & 0xFFu);
+}
+
+static int test_generic(const uint8_t rom_sha[32], const char *work_dir)
+{
+  int fail = 0;
+  uint8_t zero[32] = { 0 };
+  struct srv s;
+  if (srv_start_ex(&s, PTH_KIND_LOCKSTEP, NULL, 0, 60.0, 1, 48051, 48055, work_dir)) {
+    fprintf(stderr, "lockstep_generic: server failed to open\n");
+    return 1;
+  }
+
+  char rsys[32] = "sentinel";
+  if (pth_host_room_sys(s.h, rsys, sizeof(rsys)) != 0 || rsys[0] != 0) {
+    fprintf(stderr, "lockstep_generic: expected empty room_sys before join, got '%s'\n", rsys);
+    fail = 1;
+  }
+
+  struct pth_client *c[4] = { 0 };
+  c[0] = connect_ls_simple(&s, "MeleeP1", "melee", "melee-native 1.0", rom_sha, zero, 8);
+  if (!c[0] || drive_phase(c[0], PTH_C_READY, 10) != PTH_C_READY || pth_client_slot(c[0]) != 0 ||
+      !wait_players(s.h, 1, 1, 5.0)) {
+    fprintf(stderr, "lockstep_generic: P1 failed to seat (err='%s')\n", c[0] ? pth_client_error(c[0]) : "null");
+    fail = 1;
+  }
+  if (pth_host_room_sys(s.h, rsys, sizeof(rsys)) <= 0 || strcmp(rsys, "melee") != 0) {
+    fprintf(stderr, "lockstep_generic: expected room_sys 'melee', got '%s'\n", rsys);
+    fail = 1;
+  }
+
+  /* Different system ("nes") must be refused with PTH_R_SYSTEM */
+  {
+    int mk = ev_mark(&s.el);
+    struct pth_client *c_nes = connect_ls_simple(&s, "NesWrong", "nes", "FCEUmm 1.0", rom_sha, zero, 2);
+    int ph = c_nes ? drive_phase(c_nes, PTH_C_READY, 10) : PTH_C_FAILED;
+    if (!c_nes || ph != PTH_C_FAILED || pth_client_refuse_code(c_nes) != PTH_R_SYSTEM ||
+        !strstr(pth_client_error(c_nes), "melee") ||
+        ev_wait(&s.el, mk, PTH_EV_REFUSED, PTH_R_SYSTEM, "melee", 5.0) < 1) {
+      fprintf(stderr, "lockstep_generic: nes client ph=%d code=%u err='%s'\n",
+              ph, c_nes ? pth_client_refuse_code(c_nes) : 0, c_nes ? pth_client_error(c_nes) : "null");
+      fail = 1;
+    }
+    pth_client_free(c_nes);
+  }
+
+  /* Differing pad_bytes (6 vs P1's 8) and >16 pad_bytes must be refused */
+  {
+    struct pth_client *cp = connect_ls_simple(&s, "BadPad6", "melee", "melee-native 1.0", rom_sha, zero, 6);
+    int ph = cp ? drive_phase(cp, PTH_C_READY, 10) : PTH_C_FAILED;
+    if (!cp || ph != PTH_C_FAILED || pth_client_refuse_code(cp) != PTH_R_CORE_MISMATCH) {
+      fprintf(stderr, "lockstep_generic: diff pad_bytes ph=%d code=%u err='%s'\n",
+              ph, cp ? pth_client_refuse_code(cp) : 0, cp ? pth_client_error(cp) : "null");
+      fail = 1;
+    }
+    pth_client_free(cp);
+
+    struct pth_client *cb = connect_ls_simple(&s, "BadPad17", "melee", "melee-native 1.0", rom_sha, zero, 17);
+    int phb = cb ? drive_phase(cb, PTH_C_READY, 10) : PTH_C_FAILED;
+    if (!cb || phb != PTH_C_FAILED || pth_client_refuse_code(cb) != PTH_R_VERSION) {
+      fprintf(stderr, "lockstep_generic: pad_bytes 17 ph=%d code=%u err='%s'\n",
+              phb, cb ? pth_client_refuse_code(cb) : 0, cb ? pth_client_error(cb) : "null");
+      fail = 1;
+    }
+    pth_client_free(cb);
+  }
+
+  /* Seat P2 before P1 uploads the generic options/seed blob, then seat P3 and P4 after,
+   * verifying both already-seated broadcast and on-join delivery strictly before START. */
+  c[1] = connect_ls_simple(&s, "MeleeP2", "melee", "melee-native 1.0", rom_sha, zero, 8);
+  if (!c[1] || drive_phase(c[1], PTH_C_READY, 10) != PTH_C_READY || pth_client_slot(c[1]) != 1) {
+    fprintf(stderr, "lockstep_generic: P2 failed to seat (err='%s')\n", c[1] ? pth_client_error(c[1]) : "null");
+    fail = 1;
+  }
+
+  static const uint8_t opts_blob[] = {
+    's', 'e', 'e', 'd', '=', 0xDE, 0xAD, 0xBE, 0xEF, 0x00,
+    's', 'a', 'v', 'e', '=', 0x01, 0x02, 0x03, 0x04, '!'
+  };
+  if (c[0] && pth_client_ls_upload_opts(c[0], opts_blob, sizeof(opts_blob)) != 0) {
+    fprintf(stderr, "lockstep_generic: P1 options blob upload failed\n");
+    fail = 1;
+  }
+  int got_opts[4] = { 0, 0, 0, 0 };
+  {
+    const double oend = now_s() + 5.0;
+    while (!got_opts[1] && now_s() < oend && c[0] && c[1]) {
+      pth_client_poll(c[0], 5);
+      pth_client_poll(c[1], 5);
+      const char *op = NULL; size_t on = 0;
+      if (pth_client_ls_opts(c[1], &op, &on)) {
+        if (on == sizeof(opts_blob) && memcmp(op, opts_blob, sizeof(opts_blob)) == 0) got_opts[1] = 1;
+        else { fprintf(stderr, "lockstep_generic: P2 got corrupted opts blob (len=%zu)\n", on); fail = 1; break; }
+      }
+    }
+  }
+
+  for (int i = 2; i < 4; i++) {
+    char nm[16];
+    snprintf(nm, sizeof(nm), "MeleeP%d", i + 1);
+    c[i] = connect_ls_simple(&s, nm, "melee", "melee-native 1.0", rom_sha, zero, 8);
+    if (!c[i] || drive_phase(c[i], PTH_C_READY, 10) != PTH_C_READY || pth_client_slot(c[i]) != i) {
+      fprintf(stderr, "lockstep_generic: P%d failed to seat (slot=%d err='%s')\n",
+              i + 1, c[i] ? pth_client_slot(c[i]) : -1, c[i] ? pth_client_error(c[i]) : "null");
+      fail = 1;
+    }
+  }
+  if (!wait_players(s.h, 4, 1, 5.0)) {
+    fprintf(stderr, "lockstep_generic: server did not report 4 ready players\n");
+    fail = 1;
+  }
+
+  /* Verify P2, P3, P4 all received P1's options blob BEFORE START while still in PTH_C_READY */
+  {
+    const double oend = now_s() + 5.0;
+    while (!(got_opts[1] && got_opts[2] && got_opts[3]) && now_s() < oend) {
+      for (int i = 0; i < 4; i++) if (c[i]) pth_client_poll(c[i], 5);
+      for (int i = 1; i < 4; i++) {
+        if (!c[i] || got_opts[i]) continue;
+        const char *op = NULL; size_t on = 0;
+        if (pth_client_ls_opts(c[i], &op, &on)) {
+          if (on == sizeof(opts_blob) && memcmp(op, opts_blob, sizeof(opts_blob)) == 0) got_opts[i] = 1;
+          else { fprintf(stderr, "lockstep_generic: P%d got corrupted opts blob (len=%zu)\n", i + 1, on); fail = 1; }
+        }
+      }
+    }
+    for (int i = 1; i < 4; i++) {
+      if (!got_opts[i]) {
+        fprintf(stderr, "lockstep_generic: P%d did not receive P1 options blob before START\n", i + 1);
+        fail = 1;
+      }
+      if (c[i] && pth_client_phase(c[i]) != PTH_C_READY) {
+        fprintf(stderr, "lockstep_generic: P%d not in PTH_C_READY before START (phase=%d)\n", i + 1, pth_client_phase(c[i]));
+        fail = 1;
+      }
+    }
+  }
+
+  /* 5th player must be refused (room full, cap 4) */
+  {
+    int mk = ev_mark(&s.el);
+    struct pth_client *c5 = connect_ls_simple(&s, "MeleeP5", "melee", "melee-native 1.0", rom_sha, zero, 8);
+    int ph5 = c5 ? drive_phase(c5, PTH_C_READY, 10) : PTH_C_FAILED;
+    if (!c5 || ph5 != PTH_C_FAILED || pth_client_refuse_code(c5) != PTH_R_FULL ||
+        !strstr(pth_client_error(c5), "room full: melee supports up to 4 players") ||
+        ev_wait(&s.el, mk, PTH_EV_REFUSED, PTH_R_FULL, "melee supports up to 4 players", 5.0) < 1) {
+      fprintf(stderr, "lockstep_generic: 5th joiner ph=%d code=%u err='%s'\n",
+              ph5, c5 ? pth_client_refuse_code(c5) : 0, c5 ? pth_client_error(c5) : "null");
+      fail = 1;
+    }
+    pth_client_free(c5);
+  }
+
+  /* Let PTU1 UDP side channel register before starting */
+  {
+    const double uend = now_s() + 3.0;
+    while (ev_count(&s.el, 0, PTH_EV_LOG, -1, "UDP side channel up") < 4 && now_s() < uend) {
+      for (int i = 0; i < 4; i++) if (c[i]) pth_client_poll(c[i], 5);
+    }
+  }
+
+  /* Start game: no PTH_LS_STATE_REQ and no savestate upload */
+  int mk_play = ev_mark(&s.el);
+  pth_host_start_game(s.h);
+  {
+    const double send_end = now_s() + 10.0;
+    while (now_s() < send_end) {
+      int playing = 0;
+      for (int i = 0; i < 4; i++) {
+        if (!c[i]) continue;
+        int ph = pth_client_poll(c[i], 5);
+        uint32_t rf = 0, sf = 0; unsigned rr = 0; const uint8_t *sp = NULL; size_t sn = 0;
+        if (pth_client_ls_state_req(c[i], &rf, &rr)) {
+          fprintf(stderr, "lockstep_generic: unexpected PTH_LS_STATE_REQ on slot %d (reason=%u)\n", i, rr);
+          fail = 1;
+        }
+        if (pth_client_ls_state(c[i], &sf, &sp, &sn)) {
+          fprintf(stderr, "lockstep_generic: unexpected PTH_LS_STATE on slot %d (frame=%u)\n", i, sf);
+          fail = 1;
+        }
+        if (ph == PTH_C_PLAYING) playing++;
+      }
+      if (playing == 4) break;
+    }
+    for (int i = 0; i < 4; i++) {
+      if (!c[i] || pth_client_phase(c[i]) != PTH_C_PLAYING) {
+        fprintf(stderr, "lockstep_generic: slot %d did not enter PTH_C_PLAYING (phase=%d)\n",
+                i, c[i] ? pth_client_phase(c[i]) : -1);
+        fail = 1;
+      } else {
+        unsigned players = 0, slot = 99, delay = 0, K = 0, pb = 0, fps_x100 = 0, amask = 0;
+        pth_client_start_info(c[i], &players, &slot, &delay, &K);
+        pth_client_ls_start_info(c[i], &pb, &fps_x100, &amask);
+        if (players != 4 || slot != (unsigned)i || pb != 8 || amask != 0x0Fu) {
+          fprintf(stderr, "lockstep_generic: bad start info slot %d (p=%u s=%u pb=%u mask=0x%x)\n",
+                  i, players, slot, pb, amask);
+          fail = 1;
+        }
+      }
+    }
+  }
+
+  /* Play 300 frames with 8-byte pads; inject a hash mismatch on slot 2 at frame 119 */
+  const uint8_t zero_frame[4 * 8] = { 0 };
+  for (uint32_t f = 0; f < 300 && !fail; f++) {
+    for (int i = 0; i < 4; i++) {
+      unsigned d = pth_client_delay_at(c[i], f);
+      for (uint32_t ff = pth_client_next_input(c[i]); ff <= f + d; ff++) {
+        uint8_t pad[8];
+        make_gc_pad((unsigned)i, ff, pad);
+        pth_client_ls_input(c[i], ff, pad, 8);
+      }
+    }
+    const uint8_t *mp[4] = { 0 };
+    unsigned mnp[4] = { 0 }, mpb[4] = { 0 };
+    const double tlim = now_s() + 5.0;
+    for (;;) {
+      int got = 0;
+      for (int i = 0; i < 4; i++) {
+        if (pth_client_ls_inputs(c[i], f, &mp[i], &mnp[i], &mpb[i])) got++;
+      }
+      if (got == 4 || now_s() >= tlim) break;
+      for (int i = 0; i < 4; i++) pth_client_poll(c[i], 2);
+    }
+    for (int i = 0; i < 4; i++) {
+      uint32_t rf = 0, sf = 0; unsigned rr = 0; const uint8_t *sp = NULL; size_t sn = 0;
+      if (pth_client_ls_state_req(c[i], &rf, &rr)) {
+        fprintf(stderr, "lockstep_generic: unexpected mid-game STATE_REQ on slot %d at frame %u\n", i, f);
+        fail = 1;
+      }
+      if (pth_client_ls_state(c[i], &sf, &sp, &sn)) {
+        fprintf(stderr, "lockstep_generic: unexpected mid-game STATE on slot %d at frame %u\n", i, f);
+        fail = 1;
+      }
+      if (!mp[i] || mnp[i] != 4 || mpb[i] != 8) {
+        fprintf(stderr, "lockstep_generic: missing merged inputs on slot %d at frame %u\n", i, f);
+        fail = 1;
+        break;
+      }
+      if (i > 0 && memcmp(mp[i], mp[0], 4 * 8) != 0) {
+        fprintf(stderr, "lockstep_generic: merged inputs differ on slot %d at frame %u\n", i, f);
+        fail = 1;
+        break;
+      }
+    }
+    if (!fail) {
+      if (f < 2) {
+        if (memcmp(mp[0], zero_frame, sizeof(zero_frame)) != 0) {
+          fprintf(stderr, "lockstep_generic: expected zero delay frame %u\n", f);
+          fail = 1;
+        }
+      } else {
+        for (unsigned sl = 0; sl < 4; sl++) {
+          uint8_t exp[8];
+          make_gc_pad(sl, f, exp);
+          if (memcmp(mp[0] + sl * 8, exp, 8) != 0) {
+            fprintf(stderr, "lockstep_generic: wrong pad bytes for slot %u at frame %u\n", sl, f);
+            fail = 1;
+            break;
+          }
+        }
+      }
+    }
+    if (!fail && (f + 1) % 60 == 0) {
+      uint64_t hv = 0x1122334400000000ULL | (uint64_t)f;
+      for (int i = 0; i < 4; i++) {
+        uint64_t hsend = (f == 119 && i == 2) ? (hv ^ 0x55AA55AA55AA55AAULL) : hv;
+        pth_client_hash(c[i], f, hsend);
+      }
+    }
+  }
+
+  /* Flush final hashes and verify hash mismatch was reported without triggering any resync */
+  {
+    const double hend = now_s() + 5.0;
+    unsigned told = 0; /* players that received the PTH_N_DESYNC notice */
+    while (now_s() < hend) {
+      for (int i = 0; i < 4; i++) if (c[i]) {
+        pth_client_poll(c[i], 5);
+        char nt[128];
+        if (pth_client_notice(c[i], nt, sizeof nt) == PTH_N_DESYNC && strstr(nt, "119")) told |= 1u << i;
+      }
+      if (ev_count(&s.el, mk_play, PTH_EV_LOG, -1, "hash mismatch at frame 119") >= 1 &&
+          ev_count(&s.el, mk_play, PTH_EV_NOTICE, PTH_N_DESYNC, "119") >= 1 && told == 0xF)
+        break;
+    }
+    if (told != 0xF) {
+      fprintf(stderr, "lockstep_generic: desync notice reached players mask %x, expected f\n", told);
+      fail = 1;
+    }
+    for (int i = 0; i < 4; i++) {
+      if (!c[i]) continue;
+      uint32_t rf = 0, sf = 0; unsigned rr = 0; const uint8_t *sp = NULL; size_t sn = 0;
+      if (pth_client_ls_state_req(c[i], &rf, &rr) || pth_client_ls_state(c[i], &sf, &sp, &sn)) {
+        fprintf(stderr, "lockstep_generic: hash mismatch triggered resync state traffic on slot %d\n", i);
+        fail = 1;
+      }
+      if (pth_client_phase(c[i]) != PTH_C_PLAYING) {
+        fprintf(stderr, "lockstep_generic: slot %d left PLAYING unexpectedly (phase=%d)\n", i, pth_client_phase(c[i]));
+        fail = 1;
+      }
+    }
+    struct pth_player_stats ps[4];
+    int nps = pth_host_stats(s.h, ps, 4);
+    if (nps != 4) {
+      fprintf(stderr, "lockstep_generic: expected 4 players in stats, got %d\n", nps);
+      fail = 1;
+    }
+    for (int i = 0; i < nps; i++) {
+      if (ps[i].frame < 300 || ps[i].resyncs != 0) {
+        fprintf(stderr, "lockstep_generic: bad stats slot %d (frame=%u resyncs=%u)\n",
+                ps[i].slot, ps[i].frame, ps[i].resyncs);
+        fail = 1;
+      }
+    }
+    if (ev_count(&s.el, mk_play, PTH_EV_LOG, -1, "hash mismatch at frame 119") < 1 ||
+        ev_count(&s.el, mk_play, PTH_EV_NOTICE, PTH_N_DESYNC, "119") < 1) {
+      fprintf(stderr, "lockstep_generic: hash mismatch at frame 119 was not logged/emitted\n");
+      fail = 1;
+    }
+    if (ev_count(&s.el, mk_play, PTH_EV_RESYNC, -1, NULL) != 0) {
+      fprintf(stderr, "lockstep_generic: hash mismatch triggered PTH_EV_RESYNC\n");
+      fail = 1;
+    }
+    if (ev_count(&s.el, mk_play, PTH_EV_ENDED, -1, NULL) != 0) {
+      fprintf(stderr, "lockstep_generic: game ended unexpectedly on hash mismatch\n");
+      fail = 1;
+    }
+    if (ev_count(&s.el, 0, PTH_EV_LOG, -1, "UDP side channel up") < 4) {
+      fprintf(stderr, "lockstep_generic: UDP side channel not up on all 4 clients\n");
+      fail = 1;
+    }
+  }
+
+  for (int i = 0; i < 4; i++) pth_client_free(c[i]);
+  /* Once all players disconnect, generic room must reset its detected system id back to empty */
+  {
+    const double cend = now_s() + 3.0;
+    while (now_s() < cend && pth_host_room_sys(s.h, rsys, sizeof(rsys)) != 0) msleep(10);
+    if (rsys[0] != 0) {
+      fprintf(stderr, "lockstep_generic: room_sys did not reset after empty (still '%s')\n", rsys);
+      fail = 1;
+    }
+  }
+  srv_stop(&s);
+
+  /* Also verify cfg.sys_id = "any" and pad_bytes = 16 (max supported pad size) */
+  struct srv s2;
+  if (srv_start_ex(&s2, PTH_KIND_LOCKSTEP, "any", 4, 60.0, 1, 48061, 48065, work_dir)) {
+    fprintf(stderr, "lockstep_generic: 'any' server failed to open\n");
+    return 1;
+  }
+  struct pth_client *ca = connect_ls_simple(&s2, "Pad16P1", "pad16", "native16 1.0", rom_sha, zero, 16);
+  if (!ca || drive_phase(ca, PTH_C_READY, 10) != PTH_C_READY || !wait_players(s2.h, 1, 1, 5.0)) {
+    fprintf(stderr, "lockstep_generic: pad_bytes=16 client failed (err='%s')\n", ca ? pth_client_error(ca) : "null");
+    fail = 1;
+  }
+  if (pth_host_room_sys(s2.h, rsys, sizeof(rsys)) <= 0 || strcmp(rsys, "pad16") != 0) {
+    fprintf(stderr, "lockstep_generic: 'any' room expected 'pad16', got '%s'\n", rsys);
+    fail = 1;
+  }
+  struct pth_client *cb = connect_ls_simple(&s2, "OtherSys", "nes", "FCEUmm 1.0", rom_sha, zero, 2);
+  int phb = cb ? drive_phase(cb, PTH_C_READY, 10) : PTH_C_FAILED;
+  if (!cb || phb != PTH_C_FAILED || pth_client_refuse_code(cb) != PTH_R_SYSTEM) {
+    fprintf(stderr, "lockstep_generic: 'any' room did not refuse 'nes' (ph=%d code=%u)\n",
+            phb, cb ? pth_client_refuse_code(cb) : 0);
+    fail = 1;
+  }
+  pth_client_free(cb);
+  pth_client_free(ca);
+  srv_stop(&s2);
+  return fail;
+}
+
 int main(int argc, char **argv)
 {
   if (argc < 4) {
@@ -1447,6 +1840,12 @@ int main(int argc, char **argv)
   /* h) local key (127.0.0.1 auth + 300 frames with paired client; non-127.0.0.1 / zero key / closed room refused) */
   f = test_localkey(core_so, rom_path, rom, rom_n, rom_sha, work_dir);
   printf("RESULT lockstep_localkey=%s\n", f ? "FAIL" : "PASS");
+  fflush(stdout);
+  any_fail |= f;
+
+  /* i) generic open lockstep room (sys_id NULL/"any", no_resync, cap 4, pad_bytes 8 & 16, opts blob, no-resync hash mismatch) */
+  f = test_generic(rom_sha, work_dir);
+  printf("RESULT lockstep_generic=%s\n", f ? "FAIL" : "PASS");
   fflush(stdout);
   any_fail |= f;
 

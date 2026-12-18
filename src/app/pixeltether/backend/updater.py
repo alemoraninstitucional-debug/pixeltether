@@ -330,8 +330,8 @@ def fetch(url, dest=None, limit=MAX_API_BYTES, accept=ACCEPT_API, timeout=TIMEOU
 
 
 # -- check ------------------------------------------------------------------------------------
-def check(fetcher=None, timeout=TIMEOUT):
-    """timeout: seconds per request (the automatic check at launch uses about 5)."""
+def list_releases(fetcher=None, timeout=TIMEOUT):
+    """Every release of the repository (all pages, pre-releases included), as the API lists them."""
     fetcher = fetcher or fetch
     url = os.environ.get("PT_UPDATE_API") if _test_mode() and os.environ.get("PT_UPDATE_API") else API_URL
     data = []
@@ -347,6 +347,13 @@ def check(fetcher=None, timeout=TIMEOUT):
         data += chunk
         if len(chunk) < PER_PAGE or url.startswith("file://"):
             break
+    return data
+
+
+def check(fetcher=None, timeout=TIMEOUT):
+    """timeout: seconds per request (the automatic check at launch uses about 5)."""
+    fetcher = fetcher or fetch
+    data = list_releases(fetcher, timeout)
     rels = [r for r in data if isinstance(r, dict) and not r.get("draft") and parse_version(r.get("tag_name"))
             and str(r.get("tag_name")).lstrip().lower().startswith("v")]
     if not rels:

@@ -29,14 +29,21 @@ enum class Sys(
     PSX("psx", R.string.name_psx, listOf("cue", "bin", "img", "iso", "chd", "pbp", "m3u", "exe"), listOf("libpcsx_rearmed_libretro.so"), 2, 59.94),
     // Mupen64Plus-Next (EXPERIMENTAL, consoles only, arm64 devices with the same GPU-type settings): the phone hosts the room as a
     // relay-only server (up to 4 players, 6-byte pads) but does not play N64 itself yet (no core bundled), so it is not a Play-screen system
-    N64("n64", R.string.sys_n64, listOf("n64", "z64", "v64", "zip"), emptyList(), 4, 60.0);
+    N64("n64", R.string.sys_n64, listOf("n64", "z64", "v64", "zip"), emptyList(), 4, 60.0),
+    // Open lockstep room ("Game room" / "Sala de juego"): relays controller inputs only (up to 4 players, pad_bytes up to 16,
+    // no savestate/resync) for native games such as the Melee port; asks for no ROM and the phone does not play in it
+    GENERIC("any", R.string.sys_generic, emptyList(), emptyList(), 4, 60.0);
 
-    /** false for N64: the phone only hosts that room (no emulator of its own for it yet): not offered on the Play screen / pad editor */
-    val playsOnPhone: Boolean get() = this != N64
+    /** true for the generic open lockstep room ("Game room" / "Sala de juego") */
+    val isGeneric: Boolean get() = this == GENERIC
+    /** true when games cannot upload savestates (no PTH_LS_STATE_REQ, hash mismatch logs/events only) */
+    val noResync: Boolean get() = this == GENERIC
+    /** false for N64 and Game room: the phone only hosts that room (not offered on the Play screen / pad editor) */
+    val playsOnPhone: Boolean get() = this != N64 && this != GENERIC
 
-    /** true for the relay rooms: star lockstep (NES, SNES, Neo Geo, PS1) and the GB/GBC serial relay. In both the phone's
-     *  server runs no emulator and the phone plays as a loopback client through its own core; GBA uses gpSP twins */
-    val isLockstep: Boolean get() = this == NES || this == SNES || this == NEOGEO || this == GB || this == PSX || this == N64
+    /** true for the relay rooms: star lockstep (NES, SNES, Neo Geo, PS1, N64, generic Game room) and the GB/GBC serial relay.
+     *  In all of them the phone's server runs no emulator; GBA uses gpSP twins */
+    val isLockstep: Boolean get() = this == NES || this == SNES || this == NEOGEO || this == GB || this == PSX || this == N64 || this == GENERIC
     /** pt_host room kind: 0 GBA twins, 1 lockstep, 2 GB/GBC serial relay (different games allowed) */
     val roomKind: Int get() = when (this) { GBA -> NativeHost.KIND_LINKED; GB -> NativeHost.KIND_SERIAL; else -> NativeHost.KIND_LOCKSTEP }
     val supportsRoom: Boolean get() = this == GBA || isLockstep
@@ -50,6 +57,7 @@ enum class Sys(
         NEOGEO -> "libneogeo_pixeltether_libretro.so"
         PSX -> "libpsx_pixeltether_libretro.so"
         N64 -> "libn64_pixeltether_libretro.so"      // never bundled: the phone does not play N64
+        GENERIC -> ""                                // host-only: native games run on the players' devices
     }
 
     /** on-screen buttons (libretro bit, label, slot in the button cluster) */
@@ -68,6 +76,7 @@ enum class Sys(
             PadBtn(GamepadMap.L, "L1", 10, "l1"), PadBtn(GamepadMap.R, "R1", 11, "r1"),
             PadBtn(GamepadMap.L2, "L2", 12, "l2"), PadBtn(GamepadMap.R2, "R2", 13, "r2"))
         N64 -> emptyList()                            // host-only for now: no on-screen pad
+        GENERIC -> emptyList()                        // host-only: no on-screen pad
     }
 
     val selectLabel get() = if (this == NEOGEO) "COIN" else "SELECT"

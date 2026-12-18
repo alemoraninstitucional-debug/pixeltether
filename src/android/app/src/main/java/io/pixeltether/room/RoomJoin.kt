@@ -38,6 +38,12 @@ object RoomJoin {
     /** true while the other phone hosts a game room (GBA or lockstep, not a console link) */
     @Volatile var gameRoom = false
         private set
+    /** IP address of the joined room host (e.g. 192.168.49.1 or 192.168.77.1). */
+    @Volatile var hostIp = ""
+        private set
+    /** Active Wi-Fi Direct Network object (passed to the :nativegame process so its sockets route to the room). */
+    @Volatile var activeNetwork: Network? = null
+        private set
     val isJoined get() = joinedRoom != null
     private var callback: ConnectivityManager.NetworkCallback? = null
     private val main = Handler(Looper.getMainLooper())
@@ -63,6 +69,7 @@ object RoomJoin {
             override fun onAvailable(n: Network) {
                 if (done) return
                 done = true
+                activeNetwork = n
                 cm.bindProcessToNetwork(n)               // pairing, heartbeats and game sockets use the room's Wi-Fi
                 val lp = cm.getLinkProperties(n)
                 val host = (if (Build.VERSION.SDK_INT >= 30) lp?.dhcpServerAddress?.hostAddress else null)
@@ -103,7 +110,7 @@ object RoomJoin {
                 val game = org.json.JSONObject(NetLink.status()).optString("peer_kind") == "android_host"
                 main.post {
                     if (my != attempt) return@post
-                    joinedRoom = roomName(ssid); gameRoom = game
+                    joinedRoom = roomName(ssid); gameRoom = game; hostIp = host
                     RoomLog.add(app, "joined ${if (game) "the game room" else "the console link"} of ${roomName(ssid)} at $host")
                     RoomState.changed()
                     l.onJoined(roomName(ssid))
@@ -122,8 +129,9 @@ object RoomJoin {
         val cm = ctx.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         if (!RoomState.isConsoleActive && !RoomState.isLocalLockstep) try { NetLink.close() } catch (_: Exception) {}
         try { cm.bindProcessToNetwork(null) } catch (_: Exception) {}
+        activeNetwork = null
         callback?.let { try { cm.unregisterNetworkCallback(it) } catch (_: Exception) {} }
         callback = null
-        if (joinedRoom != null) { joinedRoom = null; gameRoom = false; RoomState.changed() }
+        if (joinedRoom != null) { joinedRoom = null; gameRoom = false; hostIp = ""; RoomState.changed() }
     }
 }

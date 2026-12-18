@@ -69,7 +69,29 @@ class App(object):
         self._quit_when_teardown_done = False
         self.splash_t0 = None               # start-up splash (ui/splash.py): only the real launcher starts it
         self.splash_until = None
+        self.prelaunch = None               # the Melee pre-launch screen when the app runs only to show that menu
         self.refresh_status()
+
+    # -- Melee pre-launch mode (ui/melee_screens.py): the app is the menu shown before the game starts ----------------
+    def start_melee_prelaunch(self, env_file, store=None, rng=None):
+        from .melee_screens import MeleePrelaunchScreen
+        scr = MeleePrelaunchScreen(env_file, store=store, rng=rng)
+        self.prelaunch = scr
+        self.stack = [scr]
+        self._sync_keys()
+        scr.on_enter(self)
+        return scr
+
+    def feed_raw(self, ev, which=None):
+        """Every decoded pad event, before the mapper turns it into actions: the pad test, the stick calibration and
+        the button remap read the pad itself; in the pre-launch menu any event stops the auto-start countdown."""
+        if ev is None or ev[0] in ("quit", "resize", "device"):
+            return
+        if self.prelaunch is not None:
+            self.prelaunch.touch(self)
+        fn = getattr(self.screen, "on_raw", None)
+        if fn:
+            fn(self, ev, which)
 
     def start_splash(self):
         from . import splash
@@ -254,6 +276,9 @@ class App(object):
         too) is only used by callers that ask for it."""
         if self.exit_at is not None:
             return
+        if self.prelaunch is not None:          # Start+Select / closing the window in the Melee menu: back to Ports
+            self.prelaunch.finish(self, "back")
+            return
         self.refresh_status()
         if self.connected:
             if teardown:
@@ -311,6 +336,8 @@ class App(object):
             return
         log.debug("input: %s (screen %s%s)", action, type(self.screen).__name__,
                   ", dialog" if self.dialog else "")
+        if self.prelaunch is not None:
+            self.prelaunch.touch(self)
         if action == inp.QUIT:
             self.dialog = None
             self.do_exit(teardown=False)
@@ -473,6 +500,11 @@ class App(object):
 
     def tick(self):
         self.worker.poll()
+        if self.prelaunch is not None:          # the Melee menu: the link status and the screen only, nothing else
+            if self.now() >= self._next_status:
+                self.refresh_status()
+            self.screen.on_tick(self)
+            return
         self._ask_board()
         now = self.now()
         if now >= self._next_status:

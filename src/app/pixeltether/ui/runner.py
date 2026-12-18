@@ -57,9 +57,13 @@ def main(argv=None):
 def run(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     windowed = parse_size(os.environ.get("PIXELTETHER_WINDOWED"))
+    melee_env = None            # --melee-prelaunch --melee-env FILE: only the menu shown before Melee starts
     for i, a in enumerate(argv):
         if a == "--windowed" and i + 1 < len(argv):
             windowed = parse_size(argv[i + 1])
+        if a == "--melee-env" and i + 1 < len(argv):
+            melee_env = argv[i + 1]
+    prelaunch = "--melee-prelaunch" in argv and bool(melee_env)
     from .render import SDLCanvas
     from .sdl import SDLError
     try:
@@ -73,14 +77,18 @@ def run(argv=None):
     i18n = I18n(lang=settings.language)
     worker = Worker(Backend())
     app = App(i18n, settings, worker)
-    if os.environ.get("PIXELTETHER_NO_SPLASH") != "1":
-        app.start_splash()
-    # the Wi-Fi state at launch (radio, network, tethering): leaving a link restores exactly this
-    worker.submit(["wifi", "baseline"], None, 30.0)
-    # quiet update check (own thread, ~5 s, only works when there is already internet; never changes the network)
-    if os.environ.get("PIXELTETHER_NO_UPDATE_CHECK") != "1":
-        from . import update
-        update.auto_check(app)
+    if prelaunch:
+        # the Melee menu never touches the network or the link: no splash, no Wi-Fi baseline, no update check
+        app.start_melee_prelaunch(melee_env)
+    else:
+        if os.environ.get("PIXELTETHER_NO_SPLASH") != "1":
+            app.start_splash()
+        # the Wi-Fi state at launch (radio, network, tethering): leaving a link restores exactly this
+        worker.submit(["wifi", "baseline"], None, 30.0)
+        # quiet update check (own thread, ~5 s, only works when there is already internet; never changes the network)
+        if os.environ.get("PIXELTETHER_NO_UPDATE_CHECK") != "1":
+            from . import update
+            update.auto_check(app)
     pad = app.pad
     pad.devices = canvas.devices
     mapper = inp.InputMapper(pad=pad)
@@ -92,7 +100,9 @@ def run(argv=None):
     try:
         while not app.quit:
             for raw in canvas.poll_events():
-                for action in mapper.feed(inp.decode(raw), app.now(), inp.which_of(raw)):
+                ev = inp.decode(raw)
+                app.feed_raw(ev, inp.which_of(raw))
+                for action in mapper.feed(ev, app.now(), inp.which_of(raw)):
                     app.handle(action)
             for action in mapper.tick(app.now()):
                 app.handle(action)

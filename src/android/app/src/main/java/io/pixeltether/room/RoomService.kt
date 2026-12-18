@@ -31,6 +31,15 @@ class RoomService : Service(), WifiDirectRoom.Callback {
         const val ACTION_START = "start"; const val ACTION_END = "end"; const val ACTION_ANSWER = "answer"
         const val ACTION_PAUSE = "pause"
         const val ACTION_CONFIRM_PAIR = "confirm_pair"; const val ACTION_REJECT_PAIR = "reject_pair"
+        const val ACTION_SNAPSHOT = "snapshot"
+        const val BROADCAST_ROOM_STATE = "io.pixeltether.room.ROOM_STATE"
+        const val EXTRA_SNAP_HOST_OPEN = "host_open"
+        const val EXTRA_SNAP_PLAYING = "playing"
+        const val EXTRA_SNAP_READY = "ready"
+        const val EXTRA_SNAP_ISSUE = "issue"
+        const val EXTRA_SNAP_ASK_SID = "ask_sid"
+        const val EXTRA_SNAP_ASK_WHO = "ask_who"
+        const val EXTRA_SNAP_SUMMARY = "summary"
         const val EXTRA_NAME = "name"; const val EXTRA_SYS = "sys"; const val EXTRA_SID = "sid"; const val EXTRA_OK = "ok"
         const val KEEP_MAX = 32L * 1024 * 1024
         private const val CH = "room"; private const val NOTE_ID = 1
@@ -89,6 +98,11 @@ class RoomService : Service(), WifiDirectRoom.Callback {
                 val sid = intent.getStringExtra(EXTRA_SID).orEmpty()
                 if (sid.isNotEmpty()) NativeHost.answer(sid, intent.getBooleanExtra(EXTRA_OK, false))
                 RoomState.asks.removeAll { it.first == sid }; RoomState.changed()
+                if (RoomState.localNativeGameId.isNotEmpty()) broadcastNativeSnapshot()
+            }
+            ACTION_SNAPSHOT -> {
+                broadcastNativeSnapshot()
+                if (!serverUp && !consoleMode && room == null) stopSelf(startId)
             }
             ACTION_CONFIRM_PAIR -> if (consoleMode && netLinkUp) { NetLink.confirm(); pollConsoleOnce() }
             ACTION_REJECT_PAIR -> if (consoleMode && netLinkUp) { NetLink.reject(); pollConsoleOnce() }
@@ -172,19 +186,33 @@ class RoomService : Service(), WifiDirectRoom.Callback {
         val sys = File(filesDir, "system").apply { mkdirs() }
         if (roomSys.isLockstep) {
             // Non-GBA lockstep room: server relays inputs only (0 emulators inside pt_host).
+            val sysId = if (roomSys.isGeneric) "" else roomSys.id
             val rc = NativeHost.start(dir.absolutePath, sys.absolutePath, name, TrustList.ABI, "", "", "",
-                ownerIp, roomSys.maxPlayers, 0, 0, roomSys.roomKind, roomSys.id, roomSys.fps)
+                ownerIp, roomSys.maxPlayers, 0, 0, roomSys.roomKind, sysId, roomSys.fps, roomSys.noResync)
             if (rc != 0) { close(getString(R.string.err_server, rc)); return }
             serverUp = true
             RoomState.roomName = name; RoomState.roomSys = roomSys; RoomState.maxPlayers = roomSys.maxPlayers
-            RoomState.localSlot = -1; RoomState.localLockstep = false; RoomState.message = ""
-            if (RoomPrefs.playLocal(this) && roomSys.playsOnPhone) {      // N64: the phone only hosts
+            RoomState.detectedSys = ""
+            RoomState.localSlot = -1; RoomState.localLockstep = false; RoomState.localNativeGameId = ""; RoomState.message = ""
+            if (RoomPrefs.playLocal(this) && roomSys.playsOnPhone) {      // emulated lockstep rooms
                 // Phone plays as a normal lockstep player connecting to 127.0.0.1 via @pixeltether-link.
                 try { android.system.Os.setenv("PIXELTETHER_NAME", name.take(31), true) } catch (_: Exception) {}
                 val nlDir = File(filesDir, "netlink-local").apply { mkdirs() }
                 val err = NetLink.openLocalRoom(name.take(24), name.take(24), nlDir.absolutePath, true)
                 if (err != null) RoomState.message = getString(R.string.err_local, err)
                 else { netLinkUp = true; RoomState.localLockstep = true }
+            } else if (roomSys.isGeneric && RoomPrefs.playLocalNative(this)) {
+                // Game room with "Play on this phone": register pth_host_local_key via NetLink.openLocalRoom
+                // so NativeGameActivity joins 127.0.0.1 as a normal player slot.
+                val ng = NativeGames.readyGameById(this, RoomPrefs.localNativeGameId(this))
+                    ?: NativeGames.readyGames(this).firstOrNull()
+                if (ng != null) {
+                    try { android.system.Os.setenv("PIXELTETHER_NAME", name.take(31), true) } catch (_: Exception) {}
+                    val nlDir = File(filesDir, "netlink-local").apply { mkdirs() }
+                    val err = NetLink.openLocalRoom(name.take(24), name.take(24), nlDir.absolutePath, true)
+                    if (err != null) RoomState.message = getString(R.string.err_local, err)
+                    else { netLinkUp = true; RoomState.localLockstep = true; RoomState.localNativeGameId = ng.id }
+                }
             }
             RoomState.phase = RoomState.Phase.OPEN; RoomState.ssid = ssid; RoomState.ownerIp = ownerIp
             val openMsg = getString(R.string.status_open_sys, name, getString(roomSys.nameRes))
@@ -203,7 +231,7 @@ class RoomService : Service(), WifiDirectRoom.Callback {
         val extra = TrustList.downloadedTwins(this, dir)
         val rc = NativeHost.start(dir.absolutePath, sys.absolutePath, name, TrustList.ABI, TrustList.current(this),
             (paths + extra.map { it.second }).joinToString("\n"), (ids + extra.map { it.first }).joinToString("\n"),
-            ownerIp, 4, if (RoomState.jit) 0 else 1, 0, NativeHost.KIND_LINKED, Sys.GBA.id, 0.0)   // 0 = adaptive shared delay (was fixed 2: field, a console
+            ownerIp, 4, if (RoomState.jit) 0 else 1, 0, NativeHost.KIND_LINKED, Sys.GBA.id, 0.0, false)   // 0 = adaptive shared delay (was fixed 2: field, a console
                                                           // with 33 ms RTT/jitter waited on 75% of the frames)
         if (rc != 0) { close(getString(R.string.err_server, rc)); return }
         serverUp = true
@@ -336,6 +364,17 @@ class RoomService : Service(), WifiDirectRoom.Callback {
             }
         }
         for (i in 0..3) if (!seen[i]) RoomState.slots[i] = RoomState.Slot()
+        if (RoomState.roomSys.isGeneric) {
+            val prevSys = RoomState.detectedSys
+            val det = NativeHost.roomSys()
+            RoomState.detectedSys = det
+            if (det != prevSys && RoomState.phase == RoomState.Phase.OPEN) {
+                val label = det.ifEmpty { getString(roomSys.nameRes) }
+                val msg = getString(R.string.status_open_sys, name, label)
+                RoomState.message = msg
+                updateNote(msg)
+            }
+        }
     }
 
     private var tick = 0
@@ -349,6 +388,7 @@ class RoomService : Service(), WifiDirectRoom.Callback {
             if (++tick % 5 == 0) {
                 syncPlayers()
                 RoomState.changed()
+                if (RoomState.localNativeGameId.isNotEmpty()) broadcastNativeSnapshot()
             }
             main.postDelayed(this, 100)
         }
@@ -395,6 +435,35 @@ class RoomService : Service(), WifiDirectRoom.Callback {
             NativeHost.EV_RESYNC -> if (e.slot in 0..3) RoomState.slots[e.slot].resyncs++
         }
         RoomState.changed()
+        if (RoomState.localNativeGameId.isNotEmpty()) broadcastNativeSnapshot()
+    }
+
+    private fun slotStateLabel(s: Int) = when (s) {
+        1 -> getString(R.string.st_joined); 2 -> getString(R.string.st_uploading); 3 -> getString(R.string.st_ready)
+        4 -> getString(R.string.st_playing); 5 -> getString(R.string.st_gone); else -> "-"
+    }
+
+    /** Publishes a compact room snapshot to the isolated :nativegame process for its host overlay UI. */
+    private fun broadcastNativeSnapshot() {
+        val hostOpen = RoomState.isLocalLockstep && RoomState.phase == RoomState.Phase.OPEN
+        val playing = RoomState.isLocalLockstep && RoomState.phase == RoomState.Phase.PLAYING
+        val ready = if (hostOpen) RoomState.slots.take(RoomState.maxPlayers).count { it.state == 3 } else 0
+        val ask = if (RoomState.isLocalLockstep) RoomState.asks.firstOrNull() else null
+        val ps = if (serverUp) NativeHost.players() else emptyList()
+        val summary = if (ps.isEmpty()) RoomState.message else ps.joinToString("\n\n") { p ->
+            getString(R.string.stat_card, p.slot + 1, p.name, slotStateLabel(p.state), p.rttMs, p.delay, p.lead, p.resyncs, p.frame)
+        }
+        sendBroadcast(
+            Intent(BROADCAST_ROOM_STATE)
+                .setPackage(packageName)
+                .putExtra(EXTRA_SNAP_HOST_OPEN, hostOpen)
+                .putExtra(EXTRA_SNAP_PLAYING, playing)
+                .putExtra(EXTRA_SNAP_READY, ready)
+                .putExtra(EXTRA_SNAP_ISSUE, RoomState.lastIssue)
+                .putExtra(EXTRA_SNAP_ASK_SID, ask?.first.orEmpty())
+                .putExtra(EXTRA_SNAP_ASK_WHO, ask?.second.orEmpty())
+                .putExtra(EXTRA_SNAP_SUMMARY, summary)
+        )
     }
 
     private fun updateNote(text: String) {
@@ -467,6 +536,7 @@ class RoomService : Service(), WifiDirectRoom.Callback {
         RoomState.phase = if (error != null) RoomState.Phase.FAILED else RoomState.Phase.CLOSED
         RoomState.message = error ?: getString(R.string.status_closed)
         RoomState.changed()
+        broadcastNativeSnapshot()
         running = false
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()

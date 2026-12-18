@@ -136,6 +136,11 @@ class Settings:
         self.data["version"] = VERSION
         return save(self.data, self.path)
 
+    def save(self):
+        """Write the settings as they are now (used by the Melee menu, which keeps its own section)."""
+        self.data["version"] = VERSION
+        return save(self.data, self.path)
+
     def set_language(self, lang):
         if lang not in LANGUAGES:
             return False
