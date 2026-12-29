@@ -75,13 +75,20 @@ class MuosStrategy(FwBase):
         self.assertEqual((rc, r["registered"]), (0, []), r)
         self.assertEqual(self.tree_snapshot(), before)
 
-    def test_user_edit_of_registration_blocks_uninstall(self):
+    def test_user_edit_of_registration_is_kept_and_only_our_entry_goes(self):
         self.run_cmd("install")
         p = "%s/Nintendo Game Boy Advance.json" % MANIFEST_REL
-        self.write(p, self.read(p).decode() + "\n")
+        d = json.loads(self.read(p))
+        d["libretro"]["mine"] = {"name": "Mine", "core": "mine_libretro.so"}
+        self.write(p, json.dumps(d))
         rc, r = self.run_cmd("uninstall", "gpsp")
-        self.assertEqual((rc, r["error"]), (1, "msg.default_modified"))
-        self.assertTrue(os.path.isfile(os.path.join(self.root, "opt/muos/share/core/gpsp_pixeltether_libretro.so")))
+        self.assertEqual(rc, 0, r)
+        self.assertFalse(os.path.exists(os.path.join(self.root, "opt/muos/share/core/gpsp_pixeltether_libretro.so")))
+        want = {k: v for k, v in d["libretro"].items() if v["core"] != "gpsp_pixeltether_libretro.so"}
+        self.assertEqual(len(want), len(d["libretro"]) - 1)
+        after = json.loads(self.read(p))
+        self.assertEqual(after["libretro"], want)
+        self.assertEqual({k: v for k, v in after.items() if k != "libretro"}, {k: v for k, v in d.items() if k != "libretro"})
 
     def test_unknown_manifest_layout_installs_but_warns(self):
         os.system("rm -rf '%s'" % os.path.join(self.root, "opt/muos/share/info/manifest"))

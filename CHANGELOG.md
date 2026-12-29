@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.10.19 — 2026-12-29 (tested on PC, not run on a console)
+
+muOS 2612 (RG34XX-SP) and cores that vanish after a reboot. cores.persistence() works out where the cores folder really
+is (symlinks, tmpfs/ramfs, RAM disk, overlay upperdir); a folder in memory is replaced by the permanent MUOS/port/core
+only when that muOS links it at boot (checked in its own scripts), else nothing is installed or assigned
+(msg.core_dir_not_persistent). At start the app says when an installed core is missing and offers Repair. Launcher works
+without stage.sh; 2612 controller maps, muxretro path and one-JSON-per-system definitions (a leftover 2606 core.json is
+ignored). Uninstall takes only our entries out of muOS's definitions and is refused while muOS still assigns the core.
+Governor, control and content profiles are never written. Install screen and README: cores first, then SP Kit overlays.
+Cores unchanged (gpSP 2.3.13, Gambatte 1.4.0). Evidence: backend 1286, UI 463, core batteries (Gambatte 330 x 5 builds, gpSP
+100 cycles x 4, mixed versions; t_mixver.sh expected a fixed 0.8.2 label, now any version). The packaged app on a
+copy-on-write layer over the real RG34XX-SP 2612 image: install, simulated reboot, repair, update, uninstall, hashes of
+.gov/.con/.rac, info/content, device/config and stock definitions identical; and over a real R36S 2606.0 port image with
+its own boot linker.
+
 ## v0.10.18 — 2026-12-18 (pre-release, AI-generated, tested on PC)
 
 Melee (PortMaster port, EXPERIMENTAL): patch manager under Cores (find the port, list the disc by name only, apply /

@@ -125,10 +125,12 @@ def _muos(root, osr):
         "core_info_dirs": ["/opt/muos/share/emulator/retroarch/info", "/opt/muos/share/info/core_info"],
         "core_install": {
             "strategy": "dir", "register": "muos_manifest", "frontend_restart": False,
-            "manifest_base": "/opt/muos/share/info/manifest/core",      # legacy folder layout (< 2606.0)
-            "manifest_user": "/run/muos/storage/info/manifest/core",    # legacy user folder layout
-            "manifest_file_base": "/opt/muos/share/info/manifest/core.json",    # muOS 2606.0+ stock core.json
-            "manifest_file_user": "/run/muos/storage/info/manifest/core.json",  # muOS 2606.0+ user core.json
+            # one JSON per system, core/<Brand>/<System>.json: before 2606 and again from 2612 on (2612 image checked)
+            "manifest_base": "/opt/muos/share/info/manifest/core",
+            "manifest_user": "/run/muos/storage/info/manifest/core",
+            # a single core.json for every system: muOS 2606 only (2612 splits a user's one at boot, manifest.sh)
+            "manifest_file_base": "/opt/muos/share/info/manifest/core.json",
+            "manifest_file_user": "/run/muos/storage/info/manifest/core.json",
             "select_via": "muOS Core Assign (user manifest entry); per-folder default via override script",
         },
         "default_assign": {

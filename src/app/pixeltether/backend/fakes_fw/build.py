@@ -8,6 +8,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 OS_RELEASE = {
     "muos": None,
     "muos_2606": None,
+    "muos_2612": None,
     "arkos": 'NAME="Ubuntu"\nID=ubuntu\nVERSION_ID="19.10"\n',
     "darkos": 'NAME="Debian GNU/Linux"\nID=debian\nVERSION_ID="12"\n',
     "rocknix": 'NAME="ROCKNIX"\nOS_NAME="ROCKNIX"\nVERSION_ID="20250101"\n',
@@ -106,6 +107,15 @@ MUOS_2606_SYSTEMS = (
     ("SNK Neo Geo", "FBNeo", ("fbneo",),
      ["neogeo", "neo geo", "snk neo geo"]),
 )
+# muOS 2612 per-system manifest layout (<Brand>/<System>.json, lowercase libretro keys, runtime "libretro")
+MUOS_2612_SYSTEMS = (
+    ("Nintendo", "Nintendo Game Boy Advance", "mgba", ("mgba", "gpsp"), ["gba"]),
+    ("Nintendo", "Nintendo Game Boy", "gambatte", ("gambatte",), ["gb"]),
+    ("Nintendo", "Nintendo Game Boy Color", "gambatte", ("gambatte",), ["gbc"]),
+    ("Nintendo", "Nintendo NES - Famicom", "fceumm", ("fceumm", "nestopia"), ["nes", "fc"]),
+    ("Nintendo", "Nintendo SNES - SFC", "snes9x", ("snes9x",), ["snes", "sfc"]),
+    ("SNK", "SNK Neo Geo", "fbneo", ("fbneo",), ["neogeo"]),
+)
 
 
 def es_systems_ra(extra="", emulator="retroarch"):
@@ -137,6 +147,19 @@ def muos_manifest_single(root):
                     "folders": list(folders), "libretro": ents}
     _w(root, "/opt/muos/share/info/manifest/core.json", json.dumps(doc, indent=4) + "\n")
     os.makedirs(os.path.join(root, "run/muos/storage/info/manifest"), exist_ok=True)
+
+
+def muos_manifest_2612(root):
+    names = {"mgba": "mGBA", "gpsp": "gpSP", "gambatte": "Gambatte",
+             "fceumm": "FCEUmm", "nestopia": "Nestopia", "snes9x": "Snes9x", "fbneo": "FBNeo"}
+    for brand, sysname, dflt, stock, friendly in MUOS_2612_SYSTEMS:
+        ents = {c: {"name": names[c], "core": "%s_libretro.so" % c, "config": names[c],
+                    "bios_required": 0} for c in stock}
+        doc = {"catalogue": sysname, "lookup": 0, "default": dflt, "friendly": list(friendly),
+               "libretro": ents, "runtime": "libretro"}
+        _w(root, "/opt/muos/share/info/manifest/core/%s/%s.json" % (brand, sysname),
+           json.dumps(doc, indent=4) + "\n")
+    os.makedirs(os.path.join(root, "run/muos/storage/info/manifest/core"), exist_ok=True)
 
 
 def _w(root, path, text="", mode=None):
@@ -191,13 +214,15 @@ def make(kind, root, retroarch_cfg=None, ra_arch="aarch64", libc="2.28"):
     osr = OS_RELEASE[kind]
     if osr:
         _w(root, "/etc/os-release", osr)
-    if kind in ("muos", "muos_2606"):
+    if kind in ("muos", "muos_2606", "muos_2612"):
         os.makedirs(os.path.join(root, "opt/muos/share/core"))
         os.makedirs(os.path.join(root, "opt/muos/share/info/core_info"))
         os.makedirs(os.path.join(root, "opt/muos/share/info/override"))
         rom_dirs = ("Nintendo Game Boy Advance", "Nintendo Game Boy", "Nintendo Game Boy Color")
         if kind == "muos_2606":
             rom_dirs += ("Nintendo NES-Famicom", "Nintendo SNES-SFC", "SNK Neo Geo")
+        elif kind == "muos_2612":
+            rom_dirs = tuple(s[1] for s in MUOS_2612_SYSTEMS)
         for d in rom_dirs:
             os.makedirs(os.path.join(root, "mnt/mmc/ROMS", d))
         with open(os.path.join(HERE, "muos_lr-general.sh")) as f:
@@ -205,6 +230,20 @@ def make(kind, root, retroarch_cfg=None, ra_arch="aarch64", libc="2.28"):
         if kind == "muos_2606":
             _w(root, "/opt/muos/config/system/version", "2606.0_ANDROMEDA\n")
             muos_manifest_single(root)
+        elif kind == "muos_2612":
+            _w(root, "/opt/muos/config/system/version", "2612_TEST\n")
+            muos_manifest_2612(root)
+            _w(root, "/opt/muos/script/var/retro.sh", "#!/bin/sh\nSETUP_APP() {\n\t:\n}\n")
+            _w(root, "/opt/muos/frontend/module/muxretro", "#!/bin/sh\nexit 0\n", 0o755)
+            for name, text in (("governor", "ondemand\n"), ("default", "ondemand\n"),
+                               ("content_governor", "performance\n")):
+                _w(root, "/opt/muos/device/config/cpu/" + name, text)
+            for name, text in (("modern.txt", "# modern gamecontrollerdb\n"),
+                               ("retro.txt", "# retro gamecontrollerdb\n")):
+                _w(root, "/opt/muos/device/control/gamecontrollerdb/" + name, text)
+            for name, text in (("core.gov", "ondemand\n"), ("core.con", "retro\n"),
+                               ("core.rac", "default\n"), ("Tetris.gov", "powersave\n")):
+                _w(root, "/opt/muos/share/info/content/Nintendo Game Boy/" + name, text)
         else:
             _w(root, "/opt/muos/config/system/version", "2508.0_TEST\n")
             muos_manifest(root)

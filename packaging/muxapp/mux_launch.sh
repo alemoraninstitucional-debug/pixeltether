@@ -4,8 +4,9 @@
 # muOS application launcher (runs only on muOS).
 APP_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$APP_DIR" || exit 1
-if [ -r /opt/muos/script/var/stage.sh ] && [ -r /opt/muos/script/var/retro.sh ]; then
-    . /opt/muos/script/var/stage.sh
+if [ -r /opt/muos/script/var/retro.sh ]; then
+    # muOS 2612 has no stage.sh: retro.sh loads what it needs by itself
+    [ -r /opt/muos/script/var/stage.sh ] && . /opt/muos/script/var/stage.sh
     . /opt/muos/script/var/retro.sh
     if command -v SETUP_APP >/dev/null 2>&1; then SETUP_APP "pixeltether" ""; fi
 fi
@@ -44,8 +45,9 @@ if [ -n "$PM_DIR" ]; then
         export SDL_GAMECONTROLLERCONFIG="${SDL_GAMECONTROLLERCONFIG:-$sdl_controllerconfig}"
     fi
 fi
-if [ -z "$SDL_GAMECONTROLLERCONFIG_FILE" ]; then
-    for f in "$PM_DIR/gamecontrollerdb.txt" /opt/muos/device/current/control/gamecontrollerdb.txt \
+if [ ! -f "$SDL_GAMECONTROLLERCONFIG_FILE" ]; then      # not set, or muOS named a map it has not built
+    for f in "$PM_DIR/gamecontrollerdb.txt" /opt/muos/device/control/gamecontrollerdb/modern.txt \
+             /opt/muos/device/control/gamecontrollerdb/retro.txt /opt/muos/device/current/control/gamecontrollerdb.txt \
              /opt/muos/share/info/gamecontrollerdb.txt /usr/lib/gamecontrollerdb.txt \
              /usr/share/SDL2/gamecontrollerdb.txt; do
         if [ -f "$f" ]; then export SDL_GAMECONTROLLERCONFIG_FILE="$f"; break; fi

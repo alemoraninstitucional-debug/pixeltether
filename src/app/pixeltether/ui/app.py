@@ -63,6 +63,8 @@ class App(object):
         self._status_seen = False           # the first status read (a link that already existed) asks nothing
         self._mode_pending = None           # a Wi-Fi link just came up: offer the connection mode once
         self._mode_asked = None
+        self._core_repair_names = None      # installed cores whose file is gone (found at launch): offer repair once
+        self._core_repair_offered = False
         self._wifi_repair_pending = False   # Wi-Fi blocked/off at launch (not by user): offer repair once
         self._wifi_repair_offered = False
         self._pending_teardown = 0          # in-flight wifi-direct restore / disconnect from leaving a screen
@@ -482,6 +484,17 @@ class App(object):
             self.run_wifi_repair(on_done=on_done)
         self.ask(self.tr("wifi.repair_prompt"), go, yes_no=True)
 
+    def _watch_core_repair(self):
+        """An installed core is gone (a muOS that keeps its cores in memory, a firmware update): say it and offer Repair."""
+        if not self._core_repair_names or self.dialog or self.screen.busy or self.exit_at is not None:
+            return
+        names, self._core_repair_names, self._core_repair_offered = self._core_repair_names, None, True
+        from .screens import CoresActionScreen
+        if isinstance(self.screen, CoresActionScreen):      # already where cores are repaired
+            return
+        self.ask(self.tr("cores.missing_prompt", list=", ".join(names)),
+                 lambda: self.push(CoresActionScreen("install")), yes_no=True)
+
     cores_check = None              # last `cores check` reply (offline: installed cores vs the app's copies)
     update_info = None              # last update check reply (online: core releases, app version)
 
@@ -494,6 +507,8 @@ class App(object):
                        if isinstance(v, dict) and v.get("needs_repair")}
                 if bad:
                     log.info("cores check: repair offered for %s", bad)
+                gone = [str((res.data["cores"][k] or {}).get("name") or k) for k in sorted(bad) if bad[k] == "missing"]
+                self._core_repair_names = gone if gone and not self._core_repair_offered else None
             else:
                 log.info("cores check: %s", ptlog.clip(res.error))
         self.worker.submit(["cores", "check"], checked, 60.0)
@@ -513,6 +528,7 @@ class App(object):
         self._watch_usb_warning()
         self._watch_link_mode()
         self._watch_wifi_repair()
+        self._watch_core_repair()
         if self._post_update and not self.dialog:
             flag, self._post_update = self._post_update, None
             update.after_update(self, flag)

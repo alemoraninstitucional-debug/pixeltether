@@ -250,7 +250,8 @@ and blinking arrows appear: keep pressing down.
 
 **1. Install the app on both consoles.**
 PortMaster → copy `pixeltether.zip` to PortMaster's autoinstall folder (or install it from PortMaster);
-muOS → install the `.muxapp` from Applications → Archive Manager.
+muOS → install the `.muxapp` from Applications → Archive Manager. **If you also use SP Kit: install the cores here first,
+then open SP Kit to add the overlays.**
 
 **2. Install the link cores (once, on both consoles).**
 
@@ -1001,7 +1002,8 @@ barra de desplazamiento y flechas que parpadean: sigue bajando.
 
 **1. Instala la app en las dos consolas.**
 PortMaster → copia `pixeltether.zip` a la carpeta de autoinstalación de PortMaster (o instálalo desde PortMaster);
-muOS → instala el `.muxapp` desde Aplicaciones → Archive Manager.
+muOS → instala el `.muxapp` desde Aplicaciones → Archive Manager. **Si también usas SP Kit: instala primero los cores aquí
+y después abre SP Kit para poner los overlays.**
 
 **2. Instala los cores de enlace (una vez, en las dos consolas).**
 

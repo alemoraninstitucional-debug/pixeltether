@@ -17,6 +17,8 @@ CANDIDATES = (
     "/opt/tools/PortMaster/gamecontrollerdb.txt",
     "/roms/ports/PortMaster/gamecontrollerdb.txt",
     # firmware databases (muOS keeps its own next to the system SDL2)
+    "/opt/muos/device/control/gamecontrollerdb/modern.txt",     # 2612: one file per button layout
+    "/opt/muos/device/control/gamecontrollerdb/retro.txt",
     "/opt/muos/device/current/control/gamecontrollerdb.txt",
     "/opt/muos/share/info/gamecontrollerdb.txt",
     "/usr/lib/gamecontrollerdb.txt",

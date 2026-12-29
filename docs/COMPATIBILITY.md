@@ -78,13 +78,25 @@ changed what we wrote (`--force` is the explicit authorization), and keeps later
 
 | Firmware | Detect rule (firmware.py) | RetroArch | glibc (research) | Cores dir | Verified? |
 |---|---|---|---|---|---|
-| muOS | `/opt/muos/{script,share}` | 64-bit | 2.44 per a community post (unverified) | `/opt/muos/share/core` | dir and launcher: confirmed by source; glibc: theoretical |
+| muOS | `/opt/muos/{script,share}` | 64-bit | 2.44, confirmed in the muOS 2612 image (RG34XX-SP) | `/opt/muos/share/core` | dir and launcher: confirmed by source and in the 2612 image |
 | ArkOS | `/home/ark/.config` + `/etc/emulationstation`, not Debian | both `retroarch` and `retroarch32` | 2.30 (Ubuntu 19.10); PortMaster docs hint some images are newer | `~ark/.config/retroarch{,32}/cores` | confirmed by source (wiki/ES fork); detection rule: theoretical |
 | dArkOS | same, os-release `ID=debian` | both | 2.41 (trixie) | same | confirmed by source (repo) |
 | ROCKNIX | os-release name | 64-bit, `retroarch32` for `gpsp` | 2.40-2.44 | `/tmp/cores` overlay, upper `/storage/cores` (lower read-only) | confirmed by source (recipes); overlay handling here: theoretical |
 | UnofficialOS | os-release name | 64-bit, `retroarch32` for `gpsp` | 2.38 | same overlay design | confirmed by source (recipes) |
 | Knulli | os-release / batocera.version | 64-bit | 2.39-2.43 | `/usr/lib/libretro` (read-only) | confirmed by source (recipes) |
 | AmberELEC | os-release | 64-bit | 2.36-2.38 | `/tmp/cores` overlay | partly confirmed; upper dir not read |
+
+**muOS cores folder and reboots.** Stock 2612 keeps `/opt/muos/share/core` on the system's ext4 partition: cores stay. The
+unofficial R36S/R35S port (2606.0, read-only image) mounts a tmpfs folder of links over it at every boot
+(`/usr/libexec/muos-cores setup`, run by `/etc/init.d/S91muos-runtime`) and links the permanent folder
+`<storage>/MUOS/port/core` into it. `cores.persistence()` follows symlinks, tmpfs/ramfs, RAM disks and an overlay's
+upperdir. When the folder is in memory, cores go to that permanent folder only if the firmware's linker names it and a
+boot script runs it (`cores.boot_core_dir()`); otherwise nothing is installed or assigned (`msg.core_dir_not_persistent`).
+
+**muOS core definitions.** One JSON per system, `info/manifest/core/<Brand>/<System>.json`, before 2606 and again from 2612
+on; a single `core.json` in 2606. Installing only adds our entry to `libretro`. Uninstalling removes only our entries, and
+is refused (`msg.core_still_assigned`) while a `.cfg` under `info/content` still names the core: those files, the
+`.gov`/`.con`/`.rac` profiles and `/opt/muos/device/config` are never written by PixelTether.
 
 glibc baseline: core builds target glibc 2.28 (Debian buster), older than every glibc listed. This is a
 build-time claim about symbol versions; nothing was run on these systems.

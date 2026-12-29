@@ -467,6 +467,113 @@ def overlay_upper(real, mounts):
     return None
 
 
+# Filesystems that live in memory: whatever is written there is gone after a power off.
+VOLATILE_FSTYPES = ("tmpfs", "ramfs", "rootfs", "devtmpfs")
+_RAM_DISK_RE = re.compile(r"/dev/(zram|ram)\d")
+
+
+def persistence(path, mounts, _depth=0):
+    """(True, None) when what is written under ``path`` survives a reboot, else (False, reason). Symlinks are resolved
+    first; an overlay persists only if its upperdir does. What cannot be confirmed is never called persistent."""
+    real = os.path.realpath(path)
+    ent = locate(real, mounts)
+    if ent is None:
+        return False, "no mount entry for %s" % real
+    if ent["fstype"] in VOLATILE_FSTYPES or _RAM_DISK_RE.match(ent["source"] or ""):
+        return False, "%s is in memory (%s on %s)" % (real, ent["fstype"], ent["mountpoint"])
+    if ent["fstype"] == "overlay":
+        # the upperdir itself: a folder nobody wrote to yet does not exist inside it
+        upper = overlay_upper(ent["mountpoint"], [ent])
+        if not upper or _depth >= 4 or not os.path.isdir(upper) or locate(os.path.realpath(upper), mounts) is ent:
+            return False, "cannot confirm where the overlay on %s keeps its files (upperdir %s)" % (
+                ent["mountpoint"], upper)
+        ok, why = persistence(upper, mounts, _depth + 1)
+        return ok, None if ok else "overlay on %s: %s" % (ent["mountpoint"], why)
+    return True, None
+
+
+# muOS ports with a read-only image (R36S / R35S port, 2606.0) mount a tmpfs folder of links over
+# /opt/muos/share/core at every boot: /usr/libexec/muos-cores links the image's cores and the ones in its permanent
+# folder (p3=<storage>/MUOS/port/core), started by /etc/init.d/S91muos-runtime. Stock muOS (2612 included) has none.
+MUOS_LINKER = "/usr/libexec/muos-cores"
+MUOS_BOOT_DIRS = ("/etc/init.d", "/opt/muos/script/init")
+_LINKER_P3_RE = re.compile(r"(?:^|[\s;])p3=(/[^\s;\"'$`]+/port/core)(?=[\s;]|$)", re.M)
+_LINKER_DEST_RE = re.compile(r"(?:^|[\s;])dest=(/[^\s;\"'$`]+)(?=[\s;]|$)", re.M)
+
+
+def _script_code(path):
+    """Text of a shell script without its comment lines ('' when unreadable or not executable)."""
+    try:
+        if not os.path.isfile(path) or not os.access(path, os.X_OK):
+            return ""
+        with open(path, errors="replace") as f:
+            return "".join(ln for ln in f.read(1 << 20).splitlines(True) if not ln.lstrip().startswith("#"))
+    except OSError:
+        return ""
+
+
+def boot_core_dir(ctx):
+    """Permanent cores folder (lexical) this muOS links into its cores dir at every boot, or None. Only believed when
+    the firmware's own linker names the folder and that cores dir, AND a boot script runs it."""
+    if ctx.fw.get("id") != "muos":
+        return None
+    code = _script_code(ctx.full(MUOS_LINKER))
+    p3, dest = _LINKER_P3_RE.search(code), _LINKER_DEST_RE.search(code)
+    if not p3 or not dest or dest.group(1).rstrip("/") != (ctx.fw.get("cores_dir") or "").rstrip("/"):
+        return None
+    if ".." in p3.group(1).split("/"):
+        return None
+    run = re.compile(r"(?:^|[\s;&|])%s\s+setup\b" % re.escape(MUOS_LINKER), re.M)
+    for d in MUOS_BOOT_DIRS:
+        try:
+            names = sorted(os.listdir(ctx.full(d)))
+        except OSError:
+            continue
+        if any(re.match(r"S\d", n) and run.search(_script_code(os.path.join(ctx.full(d), n))) for n in names):
+            return p3.group(1)
+    return None
+
+
+def _run_linker(ctx):
+    """The firmware's own "rebuild the links" command; never run from a fake tree."""
+    if os.path.realpath(ctx.root) != "/":
+        return False
+    try:
+        return subprocess.run([MUOS_LINKER, "refresh"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              stdin=subprocess.DEVNULL, timeout=60).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _refresh_links(ctx, files=()):
+    """Rebuild muOS's core links now. True when every file of ``files`` (real paths) is reachable from the cores dir;
+    else the links appear at the next boot."""
+    ok = _run_linker(ctx)
+    view = ctx.full(ctx.fw["cores_dir"])
+    seen = all(os.path.realpath(os.path.join(view, os.path.basename(f))) == os.path.realpath(f) for f in files)
+    ctx.log("muOS core links refreshed: rc ok=%s, all linked=%s" % (ok, seen))
+    return ok and seen
+
+
+def _boot_links_target(ctx, why, mounts, real_root):
+    """(lexical, real) permanent folder to use because the cores dir is not persistent (``why``). Raises
+    msg.core_dir_not_persistent when this firmware has none: nothing is installed or assigned then."""
+    def refuse(reason):
+        ctx.log("cores dir is not persistent: %s" % reason)
+        raise CoreError("msg.core_dir_not_persistent", reason)
+    pd = boot_core_dir(ctx)
+    if not pd:
+        refuse(why)
+    real = os.path.realpath(ctx.full(pd))
+    if not _within(real, real_root):
+        raise CoreError("msg.core_dir_escape", pd)
+    ok, why2 = persistence(real, mounts)
+    if not ok:
+        refuse("%s; permanent folder: %s" % (why, why2))
+    ctx.log("cores dir: %s; using the permanent folder muOS links at boot: %s" % (why, pd))
+    return pd, real
+
+
 def _readonly_needs_overlay(ctx, why):
     ctx.log("cores not installable: " + why)
     raise CoreError("msg.cores_readonly_needs_overlay", why)
@@ -476,7 +583,9 @@ def _resolve_targets(ctx, keys=None, need_info=True):
     """Run every safety check. Returns dict(cores_lex, cores_real, info_lex, info_real, parts, strategy, ...).
 
     Strategies (firmware["core_install"]["strategy"]):
-      dir             writable directory: dir + RetroArch exe + app on one filesystem (unchanged rule).
+      dir             writable directory: dir + RetroArch exe + app on one filesystem (unchanged rule). It must survive
+                      a reboot (persistence()); when it does not (muOS ports that rebuild it in memory at boot) the
+                      cores go to the permanent folder that muOS links at boot, or the install is refused.
       overlay         ROCKNIX-like /tmp/cores overlay: write through the merged mount (never the upperdir, never a
                       remount); the upperdir is what persists. The RetroArch exe lives on the read-only image so it
                       is not part of the same-filesystem rule; a cores filesystem different from the port's needs the
@@ -571,8 +680,7 @@ def _resolve_targets(ctx, keys=None, need_info=True):
                 _fail_dir(ctx, reason)
         if not os.access(real, os.W_OK):
             _readonly_needs_overlay(ctx, "cores dir not writable: %s" % lex)
-        pfs = describe(persist_real, mounts)
-        out["persistent"] = pfs["fstype"] not in ("tmpfs", "ramfs")
+        out["persistent"] = persistence(persist_real, mounts)[0]
         if not out["persistent"]:
             out["active_after_reboot"] = False
         res = {"cores_lex": lex, "cores_real": real, "info_lex": None, "info_real": None, "parts": pc["parts"],
@@ -591,17 +699,25 @@ def _resolve_targets(ctx, keys=None, need_info=True):
     # ---- strategy "dir" (muOS, ArkOS, dArkOS, unknown layouts): unchanged same-filesystem rule
     if not os.path.isdir(real):
         _fail_dir(ctx, "cores dir missing: %s" % lex)
+    keep, why = persistence(real, mounts) if mounts else (True, None)      # no mount table: refused just below
+    if not keep:
+        lex, real = _boot_links_target(ctx, why, mounts, real_root)
+        upper = None
+        out["write_via"] = "boot_links"
     if upper:
         ctx.log("cores dir %s is an overlay; writing through the merged mount, persisted in %s" % (real, upper))
         out["write_via"] = "overlay"
-    elif lex == fw.get("cores_dir") and not fw.get("cores_writable"):
+    elif keep and lex == fw.get("cores_dir") and not fw.get("cores_writable"):
         _fail_dir(ctx, "cores dir not writable (immutable image): %s" % lex)
     # The cores dir only has to be a known, writable mount. It does NOT have to share a filesystem with
     # the RetroArch binary or with PixelTether (dArkOS: /opt/retroarch on one partition, the real cores dir
     # /home/ark/.config/retroarch/cores on another, the port on the ROMs partition).
     # A cores dir on another filesystem than PixelTether needs the user's consent once (same rule as the
     # overlay strategies); the RetroArch binary may live anywhere.
-    named = [("install_dir", ctx.app_dir), ("cores_dir", upper or real)]
+    anc = upper or real
+    while (upper or not keep) and not os.path.exists(anc) and anc != os.path.dirname(anc):
+        anc = os.path.dirname(anc)              # created by the install (permanent folder) or by the first write (upperdir)
+    named = [("install_dir", ctx.app_dir), ("cores_dir", anc)]
     if upper and describe(real, mounts)["ro"]:
         _fail_dir(ctx, "read-only mount for cores_dir (overlay %s)" % real)
     pc = partition_check(named, mounts)
@@ -619,7 +735,7 @@ def _resolve_targets(ctx, keys=None, need_info=True):
     ctx.log("cores dir %s on %s (%s); retroarch %s" % (
         real, pc["parts"]["cores_dir"]["mountpoint"], pc["parts"]["cores_dir"]["source"],
         ", ".join(sorted({r["exe_real"] for r in ras.values()}))))
-    if not os.access(real, os.W_OK):
+    if not os.access(real if os.path.isdir(real) else anc, os.W_OK):
         _fail_dir(ctx, "cores dir not writable: %s" % lex)
     res = {"cores_lex": lex, "cores_real": real, "info_lex": None, "info_real": None,
            "parts": pc["parts"], "warnings": [], "persist_real": upper or real}
@@ -629,7 +745,10 @@ def _resolve_targets(ctx, keys=None, need_info=True):
         ireal = os.path.realpath(ctx.full(ilex))
         if os.path.isdir(ireal) and _within(ireal, real_root):
             ic = partition_check([("info_dir", ireal)], mounts)
-            if ic["ok"] and os.access(ireal, os.W_OK):
+            ikeep, iwhy = persistence(ireal, mounts)
+            if not ikeep:                           # it would be missing after every reboot; the core works without it
+                res["warnings"].append("info dir skipped: %s" % iwhy)
+            elif ic["ok"] and os.access(ireal, os.W_OK):
                 res["info_lex"], res["info_real"] = ilex, ireal
             else:
                 res["warnings"].append("info dir skipped: %s" % (ic["reason"] or "not writable"))
@@ -737,6 +856,9 @@ def _tidy_dirs(ctx):
     for d in KNOWN_INFO_DIRS:
         add(d)
     add(OVL_SRC)
+    add(boot_core_dir(ctx))
+    for e in ctx.manifest()["entries"]:            # wherever an install really went
+        add(os.path.dirname(e["path"]))
     return out
 
 
@@ -875,6 +997,7 @@ def check(ctx, keys=None):
     keys = sorted(keys or CORES)
     man = ctx.manifest()
     cen = census(ctx, keys)
+    mounts, boot_dir = ctx.mounts(), boot_core_dir(ctx)
     out = {}
     for key in keys:
         spec = CORES[key]
@@ -938,11 +1061,15 @@ def check(ctx, keys=None):
                                                         for p in _ra_tune_plan(ctx, {lib})) else "ok"
             except (CoreError, OSError):
                 item["core_options"] = None
+        if core_e and item["state"] != "missing" and mounts:       # still there, but would it survive a reboot?
+            item["persistent"] = persistence(ctx.full(core_e["path"]), mounts)[0]
         item["duplicates"] = sorted(x["path"] for x in cen["leftovers"] if x["core"] == key)
         item["needs_repair"] = (item["state"] in CHECK_REPAIR or bool(item["duplicates"])
-                                or item.get("registration") == "missing" or item.get("core_options") == "missing")
+                                or item.get("registration") == "missing" or item.get("core_options") == "missing"
+                                or (item.get("persistent") is False and boot_dir is not None))
         out[key] = item
     res = {"cores": out, "needs_repair": any(i["needs_repair"] for i in out.values()),
+           "missing": sorted(k for k, i in out.items() if i["state"] == "missing"),
            "bak_cores": cen["bak_cores"], "count": cen["count"]}
     ctx.log("cores check: %s" % ", ".join("%s %s (app %s) %s%s" % (k, i["installed"] or "-", i["bundled"] or "-",
                                                                   i["state"], " +%d dup" % len(i["duplicates"])
@@ -1045,7 +1172,7 @@ def cmd_install(ctx, name=None, update=False):
                 replaced.add(key)
     changed = sorted({p[0] for p in plan})
     total = sum(os.path.getsize(os.path.join(p[6], p[2])) for p in plan)
-    if t["strategy"] == "boot_overlay":
+    if t["strategy"] == "boot_overlay" or t["write_via"] == "boot_links":
         os.makedirs(t["cores_real"], mode=0o755, exist_ok=True)
     if plan and _free_bytes(t["cores_real"]) < total * 2:
         raise CoreError("msg.no_space", t["cores_lex"])
@@ -1126,6 +1253,9 @@ def cmd_install(ctx, name=None, update=False):
     except Exception as e:
         ctx.log("cores tidy after install failed: %s" % (getattr(e, "detail", None) or e))
         td = {"removed": [], "bak_removed": []}
+    if t["write_via"] == "boot_links" and not _refresh_links(
+            ctx, [os.path.join(t["cores_real"], CORES[k]["file"]) for k in keys]):
+        t["active_after_reboot"] = True
     sup = default_support(ctx)
     ci = ctx.core_install()
     warnings = list(t["warnings"]) + reg_warn
@@ -1216,6 +1346,10 @@ def cmd_uninstall(ctx, name=None):
     recover(ctx)
     keys = [_spec(name)[0]] if name else sorted(CORES)
     man = ctx.manifest()
+    used = muos_assignments(ctx, [k for k in keys if any(e["core"] == k for e in man["entries"])])
+    if used:                    # muOS's own files, never edited here: the user picks another core first
+        ctx.log("uninstall refused, muOS still assigns the core: %s" % ", ".join(used))
+        raise CoreError("msg.core_still_assigned", ", ".join(used[:4]) + (" ..." if len(used) > 4 else ""))
     for s_, d_ in sorted(man["defaults"].items()):            # defaults WE assigned on install are undone here
         if d_.get("core") in keys and d_.get("auto"):
             cmd_restore(ctx, s_)
@@ -1229,6 +1363,10 @@ def cmd_uninstall(ctx, name=None):
     unregistered = _unregister(ctx, man, keys, drop_hook=not remaining)
     if unregistered:
         _save_json(ctx.manifest_path, man)
+    if ctx.core_install().get("register") == MuosManifestRegistrar.name:
+        for n in _muos_sweep(ctx, keys):
+            if n not in unregistered:
+                unregistered.append(n)
     overlay_unmounted = None
     if boot:
         try:
@@ -1256,6 +1394,9 @@ def cmd_uninstall(ctx, name=None):
         removed += leftovers["removed"]
     except Exception as e:
         ctx.log("cores tidy after uninstall failed: %s" % (getattr(e, "detail", None) or e))
+    pd = boot_core_dir(ctx)
+    if pd and any(os.path.dirname(p) == pd for p in removed):
+        _refresh_links(ctx)                                 # no dangling links in muOS's cores dir
     if boot:
         try:
             os.rmdir(ctx.full(OVL_SRC))                 # only when empty: never delete anything we do not own
@@ -1464,7 +1605,34 @@ class Adapter:
         raise NotImplementedError
 
 
-MUOS_PICKLES = ("/opt/muos/frontend/muxretro", "/opt/muos/script/launch/mu-general.sh")
+MUOS_PICKLES = ("/opt/muos/frontend/module/muxretro",       # 2612
+                "/opt/muos/frontend/muxretro", "/opt/muos/script/launch/mu-general.sh")
+# Where muOS keeps the user's per-folder / per-game choices (core.cfg, <game>.cfg next to .gov/.con/.rac). READ ONLY:
+# PixelTether never writes, moves or deletes anything in there.
+MUOS_CONTENT_DIR = "/opt/muos/share/info/content"
+
+
+def muos_assignments(ctx, keys):
+    """muOS core assignments (paths under info/content, without .cfg) that name one of our cores. Never writes."""
+    top = ctx.full(MUOS_CONTENT_DIR)
+    if ctx.fw.get("id") != "muos" or not keys or not os.path.isdir(top):
+        return []
+    files = {CORES[k]["file"] for k in keys}
+    names = {_muos_key(CORES[k]) for k in keys}
+    out = []
+    for base, _dirs, fns in os.walk(top):
+        for fn in sorted(fns):
+            p = os.path.join(base, fn)
+            if not fn.endswith(".cfg") or os.path.islink(p):
+                continue
+            try:
+                with open(p, errors="replace") as f:
+                    lines = [x.strip() for x in f.read(1 << 16).splitlines()]
+            except OSError:
+                continue
+            if any(x in files or re.sub(r"^(mu|lr)-", "", x.lower()) in names for x in lines):
+                out.append(os.path.relpath(p, top)[:-4])
+    return sorted(out)
 
 
 def muos_has_pickles(ctx):
@@ -2036,11 +2204,13 @@ class MuosManifestRegistrar(Registrar):
         return ctx.full(base_f), ctx.full(user_f)
 
     def _single_source(self, ctx):
-        """muOS 2606.0+ single-file lookup order: 1. user core.json, 2. stock core.json."""
+        """muOS 2606 keeps every system in one core.json (user file first, then stock). Before it, and again from
+        2612 on, there is one JSON per system: a user core.json left over from 2606 is not read by those."""
         base_f, user_f = self._file_paths(ctx)
-        if os.path.isfile(user_f):
+        stock_single = os.path.isfile(base_f)
+        if os.path.isfile(user_f) and (stock_single or not self._index(self._dirs(ctx)[0], "")):
             return user_f, True
-        if os.path.isfile(base_f):
+        if stock_single:
             return base_f, False
         return None, False
 
@@ -2154,10 +2324,26 @@ class MuosManifestRegistrar(Registrar):
                    for k in cores)
 
     def unregister(self, ctx, txn, reg, keys):
-        """Single-file core.json uninstall: remove ONLY our entries for ``keys``. When all of our
+        """Uninstall. One JSON per system: the file goes back to what it was when nobody changed it since; otherwise it
+        stays and _muos_sweep takes only our entries out of it.
+        Single-file core.json uninstall: remove ONLY our entries for ``keys``. When all of our
         entries are gone, restore the pre-existing user file byte-identical (or unlink it if we created
         it and no user edits remain)."""
         base_f, _user_f = self._file_paths(ctx)
+        per_system = [r for r in reg.get("changes", []) if r.get("type") == "file"]
+        if per_system:
+            reg["cores"] = [c for c in reg.get("cores", []) if c not in keys]
+            for rec in per_system if not reg["cores"] else []:
+                target = os.path.join(ctx.root, rec["target"])
+                bak = os.path.join(ctx.backups, rec.get("backup") or "")
+                if not os.path.isfile(target) or _sha256(target) != rec["sha_after"] or (
+                        rec.get("existed") and (not os.path.isfile(bak) or _sha256(bak) != rec["orig_sha256"])):
+                    continue
+                snap = _snap(ctx, target, "reg-" + self.name)
+                txn.cleanup(snap)
+                txn.undo({"op": "restore", "target": target, "backup": snap, "mode": rec.get("mode")})
+                _restore_change(ctx, rec)
+            return
         for rec in list(reg.get("changes", [])):
             if rec.get("type") != "muos_core_json":
                 continue
@@ -2356,6 +2542,59 @@ REGISTRARS = {"es_overlay": EsOverlayRegistrar(), "muos_manifest": MuosManifestR
               "es_systems_cfg": EsSystemsCfgRegistrar()}
 
 
+def _muos_sweep(ctx, keys):
+    """Take our entries for ``keys`` out of every user core definition of muOS, whoever wrote the file (muOS itself
+    splits a 2606 core.json into one file per system when it is updated). Nothing else in them changes; a file that
+    then says the same as the image's goes away, so that system follows muOS updates again. Returns the systems."""
+    reg = MuosManifestRegistrar()
+    base, user = reg._dirs(ctx)
+    base_f, user_f = reg._file_paths(ctx)
+    files = {CORES[k]["file"] for k in keys}
+    stock = {k: v[0] for k, v in reg._index(base, "").items()}
+    todo = [(k, v[0], stock.get(k)) for k, v in sorted(reg._index("", user).items())]
+    if os.path.isfile(user_f):
+        todo.append((reg.SINGLE_NAME, user_f, base_f))
+    done = []
+    txn = Txn(ctx)
+    try:
+        for name, path, ref in todo:
+            try:
+                data = json.loads(_read_text(path))
+                ref_data = json.loads(_read_text(ref)) if ref and os.path.isfile(ref) else None
+            except (OSError, ValueError):
+                continue
+            ref_sys = dict(reg._iter_systems(ref_data)) if ref_data is not None else {}
+            hit = False
+            for where, sysdef in list(reg._iter_systems(data)):
+                lr = sysdef["libretro"]
+                gone = [kk for kk, v in lr.items() if isinstance(v, dict) and v.get("core") in files]
+                for kk in gone:
+                    del lr[kk]
+                    hit = True
+                if gone and sysdef.get("default") in gone:      # never leave a default without its core
+                    was = (ref_sys.get(where) or {}).get("default")
+                    sysdef["default"] = was if was in lr or not lr else sorted(lr)[0]
+            if not hit:
+                continue
+            if os.path.islink(path):
+                ctx.log("muOS definition %s is a link: left as it is" % path)
+                continue
+            snap = _snap(ctx, path, "reg-sweep")
+            mode = os.stat(path).st_mode & 0o777
+            txn.cleanup(snap)
+            txn.undo({"op": "restore", "target": path, "backup": snap, "mode": mode})
+            if ref_data is not None and data == ref_data:
+                os.unlink(path)
+            else:
+                _atomic_write(path, _enc(json.dumps(data, indent=4, ensure_ascii=False) + "\n"), mode)
+            done.append(name)
+        txn.commit()
+    except BaseException:
+        txn.rollback()
+        raise
+    return done
+
+
 def registrar_for(ctx):
     return REGISTRARS.get(ctx.core_install().get("register"))
 
@@ -2407,9 +2646,7 @@ def _unregister(ctx, man, keys, drop_hook=True):
     try:
         for n in names:
             reg = man["registrations"][n]
-            if (reg.get("adapter") == EsSystemsCfgRegistrar.name or
-                    (reg.get("adapter") == MuosManifestRegistrar.name and
-                     any(r.get("type") == "muos_core_json" for r in reg.get("changes", [])))):
+            if reg.get("adapter") in (EsSystemsCfgRegistrar.name, MuosManifestRegistrar.name):
                 REGISTRARS[reg["adapter"]].unregister(ctx, txn, reg, set(keys))
                 if not reg["cores"]:
                     del man["registrations"][n]
@@ -3465,6 +3702,9 @@ def cmd_install_missing(ctx):
     if not folder:
         raise CoreError("msg.core_dir_not_found", why)
     ctx.log("install-missing: cores folder %s (%s)" % (folder, why))
+    keep, gone = persistence(folder, ctx.mounts()) if ctx.mounts() else (True, None)
+    if not keep:
+        raise CoreError("msg.core_dir_not_persistent", gone)
     st = folder_cores(ctx, folder, rc)
     missing = [k for k in REPLACEABLE if st[k] == "missing"]
     res = {"folder": folder, "why": why, "cores": st, "installed": [], "present": [

@@ -2516,6 +2516,8 @@ class CoresActionScreen(Screen):
         t = app.tr
         blk = self.blocker()
         rows = [text(t(self.desc_key))]
+        if self.kind == "install" and app.is_muos:      # SP Kit's overlays are matched to the cores already there
+            rows.append(text(t("cores.spkit_order"), "muted"))
         if blk:
             rows.append(text(app.msg(blk[0]), "warn"))
             if blk[1]:
