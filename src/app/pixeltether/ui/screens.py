@@ -497,8 +497,9 @@ class UpdateScreen(Screen):
     SUCCESS_SECONDS = 1.6
     PHASES = {"download": "update.phase_download", "verify": "update.phase_verify", "install": "update.phase_install"}
 
-    def __init__(self, t0=0.0):
+    def __init__(self, t0=0.0, cores_for=None):
         Screen.__init__(self)
+        self.cores_for = cores_for      # the install screen waiting for its core downloads (`update cores`)
         self.t0 = t0
         self.state = "working"          # working | success
         self.progress = -1.0            # -1 = unknown amount
@@ -510,7 +511,7 @@ class UpdateScreen(Screen):
     def on_enter(self, app):
         from . import update
         self.t0 = app.now()
-        app.worker.submit(["update", "apply"], lambda res: update.apply_done(app, self, res), update.APPLY_TIMEOUT)
+        app.worker.submit(["update", "cores" if self.cores_for else "apply"], lambda res: update.apply_done(app, self, res), update.APPLY_TIMEOUT)
 
     def on_tick(self, app):
         now = app.now()
@@ -2558,7 +2559,40 @@ class CoresActionScreen(Screen):
 
     def _begin(self, app):
         self.log = []
+        if self.kind == "install":
+            self._look_online(app)
+        else:
+            self.run_install(app)
+
+    def run_install(self, app):
         self._exec(app, list(self.args), self.busy_key, self.ok_key)
+
+    def _look_online(self, app):
+        """Before installing: which link cores of the repository's list are missing here or newer (v0.10.20). The app
+        only carries gpSP and Gambatte; the rest is downloaded. Without internet it says so and installs what it has."""
+        from . import update
+
+        def cb(res):
+            d = res.data if res.ok and isinstance(res.data, dict) else {}
+            if not res.ok:
+                log.info("install: online cores not known: %s", res.error)
+                self.log.append(("fmt", "cores.online_failed", {"why": app.msg(res.error or "msg.unknown_error")}, "warn"))
+            else:
+                app.update_info = d
+            for u in as_list(d.get("core_unsupported")):
+                self.log.append(("fmt", "cores.needs_app", {"name": u.get("name"), "version": u.get("version")}, "warn"))
+            ups = as_list(d.get("core_updates"))
+            if not ups:
+                self.run_install(app)
+                return
+            size = sum(int((u.get("asset") or {}).get("size") or 0) for u in ups)
+
+            def no():
+                self.log.append(("fmt", "cores.not_downloaded", {"list": update.cores_list(app, d)}, "warn"))
+                self.run_install(app)
+            app.ask(app.tr("cores.download_prompt", list=update.cores_list(app, d), size=update.fmt_size(size)),
+                    lambda: app.push(UpdateScreen(cores_for=self)), yes_no=True, on_no=no)
+        self.job(app, ["update", "check"], "update.checking", cb, 60.0)
 
     def _exec(self, app, args, busy_key, ok_key, after=None):
         def cb(res):

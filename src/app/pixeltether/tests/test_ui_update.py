@@ -121,7 +121,7 @@ class AutoCheck(Base):
         app = self.make_app()
         be = self.auto(app, Result(False, error="msg.update_offline", detail="no route"))
         self.assertEqual(be.calls[0][0], ["update", "check", "--quick"])
-        self.assertLessEqual(be.calls[0][1], 10)
+        self.assertLessEqual(be.calls[0][1], 30)          # own thread; slow handheld Wi-Fi needs more than 8 s
         self.assertIsNone(app.dialog)
         app2 = self.make_app()
         self.auto(app2, Result(True, SAME))

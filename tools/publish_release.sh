@@ -1,6 +1,7 @@
 #!/bin/bash
 # Push the clean source export to GitHub (keeping history) and publish release v$VER.0 with exactly
-# five assets: gpSP core zip, Gambatte core zip, pixeltether.zip (PortMaster), .muxapp (muOS), Source zip.
+# three assets: pixeltether.zip (PortMaster), .muxapp (muOS), Source zip. Cores have their own releases (publish_core.sh) and are
+# published only when they change; both apps carry the current gpSP and Gambatte. Last step: updates.json (push_catalog.sh).
 # Checksums, the bundled core versions and the component manifest go into the release notes. Older releases
 # and core releases (<id>-vX.Y.Z, tools/publish_core.sh) are left untouched.
 # Versioning (from v0.8.0 on): every publish is a NEW version taken from packaging/build_package.py VERSION
@@ -23,9 +24,9 @@ if gh release view "$TAG" -R "$REPO" >/dev/null 2>&1 || gh api "repos/$REPO/git/
 fi
 [ -f "$V/packaging/RELEASE-NOTES-v$VER.md" ] || { echo "missing packaging/RELEASE-NOTES-v$VER.md"; exit 1; }
 grep -qE "^## v($VER|$SEMVER)\b" "$V/CHANGELOG.md" || { echo "CHANGELOG.md has no '## v$SEMVER' entry"; exit 1; }
-ASSETS="PixelTether-v$VER-gpSP-core.zip PixelTether-v$VER-Gambatte-core.zip pixeltether.zip PixelTether-v$VER.muxapp PixelTether-v$VER-Source.zip"
+ASSETS="pixeltether.zip PixelTether-v$VER.muxapp PixelTether-v$VER-Source.zip"
 for f in $ASSETS; do [ -f "$A/$f" ] || { echo "missing $A/$f (run scripts/package_all.sh)"; exit 1; }; done
-[ "$(ls "$A" | wc -l)" -eq 5 ] || { echo "release dir must hold exactly 5 files"; ls "$A"; exit 1; }
+[ "$(ls "$A" | wc -l)" -eq 3 ] || { echo "release dir must hold exactly 3 files"; ls "$A"; exit 1; }
 (cd "$A" && sha256sum -c --quiet "$D/SHA256SUMS")
 # --- repository: regenerate the export, keep the existing history
 if [ -d "$R/.git" ]; then mv "$R/.git" /root/gbl/repo-git-keep; fi
@@ -56,3 +57,4 @@ rm -rf /tmp/rv; mkdir /tmp/rv; cd /tmp/rv
 gh release download "$TAG" -R "$REPO"
 ls | wc -l; sha256sum -c "$D/SHA256SUMS"
 rm -rf /tmp/rv
+REPO=$REPO bash "$V/tools/push_catalog.sh" "$TAG"

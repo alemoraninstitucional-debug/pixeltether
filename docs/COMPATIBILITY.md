@@ -117,8 +117,8 @@ behaviour but was **not tested against a real RetroArch**.
 ## 5. Packaging
 
 - `packaging/build_package.py` (via `scripts/package_all.sh`) produces, in `dist/v0.8.2/`: `pixeltether.zip` (PortMaster),
-  `PixelTether-v0.8.2-Universal.muxapp`, `SHA256SUMS`, `BUILD-NOTES.txt`, and in `dist/v0.8.2/release/` the five release
-  assets (both apps, the two core zips, the Source zip). Reproducible (fixed mtimes, sorted entries).
+  `PixelTether-v0.8.2-Universal.muxapp`, `SHA256SUMS`, `BUILD-NOTES.txt`, and in `dist/v0.8.2/release/` the three release
+  assets (both apps, the Source zip; since v0.10.20 the cores only have their own releases). Reproducible (fixed mtimes, sorted entries).
 - Layout per section 1. The default variant is taken from `build/<core>-<arm64|armhf>/`; other variants from
   `build/<core>-<arch>-<variant>/`. `bin/<arch>/pt_probe` is taken from `build/probe/<arch>/pt_probe` (or
   `build/probe-<arm64|armhf>/pt_probe`), executable bit set. A missing probe is only a build warning, but installs
@@ -136,6 +136,9 @@ behaviour but was **not tested against a real RetroArch**.
   written as the `.info` `display_version`. The app package carries `cores/components.json`:
   `{"schema": 1, "kind": "app", "app": "0.8.2", "cores": {"<id>": {"version", "files": {"<arch>": {"so": {"sha256",
   "size"}, "info": {...}}}}}}`.
+- `updates.json` (repository root, v0.10.20+): the newest app and the newest release of each core (`release` link, `date`,
+  `assets` with `name`, `size`, `sha256`, and the core `manifest`). The app reads it from the main branch with one request;
+  `tools/push_catalog.sh <tag>` writes and pushes it after each publish. Apps before v0.10.20 use the release list.
 - Core releases: tag `<id>-vX.Y.Z`, pre-release, never *Latest*, two assets (`PixelTether-<id>-vX.Y.Z-core.zip`,
   `...-Source.zip`). The **core manifest** (`kind: core`: `core`, `version`, `min_app`, `asset`, `so`, `info`,
   `name`, `label`, `stock`, `capability`, `systems`, `playlists`, `es_ext`, `muos_folders`, per-arch `files`) is in

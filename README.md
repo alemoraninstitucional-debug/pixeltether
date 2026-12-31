@@ -125,20 +125,18 @@ on firmwares such as muOS, ArkOS, dArkOS, ROCKNIX, Knulli, AmberELEC and others 
 silhouettes; device names are only used to describe the shape. PixelTether is not affiliated with any maker.
 
 ### Download
-Get the files from **[Releases](../../releases)** (console app **v0.10.13**):
+Get the files from **[Releases](../../releases)** (console app **v0.10.20**):
 
 | File | For |
 |---|---|
-| `pixeltether.zip` | PortMaster app (most firmwares). Includes gpSP (2.3.13) and Gambatte (1.3.14) cores. |
-| `PixelTether-v0.10.13.muxapp` | muOS app. Includes gpSP (2.3.13) and Gambatte (1.3.14) cores. |
-| `PixelTether-v0.10.13-gpSP-core.zip` | the gpSP link core alone (aarch64 + armhf), for manual install |
-| `PixelTether-v0.10.13-Gambatte-core.zip` | the Gambatte link core alone (aarch64 + armhf), for manual install |
-| `PixelTether-v0.10.13-Source.zip` | source code snapshot |
+| `pixeltether.zip` | PortMaster app (most firmwares). Includes gpSP (2.3.13) and Gambatte (1.4.0) cores. |
+| `PixelTether-v0.10.20.muxapp` | muOS app. Includes gpSP (2.3.13) and Gambatte (1.4.0) cores. |
+| `PixelTether-v0.10.20-Source.zip` | source code snapshot |
 
 **Separate core and Android releases** (also in **[Releases](../../releases)**):
-- **Cores** (installed automatically by *Settings & status > Check for update*): **gpSP 2.3.13** (`gpsp-v2.3.13`),
-  **Gambatte 1.3.14** (`gambatte-v1.3.14`), and the **NES / SNES / Neo Geo link cores 1.1.0** (`nes-v1.1.0`, `snes-v1.1.0`,
-  `neogeo-v1.1.0`).
+- **Cores** (downloaded and installed by *Cores > Install and update cores*, or by hand from their own releases): gpSP,
+  Gambatte, NES, SNES, Neo Geo, N64 and PS1. **[updates.json](updates.json)** lists the newest release of each one, with its
+  link and SHA-256; it is what the app reads. A core gets a new release only when it changes.
 - **Phone rooms (Android):** `PixelTether-Room-android-v0.4.19.apk` (release `android-v0.4.19`, Android 10+, arm64,
   release-signed, self-updating).
 
@@ -167,14 +165,14 @@ The app finds the firmware by itself and installs the link cores where that firm
 
 | Firmware | Install the app | Where the link cores go | Status |
 |---|---|---|---|
-| **muOS** | Copy `PixelTether-v0.10.13.muxapp` to the SD card (`ARCHIVE` folder), then *Applications > Archive Manager* and install it. | `/opt/muos/share/core`, plus a muOS core manifest so the core appears in the core list | field report (RG35XX-H) |
+| **muOS** | Copy `PixelTether-v0.10.20.muxapp` to the SD card (`ARCHIVE` folder), then *Applications > Archive Manager* and install it. | `/opt/muos/share/core`, plus a muOS core manifest so the core appears in the core list | field report (RG35XX-H) |
 | **ArkOS** | PortMaster: copy `pixeltether.zip` to `/roms/ports/PortMaster/autoinstall/` (or `/roms2/...` on two-card setups) and open PortMaster; or unzip it into `/roms/ports/`. | `/home/ark/.config/retroarch/cores` (`retroarch32` on 32-bit setups), plus added to EmulationStation's core list (default unchanged; restart EmulationStation to pick `snes_pixeltether`, `nes_pixeltether`, etc.) | untested |
 | **dArkOS** | as ArkOS | as ArkOS (picks the matching `/roms/snes` block when two `snes` systems exist) | field report (RG353V) |
 | **ROCKNIX** | PortMaster: `pixeltether.zip` to `/storage/roms/ports/PortMaster/autoinstall/`, or unzip into `/storage/roms/ports/`. | `/storage/cores` (RetroArch loads them through the `/tmp/cores` overlay) | untested |
 | **Knulli** | PortMaster (enable it in the device settings): `pixeltether.zip` to `/userdata/roms/ports/PortMaster/autoinstall/`, or unzip into `/userdata/roms/ports/`. | `/userdata/system/pixeltether/cores`, mounted over the read-only core folder at boot (marked, removable block) | field report (Miyoo Flip) |
 | **AmberELEC** | as ROCKNIX (`/storage/roms/ports/`) | `/storage/cores` (via `/tmp/cores`) | untested |
 | **UnofficialOS** | as ROCKNIX (`/storage/roms/ports/`) | `/storage/cores` (via `/tmp/cores`); its emulator names are unverified | untested |
-| **Other firmware with PortMaster / manual** | Unzip `pixeltether.zip` into the ports folder (it holds `PixelTether.sh` and `pixeltether/`) and start *PixelTether* from Ports. | If the app cannot find the core folder, use the core zips: copy `aarch64/` (64-bit RetroArch) or `armhf/` (32-bit) `*_pixeltether_libretro.so` and the `.info` file into RetroArch's core folder. | untested |
+| **Other firmware with PortMaster / manual** | Unzip `pixeltether.zip` into the ports folder (it holds `PixelTether.sh` and `pixeltether/`) and start *PixelTether* from Ports. | If the app cannot find the core folder, use the core zips (links in [updates.json](updates.json)): copy `aarch64/` (64-bit RetroArch) or `armhf/` (32-bit) `*_pixeltether_libretro.so` and the `.info` file into RetroArch's core folder. | untested |
 
 After installing the cores, pick them in RetroArch (*Load Core* or *Set Core Association*) — or, on **ArkOS / dArkOS**,
 restart EmulationStation and pick `snes_pixeltether`, `nes_pixeltether`, `neogeo_pixeltether`, etc. in the system or
@@ -873,20 +871,18 @@ firmwares como muOS, ArkOS, dArkOS, ROCKNIX, Knulli, AmberELEC y otros con PortM
 siluetas genéricas; los nombres de dispositivos solo describen la forma. PixelTether no está afiliado a ningún fabricante.
 
 ### Descarga
-Los archivos están en **[Releases](../../releases)** (app de consola **v0.10.13**):
+Los archivos están en **[Releases](../../releases)** (app de consola **v0.10.20**):
 
 | Archivo | Para |
 |---|---|
-| `pixeltether.zip` | app para PortMaster (la mayoría de firmwares). Incluye gpSP (2.3.13) y Gambatte (1.3.14). |
-| `PixelTether-v0.10.13.muxapp` | app para muOS. Incluye gpSP (2.3.13) y Gambatte (1.3.14). |
-| `PixelTether-v0.10.13-gpSP-core.zip` | solo el core de enlace gpSP (aarch64 + armhf), para instalar a mano |
-| `PixelTether-v0.10.13-Gambatte-core.zip` | solo el core de enlace Gambatte (aarch64 + armhf), para instalar a mano |
-| `PixelTether-v0.10.13-Source.zip` | copia del código fuente |
+| `pixeltether.zip` | app para PortMaster (la mayoría de firmwares). Incluye gpSP (2.3.13) y Gambatte (1.4.0). |
+| `PixelTether-v0.10.20.muxapp` | app para muOS. Incluye gpSP (2.3.13) y Gambatte (1.4.0). |
+| `PixelTether-v0.10.20-Source.zip` | copia del código fuente |
 
 **Releases aparte de cores y Android** (también en **[Releases](../../releases)**):
-- **Cores** (se instalan solos con *Configuración y estado > Buscar actualización*): **gpSP 2.3.13** (`gpsp-v2.3.13`),
-  **Gambatte 1.3.14** (`gambatte-v1.3.14`) y los **cores de enlace de NES / SNES / Neo Geo 1.1.0** (`nes-v1.1.0`,
-  `snes-v1.1.0`, `neogeo-v1.1.0`).
+- **Cores** (los descarga e instala *Cores > Instalar y actualizar cores*, o a mano desde sus propias releases): gpSP,
+  Gambatte, NES, SNES, Neo Geo, N64 y PS1. **[updates.json](updates.json)** lista la versión más nueva de cada uno, con su
+  enlace y su SHA-256; es lo que lee la app. Un core solo tiene release nueva cuando cambia.
 - **Salas del celular (Android):** `PixelTether-Room-android-v0.4.19.apk` (release `android-v0.4.19`, Android 10+, arm64,
   firmada con la llave de publicación y con actualización propia).
 
@@ -916,7 +912,7 @@ La app detecta sola el firmware e instala los cores de enlace donde los carga el
 
 | Firmware | Instalar la app | Dónde van los cores de enlace | Estado |
 |---|---|---|---|
-| **muOS** | Copia `PixelTether-v0.10.13.muxapp` a la SD (carpeta `ARCHIVE`) y después *Aplicaciones > Archive Manager* para instalarlo. | `/opt/muos/share/core`, más un manifiesto de cores de muOS para que el core salga en la lista | informe de campo (RG35XX-H) |
+| **muOS** | Copia `PixelTether-v0.10.20.muxapp` a la SD (carpeta `ARCHIVE`) y después *Aplicaciones > Archive Manager* para instalarlo. | `/opt/muos/share/core`, más un manifiesto de cores de muOS para que el core salga en la lista | informe de campo (RG35XX-H) |
 | **ArkOS** | PortMaster: copia `pixeltether.zip` a `/roms/ports/PortMaster/autoinstall/` (o `/roms2/...` con dos tarjetas) y abre PortMaster; o descomprímelo en `/roms/ports/`. | `/home/ark/.config/retroarch/cores` (`retroarch32` en sistemas de 32 bits), y además se añaden a la lista de cores de EmulationStation (sin cambiar tu core por defecto; reinicia EmulationStation para elegir `snes_pixeltether`, `nes_pixeltether`, etc.) | sin probar |
 | **dArkOS** | como ArkOS | como ArkOS (elige el bloque `/roms/snes` que corresponde cuando hay dos sistemas llamados `snes`) | informe de campo (RG353V) |
 | **ROCKNIX** | PortMaster: `pixeltether.zip` a `/storage/roms/ports/PortMaster/autoinstall/`, o descomprímelo en `/storage/roms/ports/`. | `/storage/cores` (RetroArch los carga por la superposición `/tmp/cores`) | sin probar |

@@ -19,7 +19,7 @@ log = ptlog.get("update")
 
 RESTART_EXIT = 77
 FLAG = "update-done.json"
-AUTO_TIMEOUT = 8.0        # the worker's limit; the backend itself gives each request 5 s (--quick)
+AUTO_TIMEOUT = 30.0       # own thread, nobody waits; the backend gives each request 5 s (--quick)
 APPLY_TIMEOUT = 900.0
 LIVE = ("connected", "connecting", "searching", "pairing", "waiting_usb")
 
@@ -133,7 +133,10 @@ def start_apply(app):
 
 
 def apply_done(app, screen, res):
-    """Result of `update apply` (UI thread)."""
+    """Result of `update apply` / `update cores` (UI thread)."""
+    if getattr(screen, "cores_for", None):
+        cores_done(app, screen, res)
+        return
     if app.screen is screen:
         if not res.ok or not (res.data or {}).get("installed"):
             app.pop()
@@ -151,10 +154,34 @@ def apply_done(app, screen, res):
             app.pop()
         app.update_info = None
         from .screens import CoresActionScreen
-        app.push(CoresActionScreen("install"))
+        s = CoresActionScreen("install")
+        app.push(s)
+        log_failed(app, s, d)
+        s.run_install(app)              # the user already said yes: no second button to find
         return
     log.info("update installed: %s -> %s (verified: %s)", d.get("from"), d.get("to"), d.get("verified"))
     screen.succeeded(app, d.get("to") or "?")        # happy high jump, then App.restart_for_update
+
+
+def log_failed(app, target, d):
+    bad = ["%s (%s)" % (f.get("name") or f.get("core"), app.msg(f.get("error"))) for f in d.get("failed") or []]
+    if bad:
+        target.log.append(("fmt", "cores.download_failed", {"list": ", ".join(bad)}, "bad"))
+
+
+def cores_done(app, screen, res):
+    """The downloads the install screen asked for are over: whatever happened, install what the app has now."""
+    target = screen.cores_for
+    if app.screen is screen:
+        app.pop()
+    d = res.data if isinstance(res.data, dict) else {}
+    if not res.ok:
+        target.log.append(("fmt", "cores.download_failed", {"list": app.msg(res.error or "msg.unknown_error")}, "bad"))
+    else:
+        app.update_info = None
+        log.info("cores downloaded: %s (left out: %s)", d.get("to"), d.get("failed"))
+        log_failed(app, target, d)
+    target.run_install(app)
 
 
 def progress_path():

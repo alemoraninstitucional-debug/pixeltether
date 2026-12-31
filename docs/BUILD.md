@@ -53,8 +53,8 @@ Logs go to `logs/`.
 bash scripts/package_all.sh
 ```
 Writes `dist/v0.8.2/`: `pixeltether.zip` (PortMaster), `PixelTether-v0.8.2-Universal.muxapp` (muOS) and `SHA256SUMS`;
-`dist/v0.8.2/release/` holds the five release assets: `pixeltether.zip`, `PixelTether-v0.8.2.muxapp`,
-`PixelTether-v0.8.2-gpSP-core.zip`, `PixelTether-v0.8.2-Gambatte-core.zip` and `PixelTether-v0.8.2-Source.zip`. Every
+`dist/v0.8.2/release/` holds the three release assets: `pixeltether.zip`, `PixelTether-v0.8.2.muxapp` and
+`PixelTether-v0.8.2-Source.zip` (cores have their own releases, `scripts/package_core.sh`). Every
 archive is re-extracted and checked for forbidden content (games, BIOS,
 `session.json`). The packager refuses a core that needs a newer glibc than its variant (`packaging/variants.json`).
 

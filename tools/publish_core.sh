@@ -61,3 +61,5 @@ rm -rf /tmp/rv; mkdir /tmp/rv; cd /tmp/rv
 gh release download "$TAG" -R "$REPO"
 ls | wc -l; sha256sum -c "$D/SHA256SUMS"
 rm -rf /tmp/rv
+# the app's updater learns about it here (a patch has its own updater, melee.py)
+[ "$KIND" = patch ] || REPO=$REPO bash "$V/tools/push_catalog.sh" "$TAG"

@@ -1,0 +1,525 @@
+{
+ "app": {
+  "assets": [
+   {
+    "name": "PixelTether-v0.10.19.muxapp",
+    "sha256": "2a27131abf150f82ed051fe9966e8c09354c1b74e377b5910302f815ada71841",
+    "size": 2448422
+   },
+   {
+    "name": "pixeltether.zip",
+    "sha256": "86c483642a93014019dd2c72c44a2b12a1ce7fe11ea2fe3eb6a01b7d6bfd5344",
+    "size": 2450571
+   }
+  ],
+  "date": "2026-12-29",
+  "prerelease": true,
+  "release": "https://github.com/alemoraninstitucional-debug/pixeltether/releases/tag/v0.10.19",
+  "version": "0.10.19"
+ },
+ "cores": {
+  "gambatte": {
+   "assets": [
+    {
+     "name": "PixelTether-gambatte-v1.4.0-core.zip",
+     "sha256": "8a37c92a3e599d87c48089ab0afe3721d87546280decf73f5226e2fc02bf5402",
+     "size": 1075003
+    }
+   ],
+   "date": "2026-12-18",
+   "manifest": {
+    "asset": "PixelTether-gambatte-v1.4.0-core.zip",
+    "capability": "link-serial",
+    "core": "gambatte",
+    "es_ext": {
+     "gb": ".gb",
+     "gbc": ".gbc"
+    },
+    "files": {
+     "aarch64": {
+      "info": {
+       "sha256": "c0269ccdd8b1644e87c24e67ac992bb6c3c8c599a141e34f78c4a9ba684bf71c",
+       "size": 428
+      },
+      "so": {
+       "sha256": "2381b6205c2733bac4ff1f736743630210368ead0c451a167a4979616a3812d2",
+       "size": 5079936
+      }
+     },
+     "armhf": {
+      "info": {
+       "sha256": "c0269ccdd8b1644e87c24e67ac992bb6c3c8c599a141e34f78c4a9ba684bf71c",
+       "size": 428
+      },
+      "so": {
+       "sha256": "c9564ef482acdf47eb64dbd2748272269ec74c82a3f6febc7f5a7ad395e53879",
+       "size": 2704020
+      }
+     }
+    },
+    "info": "gambatte_pixeltether_libretro.info",
+    "kind": "core",
+    "label": "PixelTether Link (Gambatte)",
+    "min_app": "0.10.16",
+    "muos_folders": {
+     "gb": [
+      "Nintendo Game Boy",
+      "Game Boy",
+      "GB"
+     ],
+     "gbc": [
+      "Nintendo Game Boy Color",
+      "Game Boy Color",
+      "GBC"
+     ]
+    },
+    "name": "Gambatte",
+    "playlists": {
+     "gb": "Nintendo - Game Boy.lpl",
+     "gbc": "Nintendo - Game Boy Color.lpl"
+    },
+    "schema": 1,
+    "so": "gambatte_pixeltether_libretro.so",
+    "stock": "gambatte_libretro.so",
+    "systems": [
+     "gb",
+     "gbc"
+    ],
+    "version": "1.4.0"
+   },
+   "prerelease": true,
+   "release": "https://github.com/alemoraninstitucional-debug/pixeltether/releases/tag/gambatte-v1.4.0",
+   "version": "1.4.0"
+  },
+  "gpsp": {
+   "assets": [
+    {
+     "name": "PixelTether-gpsp-v2.3.13-core.zip",
+     "sha256": "86a61384f54367d528b92c1164a0240f19ec88d6f79ac6b0c87e15e73959657d",
+     "size": 1092387
+    }
+   ],
+   "date": "2026-12-12",
+   "manifest": {
+    "asset": "PixelTether-gpsp-v2.3.13-core.zip",
+    "capability": "link-serial",
+    "core": "gpsp",
+    "es_ext": {
+     "gba": ".gba"
+    },
+    "files": {
+     "aarch64": {
+      "info": {
+       "sha256": "a1b21631ff90e625958b7e1cd2703025e2b2d6605309fc65b9ebbfd71ba5c5ed",
+       "size": 435
+      },
+      "so": {
+       "sha256": "fc7094561e1a772653a59fc964ea6ec7828b8ca52aa0587bd368114f094a06cd",
+       "size": 1186968
+      }
+     },
+     "armhf": {
+      "info": {
+       "sha256": "a1b21631ff90e625958b7e1cd2703025e2b2d6605309fc65b9ebbfd71ba5c5ed",
+       "size": 435
+      },
+      "so": {
+       "sha256": "3acffd1f64c0196f677ed73d06849de7155b40d3c0d08319efd66289ef58595b",
+       "size": 996040
+      }
+     }
+    },
+    "info": "gpsp_pixeltether_libretro.info",
+    "kind": "core",
+    "label": "PixelTether Link (gpSP)",
+    "min_app": "0.10.13",
+    "muos_folders": {
+     "gba": [
+      "Nintendo Game Boy Advance",
+      "Game Boy Advance",
+      "GBA"
+     ]
+    },
+    "name": "gpSP",
+    "playlists": {
+     "gba": "Nintendo - Game Boy Advance.lpl"
+    },
+    "schema": 1,
+    "so": "gpsp_pixeltether_libretro.so",
+    "stock": "gpsp_libretro.so",
+    "systems": [
+     "gba"
+    ],
+    "version": "2.3.13"
+   },
+   "prerelease": true,
+   "release": "https://github.com/alemoraninstitucional-debug/pixeltether/releases/tag/gpsp-v2.3.13",
+   "version": "2.3.13"
+  },
+  "n64": {
+   "assets": [
+    {
+     "name": "PixelTether-n64-v1.4.1-core.zip",
+     "sha256": "b7af3f135a08fcbfa96cdcf16bcaa41289366bb16872dc53f491cba81afac577",
+     "size": 1291427
+    }
+   ],
+   "date": "2026-12-18",
+   "manifest": {
+    "asset": "PixelTether-n64-v1.4.1-core.zip",
+    "capability": "link-serial",
+    "core": "n64",
+    "es_ext": {
+     "n64": ".z64"
+    },
+    "files": {
+     "aarch64": {
+      "info": {
+       "sha256": "1742b4f129248911edcbae50d90db0370e81cc56bd94283027cbb4b083e58d21",
+       "size": 831
+      },
+      "so": {
+       "sha256": "b8c5af786451f5295cb5769f55b6887fa93137cd636d0ec5cbd1cd6b025b79d1",
+       "size": 139536
+      },
+      "stock": {
+       "sha256": "444ef60b0134b23cae4e93f6a732c9f966a93debde285351ef9f74aef538a4e9",
+       "size": 3129592
+      }
+     }
+    },
+    "info": "n64_pixeltether_libretro.info",
+    "kind": "core",
+    "label": "PixelTether Link (Mupen64Plus-Next)",
+    "min_app": "0.10.17",
+    "muos_folders": {
+     "n64": [
+      "Nintendo N64",
+      "Nintendo 64",
+      "N64"
+     ]
+    },
+    "name": "Mupen64Plus-Next",
+    "playlists": {
+     "n64": "Nintendo - Nintendo 64.lpl"
+    },
+    "schema": 1,
+    "so": "n64_pixeltether_libretro.so",
+    "stock": "mupen64plus_next_libretro.so",
+    "stock_so": "n64_pixeltether_stock.so",
+    "systems": [
+     "n64"
+    ],
+    "version": "1.4.1"
+   },
+   "prerelease": true,
+   "release": "https://github.com/alemoraninstitucional-debug/pixeltether/releases/tag/n64-v1.4.1",
+   "version": "1.4.1"
+  },
+  "neogeo": {
+   "assets": [
+    {
+     "name": "PixelTether-neogeo-v1.4.0-core.zip",
+     "sha256": "9337cf77f71e1c7b47e8e89261464aa838a1ca5c2577bcac04350dd51d43a2c4",
+     "size": 57382233
+    }
+   ],
+   "date": "2026-12-18",
+   "manifest": {
+    "asset": "PixelTether-neogeo-v1.4.0-core.zip",
+    "capability": "link-serial",
+    "core": "neogeo",
+    "es_ext": {
+     "neogeo": ".zip"
+    },
+    "files": {
+     "aarch64": {
+      "info": {
+       "sha256": "d1f88ceffef0479c92d15f5d9c158915c6c7cdcc36f2239c55c70381fc60243d",
+       "size": 630
+      },
+      "so": {
+       "sha256": "a65021dbfb982bddddee6746bab6f1a70688f8dffd2db56ec4aa78add931adab",
+       "size": 135120
+      },
+      "stock": {
+       "sha256": "111d73074420551c035488fbc2968d24289725ca5331ee751e7e0eca442fe58e",
+       "size": 85573296
+      }
+     },
+     "armhf": {
+      "info": {
+       "sha256": "d1f88ceffef0479c92d15f5d9c158915c6c7cdcc36f2239c55c70381fc60243d",
+       "size": 630
+      },
+      "so": {
+       "sha256": "a4dabd92a0cb2b94496207b17e263ba91c08eeb8a58fb825c621ccefd571b02e",
+       "size": 101768
+      },
+      "stock": {
+       "sha256": "0e6cea644e4556a5900aa5bde45ce426a307c882a9e28b3dc5f7f791f514a5e1",
+       "size": 51357536
+      }
+     }
+    },
+    "info": "neogeo_pixeltether_libretro.info",
+    "kind": "core",
+    "label": "PixelTether Link (FBNeo)",
+    "min_app": "0.10.16",
+    "muos_folders": {
+     "neogeo": [
+      "SNK Neo Geo",
+      "Neo Geo",
+      "NEOGEO"
+     ]
+    },
+    "name": "FBNeo",
+    "playlists": {
+     "neogeo": "SNK - Neo Geo.lpl"
+    },
+    "schema": 1,
+    "so": "neogeo_pixeltether_libretro.so",
+    "stock": "fbneo_libretro.so",
+    "stock_so": "neogeo_pixeltether_stock.so",
+    "systems": [
+     "neogeo"
+    ],
+    "version": "1.4.0"
+   },
+   "prerelease": true,
+   "release": "https://github.com/alemoraninstitucional-debug/pixeltether/releases/tag/neogeo-v1.4.0",
+   "version": "1.4.0"
+  },
+  "nes": {
+   "assets": [
+    {
+     "name": "PixelTether-nes-v1.4.0-core.zip",
+     "sha256": "1cfef8fa08db1e2265d027dbbb42d58aa0f6779dcb33e885268049a28bb2d4df",
+     "size": 1399577
+    }
+   ],
+   "date": "2026-12-18",
+   "manifest": {
+    "asset": "PixelTether-nes-v1.4.0-core.zip",
+    "capability": "link-serial",
+    "core": "nes",
+    "es_ext": {
+     "nes": ".nes"
+    },
+    "files": {
+     "aarch64": {
+      "info": {
+       "sha256": "95185e2015511b0da0609afd33e1af5b36ff791ca85cb18dfea79da7a67e6054",
+       "size": 614
+      },
+      "so": {
+       "sha256": "9f291c6ce82f42b74b56fbf1897e9614c1b879bf0c072e38bd9f0030eca9c9bc",
+       "size": 130960
+      },
+      "stock": {
+       "sha256": "515937f2b36ee0475a8402e5921cb22a9990076ce28e8f36feb18be4cc6c97c1",
+       "size": 4476752
+      }
+     },
+     "armhf": {
+      "info": {
+       "sha256": "95185e2015511b0da0609afd33e1af5b36ff791ca85cb18dfea79da7a67e6054",
+       "size": 614
+      },
+      "so": {
+       "sha256": "28f6e87d8c1cfe543a673c190a30359a5b9d4f75b01139cb20c096ca31f8ebde",
+       "size": 101688
+      },
+      "stock": {
+       "sha256": "01d4f9c4f4e113cfd971dac91d976ad271215c4ee0a9821dd6fac3645aa40baa",
+       "size": 2428500
+      }
+     }
+    },
+    "info": "nes_pixeltether_libretro.info",
+    "kind": "core",
+    "label": "PixelTether Link (FCEUmm)",
+    "min_app": "0.10.16",
+    "muos_folders": {
+     "nes": [
+      "Nintendo NES-Famicom",
+      "Nintendo NES - Famicom",
+      "NES"
+     ]
+    },
+    "name": "FCEUmm",
+    "playlists": {
+     "nes": "Nintendo - Nintendo Entertainment System.lpl"
+    },
+    "schema": 1,
+    "so": "nes_pixeltether_libretro.so",
+    "stock": "fceumm_libretro.so",
+    "stock_so": "nes_pixeltether_stock.so",
+    "systems": [
+     "nes"
+    ],
+    "version": "1.4.0"
+   },
+   "prerelease": true,
+   "release": "https://github.com/alemoraninstitucional-debug/pixeltether/releases/tag/nes-v1.4.0",
+   "version": "1.4.0"
+  },
+  "psx": {
+   "assets": [
+    {
+     "name": "PixelTether-psx-v1.4.0-core.zip",
+     "sha256": "b81d4466fdef793b58f58082939be2224c0d73345f6b987a34eb674724883880",
+     "size": 1312390
+    }
+   ],
+   "date": "2026-12-18",
+   "manifest": {
+    "asset": "PixelTether-psx-v1.4.0-core.zip",
+    "capability": "link-serial",
+    "core": "psx",
+    "es_ext": {
+     "psx": ".chd"
+    },
+    "files": {
+     "aarch64": {
+      "info": {
+       "sha256": "fa4893f24737a69aea7766fd0e8292fb35fecdf27c1ebc4d3a53c0e649489a2e",
+       "size": 668
+      },
+      "so": {
+       "sha256": "da08447aabac76be0dfa07cae42d09492c92563ecff20df55cdd9e73985ce11d",
+       "size": 140200
+      },
+      "stock": {
+       "sha256": "7d8774c91a5483b3a89f0565b2f017bd782683c7a32bdf410dc1347420f60514",
+       "size": 1702144
+      }
+     },
+     "armhf": {
+      "info": {
+       "sha256": "fa4893f24737a69aea7766fd0e8292fb35fecdf27c1ebc4d3a53c0e649489a2e",
+       "size": 668
+      },
+      "so": {
+       "sha256": "c9d4cc169af4b83a412cfb5b3c9f71e236efb75e3a5f2e723bfc6b541a1272ad",
+       "size": 106804
+      },
+      "stock": {
+       "sha256": "b2a3e893cd8df5a4dd0bc77bf0eb84615411ed98be304f06ffdc4352cc727a40",
+       "size": 1109568
+      }
+     }
+    },
+    "info": "psx_pixeltether_libretro.info",
+    "kind": "core",
+    "label": "PixelTether Link (PCSX-ReARMed)",
+    "min_app": "0.10.16",
+    "muos_folders": {
+     "psx": [
+      "Sony PlayStation",
+      "Sony - PlayStation",
+      "PSX",
+      "PS1"
+     ]
+    },
+    "name": "PCSX-ReARMed",
+    "playlists": {
+     "psx": "Sony - PlayStation.lpl"
+    },
+    "schema": 1,
+    "so": "psx_pixeltether_libretro.so",
+    "stock": "pcsx_rearmed_libretro.so",
+    "stock_so": "psx_pixeltether_stock.so",
+    "systems": [
+     "psx"
+    ],
+    "version": "1.4.0"
+   },
+   "prerelease": true,
+   "release": "https://github.com/alemoraninstitucional-debug/pixeltether/releases/tag/psx-v1.4.0",
+   "version": "1.4.0"
+  },
+  "snes": {
+   "assets": [
+    {
+     "name": "PixelTether-snes-v1.4.0-core.zip",
+     "sha256": "996d14dfeff74c50cef0aea8443ee2fbf20f44a531d7a6c3badc678bef9565ac",
+     "size": 2036572
+    }
+   ],
+   "date": "2026-12-18",
+   "manifest": {
+    "asset": "PixelTether-snes-v1.4.0-core.zip",
+    "capability": "link-serial",
+    "core": "snes",
+    "es_ext": {
+     "sfc": ".sfc",
+     "snes": ".sfc"
+    },
+    "files": {
+     "aarch64": {
+      "info": {
+       "sha256": "3958128bb3b0662e1ed393ebc98f8cb75f79fe77eaf6e71f0a9c984e4c0afcea",
+       "size": 626
+      },
+      "so": {
+       "sha256": "b83a0e40c595e4e65453a37f89f4cca5c46271d1d346a3601369ac7091eeb8fe",
+       "size": 130960
+      },
+      "stock": {
+       "sha256": "6e18159c26817b61b796dacb6be607e0655cf9efb9ed190f070089e766d2161a",
+       "size": 2783992
+      }
+     },
+     "armhf": {
+      "info": {
+       "sha256": "3958128bb3b0662e1ed393ebc98f8cb75f79fe77eaf6e71f0a9c984e4c0afcea",
+       "size": 626
+      },
+      "so": {
+       "sha256": "13b202775f807ed08c1440f2420afbc19e1ed9dac9fe718bff332feb3d89fed4",
+       "size": 101688
+      },
+      "stock": {
+       "sha256": "81b8f7bcc2059932321c584f268642569121b3dffa6420c0b41ec2e95756c3d2",
+       "size": 1861680
+      }
+     }
+    },
+    "info": "snes_pixeltether_libretro.info",
+    "kind": "core",
+    "label": "PixelTether Link (Snes9x)",
+    "min_app": "0.10.16",
+    "muos_folders": {
+     "sfc": [
+      "SFC"
+     ],
+     "snes": [
+      "Nintendo SNES-SFC",
+      "Nintendo SNES - SFC",
+      "SNES"
+     ]
+    },
+    "name": "Snes9x",
+    "playlists": {
+     "sfc": "Nintendo - Super Nintendo Entertainment System.lpl",
+     "snes": "Nintendo - Super Nintendo Entertainment System.lpl"
+    },
+    "schema": 1,
+    "so": "snes_pixeltether_libretro.so",
+    "stock": "snes9x_libretro.so",
+    "stock_so": "snes_pixeltether_stock.so",
+    "systems": [
+     "snes",
+     "sfc"
+    ],
+    "version": "1.4.0"
+   },
+   "prerelease": true,
+   "release": "https://github.com/alemoraninstitucional-debug/pixeltether/releases/tag/snes-v1.4.0",
+   "version": "1.4.0"
+  }
+ },
+ "kind": "updates",
+ "schema": 1
+}

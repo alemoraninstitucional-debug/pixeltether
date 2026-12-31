@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.10.20 — 2026-12-30 (tested on PC, not run on a console)
+
+Core updater. updates.json in the repository lists the newest app and the newest release of each core (link, size, sha256,
+manifest); the app reads that one 13 KB file instead of the whole release list (1.3 MB, API limits), which is kept only as a
+fallback. "Install and update cores" now looks there too: it offers the cores the app does not carry (NES, SNES, N64, Neo
+Geo, PS1) and newer versions, downloads and installs them in one go, and says so when it cannot (before, it silently
+installed only gpSP and Gambatte). One failed download no longer cancels the others. An app update keeps the downloaded
+cores (it used to drop them) and asks to reinstall cores only when a core version changed. App releases no longer repeat the
+core zips; publish_core.sh / publish_release.sh update the catalog. Cores unchanged (gpSP 2.3.13, Gambatte 1.4.0).
+
 ## v0.10.19 — 2026-12-29 (tested on PC, not run on a console)
 
 muOS 2612 (RG34XX-SP) and cores that vanish after a reboot. cores.persistence() works out where the cores folder really

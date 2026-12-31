@@ -69,6 +69,8 @@ class Fake(object):
 
     def __call__(self, url, dest=None, limit=1 << 30, accept=None, timeout=None):
         self.urls.append(url)
+        if url == updater.CATALOG_URL:          # these tests: a repository without updates.json
+            raise updater.UpdateError("msg.update_failed", "HTTP 404")
         data = json.dumps(self.releases).encode() if url == updater.API_URL else self.blobs[url]
         return updater._read_into(io.BytesIO(data).read, dest, limit)
 

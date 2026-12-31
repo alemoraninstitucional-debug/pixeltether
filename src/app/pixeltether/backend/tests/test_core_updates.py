@@ -107,12 +107,18 @@ def app_release(ver, assets=(), date="2026-12-05T10:00:00Z"):
 
 
 class Fake(object):
+    catalog = None                  # bytes of updates.json; None: the repository has none (the release list is used)
+
     def __init__(self, releases, blobs, per_page=None):
         self.releases, self.blobs, self.urls, self.per_page = releases, blobs, [], per_page
 
     def __call__(self, url, dest=None, limit=1 << 30, accept=None, timeout=None):
         self.urls.append(url)
-        if url.startswith(updater.API_URL):
+        if url == updater.CATALOG_URL:
+            if self.catalog is None:
+                raise updater.UpdateError("msg.update_failed", "HTTP 404")
+            data = self.catalog
+        elif url.startswith(updater.API_URL):
             page = int(url.split("page=")[-1]) if "&page=" in url else 1
             rel = self.releases
             if self.per_page:
@@ -198,7 +204,7 @@ class CheckAndApply(UpdBase):
         before = tree(self.app)
         res = updater.apply(f, info)
         self.assertEqual((res["installed"], res["kind"], res["to"]), (True, "cores", {"gpsp": "1.0.1"}))
-        downloads = [u for u in f.urls if not u.startswith(updater.API_URL)]
+        downloads = [u for u in f.urls if not u.startswith((updater.API_URL, updater.CATALOG_URL))]
         self.assertEqual(downloads, ["https://dl/gpsp-v1.0.1/PixelTether-gpsp-v1.0.1-core.zip"], "only the gpSP zip")
         after = tree(self.app)
         changed = sorted(k for k in after if before.get(k) != after[k])
@@ -241,7 +247,7 @@ class CheckAndApply(UpdBase):
         f = self.fake(rels, {})
         info = updater.check(f)
         self.assertEqual((info["kind"], info["latest"], info["core_updates"]), ("app", newer, []))
-        self.assertEqual([u for u in f.urls if not u.startswith(updater.API_URL)], [])
+        self.assertEqual([u for u in f.urls if not u.startswith((updater.API_URL, updater.CATALOG_URL))], [])
 
     def test_core_tags_never_change_the_app_offer(self):
         base = updater.check(self.fake([app_release(APP)]))
@@ -325,7 +331,8 @@ class CheckAndApply(UpdBase):
         info = updater.check(f)
         self.assertEqual((info["update"], info["core_updates"]), (False, []))
         self.assertEqual(info["core_unsupported"][0]["capability"], "netplay-lockstep")
-        self.assertEqual([u for u in f.urls if not u.startswith(updater.API_URL)], [], "nothing downloaded")
+        self.assertEqual([u for u in f.urls if not u.startswith((updater.API_URL, updater.CATALOG_URL))], [],
+                         "nothing downloaded")
 
     def test_new_core_is_offered_and_lands_in_the_catalog(self):
         rels, blobs = self.releases(("snes", "1.0.0"))

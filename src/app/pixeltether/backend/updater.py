@@ -20,6 +20,11 @@
   personal data in any request.
 Exit code RESTART_EXIT (77) from the UI asks the launcher to start the app once more after an update.
 
+Where it looks (v0.10.20): updates.json at the top of the repository, written by tools/update_catalog.py after every
+release: the newest app and the newest release of each core, with its link, size, sha256 and component manifest. One
+small request answers everything; the API is not needed (120 releases, 1.3 MB, 60 requests an hour). When that file is
+missing or unusable the release list of the API is used, as before v0.10.20 (and by `melee`).
+
 Core updates (v0.8.2): each link core has its own version (backend/coreversion.py). App releases are tagged v*;
 core releases are tagged gpsp-vX.Y.Z / gambatte-vX.Y.Z (pre-releases; assets: the core zip + its source zip) and
 carry a component manifest in their notes. `check` compares the app with the newest v* release and each bundled
@@ -29,7 +34,8 @@ zips (same checks: size, API sha256, zip CRC, safe paths; plus each .so / .info 
 against the manifest), swaps them into <app>/cores/ with a rollback journal and updates cores/components.json;
 the UI then runs the usual core install, which puts them into RetroArch's folders. An app update downloads the
 app package, which always carries its cores (an app-only asset would break the five-asset rule); cores that did
-not change are not reinstalled (cores_changed). Core tags are never mistaken for app versions.
+not change are not reinstalled (cores_changed), and downloaded cores the package does not have, or has older, are
+carried over (carry_cores). Core tags are never mistaken for app versions.
 """
 import hashlib
 import json
@@ -52,6 +58,9 @@ if HERE not in sys.path:
 
 REPO = "alemoraninstitucional-debug/pixeltether"
 API_URL = "https://api.github.com/repos/%s/releases?per_page=100" % REPO
+CATALOG_URL = "https://raw.githubusercontent.com/%s/main/updates.json" % REPO
+DOWNLOADS = "https://github.com/%s/releases/download/" % REPO
+MAX_CATALOG = 1 << 20
 USER_AGENT = "PixelTether-updater"
 ACCEPT_API = "application/vnd.github+json"
 ACCEPT_BIN = "application/octet-stream"
@@ -350,10 +359,66 @@ def list_releases(fetcher=None, timeout=TIMEOUT):
     return data
 
 
+def parse_catalog(raw):
+    """updates.json (bytes) -> release entries in the shape of the API's, or None when it cannot be trusted as a whole.
+    One bad core entry is skipped (logged) and does not hide the others. Every download must be an asset of this
+    repository's release with that tag, and must have a sha256."""
+    try:
+        d = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(d, dict) or d.get("schema") != 1 or d.get("kind") != "updates" or not isinstance(d.get("app"), dict):
+        return None
+
+    def release(e, tag):
+        assets = []
+        for a in e["assets"]:
+            if not (re.match(r"^[A-Za-z0-9._-]{1,120}$", a["name"]) and corecatalog.SHA_RE.match(a["sha256"])
+                    and type(a["size"]) is int and a["size"] > 0):
+                raise ValueError("bad asset")
+            assets.append({"name": a["name"], "size": a["size"], "digest": "sha256:" + a["sha256"],
+                           "browser_download_url": "%s%s/%s" % (DOWNLOADS, tag, a["name"])})
+        return {"tag_name": tag, "draft": False, "prerelease": bool(e.get("prerelease", True)),
+                "published_at": str(e.get("date") or "")[:10], "assets": assets}
+    try:
+        if not coreversion.parse(d["app"]["version"]):
+            return None
+        out = [release(d["app"], "v" + d["app"]["version"])]
+    except (KeyError, TypeError, ValueError):
+        return None
+    cores = d.get("cores") if isinstance(d.get("cores"), dict) else {}
+    for cid, e in sorted(cores.items())[:64]:
+        try:
+            man = coreversion.validate(e["manifest"])
+            if not man or man.get("kind") != "core" or man["core"] != cid:
+                raise ValueError("bad manifest")
+            out.append(dict(release(e, "%s-v%s" % (cid, man["version"])), _manifest=man))
+        except (KeyError, TypeError, ValueError) as x:
+            _log("updates.json: %s skipped (%s %s)" % (str(cid)[:24], type(x).__name__, x))
+    return out
+
+
+def catalog_releases(fetcher, timeout):
+    """The newest app and cores as the repository's updates.json lists them (one small request); None when there is no
+    usable catalog."""
+    try:
+        out = parse_catalog(fetcher(CATALOG_URL, None, MAX_CATALOG, "application/json", timeout)["data"])
+    except UpdateError as e:
+        if e.key != "msg.update_failed":            # no internet: the API would fail too
+            raise
+        _log("updates.json: %s" % e.detail)
+        out = None
+    if out is None:
+        _log("updates.json not usable: asking the release list")
+    return out
+
+
 def check(fetcher=None, timeout=TIMEOUT):
     """timeout: seconds per request (the automatic check at launch uses about 5)."""
     fetcher = fetcher or fetch
-    data = list_releases(fetcher, timeout)
+    data = catalog_releases(fetcher, timeout)
+    if data is None:
+        data = list_releases(fetcher, timeout)
     rels = [r for r in data if isinstance(r, dict) and not r.get("draft") and parse_version(r.get("tag_name"))
             and str(r.get("tag_name")).lstrip().lower().startswith("v")]
     if not rels:
@@ -411,7 +476,7 @@ def core_updates(releases, app_version, adir):
         if not m:
             continue
         name, ver = m.group(1), m.group(2)
-        man = coreversion.from_release_body(r.get("body"))
+        man = r.get("_manifest") or coreversion.from_release_body(r.get("body"))
         if not man or man.get("kind") != "core" or man["core"] != name or man["version"] != ver:
             _log("check: %s skipped (no valid component manifest)" % r.get("tag_name"))
             continue
@@ -529,6 +594,59 @@ def _tree_hash(d):
     return h.hexdigest()
 
 
+def _cores_changed(old_app, new_app):
+    """Does the new package bring a core version this app did not have? (components.json also names the app version, so
+    comparing whole folders said yes on every update.)"""
+    old, new = coreversion.bundled_versions(old_app), coreversion.bundled_versions(new_app)
+    if not old or not new:                          # cores without version strings (before v0.8.2)
+        return _tree_hash(os.path.join(old_app, "cores")) != _tree_hash(os.path.join(new_app, "cores"))
+    return any(old.get(k) != v for k, v in new.items())
+
+
+def carry_cores(old_app, new_app):
+    """Copy into the new app the cores the old one downloaded from core releases and the new package lacks or has older.
+    Every file must match the old app's components.json. Returns the ids; a core that cannot be carried is left out (the
+    updater offers it again)."""
+    old, new = coreversion.bundled(old_app), coreversion.bundled(new_app)
+    if not old or not new:
+        return []
+    done = []
+    ovar, nvar = _default_variant(old_app), _default_variant(new_app)
+    for cid, c in sorted(old["cores"].items()):
+        have = new["cores"].get(cid)
+        if have and coreversion.parse(have["version"]) >= coreversion.parse(c["version"]):
+            continue
+        cat = os.path.join(corecatalog.catalog_dir(old_app), cid + ".json")
+        if cid not in corecatalog.BUILTIN_IDS and not os.path.isfile(cat):
+            continue
+        copies = []
+        for arch, kinds in c["files"].items():
+            for kind, want in kinds.items():
+                fn = {"so": "%s_pixeltether_libretro.so", "info": "%s_pixeltether_libretro.info",
+                      "stock": "%s_pixeltether_stock.so"}[kind] % cid
+                src = os.path.join(old_app, "cores", arch, ovar, fn)
+                if not os.path.isfile(src) or coreversion.sha256(src) != want["sha256"]:
+                    copies = None
+                    break
+                copies.append((src, os.path.join(new_app, "cores", arch, nvar, fn)))
+            if copies is None:
+                break
+        if not copies:
+            _log("%s %s not carried over: its files are missing or changed" % (cid, c["version"]))
+            continue
+        if cid not in corecatalog.BUILTIN_IDS:
+            copies.append((cat, os.path.join(corecatalog.catalog_dir(new_app), cid + ".json")))
+        for src, dst in copies:
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.copy2(src, dst)
+        new["cores"][cid] = c
+        done.append(cid)
+    if done:
+        with open(os.path.join(new_app, "cores", coreversion.MANIFEST), "w") as f:
+            json.dump(new, f, indent=1, sort_keys=True)
+    return done
+
+
 def _is_log(name):
     return name.endswith(".log") or name in LOG_NAMES
 
@@ -632,7 +750,8 @@ def apply(fetcher=None, info=None):
             if e == "conf" or _is_log(e) or e not in shipped:
                 _copy_entry(os.path.join(adir, e), os.path.join(new_app, e))
                 kept.append(e)
-        cores_changed = _tree_hash(os.path.join(adir, "cores")) != _tree_hash(os.path.join(new_app, "cores"))
+        carried = carry_cores(adir, new_app)
+        cores_changed = _cores_changed(adir, new_app)
         conf = os.path.join(new_app, "conf")
         os.makedirs(conf, exist_ok=True)
         with open(os.path.join(conf, FLAG), "w") as f:
@@ -703,8 +822,8 @@ def apply(fetcher=None, info=None):
         _log("could not keep the previous version in .bak: %s" % e)
     _rm(work)
     _progress(None)
-    _log("installed %s -> %s (%s); verified: %s; kept: %s; cores changed: %s"
-         % (info["current"], info["latest"], var, verified, ", ".join(kept) or "-", cores_changed))
+    _log("installed %s -> %s (%s); verified: %s; kept: %s; downloaded cores carried over: %s; cores changed: %s"
+         % (info["current"], info["latest"], var, verified, ", ".join(kept) or "-", ", ".join(carried) or "-", cores_changed))
     return {"installed": True, "from": info["current"], "to": info["latest"], "verified": verified,
             "cores_changed": cores_changed, "kept": kept, "restart_exit": RESTART_EXIT}
 
@@ -780,7 +899,8 @@ def _default_variant(adir):
 
 
 def apply_cores(info, fetcher=None):
-    """Download only the newer core zips, verify them, swap the files into <app>/cores/<arch>/<variant>/ (every
+    """Download only the newer core zips (one that cannot be downloaded or verified is left out and reported in
+    "failed"; the others go on), verify them, swap the files into <app>/cores/<arch>/<variant>/ (every
     arch the app carries) with a rollback journal, then update cores/components.json. Raises UpdateError with
     the app's cores unchanged on any failure."""
     fetcher = fetcher or fetch
@@ -808,6 +928,7 @@ def apply_cores(info, fetcher=None):
             raise UpdateError("msg.update_no_space", "%d bytes free, about %d needed" % (free, 3 * need))
         done = 0
         staged = []                                # (core, manifest, zip path, members)
+        failed, first = [], None
         global _on_bytes
         for u in ups:
             asset, man = u["asset"], u["_manifest"]
@@ -818,18 +939,26 @@ def apply_cores(info, fetcher=None):
             _progress("download", done, need)
             _on_bytes = lambda n, base=done: _progress("download", base + n, need)
             try:
-                got = fetcher(u["_url"], zp, MAX_CORE_ZIP, ACCEPT_BIN, TIMEOUT)
-            finally:
-                _on_bytes = None
-            done += got["size"]
-            _progress("verify", done, need)
-            if size and got["size"] != size:
-                raise UpdateError("msg.update_bad_package", "%s: size %d, release says %d"
-                                  % (asset.get("name"), got["size"], size))
-            dg = str(asset.get("digest") or "")
-            if dg.startswith("sha256:") and got["sha256"] != dg[7:].lower():
-                raise UpdateError("msg.update_bad_package", "%s: sha256 mismatch" % asset.get("name"))
-            staged.append((u["core"], man, zp, verify_core_zip(zp, man)))
+                try:
+                    got = fetcher(u["_url"], zp, MAX_CORE_ZIP, ACCEPT_BIN, TIMEOUT)
+                finally:
+                    _on_bytes = None
+                _progress("verify", done + size, need)
+                if size and got["size"] != size:
+                    raise UpdateError("msg.update_bad_package", "%s: size %d, release says %d"
+                                      % (asset.get("name"), got["size"], size))
+                dg = str(asset.get("digest") or "")
+                if dg.startswith("sha256:") and got["sha256"] != dg[7:].lower():
+                    raise UpdateError("msg.update_bad_package", "%s: sha256 mismatch" % asset.get("name"))
+                staged.append((u["core"], man, zp, verify_core_zip(zp, man)))
+            except UpdateError as e:
+                first = first or e
+                failed.append({"core": u["core"], "name": u["name"], "error": e.key})
+                _log("core update: %s %s left out: %s %s" % (u["core"], u["version"], e.key, e.detail))
+            done += size
+        if not staged:
+            raise first
+        ups = [u for u in ups if any(u["core"] == s[0] for s in staged)]
         _progress("install", done, need)
         bmeta = coreversion.bundled(adir) or {"schema": coreversion.SCHEMA, "kind": "app", "app": info.get("current"),
                                               "cores": {}}
@@ -909,7 +1038,7 @@ def apply_cores(info, fetcher=None):
          "(manifest); the UI installs them into RetroArch next" % ", ".join(
              "%s %s -> %s" % (k, frm[k] or "?", to[k]) for k in sorted(to)))
     return {"installed": True, "kind": "cores", "cores": sorted(to), "from": frm, "to": to,
-            "current": info.get("current"), "downloaded": need, "install_needed": True,
+            "current": info.get("current"), "downloaded": need, "install_needed": True, "failed": failed,
             "names": {u["core"]: u["name"] for u in ups}, "new": sorted(u["core"] for u in ups if u["new"]),
             "verified": "size, sha256 (from the release API), zip CRC, per-file sha256 and version (manifest)"}
 
@@ -930,15 +1059,18 @@ def take_flag(conf_dir):
 
 
 def main(argv):
-    """`update check [--quick]` / `update apply`. Returns (dict, exit code)."""
+    """`update check [--quick]` / `update apply` / `update cores` (only the cores, also when the app has an update).
+    Returns (dict, exit code)."""
     sub = argv[0] if argv else "check"
     try:
         if sub == "check":
             out = check(timeout=5 if "--quick" in argv else TIMEOUT)
         elif sub == "apply":
             out = apply()
+        elif sub == "cores":
+            out = apply_cores(check())
         else:
-            return {"error": "msg.bad_args", "detail": "usage: update check|apply"}, 2
+            return {"error": "msg.bad_args", "detail": "usage: update check|apply|cores"}, 2
     except UpdateError as e:
         _log("%s: %s %s" % (sub, e.key, e.detail))
         return {"error": e.key, "detail": e.detail}, 1
