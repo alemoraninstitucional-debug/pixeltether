@@ -3283,3 +3283,31 @@ diff --git a/mupen64plus-video-gliden64/src/lrhost-system/parallel-n64/shaders/G
 new file mode 100644
 index 0000000..8873dd2
 Binary files /dev/null and b/mupen64plus-video-gliden64/src/lrhost-system/parallel-n64/shaders/GLideN64.GLES.cache differ
+diff --git a/mupen64plus-video-gliden64/src/mupenplus/Config_mupenplus.c b/mupen64plus-video-gliden64/src/mupenplus/Config_mupenplus.c
+index 95a7f53..3beef3c 100644
+--- a/mupen64plus-video-gliden64/src/mupenplus/Config_mupenplus.c
++++ b/mupen64plus-video-gliden64/src/mupenplus/Config_mupenplus.c
+@@ -286,6 +286,10 @@ void Config_LoadConfig(void)
+ 		LoadCustomSettings(0);
+ 	}
+ 
++	/* a game's own setting may be a copy that is not waited for: who asks for the waited one gets it */
++	if (EnableCopyColorToRDRAM == ctSync && config.frameBufferEmulation.copyToRDRAM > ctSync)
++		config.frameBufferEmulation.copyToRDRAM = ctSync;
++
+ 	/* VR: both eyes side by side, each presented into its half of the window */
+ 	config.stereo.mode = VRMode != 0 ? stereoBothEyes : stereoOff;
+ 	config.stereo.immersive = VRMode == 2 ? 1 : 0;
+diff --git a/mupen64plus-video-gliden64/src/mupenplus/GLideN64.custom.ini.h b/mupen64plus-video-gliden64/src/mupenplus/GLideN64.custom.ini.h
+index e4dc149..9b197fb 100644
+--- a/mupen64plus-video-gliden64/src/mupenplus/GLideN64.custom.ini.h
++++ b/mupen64plus-video-gliden64/src/mupenplus/GLideN64.custom.ini.h
+@@ -60,7 +60,7 @@ static const char *const customini[] = {
+ "",
+ "[CASTLEVANIA2]",
+ "Good_Name=Castlevania - Legacy Of Darkness (E)(U)",
+-"frameBufferEmulation\\copyToRDRAM=1",
++"frameBufferEmulation\\copyToRDRAM=3",
+ "",
+ "[DMPJ]",
+ "Good_Name=Mario Artist Paint Studio (J) (64DD)",

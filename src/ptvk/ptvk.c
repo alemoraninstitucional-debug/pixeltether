@@ -56,12 +56,14 @@ __attribute__((used)) const char ptvk_core_id[] = "PixelTether-core psxvk " PTVK
 #define KEY_METER "parallel-n64-pixeltether-meter"
 #define KEY_PACE "parallel-n64-pixeltether-pace"
 #define KEY_MODE "parallel-n64-pixeltether-mode"
+#define KEY_AHEAD "parallel-n64-pixeltether-ahead"
 static const struct kv vulkan_set[] = { { "parallel-n64-gfxplugin", "gliden64" }, { "parallel-n64-gliden64-API", API }, { 0 } };
 static const struct kv plain_set[] = { { "parallel-n64-gfxplugin", "angrylion" }, { 0 } };
 #elif defined(PTVK_SYS_PSX)
 #define WHAT "PS1"
 #define SHORT "psx"
 #define KEY_METER "swanstation_PixelTether_Meter"
+#define KEY_AHEAD "swanstation_PixelTether_Ahead"
 static const struct kv vulkan_set[] = { { "swanstation_GPU_Renderer", "Vulkan" }, { 0 } };
 static const struct kv plain_set[] = { { "swanstation_GPU_Renderer", "Software" }, { 0 } };
 #else
@@ -83,6 +85,11 @@ static const struct own { const char *key, *desc, *info; struct retro_core_optio
 	{ KEY_PACE, "PixelTether: Keep Full Speed", "When this device falls behind, the game is told that its graphics chip takes longer: it "
 	  "draws fewer pictures instead of running in slow motion. Does nothing at full speed, nor while linked.",
 	  { { "enabled", "On" }, { "disabled", "Off" }, { 0 } }, "enabled" },
+#endif
+#ifndef PTVK_GL
+	{ KEY_AHEAD, "PixelTether: Even Out Slow Frames", "While there are frames that take too long, the game runs two or three frames ahead of the "
+	  "screen, on another core of the processor: the short ones make up for the long ones. The controls answer that much later (33 to 50 ms) "
+	  "for as long. Not while linked.", { { "enabled", "On" }, { "disabled", "Off" }, { 0 } }, "enabled" },
 #endif
 	{ KEY_METER, "PixelTether: Write Speed Report", "Writes what each frame waits for (processor, GPU, copies) to PixelTether-" SHORT "-report.txt, next to "
 	  "the game. Close the game and open it again to start.", { { "disabled", "Off" }, { "enabled", "On" }, { 0 } }, "disabled" },
@@ -159,24 +166,40 @@ static void *sym(const char *n)
 #define FWV(name, params, args) \
 	RETRO_API void name params { static void (*f) params; if (!f) f = (void (*) params)sym(#name); if (f) f args; }
 
+/* the frontend's functions; what it hands us goes through ptvk_ahead.h from here on */
+static retro_input_poll_t fe_poll;
+static retro_input_state_t fe_input;
+#include "ptvk_ahead.h"
+#define env ask_env
+
 FWV(retro_init, (void), ())
-FWV(retro_deinit, (void), ())
+RETRO_API void retro_deinit(void)
+{
+	ahead_end();
+	((void (*)(void))sym("retro_deinit"))();
+}
 FWD(unsigned, retro_api_version, (void), (), return RETRO_API_VERSION)
 FWV(retro_get_system_info, (struct retro_system_info *i), (i))
 FWV(retro_get_system_av_info, (struct retro_system_av_info *i), (i))
-FWV(retro_set_audio_sample, (retro_audio_sample_t c), (c))
-FWV(retro_set_audio_sample_batch, (retro_audio_sample_batch_t c), (c))
+RETRO_API void retro_set_audio_sample(retro_audio_sample_t c)
+{
+	fe_sample = c;
+	((void (*)(retro_audio_sample_t))sym("retro_set_audio_sample"))(out_sample);
+}
+RETRO_API void retro_set_audio_sample_batch(retro_audio_sample_batch_t c)
+{
+	fe_batch = c;
+	((void (*)(retro_audio_sample_batch_t))sym("retro_set_audio_sample_batch"))(out_batch);
+}
 
 /* Buttons change when they are polled: once a frame is enough; some games read the controller thousands of times in one (Nightmare
  * Creatures while it waits), and each reading asks the frontend some twenty questions. Asked once, remembered until the next frame. */
-static retro_input_poll_t fe_poll;
-static retro_input_state_t fe_input;
 static struct { unsigned at; int16_t v; } pad[4][8][3][32];	/* port, device, index, button (+16: stick clicks and the mask) */
 static unsigned frame_no = 1, polled;	/* frame_no goes up at each retro_run */
 
 static void poll_once(void)
 {
-	if (polled == frame_no)
+	if (polled == frame_no || on_thread())
 		return;
 	polled = frame_no;
 	memset(pad, 0, sizeof pad);
@@ -187,10 +210,13 @@ static void poll_once(void)
 static int16_t input_once(unsigned port, unsigned dev, unsigned idx, unsigned id)
 {
 	unsigned k = id == RETRO_DEVICE_ID_JOYPAD_MASK ? 31 : id;
+	if (on_thread())
+		return ahead_input(port, dev, idx, k);
 	if (!fe_input)
 		return 0;
 	if (port >= 4 || (dev != RETRO_DEVICE_JOYPAD && dev != RETRO_DEVICE_ANALOG) || idx >= 3 || k >= 32)
 		return fe_input(port, dev, idx, id);
+	A.want[port][dev][idx] |= 1u << k;
 	if (pad[port][dev][idx][k].at != frame_no) {
 		pad[port][dev][idx][k].v = fe_input(port, dev, idx, id);
 		pad[port][dev][idx][k].at = frame_no;
@@ -214,16 +240,22 @@ RETRO_API void retro_set_input_state(retro_input_state_t c)
 	if (f)
 		f(input_once);
 }
-FWV(retro_set_controller_port_device, (unsigned p, unsigned d), (p, d))
-FWV(retro_reset, (void), ())
-FWD(size_t, retro_serialize_size, (void), (), return 0)
-FWD(bool, retro_serialize, (void *d, size_t n), (d, n), return false)
-FWD(bool, retro_unserialize, (const void *d, size_t n), (d, n), return false)
-FWV(retro_cheat_reset, (void), ())
-FWV(retro_cheat_set, (unsigned i, bool e, const char *c), (i, e, c))
-FWD(unsigned, retro_get_region, (void), (), return 0)
-FWD(void *, retro_get_memory_data, (unsigned i), (i), return NULL)
-FWD(size_t, retro_get_memory_size, (unsigned i), (i), return 0)
+#undef FWD
+#undef FWV
+#define FWD(ret, name, params, args, none, first) \
+	RETRO_API ret name params { static ret (*f) params; first; if (!f) f = (ret (*) params)sym(#name); if (!f) none; return f args; }
+#define FWV(name, params, args, first) \
+	RETRO_API void name params { static void (*f) params; first; if (!f) f = (void (*) params)sym(#name); if (f) f args; }
+FWV(retro_set_controller_port_device, (unsigned p, unsigned d), (p, d), park())
+FWV(retro_reset, (void), (), park_and_forget())
+FWD(size_t, retro_serialize_size, (void), (), return 0, park())
+FWD(bool, retro_serialize, (void *d, size_t n), (d, n), return false, park_and_stay())
+FWD(bool, retro_unserialize, (const void *d, size_t n), (d, n), return false, park_and_forget())
+FWV(retro_cheat_reset, (void), (), park())
+FWV(retro_cheat_set, (unsigned i, bool e, const char *c), (i, e, c), park())
+FWD(unsigned, retro_get_region, (void), (), return 0, )
+FWD(void *, retro_get_memory_data, (unsigned i), (i), return NULL, )
+FWD(size_t, retro_get_memory_size, (unsigned i), (i), return 0, )
 
 /* ---- the speed report */
 static struct {
@@ -403,7 +435,6 @@ static void vk_stop(void)
 }
 
 /* ---- which driver, and who draws */
-static retro_environment_t env;
 static enum { UNDECIDED, FRONTEND, OWN, PLAIN } mode;	/* in the order they are tried */
 static struct ptvk_driver driver;
 #ifdef PTVK_GL
@@ -796,14 +827,13 @@ static void record(struct slot *s, unsigned w, unsigned h)
 }
 
 /* ---- picture out */
-static retro_video_refresh_t video;
 static enum retro_pixel_format core_format = RETRO_PIXEL_FORMAT_0RGB1555;
 static uint32_t *out;
 static size_t out_size;
 
 static void show(const void *data, unsigned w, unsigned h, size_t pitch)
 {
-	TIMED(M.shown, video(data, w, h, pitch));
+	TIMED(M.shown, out_video(data, w, h, pitch));
 }
 
 static uint32_t *out_buffer(size_t px)
@@ -1256,7 +1286,7 @@ static bool environment(unsigned cmd, void *data)
 RETRO_API void retro_set_environment(retro_environment_t e)
 {
 	void (*f)(retro_environment_t) = (void (*)(retro_environment_t))sym("retro_set_environment");
-	env = e;
+	set_env(e);
 	if (f)
 		f(environment);
 }
@@ -1300,7 +1330,7 @@ static void meter_stretch(void)
 	double real = now_ms() - M.start;
 	if (M.n && M.f) {
 		meter_line("", M.n, M.pics, real, M.run, M.gpu, M.copy, M.shown);
-		fprintf(M.f, " | slowest %.1f ms | %ux%u | %ld MHz, GPU %ld of %ld MHz, %ld C\n", M.worst, M.w, M.h,
+		fprintf(M.f, " | slowest %.1f ms | %u ahead | %ux%u | %ld MHz, GPU %ld of %ld MHz, %ld C\n", M.worst, A.most, M.w, M.h,
 			number_in("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq") / 1000, gpu_mhz("cur_freq"), gpu_mhz("max_freq"),
 			number_in("/sys/class/thermal/thermal_zone0/temp") / 1000);
 		fflush(M.f);
@@ -1489,18 +1519,33 @@ static void meter_end(void)
 	fclose(M.f);
 	memset(&M, 0, sizeof M);
 }
-RETRO_API void retro_run(void)
+static double test_heavy;	/* tests: as on a device so many times slower, in real time */
+static void core_run(void)
 {
 	static void (*f)(void);
-	double t;
+	struct timespec a, b;
 	if (!f && !(f = (void (*)(void))sym("retro_run")))
 		return;
+	if (!(test_heavy > 0)) {
+		f();
+		return;
+	}
+	clock_gettime(CLOCK_THREAD_CPUTIME_ID, &a);
+	f();
+	clock_gettime(CLOCK_THREAD_CPUTIME_ID, &b);
+	usleep((useconds_t)(((b.tv_sec - a.tv_sec) * 1e6 + (b.tv_nsec - a.tv_nsec) / 1e3) * (test_heavy - 1)));
+}
+/* One frame of the emulator, on whatever thread it is (ptvk_ahead.h) */
+static double M_field = 1e3 / 60;	/* ms from one frame to the next */
+static void one_frame(void)
+{
+	double t;
 	frame_no++;
 #if defined(PTVK_SYS_N64)
 	if (P.test_slow > 0) {
 		struct timespec a, b;	/* this thread's work alone: a test machine has no GPU */
 		clock_gettime(CLOCK_THREAD_CPUTIME_ID, &a);
-		f();
+		core_run();
 		clock_gettime(CLOCK_THREAD_CPUTIME_ID, &b);
 		t = ((b.tv_sec - a.tv_sec) * 1e3 + (b.tv_nsec - a.tv_nsec) / 1e6) * P.test_slow;
 		P.test_time += t > P.field ? t : P.field;
@@ -1511,18 +1556,32 @@ RETRO_API void retro_run(void)
 	pace();
 #endif
 	if (!M.on) {
-		f();
+		core_run();
 		return;
 	}
 	W.who = pthread_self();
 	t = now_ms();
-	f();
+	core_run();
 	t = now_ms() - t;
 	M.run += t;
 	if (t > M.worst)
 		M.worst = t;
 	if (++M.n >= 300)
 		meter_stretch();
+}
+
+RETRO_API void retro_run(void)
+{
+	ahead_run(M_field);
+}
+static void smooth_begin(void)
+{
+	struct retro_system_av_info av;
+	memset(&av, 0, sizeof av);
+	retro_get_system_av_info(&av);
+	M_field = av.timing.fps > 1 ? 1e3 / av.timing.fps : 1e3 / 60;
+	test_heavy = getenv("PTVK_TEST_HEAVY") ? atof(getenv("PTVK_TEST_HEAVY")) : 0;
+	ahead_begin(mode == OWN && V.ready && !option_is(KEY_AHEAD, "disabled"));
 }
 
 static bool begin(bool loaded)
@@ -1581,17 +1640,22 @@ RETRO_API bool retro_load_game(const struct retro_game_info *g)
 #if defined(PTVK_SYS_N64)
 	pace_begin();
 #endif
+	smooth_begin();
 	return true;
 }
 RETRO_API bool retro_load_game_special(unsigned t, const struct retro_game_info *g, size_t n)
 {
 	bool (*f)(unsigned, const struct retro_game_info *, size_t) = (bool (*)(unsigned, const struct retro_game_info *, size_t))sym("retro_load_game_special");
 	prepare();
-	return f && begin(f(t, g, n));
+	if (!f || !begin(f(t, g, n)))
+		return false;
+	smooth_begin();
+	return true;
 }
 RETRO_API void retro_unload_game(void)
 {
 	void (*f)(void) = (void (*)(void))sym("retro_unload_game");
+	ahead_end();
 	meter_end();
 	if (B.drawn)
 		plan_worked();

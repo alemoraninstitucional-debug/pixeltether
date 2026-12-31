@@ -1,8 +1,8 @@
 # Vulkan cores: N64 and PS1, and the N64 one on OpenGL
 
 Source of two emulator cores that draw with Vulkan, for consoles that have a Vulkan driver, and of the N64 one on OpenGL ES for those
-that have none. **Not released yet, and not run on a
-real console yet**: everything below was checked on a PC, on software Vulkan drivers, and on ARM under QEMU.
+that have none. **Not released yet.** `n64vk` has been run on one
+console (RG34XX-SP: H700, Mali-G31); where nothing else is said, what is below was checked on a PC, on software Vulkan drivers, and on ARM under QEMU.
 
 | Core | Emulator | Link play |
 |---|---|---|
@@ -23,7 +23,14 @@ real console yet**: everything below was checked on a PC, on software Vulkan dri
 - **Pictures are shown when they are done.** On our own device a picture used to be waited for on the call after it was drawn. The first report from a console
   (H700, Mali-G31, December 2026) showed games at 37 to 75 % speed with the processor idle for most of it: they draw a picture every two to six calls and the GPU took
   30 to 65 ms for one. Now the call that finds it done shows it, and only the next picture waits for it. With a GPU made as slow on the PC (`PTVK_TEST_GPU=ms`):
-  Legacy of Darkness 65 -> 99 %, Conker 65 -> 82 %, Banjo-Kazooie 52 -> 62 %. *Keep Full Speed* had no effect before it. Not measured on a console yet.
+  Legacy of Darkness 65 -> 99 %, Conker 65 -> 82 %, Banjo-Kazooie 52 -> 62 %. *Keep Full Speed* had no effect before it. The second report from the same
+  console, with this: Legacy of Darkness 95 % and Donkey Kong 64 98 % (Fastest), Conker 84 % and Banjo-Kazooie 84 to 85 % in heavy scenes (Fast).
+- **Even Out Slow Frames** (on; `ptvk_ahead.h`). A game's work comes in lumps: one frame with a picture's worth, then short ones. A frontend waits for the screen after
+  each, so a late frame was lost for good: Conker ran at 84 % with 14.6 ms of work a frame on average, of the 16.7 there are. While there are slow
+  frames, the emulator now runs two or three frames ahead on a thread of its own. Pictures and sound are the same to the bit (16 N64 games, 900 frames, 3 PS1 games,
+  1000). The controls answer 33 to 50 ms later for as long. Off while linked, on the frontend's own device and on OpenGL. On the PC with a processor made 20 times slower and a 60 Hz
+  display, without and with, speed and new pictures a second: Conker 61 -> 83 %, 14.7 -> 18.6; Legacy of Darkness 74 -> 94, 19.7 -> 21.8; Donkey Kong 64 69 -> 96, 16.3 -> 22.6. Not
+  measured on a console yet.
 - **Fast** draws at 480x360 and **Fastest** at 320x240: on these GPUs the pixels are most of the work.
 - **Picture or Speed** (N64): *Balanced* leaves the options as chosen; *Fast* drops copies and effects, except in the games known to
   need them; *Faithful* is the slowest.
@@ -60,6 +67,7 @@ the script, first: it copies them from there and applies `src/ptvk/patches`. ARM
 - N64: the graphics microcode of Donkey Kong 64, Mario Party, both Castlevanias, Pokemon Stadium, Shadow Man and Nightmare Creatures was taken for
   Gauntlet Legends' and interpreted instruction by instruction; now only Gauntlet Legends' is.
 - N64: loading textures and copying pictures and depth back to the N64's memory with NEON; each compared with the plain code, value by value.
+- N64: Legacy of Darkness has its pictures copied to the N64's memory without waiting for the GPU at each one (the game's own setting in GLideN64 waited).
 - N64: buttons are asked for once a frame, not each time the game reads them (Nightmare Creatures does thousands of times).
 - N64, on a device of our own: the GPU leaves the picture in the frontend's order of colours, and it is handed over without a copy.
 - PS1: pipeline cache on disk; a notice when no BIOS is found and the free one built in is used.
@@ -96,7 +104,9 @@ ARM handhelds will differ: that is what the speed report is for.
 ## Ideas, by what these numbers say
 1. **Recompiled code first**: it is over half of the time. A list of timing steps per game was measured: our default costs about the least already.
 2. **Graphics on another thread**: only at the Vulkan layer (`vkr_*`), where just the read-back returns something to the game. That layer
-   and the driver are 2 to 4 % of the time, so little to gain; the wider cut would have to copy the N64's memory for each list.
+   and the driver are 2 to 4 % of the time, so little to gain. The wider cut was tried, a list drawn by a second thread while the game goes on: 10 to 14 % less time a frame in
+   Conker, Banjo-Kazooie and Legacy of Darkness (arm64, QEMU), but Banjo-Kazooie, Diddy Kong Racing and Perfect Dark change what a list reads while it is drawn, and pictures
+   came out different. Left out.
 3. **Profile-guided builds**: tried on arm64 with 48 games (`tools/pgo_n64.sh <folder of games>`, then `PTVK_PGO=use`), and not the default: 1 to 2 % more
    instructions, not fewer (Donkey Kong 64 12 %), and a few bytes of the N64's memory differ in 14 of the 48. What it may gain in the processor's caches
    only a console can tell.

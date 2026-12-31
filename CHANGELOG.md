@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — source only (tested on PC and on ARM under QEMU, not run on a console)
+## Unreleased — source only (tested on PC and on ARM under QEMU; the first builds were run on an RG34XX-SP, the last changes not yet)
 
 Two Vulkan cores: N64 (n64vk: parallel-n64 with GLideN64 on Vulkan, solo and link) and PS1 (psxvk: SwanStation). src/ptvk finds
 a driver in a separate process, draws on the frontend's device or on its own, and steps down by itself when a driver fails twice in
@@ -12,6 +12,9 @@ recompiler (mupen64plus-core-dento), pictures already on screen are not sent aga
 58 % fewer processor instructions.
 First speed report from a console: the GPU was the limit, and the core stood waiting for it. Pictures are now shown when they are done instead of waited for on the
 next call; Fast draws at 480x360, Fastest (new) at 320x240. The speed report is written next to the game.
+Second report: 95 to 100 % speed in most scenes, but Conker 84 % with 14.6 ms of work a frame of the 16.7 there are. The work comes in lumps and a late frame was
+lost for good. "Even Out Slow Frames" (new, on): while there are slow frames the emulator runs two or three frames ahead on a thread of its own. Legacy of
+Darkness no longer waits for the GPU at every picture.
 
 ## v0.10.20 — 2026-12-30 (tested on PC, not run on a console)
 
