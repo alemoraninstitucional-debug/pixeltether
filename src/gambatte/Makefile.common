@@ -70,3 +70,12 @@ ifneq ($(STATIC_LINKING), 1)
 		$(LIBRETRO_COMM_DIR)/time/rtime.c \
 		$(LIBRETRO_COMM_DIR)/vfs/vfs_implementation.c
 endif
+
+# Built in place, in the PixelTether tree: the room client beside it (tools/build_gambatte.sh brings its own copy).
+PT_ROOM := $(CORE_DIR)/../../../pt_host
+ifeq ($(HAVE_NETWORK),1)
+ifneq ($(wildcard $(PT_ROOM)/src),)
+	INCFLAGS  += -idirafter $(PT_ROOM)/include
+	SOURCES_C += $(foreach f,client proto crypto pair trust,$(PT_ROOM)/src/$(f).c)
+endif
+endif

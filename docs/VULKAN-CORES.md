@@ -67,3 +67,6 @@ ARM handhelds will differ: that is what the speed report is for.
    and the driver are 2 to 4 % of the time, so little to gain; the wider cut would have to copy the N64's memory for each list.
 3. **Skipping draws when late**: the final picture only, never lists that are copied to the N64's memory, and never while linked.
 4. **Profile-guided builds**: the profile has to be taken on arm64, with real games.
+
+Tried and left out: link-time optimization. 1 to 2 % faster on the PC, and it changed 11 pictures of Super Smash Bros. in 1200 frames, the
+same ones every time, where the ordinary build repeats itself exactly.
