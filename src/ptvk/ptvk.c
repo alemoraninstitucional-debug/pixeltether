@@ -76,15 +76,17 @@ static const struct own { const char *key, *desc, *info; struct retro_core_optio
 #define N_OWN (sizeof own_options / sizeof *own_options)
 #if defined(PTVK_SYS_N64)
 #define G "parallel-n64-gliden64-"
+/* LOD emulation stays as chosen: without it Paper Mario's kerbs and fountain get the wrong textures, and it was no faster */
 static const struct kv fast_set[] = { { G "EnableCopyColorToRDRAM", "Off" }, { G "EnableCopyDepthToRDRAM", "Off" }, { G "EnableCopyAuxToRDRAM", "False" },
 	{ G "EnableCopyColorFromRDRAM", "False" }, { G "EnableN64DepthCompare", "False" }, { G "EnableHWLighting", "False" },
-	{ G "EnableLODEmulation", "False" }, { G "MultiSampling", "0" }, { G "FXAA", "0" }, { 0 } };
+	{ G "MultiSampling", "0" }, { G "FXAA", "0" }, { 0 } };
 static const struct kv faithful_set[] = { { G "EnableCopyColorToRDRAM", "Sync" }, { G "EnableCopyDepthToRDRAM", "Software" }, { G "EnableCopyAuxToRDRAM", "True" },
 	{ G "EnableN64DepthCompare", "False" }, { G "EnableLODEmulation", "True" }, { 0 } };
 #undef G
-/* Games whose pictures come out wrong without the copies to RDRAM (Banjo's jigsaw and Perfect Dark's blur, compared here picture by
- * picture; their sequels share the engine): "fast" leaves them theirs. By the cartridge's code: Banjo-Kazooie, Banjo-Tooie, DK64, Perfect Dark */
-static const char needs_copies[][3] = { "BK", "B7", "DO", "PD" };
+/* Games whose pictures come out wrong without the copies to RDRAM (Banjo's jigsaw, Perfect Dark's blur, Conker's pause: a white
+ * screen; compared here picture by picture; Tooie shares the engine): "fast" leaves them theirs. By the cartridge's code: Banjo-Kazooie, Banjo-Tooie, DK64,
+ * Conker, Perfect Dark */
+static const char needs_copies[][3] = { "BK", "B7", "DO", "FU", "PD" };
 /* and those that get pictures into RDRAM whatever the options (Mario Kart 64's screen, Paper Mario's) */
 static const char always_copies[][3] = { "KT", "MQ" };
 static bool copies_needed, copies_anyway;

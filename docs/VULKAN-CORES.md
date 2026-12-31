@@ -25,7 +25,8 @@ The app offers these cores only where a Vulkan driver works.
 ## Link play and GPUs
 GLideN64 copies pictures back to the N64's memory, and two kinds of GPU do not draw the same to the bit. With the same 700 to 1000
 frames and buttons on two drivers, the N64's memory differed in 13 of 16 games with the copies and in 3 without. So the
-GPU is part of what both consoles must share, unless both use *Fast*. Donkey Kong 64, Mario Kart 64 and Paper Mario always need the same GPU.
+GPU is part of what both consoles must share, unless both use *Fast*. The games that keep their copies in *Fast*, or
+write pictures to memory anyway, always need the same GPU: Banjo-Kazooie, Banjo-Tooie, Conker, Donkey Kong 64, Mario Kart 64, Paper Mario and Perfect Dark.
 
 ## Build
 `tools/build_ptvk.sh x86_64|arm64|armhf`, then `tools/build_ptlock.sh <arch>` (N64 link) and `scripts/package_core.sh n64vk|psxvk`. Clone the
@@ -40,8 +41,9 @@ the script, first: it copies them from there and applies `src/ptvk/patches`. ARM
 
 ## Checked
 - 16 N64 games, 2400 frames each with buttons pressed, and 5 PS1 games: no crash. Conker and others compared by eye with angrylion (exact, by software).
-- *Fast* against *Balanced*: 9 games identical in every frame, the others up to 0.4 % of the pixels in the
-  frames compared. Star Fox 64 is apart: *Balanced* shows a strip of noise at the edge of its menu, *Fast* does not (4 %).
+- *Fast* against *Balanced*, 16 games for up to 9000 frames with pauses, a picture every 150 frames: under 1 % of the pixels differ in all of them. That
+  run found Conker's pause screen all white and Paper Mario's kerbs with the wrong textures; both are fixed. Earlier, Star Fox 64
+  showed a strip of noise at the edge of a menu in *Balanced* only. Deeper into the games nothing has been compared.
 - Reference pictures identical on both ways of drawing; the link tests pass on x86_64 and on arm64 (QEMU).
 - llvmpipe (Mesa 25) drops large triangles close to the camera in Ocarina of Time. SwiftShader and angrylion draw them: it is that driver.
 - GLideN64's "N64 Depth Compare" loses objects in Super Smash Bros. on llvmpipe and nearly halves the speed. No mode uses it.
