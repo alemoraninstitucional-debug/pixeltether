@@ -16,6 +16,7 @@
 #include <string.h>
 #include <sys/wait.h>
 #include <errno.h>
+#include <glob.h>
 #include <stddef.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -25,7 +26,7 @@
 #include <libretro_vulkan.h>
 #include "ptvk_driver.h"
 
-#define SLOTS 3
+#define SLOTS 4
 
 static void say(const char *f, ...)
 {
@@ -73,17 +74,18 @@ static const struct kv defaults[] = {
 #endif
 	{ 0 } };
 /* Options of our own, shown before the emulator's. The link core compares and sends KEY_MODE like any other. */
-static const struct own { const char *key, *desc, *info; struct retro_core_option_value v[4]; const char *def; } own_options[] = {
+static const struct own { const char *key, *desc, *info; struct retro_core_option_value v[5]; const char *def; } own_options[] = {
 #if defined(PTVK_SYS_N64)
-	{ KEY_MODE, "PixelTether: Picture or Speed (Restart)", "Balanced: every option below as it is chosen. Fast: leaves out copies and effects "
-	  "few games need, whatever is chosen below. Faithful: the slowest and closest to the console. Linked consoles need the same one.",
-	  { { "balanced", "Balanced" }, { "fast", "Fast" }, { "faithful", "Faithful" }, { 0 } }, "balanced" },
+	{ KEY_MODE, "PixelTether: Picture or Speed (Restart)", "Balanced: every option below as it is chosen. Fast: 480x360 and without copies and "
+	  "effects few games need, whatever is chosen below. Fastest: the same at 320x240, the N64's own size. Faithful: the slowest and closest to the "
+	  "console. Linked consoles need the same one.",
+	  { { "balanced", "Balanced" }, { "fast", "Fast (480x360)" }, { "fastest", "Fastest (320x240)" }, { "faithful", "Faithful" }, { 0 } }, "balanced" },
 	{ KEY_PACE, "PixelTether: Keep Full Speed", "When this device falls behind, the game is told that its graphics chip takes longer: it "
 	  "draws fewer pictures instead of running in slow motion. Does nothing at full speed, nor while linked.",
 	  { { "enabled", "On" }, { "disabled", "Off" }, { 0 } }, "enabled" },
 #endif
-	{ KEY_METER, "PixelTether: Write Speed Report", "Writes what each frame waits for (processor, GPU, copies) to PixelTether/meter-" SHORT ".txt in the "
-	  "system (BIOS) folder.", { { "disabled", "Off" }, { "enabled", "On" }, { 0 } }, "disabled" },
+	{ KEY_METER, "PixelTether: Write Speed Report", "Writes what each frame waits for (processor, GPU, copies) to PixelTether-" SHORT "-report.txt, next to "
+	  "the game. Close the game and open it again to start.", { { "disabled", "Off" }, { "enabled", "On" }, { 0 } }, "disabled" },
 };
 #define N_OWN (sizeof own_options / sizeof *own_options)
 #if defined(PTVK_SYS_N64)
@@ -229,6 +231,7 @@ static struct {
 	FILE *f;
 	unsigned n;		/* frames in this stretch */
 	unsigned pics;		/* of them, with a new picture: the game's own frames */
+	unsigned w, h;		/* of the last one */
 	double start, run, worst, gpu, copy, shown;	/* ms */
 	unsigned long total, t_pics;
 	double fps;		/* full speed */
@@ -250,7 +253,7 @@ static void tell(const char *t);
 	X(vkGetPhysicalDeviceMemoryProperties) X(vkGetPhysicalDeviceProperties) X(vkGetPhysicalDeviceFeatures) \
 	X(vkGetDeviceProcAddr) X(vkDestroyInstance)
 #define DFN(X) X(vkDestroyDevice) X(vkDeviceWaitIdle) X(vkGetDeviceQueue) X(vkQueueSubmit) X(vkCreateFence) X(vkDestroyFence) \
-	X(vkWaitForFences) X(vkResetFences) X(vkCreateCommandPool) X(vkDestroyCommandPool) X(vkAllocateCommandBuffers) \
+	X(vkWaitForFences) X(vkGetFenceStatus) X(vkResetFences) X(vkCreateCommandPool) X(vkDestroyCommandPool) X(vkAllocateCommandBuffers) \
 	X(vkBeginCommandBuffer) X(vkEndCommandBuffer) X(vkCmdPipelineBarrier) X(vkCmdCopyImageToBuffer) X(vkCreateBuffer) \
 	X(vkDestroyBuffer) X(vkGetBufferMemoryRequirements) X(vkAllocateMemory) X(vkFreeMemory) X(vkBindBufferMemory) \
 	X(vkMapMemory) X(vkInvalidateMappedMemoryRanges)
@@ -269,6 +272,7 @@ struct slot {
 	unsigned w, h;
 	VkFormat format;
 	bool busy, frame;
+	double done_at;	/* tests: when a slow GPU would have it */
 };
 static struct {
 	VkInstance instance;
@@ -281,6 +285,8 @@ static struct {
 	struct slot s[SLOTS];
 	unsigned cur;
 	bool coherent, cached, ready, wanted, lost;
+	bool used;	/* the emulator records with V.cur */
+	double gpu_free, gpu_ms;	/* tests: a GPU that takes so long for a picture */
 	const void *shown;	/* the picture the frontend had last: it may look at it again until it has another */
 	struct { VkBuffer buf; VkDeviceMemory mem; } old[SLOTS];
 	pthread_mutex_t lock;
@@ -302,7 +308,7 @@ static void set_image(void *h, const struct retro_vulkan_image *i, uint32_t n, c
 	nwaits = n;
 	waits = s;
 }
-static uint32_t sync_index(void *h) { (void)h; return V.cur; }
+static uint32_t sync_index(void *h) { (void)h; V.used = true; return V.cur; }
 static uint32_t sync_mask(void *h) { (void)h; return (1u << SLOTS) - 1; }
 static void set_cmds(void *h, uint32_t n, const VkCommandBuffer *c)
 {
@@ -325,6 +331,8 @@ static void wait_slot(struct slot *s)
 		double from = now_ms();
 		while ((r = vkWaitForFences(V.device, 1, &s->fence, VK_TRUE, 1000000000ull)) == VK_TIMEOUT && now_ms() - from < 5000)
 			usleep(200);
+		while (now_ms() < s->done_at)
+			usleep(200);
 		if (M.on)
 			M.gpu += now_ms() - from;
 	}
@@ -335,7 +343,11 @@ static void wait_slot(struct slot *s)
 	}
 	s->busy = false;
 }
-static void wait_sync(void *h) { (void)h; wait_slot(&V.s[V.cur]); }
+static bool slot_ready(struct slot *s)
+{
+	return !s->busy || (vkGetFenceStatus(V.device, s->fence) != VK_NOT_READY && now_ms() >= s->done_at);
+}
+static void wait_sync(void *h) { (void)h; V.used = true; wait_slot(&V.s[V.cur]); }
 static void lockq(void *h) { (void)h; pthread_mutex_lock(&V.lock); }
 static void unlockq(void *h) { (void)h; pthread_mutex_unlock(&V.lock); }
 static void set_signal(void *h, VkSemaphore s) { (void)h; signal_sem = s; }
@@ -484,6 +496,7 @@ static void plan_begin(void)
 	plan_write();
 }
 #if defined(PTVK_SYS_N64)
+static bool is_fast(void) { return option_is(KEY_MODE, "fast") || option_is(KEY_MODE, "fastest"); }
 /* What the GPU draws goes back to the N64's memory through those copies, and no two kinds of GPU draw the same to the bit: two
  * linked consoles would drift apart. The link core puts this in what both must have the same: the GPU, or "any" with no copies. */
 static void tell_link(void)
@@ -491,7 +504,7 @@ static void tell_link(void)
 	char id[16] = "any";
 	if (mode == PLAIN)
 		strcpy(id, "cpu");
-	else if (copies_needed || copies_anyway || !option_is(KEY_MODE, "fast")) {
+	else if (copies_needed || copies_anyway || !is_fast()) {
 		uint32_t x = 2166136261u;
 		const char *c = driver.gpu, *end = strrchr(c, ',');	/* its last part is the memory */
 		for (; *c && c != end; c++)
@@ -578,7 +591,9 @@ static const char *forced(const char *key)
 {
 	if (!lookup(vulkan_set, key)) {
 #if defined(PTVK_SYS_N64)
-		if (lookup(fast_set, key) && option_is(KEY_MODE, "fast") && !(copies_needed && strstr(key, "ToRDRAM")))
+		if (!strcmp(key, "parallel-n64-screensize") && is_fast())
+			return option_is(KEY_MODE, "fastest") ? "320x240" : "480x360";
+		if (lookup(fast_set, key) && is_fast() && !(copies_needed && strstr(key, "ToRDRAM")))
 			return lookup(fast_set, key);
 		if (lookup(faithful_set, key) && option_is(KEY_MODE, "faithful"))
 			return lookup(faithful_set, key);
@@ -679,6 +694,7 @@ static bool vk_start(void)
 		V.instance, V.gpu, V.device, (PFN_vkGetDeviceProcAddr)given(V.instance, "vkGetDeviceProcAddr"), given, V.queue, V.family,
 		set_image, sync_index, sync_mask, set_cmds, wait_sync, lockq, unlockq, set_signal };
 	say("%s, Vulkan %u.%u, device by %s", pp.deviceName, VK_VERSION_MAJOR(pp.apiVersion), VK_VERSION_MINOR(pp.apiVersion), ok ? "the core" : "ptvk");
+	V.gpu_ms = getenv("PTVK_TEST_GPU") ? atof(getenv("PTVK_TEST_GPU")) : 0;
 	V.ready = true;
 	/* the picture in the frontend's order of colours: handed over as it is (deliver) */
 	setenv("PT_WINDOW_BGRA", "1", 1);
@@ -878,6 +894,8 @@ static void refresh(const void *data, unsigned w, unsigned h, size_t pitch)
 	unsigned i;
 
 	M.pics += data != NULL;
+	if (data)
+		M.w = w, M.h = h;
 
 	if (data == RETRO_HW_FRAME_BUFFER_VALID && B.armed && !V.lost && ++B.drawn >= ENOUGH)
 		plan_worked();
@@ -917,6 +935,15 @@ static void refresh(const void *data, unsigned w, unsigned h, size_t pitch)
 		if (V.s[i].frame)
 			old = &V.s[i];
 	if (data && image && w && h && readable(image->create_info.format)) {
+		wait_slot(s);
+		if (V.shown && s->map == V.shown)	/* on screen still: another slot's memory */
+			for (i = 0; i < SLOTS; i++)
+				if (&V.s[i] != s && !V.s[i].busy && !V.s[i].frame) {
+					struct slot x = *s, *y = &V.s[i];
+					s->buf = y->buf; s->mem = y->mem; s->size = y->size; s->map = y->map;
+					y->buf = x.buf; y->mem = x.mem; y->size = x.size; y->map = x.map;
+					break;
+				}
 		if (slot_memory(s, (VkDeviceSize)w * h * 4)) {
 			record(s, w, h);
 			frame = true;
@@ -944,10 +971,11 @@ static void refresh(const void *data, unsigned w, unsigned h, size_t pitch)
 			si.signalSemaphoreCount = 1;
 			si.pSignalSemaphores = &signal_sem;
 		}
+		wait_slot(s);
 		vkResetFences(V.device, 1, &s->fence);
 		pthread_mutex_lock(&V.lock);
 		if (vkQueueSubmit(V.queue, 1, &si, s->fence) == VK_SUCCESS)
-			s->busy = true;
+			s->busy = V.used = true;
 		else {
 			frame = false;
 			if (!V.lost)
@@ -960,13 +988,21 @@ static void refresh(const void *data, unsigned w, unsigned h, size_t pitch)
 	nwaits = 0;
 	signal_sem = VK_NULL_HANDLE;
 	s->frame = frame;
-	/* The CPU goes on with the next frame while the GPU draws this one: it is shown on the next call */
-	if (old)
+	if (V.gpu_ms > 0 && frame) {
+		double t = now_ms();
+		s->done_at = V.gpu_free = (t > V.gpu_free ? t : V.gpu_free) + V.gpu_ms;
+	}
+	/* The CPU goes on while the GPU draws. A game draws a picture every two to six calls, and a small GPU needs about that long
+	 * for one: it is shown on the first call that finds it done, and waited for only when the next one is there. So at most one
+	 * picture is on its way, and the console is as fast as the slower of the two, not as both together. */
+	if (old && (frame || V.lost || slot_ready(old)))
 		deliver(old);
 	else
 		show(NULL, w, h, 0);
-	V.cur = (V.cur + 1) % SLOTS;
-	wait_slot(&V.s[V.cur]);
+	/* A call that drew nothing leaves its slot to the next: only work the GPU has takes one */
+	if (V.used)
+		V.cur = (V.cur + 1) % SLOTS;
+	V.used = false;
 }
 
 /* ---- frontend side */
@@ -1243,6 +1279,17 @@ static long number_in(const char *path)
 	}
 	return v;
 }
+static long gpu_mhz(const char *what)
+{
+	char pat[96];
+	glob_t g;
+	long v = 0;
+	snprintf(pat, sizeof pat, "/sys/class/devfreq/*gpu*/%s", what);
+	if (!glob(pat, 0, NULL, &g) && g.gl_pathc)
+		v = number_in(g.gl_pathv[0]);
+	globfree(&g);
+	return v / 1000000;
+}
 static void meter_line(const char *what, double frames, double pics, double real, double run, double gpu, double copy, double shown)
 {
 	fprintf(M.f, "%-8s %6.0f frames  %5.1f fps, %3.0f%% speed, %4.1f new pictures a second | per frame: %6.2f ms = processor %6.2f + waits for the GPU %6.2f + copies %5.2f + frontend %5.2f",
@@ -1253,7 +1300,8 @@ static void meter_stretch(void)
 	double real = now_ms() - M.start;
 	if (M.n && M.f) {
 		meter_line("", M.n, M.pics, real, M.run, M.gpu, M.copy, M.shown);
-		fprintf(M.f, " | slowest %.1f ms | %ld MHz, %ld C\n", M.worst, number_in("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq") / 1000,
+		fprintf(M.f, " | slowest %.1f ms | %ux%u | %ld MHz, GPU %ld of %ld MHz, %ld C\n", M.worst, M.w, M.h,
+			number_in("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq") / 1000, gpu_mhz("cur_freq"), gpu_mhz("max_freq"),
 			number_in("/sys/class/thermal/thermal_zone0/temp") / 1000);
 		fflush(M.f);
 		M.total += M.n;
@@ -1264,20 +1312,44 @@ static void meter_stretch(void)
 	M.run = M.worst = M.gpu = M.copy = M.shown = 0;
 	M.start = now_ms();
 }
+/* Next to the game, where it is easy to find; in the system folder when the game is not a file of its own there (unpacked by the
+ * frontend to a place that is emptied, or no path at all) or that place cannot be written to. */
+static FILE *meter_open(const struct retro_game_info *g)
+{
+	const char *p = g ? g->path : NULL, *end = p && *p == '/' ? strrchr(p, '/') : NULL;
+	char path[1024];
+	struct stat st;
+	FILE *f;
+	if (end && !strstr(p, "/tmp/") && !strstr(p, "/cache/") && !strstr(p, "/pickles/") &&
+	    snprintf(path, sizeof path, "%.*s/PixelTether-" SHORT "-report.txt", (int)(end - p), p) < (int)sizeof path &&
+	    (f = fopen(path, !stat(path, &st) && st.st_size > 256 << 10 ? "w" : "a")))
+		return f;
+	return our_file(path, sizeof path, "meter-" SHORT ".txt") ? fopen(path, !stat(path, &st) && st.st_size > 256 << 10 ? "w" : "a") : NULL;
+}
+static void word_in(const char *path, char *w, size_t n)
+{
+	FILE *f = fopen(path, "r");
+	if (!f || !fgets(w, (int)n, f))
+		snprintf(w, n, "?");
+	w[strcspn(w, "\n")] = 0;
+	if (f)
+		fclose(f);
+}
 static void meter_begin(const struct retro_game_info *g)
 {
 	static const char *const how[] = { "?", "the frontend's device, no copies", "our own device", "the processor" };
 	const char *name = g && g->path ? strrchr(g->path, '/') : NULL;
-	char path[1024];
-	struct stat st;
+	char gov[32], cpus[32];
 	memset(&M, 0, sizeof M);
-	if (!W.on || !our_file(path, sizeof path, "meter-" SHORT ".txt"))
-		return;
-	if (!(M.f = fopen(path, !stat(path, &st) && st.st_size > 256 << 10 ? "w" : "a")))
+	if (!W.on || !(M.f = meter_open(g)))
 		return;
 	fprintf(M.f, "\n== %s | %s | %s, drawn on %s\n", name ? name + 1 : g && g->path ? g->path : "?", WHAT " " PTVK_VERSION, driver.gpu, how[mode]);
+	word_in("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor", gov, sizeof gov);
+	word_in("/sys/devices/system/cpu/online", cpus, sizeof cpus);
+	fprintf(M.f, "driver: %s | processors %s, up to %ld MHz, governor %s\n", driver.lib, cpus,
+		number_in("/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq") / 1000, gov);
 #if defined(PTVK_SYS_N64)
-	fprintf(M.f, "mode: %s, step: %s\n", option_is(KEY_MODE, "fast") ? "fast" : option_is(KEY_MODE, "faithful") ? "faithful" : "balanced",
+	fprintf(M.f, "mode: %s, step: %s\n", option_is(KEY_MODE, "fastest") ? "fastest" : is_fast() ? "fast" : option_is(KEY_MODE, "faithful") ? "faithful" : "balanced",
 		getenv("PTVK_N64_STEP") ? getenv("PTVK_N64_STEP") : "?");
 #endif
 	{

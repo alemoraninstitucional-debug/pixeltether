@@ -10,6 +10,8 @@ n64gl: the same N64 emulator on OpenGL ES for consoles without a Vulkan driver; 
 recompiler (mupen64plus-core-dento), pictures already on screen are not sent again, "Keep Full Speed" for devices that fall behind. Seven games
 (Donkey Kong 64, both Castlevanias, Pokemon Stadium, Nightmare Creatures, Mario Party, Shadow Man) no longer have their graphics microcode interpreted: 14 to
 58 % fewer processor instructions.
+First speed report from a console: the GPU was the limit, and the core stood waiting for it. Pictures are now shown when they are done instead of waited for on the
+next call; Fast draws at 480x360, Fastest (new) at 320x240. The speed report is written next to the game.
 
 ## v0.10.20 — 2026-12-30 (tested on PC, not run on a console)
 

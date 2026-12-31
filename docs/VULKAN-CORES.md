@@ -17,8 +17,14 @@ real console yet**: everything below was checked on a PC, on software Vulkan dri
   else on a device of its own, handing an ordinary picture to any frontend; with no driver, with the processor (slow, and it says so).
 - **Plan B.** What is about to be tried is written to `PixelTether/vulkan-*.txt` in the BIOS folder and crossed out once it has drawn. After
   two starts that never drew, the next one tries the next way; three slow starts later Vulkan gets another chance.
-- **Speed report** (core option, off): per frame, what the processor, the GPU, the copies and the frontend took, to
-  `PixelTether/meter-*.txt`. It only reads the clock and the temperature.
+- **Speed report** (core option, off): per frame, what the processor, the GPU, the copies and the frontend took, the picture's size and the
+  clocks, to `PixelTether-n64-report.txt` next to the game (`PixelTether/meter-*.txt` in the BIOS folder when that place cannot be written to). It
+  only reads.
+- **Pictures are shown when they are done.** On our own device a picture used to be waited for on the call after it was drawn. The first report from a console
+  (H700, Mali-G31, December 2026) showed games at 37 to 75 % speed with the processor idle for most of it: they draw a picture every two to six calls and the GPU took
+  30 to 65 ms for one. Now the call that finds it done shows it, and only the next picture waits for it. With a GPU made as slow on the PC (`PTVK_TEST_GPU=ms`):
+  Legacy of Darkness 65 -> 99 %, Conker 65 -> 82 %, Banjo-Kazooie 52 -> 62 %. *Keep Full Speed* had no effect before it. Not measured on a console yet.
+- **Fast** draws at 480x360 and **Fastest** at 320x240: on these GPUs the pixels are most of the work.
 - **Picture or Speed** (N64): *Balanced* leaves the options as chosen; *Fast* drops copies and effects, except in the games known to
   need them; *Faithful* is the slowest.
 
