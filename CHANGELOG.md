@@ -15,6 +15,12 @@ next call; Fast draws at 480x360, Fastest (new) at 320x240. The speed report is 
 Second report: 95 to 100 % speed in most scenes, but Conker 84 % with 14.6 ms of work a frame of the 16.7 there are. The work comes in lumps and a late frame was
 lost for good. "Even Out Slow Frames" (new, on): while there are slow frames the emulator runs two or three frames ahead on a thread of its own. Legacy of
 Darkness no longer waits for the GPU at every picture.
+Third console test: no visual defects, and the picture did not reach the top and bottom of a 3:2 screen. "Fill the Height" (new, on; n64vk on a device of its
+own) leaves out the black border a game draws around its picture. Our own device now comes first. Fixed: Bomberman 64's opening, and pictures missing in Rayman 2,
+Donald Duck and Castlevania in Fast. Faster, with the N64's memory and sound the same to the bit: audio mixing with NEON, fewer checks of code already checked
+(Conker 3 % fewer instructions), quicker copies (Carmageddon 15 %, Ocarina 11 %, Shadow Man 10 %). Ten games have their lists drawn by another core while the game
+goes on (5 to 18 % less time on the PC, the same pictures): only those where that changes nothing. Worms Armageddon and Mission: Impossible run at a better step.
+All of it measured on a PC and under QEMU only.
 
 ## v0.10.20 — 2026-12-30 (tested on PC, not run on a console)
 

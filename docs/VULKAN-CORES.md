@@ -31,6 +31,8 @@ console (RG34XX-SP: H700, Mali-G31); where nothing else is said, what is below w
   1000). The controls answer 33 to 50 ms later for as long. Off while linked, on the frontend's own device and on OpenGL. On the PC with a processor made 20 times slower and a 60 Hz
   display, without and with, speed and new pictures a second: Conker 61 -> 83 %, 14.7 -> 18.6; Legacy of Darkness 74 -> 94, 19.7 -> 21.8; Donkey Kong 64 69 -> 96, 16.3 -> 22.6. Not
   measured on a console yet.
+- **Fill the Height** (on; N64 on a device of our own): the black border a game draws around its picture is left out, so that the picture has the
+  whole height of the screen and only the sides are free.
 - **Fast** draws at 480x360 and **Fastest** at 320x240: on these GPUs the pixels are most of the work.
 - **Picture or Speed** (N64): *Balanced* leaves the options as chosen; *Fast* drops copies and effects, except in the games known to
   need them; *Faithful* is the slowest.
@@ -70,6 +72,10 @@ the script, first: it copies them from there and applies `src/ptvk/patches`. ARM
 - N64: Legacy of Darkness has its pictures copied to the N64's memory without waiting for the GPU at each one (the game's own setting in GLideN64 waited).
 - N64: buttons are asked for once a frame, not each time the game reads them (Nightmare Creatures does thousands of times).
 - N64, on a device of our own: the GPU leaves the picture in the frontend's order of colours, and it is handed over without a copy.
+- N64: audio mixing with NEON on arm64, each function compared with the plain code over 20000 random calls (`tools/t_alist.sh`).
+- N64: the recompiler does not compare a block again that nothing can have changed since; Conker 3 % fewer instructions.
+- N64: a step of our own for Worms Armageddon and Mission: Impossible (1.75): 9 and 8 % more new pictures a second, and no holes in the sound. Lower
+  steps gave Mission: Impossible more pictures and 129 of those.
 - PS1: pipeline cache on disk; a notice when no BIOS is found and the free one built in is used.
 
 ## Checked
@@ -103,10 +109,13 @@ ARM handhelds will differ: that is what the speed report is for.
 
 ## Ideas, by what these numbers say
 1. **Recompiled code first**: it is over half of the time. A list of timing steps per game was measured: our default costs about the least already.
-2. **Graphics on another thread**: only at the Vulkan layer (`vkr_*`), where just the read-back returns something to the game. That layer
-   and the driver are 2 to 4 % of the time, so little to gain. The wider cut was tried, a list drawn by a second thread while the game goes on: 10 to 14 % less time a frame in
-   Conker, Banjo-Kazooie and Legacy of Darkness (arm64, QEMU), but Banjo-Kazooie, Diddy Kong Racing and Perfect Dark change what a list reads while it is drawn, and pictures
-   came out different. Left out.
+2. **Graphics on another thread**: for ten games so far. A list is read by a second thread while the game goes on, and the game is told of its end
+   8.5 ms of its own time later, on whatever machine and with a thread or without. Memory and sound are the same to the bit either way (48 games, 5000 frames),
+   with saved states and linked too. The pictures are not in every game: Banjo-Kazooie and Diddy Kong Racing move vertices while they are drawn, and in
+   Banjo-Tooie, Donkey Kong 64, Conker and Perfect Dark pictures turned up that are not there otherwise. So a game has it only if none did in 2400 frames, not even with every
+   list read at the last moment there is (`PTVK_TEST_LATE`), it draws as many pictures a second as before, and it is faster: 007 The World Is Not Enough, All Star
+   Tennis 99, Bomberman 64: The Second Attack, Bomberman Hero, Earthworm Jim 3D, FIFA 98, Majora's Mask, Pokemon Stadium, Shadowgate 64 and Yoshi's Story, 5 to 18 % less time on the PC.
+   Only the Vulkan layer on another thread would change no picture, and there is little in it: under 1 % of the time, and Conker has 58 draws a frame.
 3. **Profile-guided builds**: tried on arm64 with 48 games (`tools/pgo_n64.sh <folder of games>`, then `PTVK_PGO=use`), and not the default: 1 to 2 % more
    instructions, not fewer (Donkey Kong 64 12 %), and a few bytes of the N64's memory differ in 14 of the 48. What it may gain in the processor's caches
    only a console can tell.

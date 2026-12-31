@@ -57,6 +57,7 @@ __attribute__((used)) const char ptvk_core_id[] = "PixelTether-core psxvk " PTVK
 #define KEY_PACE "parallel-n64-pixeltether-pace"
 #define KEY_MODE "parallel-n64-pixeltether-mode"
 #define KEY_AHEAD "parallel-n64-pixeltether-ahead"
+#define KEY_FILL "parallel-n64-pixeltether-fill"
 static const struct kv vulkan_set[] = { { "parallel-n64-gfxplugin", "gliden64" }, { "parallel-n64-gliden64-API", API }, { 0 } };
 static const struct kv plain_set[] = { { "parallel-n64-gfxplugin", "angrylion" }, { 0 } };
 #elif defined(PTVK_SYS_PSX)
@@ -90,6 +91,11 @@ static const struct own { const char *key, *desc, *info; struct retro_core_optio
 	{ KEY_AHEAD, "PixelTether: Even Out Slow Frames", "While there are frames that take too long, the game runs two or three frames ahead of the "
 	  "screen, on another core of the processor: the short ones make up for the long ones. The controls answer that much later (33 to 50 ms) "
 	  "for as long. Not while linked.", { { "enabled", "On" }, { "disabled", "Off" }, { 0 } }, "enabled" },
+#ifdef PTVK_SYS_N64
+	{ KEY_FILL, "PixelTether: Fill the Height of the Screen", "Many games, European ones above all, leave black bands at the edges, which a "
+	  "television hid. They are cut off and the picture takes their place. Nothing the game draws is cut.",
+	  { { "enabled", "On" }, { "disabled", "Off" }, { 0 } }, "enabled" },
+#endif
 #endif
 	{ KEY_METER, "PixelTether: Write Speed Report", "Writes what each frame waits for (processor, GPU, copies) to PixelTether-" SHORT "-report.txt, next to "
 	  "the game. Close the game and open it again to start.", { { "disabled", "Off" }, { "enabled", "On" }, { 0 } }, "disabled" },
@@ -110,7 +116,21 @@ static const struct kv faithful_set[] = { { G "EnableCopyColorToRDRAM", "Sync" }
 static const char needs_copies[][3] = { "BK", "B7", "DO", "FU", "PD" };
 /* and those that get pictures into RDRAM whatever the options (Mario Kart 64's screen, Paper Mario's) */
 static const char always_copies[][3] = { "KT", "MQ" };
-static bool copies_needed, copies_anyway;
+/* Seen without them, only while not linked, so that consoles with other GPUs still can be: Bomberman 64's pictures in a frame are black, Rayman 2
+ * and Donald Duck wipe from one scene to the next with a plain colour, and Castlevania's menus have black boxes. Only the copy of
+ * the colours does it, 6 to 12 % more work for the processor */
+static const char looks_better[][3] = { "BM", "Y2", "DQ", "DU", "D3" };
+/* How long the N64 takes to draw a list, for the game (GLideN64's PluginAPI.c), in 100000 of COUNT, 2.1 ms: meanwhile another
+ * core draws it and the game goes on. Only for the games where that was measured to be worth it (4000 frames) and to change
+ * nothing: as many pictures a second (5000 frames), and none that is not there without it, not even with every list read at
+ * the last moment instead of the first (2400 frames). It does show elsewhere: Banjo-Kazooie and Diddy Kong Racing move
+ * vertices while they are drawn. By the cartridge alone: two linked consoles have to agree. */
+static const struct { char game[3]; uint8_t cycles; } list_table[] = {
+	{ "8I", 4 }, { "BD", 4 }, { "BV", 4 }, { "JM", 4 }, { "O7", 4 }, { "PO", 4 }, { "SG", 4 }, { "TN", 4 }, { "YS", 4 }, { "ZS", 4 },
+};
+static unsigned list_cycles;
+static bool copies_needed, copies_anyway, copies_wanted;
+extern int pt_no_copies;
 static bool cartridge_is(const uint8_t *h, const char *c)	/* byte orders: z64, v64, n64 */
 {
 	return h[0] == 0x80 ? h[0x3c] == c[0] && h[0x3d] == c[1] : h[0] == 0x37 ? h[0x3d] == c[0] && h[0x3c] == c[1] :
@@ -121,7 +141,8 @@ static void read_cartridge(const struct retro_game_info *g)
 	uint8_t h[64];
 	FILE *f;
 	size_t i, n = 0;
-	copies_needed = copies_anyway = false;
+	copies_needed = copies_anyway = copies_wanted = false;
+	list_cycles = 0;
 	if (g && g->data && g->size >= sizeof h)
 		n = sizeof h, memcpy(h, g->data, n);
 	else if (g && g->path && (f = fopen(g->path, "rb"))) {
@@ -134,6 +155,11 @@ static void read_cartridge(const struct retro_game_info *g)
 		copies_needed |= cartridge_is(h, needs_copies[i]);
 	for (i = 0; i < sizeof always_copies / sizeof *always_copies; i++)
 		copies_anyway |= cartridge_is(h, always_copies[i]);
+	for (i = 0; i < sizeof looks_better / sizeof *looks_better; i++)
+		copies_wanted |= cartridge_is(h, looks_better[i]);
+	for (i = 0; i < sizeof list_table / sizeof *list_table; i++)
+		if (cartridge_is(h, list_table[i].game))
+			list_cycles = list_table[i].cycles * 100000;
 }
 #endif
 static const char *lookup(const struct kv *t, const char *key)
@@ -435,7 +461,7 @@ static void vk_stop(void)
 }
 
 /* ---- which driver, and who draws */
-static enum { UNDECIDED, FRONTEND, OWN, PLAIN } mode;	/* in the order they are tried */
+static enum { UNDECIDED, OWN, FRONTEND, PLAIN } mode;	/* in the order they are tried */
 static struct ptvk_driver driver;
 #ifdef PTVK_GL
 static bool gl_refused;	/* the frontend has no OpenGL */
@@ -465,8 +491,8 @@ static bool our_file(char *path, size_t n, const char *name)
 }
 
 /* A driver may pass the probe and still fail with a whole emulator. What is about to be tried is written down first and
- * crossed out once it has drawn; two starts in a row that never got there and the next one tries the next way: the
- * frontend's device, our own, the processor. That last one is slow, so after a few starts Vulkan gets another chance.
+ * crossed out once it has drawn; two starts in a row that never got there and the next one tries the next way: our
+ * own device, the frontend's where it can be used, the processor. That last one is slow, so after a few starts Vulkan gets another chance.
  * Another driver or version of this starts afresh. */
 #define ENOUGH 60	/* pictures */
 static struct { int from, fails, plain; unsigned drawn; bool armed; } B;
@@ -479,7 +505,7 @@ static void plan_write(void)
 	sprintf(tmp, "%s.new", path);
 	if (!(f = fopen(tmp, "w")))
 		return;
-	fprintf(f, "%s %s %s\n%d %d %d\n", PTVK_VERSION, driver.lib, driver.gpu, B.from, B.fails, B.plain);
+	fprintf(f, "%s own-first %s %s\n%d %d %d\n", PTVK_VERSION, driver.lib, driver.gpu, B.from, B.fails, B.plain);
 	fflush(f);
 	fsync(fileno(f));
 	if (fclose(f) || rename(tmp, path))
@@ -491,11 +517,12 @@ static void plan_read(void)
 	FILE *f;
 	if (!our_file(path, sizeof path, "vulkan-" SHORT ".txt") || !(f = fopen(path, "r")))
 		return;
-	snprintf(key, sizeof key, "%s %s %s\n", PTVK_VERSION, driver.lib, driver.gpu);
+	snprintf(key, sizeof key, "%s own-first %s %s\n", PTVK_VERSION, driver.lib, driver.gpu);
 	if (!fgets(had, sizeof had, f) || strcmp(had, key) || fscanf(f, "%d %d %d", &B.from, &B.fails, &B.plain) != 3)
 		B.from = B.fails = B.plain = 0;
 	fclose(f);
 }
+static bool can_share;	/* the frontend has a Vulkan device on this driver */
 static void plan_begin(void)
 {
 #ifdef PTVK_GL
@@ -515,7 +542,7 @@ static void plan_begin(void)
 		B.plain = 0;
 	}
 	if (B.from > (int)mode)
-		mode = B.from >= PLAIN ? PLAIN : OWN;
+		mode = B.from >= PLAIN || !can_share ? PLAIN : FRONTEND;
 	say("this start: %s", mode == PLAIN ? "the processor" : mode == OWN ? "our own device" : "the frontend's device");
 	if (mode == PLAIN)
 		tell(WHAT ": Vulkan did not start here, drawing with the processor (slow). Choose the ordinary " WHAT " core");
@@ -610,7 +637,10 @@ static void decide(void)
 	}
 	if (!env(RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER, &pref))
 		pref = RETRO_HW_CONTEXT_NONE;
-	mode = driver.system && (pref == RETRO_HW_CONTEXT_VULKAN || shares) ? FRONTEND : OWN;
+	/* Our own device first, even so: only there can slow frames be evened out and black bands cut off, and handing over a
+	 * picture of these sizes takes 0.2 to 0.4 ms (H700). The frontend's is the second way */
+	can_share = driver.system && (pref == RETRO_HW_CONTEXT_VULKAN || shares);
+	mode = OWN;
 	if (p && !strcmp(p, "own"))
 		mode = OWN;
 	if (p && !strcmp(p, "frontend"))
@@ -624,7 +654,11 @@ static const char *forced(const char *key)
 #if defined(PTVK_SYS_N64)
 		if (!strcmp(key, "parallel-n64-screensize") && is_fast())
 			return option_is(KEY_MODE, "fastest") ? "320x240" : "480x360";
-		if (lookup(fast_set, key) && is_fast() && !(copies_needed && strstr(key, "ToRDRAM")))
+		static const char *without;
+		if (!without && !(without = getenv("PTVK_TEST_WITHOUT")))
+			without = "";
+		if (lookup(fast_set, key) && is_fast() && !(copies_needed && strstr(key, "ToRDRAM") && !(*without && strstr(key, without)))
+			&& !(copies_wanted && strstr(key, "CopyColorToRDRAM")))
 			return lookup(fast_set, key);
 		if (lookup(faithful_set, key) && option_is(KEY_MODE, "faithful"))
 			return lookup(faithful_set, key);
@@ -831,8 +865,87 @@ static enum retro_pixel_format core_format = RETRO_PIXEL_FORMAT_0RGB1555;
 static uint32_t *out;
 static size_t out_size;
 
+#if defined(PTVK_SYS_N64) && !defined(PTVK_GL)
+/* The black bands at a picture's edges, in 240ths of its height and 320ths of its width: top, bottom, left, right. What a game
+ * has drawn in once is never cut again, and neither is more than what games were seen to leave (48 of them), so that a film's black
+ * bars stay. A picture is looked at before it is shown: nothing drawn is ever missing. The shape stays 4:3, as declared: the
+ * European versions with the widest bands are the American picture squeezed into fewer lines. */
+static struct { bool on; unsigned cut[4], w, h; } F;
+static const unsigned most_cut[4] = { 28, 28, 20, 20 };
+/* how many of @n lines from an edge on have nothing to see (one pixel is not enough); a line is a row of @len pixels, or a column, all of
+ * which are counted at once, row by row as they are in memory */
+#define FILL_MOST 512
+static unsigned dark_rows(const char *p, ptrdiff_t step, unsigned n, unsigned len)
+{
+	unsigned i, x, k;
+	for (i = 0; i < n; i++, p += step) {
+		const uint32_t *row = (const uint32_t *)p;
+		for (x = k = 0; x + 32 <= len && k <= 1; ) {
+			unsigned to = x + 32, some = 0;
+			for (; x < to; x++)
+				some += (row[x] & 0xf0f0f0) != 0;
+			k += some;
+		}
+		for (; x < len; x++)
+			k += (row[x] & 0xf0f0f0) != 0;
+		if (k > 1)
+			break;
+	}
+	return i;
+}
+static void lit_columns(uint32_t *k, const char *p, size_t pitch, unsigned n, unsigned h)
+{
+	unsigned x;
+	memset(k, 0, n * sizeof *k);
+	for (; h; h--, p += pitch)
+		for (x = 0; x < n; x++)
+			k[x] += (((const uint32_t *)p)[x] & 0xf0f0f0) != 0;
+}
+static void fill_begin(void)
+{
+	F.on = !option_is(KEY_FILL, "disabled");
+	F.w = F.h = 0;
+	memcpy(F.cut, most_cut, sizeof F.cut);
+}
+static const void *fill(const void *data, unsigned *w, unsigned *h, size_t pitch)
+{
+	const char *p = data;
+	unsigned e, W = *w, H = *h, c[4];
+	if (W < 160 || H < 120)
+		return data;
+	for (e = 0; e < 4; e++) {
+		unsigned size = e < 2 ? H : W, of = e < 2 ? 240 : 320, i, n = F.cut[e] * size / of;
+		if (n > FILL_MOST)
+			n = FILL_MOST;
+		if (e < 2)
+			i = dark_rows(e ? p + (H - 1) * pitch : p, e ? -(ptrdiff_t)pitch : (ptrdiff_t)pitch, n, W);
+		else {
+			uint32_t k[FILL_MOST];
+			lit_columns(k, e == 2 ? p : p + (W - n) * 4, pitch, n, H);
+			for (i = 0; i < n && k[e == 2 ? i : n - 1 - i] <= 1; i++)
+				;
+		}
+		if (i < n)
+			F.cut[e] = i * of / size;
+		c[e] = F.cut[e] * size / of;
+	}
+	*w = W - c[2] - c[3];
+	*h = H - c[0] - c[1];
+	return p + c[0] * pitch + c[2] * 4;
+}
+#endif
+
 static void show(const void *data, unsigned w, unsigned h, size_t pitch)
 {
+#if defined(PTVK_SYS_N64) && !defined(PTVK_GL)
+	if (F.on && mode != FRONTEND) {
+		if (data) {
+			data = fill(data, &w, &h, pitch);
+			F.w = w, F.h = h;
+		} else if (F.w)		/* the same picture again: its size too */
+			w = F.w, h = F.h;
+	}
+#endif
 	TIMED(M.shown, out_video(data, w, h, pitch));
 }
 
@@ -1398,6 +1511,7 @@ static void meter_begin(const struct retro_game_info *g)
  * much without them, or does not wait for the chip), it is taken away and tried again much later: that is seen by leaving it
  * out for a second and a half, there and then, as no two scenes cost the same. */
 extern unsigned pt_rdp_interval;
+extern unsigned pt_list_cycles;	/* how long the N64 takes to draw a list, for the game: see GLideN64's PluginAPI.c */
 static struct {
 	double field, start, test_slow, test_time;	/* ms */
 	double fixed, fields, sum;				/* the interval, in fields; what it was, for the report */
@@ -1425,6 +1539,7 @@ static void pace_begin(void)
 	P.wait = PACE_WAIT;
 	P.start = pace_now();
 	pt_rdp_interval = 0;
+	pt_list_cycles = getenv("PTVK_TEST_LIST") ? (unsigned)atoi(getenv("PTVK_TEST_LIST")) : list_cycles;
 	if (getenv("PTVK_TEST_FIELDS")) {
 		P.on = false;
 		P.fixed = atof(getenv("PTVK_TEST_FIELDS"));
@@ -1540,6 +1655,11 @@ static double M_field = 1e3 / 60;	/* ms from one frame to the next */
 static void one_frame(void)
 {
 	double t;
+#if defined(PTVK_SYS_N64)
+	const char *linked = getenv("PT_LINKED");
+	if (linked && *linked == '1' && copies_wanted && is_fast())
+		pt_no_copies = 1;
+#endif
 	frame_no++;
 #if defined(PTVK_SYS_N64)
 	if (P.test_slow > 0) {
@@ -1581,6 +1701,9 @@ static void smooth_begin(void)
 	retro_get_system_av_info(&av);
 	M_field = av.timing.fps > 1 ? 1e3 / av.timing.fps : 1e3 / 60;
 	test_heavy = getenv("PTVK_TEST_HEAVY") ? atof(getenv("PTVK_TEST_HEAVY")) : 0;
+#if defined(PTVK_SYS_N64) && !defined(PTVK_GL)
+	fill_begin();
+#endif
 	ahead_begin(mode == OWN && V.ready && !option_is(KEY_AHEAD, "disabled"));
 }
 
@@ -1617,6 +1740,7 @@ RETRO_API bool retro_load_game(const struct retro_game_info *g)
 {
 	bool (*f)(const struct retro_game_info *) = (bool (*)(const struct retro_game_info *))sym("retro_load_game");
 #if defined(PTVK_SYS_N64)
+	pt_no_copies = 0;
 	read_cartridge(g);
 #endif
 	prepare();

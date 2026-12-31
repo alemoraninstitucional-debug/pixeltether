@@ -82,7 +82,7 @@ index 905bc28..9bf8058 100644
              half[odd ^ 1] = SWAP32(w[1]);
              memcpy(to, half, sizeof(half));
 diff --git a/libretro/libretro.c b/libretro/libretro.c
-index ec95cdb..20df5dc 100644
+index ec95cdb..f8f8e3c 100644
 --- a/libretro/libretro.c
 +++ b/libretro/libretro.c
 @@ -1358,6 +1358,12 @@ static void present_frame(void)
@@ -98,7 +98,30 @@ index ec95cdb..20df5dc 100644
              else
  #endif
                 aleck64_e90_gl_draw(screen_width, screen_height);
-@@ -3154,6 +3160,16 @@ void update_variables(bool startup)
+@@ -1391,8 +1397,22 @@ void libretro_renderer_end_turn(void)
+  * game did not finish one during this VI - a 30 fps title on its off
+  * VI, a frozen RDP, a blanked VI - so the frontend's pacing, fast-
+  * forward, run-ahead and netplay always get their pulse. */
++#ifdef HAVE_GLIDEN64
++extern void pt_list_wait(void);
++extern int pt_list_thread, pt_list_late;
++#endif
+ void emu_step_render(void)
+ {
++#ifdef HAVE_GLIDEN64
++   pt_list_wait();
++   {
++      static int alone = -1;
++      if (alone < 0)
++         alone = getenv("PTVK_TEST_ALONE") != NULL;
++      pt_list_late = getenv("PTVK_TEST_LATE") != NULL;
++      pt_list_thread = gliden64_on_vulkan && !alone;
++   }
++#endif
+    /* (not across video_refresh) */
+    libretro_renderer_end_turn();
+    /* Hidden run-ahead / rewind frame: the frontend has video disabled and
+@@ -3154,6 +3174,16 @@ void update_variables(bool startup)
  	  if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &ddvar) && ddvar.value)
  		  dd_hardware = !strcmp(ddvar.value, "enabled");
  
@@ -482,7 +505,7 @@ index 8cf8e93..d99420d 100644
          emit_readptr((intptr_t)&g_dev.r4300.new_dynarec_hot_state.cp1_regs_double[(source[i]>> 6)&0x1f],ARG2_REG);
          break;
 diff --git a/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.c b/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.c
-index e27d178..a454c35 100644
+index e27d178..4bfe8b2 100644
 --- a/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.c
 +++ b/mupen64plus-core/src/device/r4300/new_dynarec/new_dynarec.c
 @@ -261,7 +261,16 @@ void recomp_dbg_block(int addr);
@@ -503,11 +526,12 @@ index e27d178..a454c35 100644
  
  struct regstat
  {
-@@ -288,6 +297,11 @@ struct ll_entry
+@@ -288,6 +297,12 @@ struct ll_entry
    u_int reg32;
    u_int start;
    u_int length;
 +  u_int verified_gen; // stamp (inv_gen) of the last successful verify_dirty, 0 if none
++  u_int verified_epoch; // verify_epoch then, 0 if none
 +  u_short verified_first; // RDRAM pages (4K) the verified block lives in
 +  u_short verified_last;
 +  u_char verified_tlb; // reached through the TLB: the mapping must be unchanged too
@@ -515,7 +539,7 @@ index e27d178..a454c35 100644
  };
  
  /* linkage */
-@@ -362,6 +376,10 @@ static uint64_t constmap[MAXBLOCK][HOST_REGS];
+@@ -362,6 +377,10 @@ static uint64_t constmap[MAXBLOCK][HOST_REGS];
  static struct regstat regs[MAXBLOCK];
  static struct regstat branch_regs[MAXBLOCK];
  static signed char minimum_free_regs[MAXBLOCK];
@@ -526,7 +550,7 @@ index e27d178..a454c35 100644
  static u_int needed_reg[MAXBLOCK];
  static uint64_t requires_32bit[MAXBLOCK];
  static u_int wont_dirty[MAXBLOCK];
-@@ -383,11 +401,39 @@ static int expirep;
+@@ -383,11 +402,48 @@ static int expirep;
  static u_int dirty_entry_count;
  static u_int copy_size;
  static struct ll_entry* hash_table[65536][2];
@@ -557,8 +581,17 @@ index e27d178..a454c35 100644
 +static u_int inv_gen=1;
 +static u_int page_inv_gen[2048]; // last invalidation of each RDRAM page
 +
++// Moves on with every stamp and every change of where a page is mapped: a block verified since the last of them
++// needs no look at its pages at all. (Conker's unmaps some 100 pages a frame, and entered dirty blocks 3900 times.)
++static u_int verify_epoch=1;
++static void verify_epoch_next(void)
++{
++  if(++verify_epoch==0) verify_epoch=1;
++}
++
 +static void stamp_page_invalidated(u_int page)
 +{
++  verify_epoch_next();
 +  if(page<2048) page_inv_gen[page]=++inv_gen;
 +}
 +
@@ -566,7 +599,7 @@ index e27d178..a454c35 100644
  #if COUNT_NOTCOMPILEDS
  static int notcompiledCount = 0;
  #endif
-@@ -417,6 +463,20 @@ static int is_dirty(const signed char regmap[],uint64_t dirty,int r)
+@@ -417,6 +473,20 @@ static int is_dirty(const signed char regmap[],uint64_t dirty,int r)
    return hr>=0&&((dirty>>hr)&1);
  }
  
@@ -587,7 +620,7 @@ index e27d178..a454c35 100644
  // Find a register that is available for two consecutive cycles
  static signed char get_reg2(signed char regmap1[],signed char regmap2[],int r)
  {
-@@ -438,6 +498,15 @@ static int count_free_regs(signed char regmap[])
+@@ -438,6 +508,15 @@ static int count_free_regs(signed char regmap[])
    return count;
  }
  
@@ -603,7 +636,7 @@ index e27d178..a454c35 100644
  static void dirty_reg(struct regstat *cur,signed char reg)
  {
    int hr;
-@@ -1939,6 +2008,7 @@ static void remove_hash(u_int vaddr)
+@@ -1939,6 +2018,7 @@ static void remove_hash(u_int vaddr)
      ht_bin[0]=ht_bin[1];
      ht_bin[1]=NULL;
    }
@@ -611,7 +644,7 @@ index e27d178..a454c35 100644
  }
  
  /**** Interpreted opcodes ****/
-@@ -2229,6 +2299,8 @@ static uintptr_t tlb_page_host_map(unsigned int page, uint32_t lut)
+@@ -2229,15 +2309,18 @@ static uintptr_t tlb_page_host_map(unsigned int page, uint32_t lut)
    return ((uintptr_t)g_dev.rdram.dram + (uintptr_t)(phys - UINT32_C(0x80000000)) - (page<<12)) >> 2;
  }
  
@@ -620,7 +653,9 @@ index e27d178..a454c35 100644
  /* The pages of a TLB entry that goes: their code with them */
  void new_dynarec_unmap_pages(uint32_t start_address, uint32_t end_address)
  {
-@@ -2237,7 +2309,7 @@ void new_dynarec_unmap_pages(uint32_t start_address, uint32_t end_address)
+   unsigned int i;
++  verify_epoch_next();
+   for (i=start_address>>12; i<=end_address>>12; i++)
    {
      if(i<0x80000||i>0xBFFFF)
      {
@@ -629,7 +664,15 @@ index e27d178..a454c35 100644
        g_dev.r4300.new_dynarec_hot_state.memory_map[i]=(uintptr_t)-1;
      }
    }
-@@ -2261,6 +2333,7 @@ void new_dynarec_map_pages(uint32_t start_address, uint32_t end_address)
+@@ -2250,6 +2333,7 @@ void new_dynarec_map_pages(uint32_t start_address, uint32_t end_address)
+   struct r4300_core* r4300 = &g_dev.r4300;
+   struct new_dynarec_hot_state* state = &r4300->new_dynarec_hot_state;
+   unsigned int i;
++  verify_epoch_next();
+   for (i=start_address>>12; i<=end_address>>12; i++)
+   {
+     if(i<0x80000||i>0xBFFFF)
+@@ -2261,6 +2345,7 @@ void new_dynarec_map_pages(uint32_t start_address, uint32_t end_address)
            state->memory_map[i]|=WRITE_PROTECT; // Write protect
          }else{
            assert(r4300->cp0.tlb.LUT_r[i]==r4300->cp0.tlb.LUT_w[i]);
@@ -637,7 +680,7 @@ index e27d178..a454c35 100644
          }
          if(!using_tlb) DebugMessage(M64MSG_VERBOSE, "Enabled TLB");
          // Tell the dynamic recompiler to generate tlb lookup code
-@@ -2324,7 +2397,7 @@ static void MTC0_new(int copr, int count, int pcaddr)
+@@ -2324,7 +2409,7 @@ static void MTC0_new(int copr, int count, int pcaddr)
       * charged for themselves already. */
      state->pending_exception = 1;
      if (copr != CP0_STATUS_REG && copr != CP0_CAUSE_REG)
@@ -646,7 +689,15 @@ index e27d178..a454c35 100644
    }
    UPDATE_COUNT_OUT
  }
-@@ -2710,7 +2783,8 @@ static void tlb_speed_hacks()
+@@ -2702,6 +2787,7 @@ static void tlb_speed_hacks()
+     }
+     uintptr_t rom_addr=(uintptr_t)g_dev.cart.cart_rom.rom;
+     if(addr) {
++      verify_epoch_next();
+       for(n=0x7F000;n<0x80000;n++) {
+         g_dev.r4300.new_dynarec_hot_state.memory_map[n]=(((uintptr_t)(rom_addr+addr-0x7F000000))>>2)|WRITE_PROTECT;
+       }
+@@ -2710,7 +2796,8 @@ static void tlb_speed_hacks()
  }
  
  /**** Linker ****/
@@ -656,7 +707,7 @@ index e27d178..a454c35 100644
  {
    void *source;
    if((int)head->start>=0xa0000000&&(int)head->start<0xa07fffff) {
-@@ -2746,6 +2820,89 @@ u_int verify_dirty(struct ll_entry * head)
+@@ -2746,6 +2833,94 @@ u_int verify_dirty(struct ll_entry * head)
      return 0;
  }
  
@@ -703,13 +754,17 @@ index e27d178..a454c35 100644
 +u_int verify_dirty(struct ll_entry * head)
 +{
 +  u_int p;
++  if(head->verified_epoch==verify_epoch) return 0;
 +  if(head->verified_gen) {
 +    u_int gen=head->verified_gen;
 +    uintptr_t map;
 +    if(head->verified_tlb&&!block_tlb_map(head,&map)) return head->vaddr; // not mapped now (as verify_dirty_cmp answers); still verified if it comes back at the same place
 +    if(!head->verified_tlb||map==head->verified_map) {
 +      for(p=head->verified_first;p<=head->verified_last;p++) if(page_inv_gen[p]>gen) break;
-+      if(p>head->verified_last) return 0;
++      if(p>head->verified_last) {
++        head->verified_epoch=verify_epoch;
++        return 0;
++      }
 +    }
 +  }
 +  head->verified_gen=0;
@@ -739,6 +794,7 @@ index e27d178..a454c35 100644
 +    head->verified_tlb=tlb;
 +    if(tlb&&!block_tlb_map(head,&head->verified_map)) return 0; // (cannot happen: verify_dirty_cmp has just compared through it)
 +    head->verified_gen=inv_gen;
++    head->verified_epoch=verify_epoch;
 +  }
 +  return 0;
 +}
@@ -746,16 +802,17 @@ index e27d178..a454c35 100644
  // Add virtual address mapping for 32-bit compiled block
  static struct ll_entry *ll_add_32(struct ll_entry **head,int vaddr,u_int reg32,void *addr,void *clean_addr,u_int start,void *copy,u_int length)
  {
-@@ -2759,6 +2916,8 @@ static struct ll_entry *ll_add_32(struct ll_entry **head,int vaddr,u_int reg32,v
+@@ -2759,6 +2934,9 @@ static struct ll_entry *ll_add_32(struct ll_entry **head,int vaddr,u_int reg32,v
    new_entry->start=start;
    new_entry->copy=copy;
    new_entry->length=length;
 +  new_entry->verified_gen=0;
++  new_entry->verified_epoch=0;
 +  new_entry->verified_tlb=0;
    new_entry->next=*head;
    *head=new_entry;
    return new_entry;
-@@ -2839,7 +2998,7 @@ static void ll_kill_pointers(struct ll_entry *head,intptr_t addr,int shift)
+@@ -2839,7 +3017,7 @@ static void ll_kill_pointers(struct ll_entry *head,intptr_t addr,int shift)
        uintptr_t host_addr=(intptr_t)kill_pointer(head->addr);
        #if NEW_DYNAREC == NEW_DYNAREC_ARM
          needs_clear_cache[(host_addr-(uintptr_t)base_addr)>>17]|=1<<(((host_addr-(uintptr_t)base_addr)>>12)&31);
@@ -764,7 +821,33 @@ index e27d178..a454c35 100644
          /* avoid unused variable warning */
          (void)host_addr;
        #endif
-@@ -2920,19 +3079,9 @@ void *dynamic_linker(void * src, u_int vaddr)
+@@ -2910,29 +3088,35 @@ static struct ll_entry *get_dirty(struct r4300_core* r4300,u_int vaddr,u_int fla
+   return NULL;
+ }
+ 
++// The dirty block the hash table has for an address, if it still matches its copy: what most jumps between blocks
++// find where the game remaps its code all the time, with no search for a clean one first
++static void *linked_dirty(u_int vaddr)
++{
++  struct ll_entry **ht_bin=hash_table[((vaddr>>16)^vaddr)&0xFFFF];
++  struct ll_entry *head=ht_bin[0];
++  if(head==NULL||head->vaddr!=vaddr) {
++    head=ht_bin[1];
++    if(head==NULL||head->vaddr!=vaddr) return NULL;
++  }
++  if(head->addr==head->clean_addr||head->clean_addr==NULL||verify_dirty(head)) return NULL;
++  return (void*)(((intptr_t)head->clean_addr-(intptr_t)base_addr)+(intptr_t)base_addr_rx);
++}
++
+ void *dynamic_linker(void * src, u_int vaddr)
+ {
+   assert((vaddr&1)==0);
+   struct r4300_core* r4300 = &g_dev.r4300;
+   struct ll_entry *head;
++  void *dirty=linked_dirty(vaddr);
++  if(dirty!=NULL) return dirty;
+ 
+ #ifndef DISABLE_BLOCK_LINKING
    head=get_clean(r4300,vaddr,~0);
    if(head!=NULL){
      void* src_rw=(void*)(((intptr_t)src-(intptr_t)base_addr_rx)+(intptr_t)base_addr);
@@ -784,7 +867,7 @@ index e27d178..a454c35 100644
      return (void*)(((intptr_t)head->addr-(intptr_t)base_addr)+(intptr_t)base_addr_rx);
    }
  #endif
-@@ -2946,6 +3095,7 @@ void *dynamic_linker(void * src, u_int vaddr)
+@@ -2946,6 +3130,7 @@ void *dynamic_linker(void * src, u_int vaddr)
    if(head!=NULL){
      ht_bin[1]=ht_bin[0];
      ht_bin[0]=head;
@@ -792,7 +875,7 @@ index e27d178..a454c35 100644
      return (void*)(((intptr_t)head->addr-(intptr_t)base_addr)+(intptr_t)base_addr_rx);
    }
  #endif
-@@ -2960,6 +3110,7 @@ void *dynamic_linker(void * src, u_int vaddr)
+@@ -2960,6 +3145,7 @@ void *dynamic_linker(void * src, u_int vaddr)
        ht_bin[1]=ht_bin[0];
        ht_bin[0]=head;
      }
@@ -800,7 +883,14 @@ index e27d178..a454c35 100644
      return (void*)(((intptr_t)head->clean_addr-(intptr_t)base_addr)+(intptr_t)base_addr_rx);
    }
  
-@@ -2982,19 +3133,9 @@ void *dynamic_linker_ds(void * src, u_int vaddr)
+@@ -2977,24 +3163,16 @@ void *dynamic_linker_ds(void * src, u_int vaddr)
+ {
+   struct r4300_core* r4300 = &g_dev.r4300;
+   struct ll_entry *head;
++  void *dirty=linked_dirty(vaddr);
++  if(dirty!=NULL) return dirty;
+ 
+ #ifndef DISABLE_BLOCK_LINKING
    head=get_clean(r4300,vaddr,~0);
    if(head!=NULL){
      void* src_rw=(void*)(((intptr_t)src-(intptr_t)base_addr_rx)+(intptr_t)base_addr);
@@ -820,7 +910,7 @@ index e27d178..a454c35 100644
      return (void*)(((intptr_t)head->addr-(intptr_t)base_addr)+(intptr_t)base_addr_rx);
    }
  #endif
-@@ -3008,6 +3149,7 @@ void *dynamic_linker_ds(void * src, u_int vaddr)
+@@ -3008,6 +3186,7 @@ void *dynamic_linker_ds(void * src, u_int vaddr)
    if(head!=NULL){
      ht_bin[1]=ht_bin[0];
      ht_bin[0]=head;
@@ -828,7 +918,7 @@ index e27d178..a454c35 100644
      return (void*)(((intptr_t)head->addr-(intptr_t)base_addr)+(intptr_t)base_addr_rx);
    }
  #endif
-@@ -3022,6 +3164,7 @@ void *dynamic_linker_ds(void * src, u_int vaddr)
+@@ -3022,6 +3201,7 @@ void *dynamic_linker_ds(void * src, u_int vaddr)
        ht_bin[1]=ht_bin[0];
        ht_bin[0]=head;
      }
@@ -836,7 +926,7 @@ index e27d178..a454c35 100644
      return (void*)(((intptr_t)head->clean_addr-(intptr_t)base_addr)+(intptr_t)base_addr_rx);
    }
  
-@@ -3047,6 +3190,7 @@ void *get_addr(u_int vaddr)
+@@ -3047,6 +3227,7 @@ void *get_addr(u_int vaddr)
    if(head!=NULL){
      ht_bin[1]=ht_bin[0];
      ht_bin[0]=head;
@@ -844,7 +934,7 @@ index e27d178..a454c35 100644
      return (void*)(((intptr_t)head->addr-(intptr_t)base_addr)+(intptr_t)base_addr_rx);
    }
  
-@@ -3060,6 +3204,7 @@ void *get_addr(u_int vaddr)
+@@ -3060,6 +3241,7 @@ void *get_addr(u_int vaddr)
        ht_bin[1]=ht_bin[0];
        ht_bin[0]=head;
      }
@@ -852,7 +942,7 @@ index e27d178..a454c35 100644
      return (void*)(((intptr_t)head->clean_addr-(intptr_t)base_addr)+(intptr_t)base_addr_rx);
    }
  
-@@ -3089,9 +3234,9 @@ void *get_addr_ht(u_int vaddr)
+@@ -3089,9 +3271,9 @@ void *get_addr_ht(u_int vaddr)
      vaddr=pure_interp_run_mi_window(&g_dev.r4300,vaddr);
      g_dev.r4300.new_dynarec_hot_state.pcaddr=vaddr;
    }
@@ -865,7 +955,7 @@ index e27d178..a454c35 100644
    if(vaddr&3) return unaligned_fetch(vaddr);
    return get_addr(vaddr);
  }
-@@ -3114,6 +3259,7 @@ void *get_addr_32(u_int vaddr,u_int flags)
+@@ -3114,6 +3296,7 @@ void *get_addr_32(u_int vaddr,u_int flags)
        }else if(ht_bin[1]==NULL) {
          ht_bin[1]=head;
        }
@@ -873,7 +963,7 @@ index e27d178..a454c35 100644
      }
      return (void*)(((intptr_t)head->addr-(intptr_t)base_addr)+(intptr_t)base_addr_rx);
    }
-@@ -3126,6 +3272,7 @@ void *get_addr_32(u_int vaddr,u_int flags)
+@@ -3126,6 +3309,7 @@ void *get_addr_32(u_int vaddr,u_int flags)
        }else if(ht_bin[1]==NULL) {
          ht_bin[1]=head;
        }
@@ -881,7 +971,7 @@ index e27d178..a454c35 100644
       }
      return (void*)(((intptr_t)head->clean_addr-(intptr_t)base_addr)+(intptr_t)base_addr_rx);
    }
-@@ -3163,10 +3310,12 @@ static void *check_addr(u_int vaddr)
+@@ -3163,10 +3347,12 @@ static void *check_addr(u_int vaddr)
        // Update existing entry with current address
        if(ht_bin[0]&&ht_bin[0]->vaddr==vaddr) {
          ht_bin[0]=head;
@@ -894,7 +984,7 @@ index e27d178..a454c35 100644
          return head->addr;
        }
        // Insert into hash table with low priority.
-@@ -3177,6 +3326,7 @@ static void *check_addr(u_int vaddr)
+@@ -3177,6 +3363,7 @@ static void *check_addr(u_int vaddr)
        }else if(ht_bin[1]==NULL) {
          ht_bin[1]=head;
        }
@@ -902,7 +992,7 @@ index e27d178..a454c35 100644
        return head->addr;
      }
    }
-@@ -3216,7 +3366,12 @@ static void invalidate_page(u_int page)
+@@ -3216,7 +3403,12 @@ static void invalidate_page(u_int page)
    jit_write_disable();
  }
  
@@ -916,7 +1006,7 @@ index e27d178..a454c35 100644
  {
    u_int page;
    page=block^0x80000;
-@@ -3263,6 +3418,10 @@ void invalidate_block(u_int block)
+@@ -3263,6 +3455,10 @@ void invalidate_block(u_int block)
    invalidate_page(page);
    assert(first+5>page); // NB: this assumes MAXBLOCK<=4096 (4 pages)
    assert(last<page+5);
@@ -927,7 +1017,7 @@ index e27d178..a454c35 100644
    // Invalidate the adjacent pages if a block crosses a 4K boundary
    while(first<page) {
      invalidate_page(first);
-@@ -3276,13 +3435,17 @@ void invalidate_block(u_int block)
+@@ -3276,13 +3472,17 @@ void invalidate_block(u_int block)
    #endif
  
    // Don't trap writes
@@ -947,7 +1037,7 @@ index e27d178..a454c35 100644
      if(real_block>=0x80000&&real_block<0x80800) g_dev.r4300.new_dynarec_hot_state.memory_map[real_block]=((uintptr_t)g_dev.rdram.dram-(uintptr_t)0x80000000)>>2;
    }
    else if(block>=0x80000&&block<0x80800) g_dev.r4300.new_dynarec_hot_state.memory_map[block]=((uintptr_t)g_dev.rdram.dram-(uintptr_t)0x80000000)>>2;
-@@ -3291,6 +3454,16 @@ void invalidate_block(u_int block)
+@@ -3291,6 +3491,16 @@ void invalidate_block(u_int block)
    #endif
  }
  
@@ -964,17 +1054,18 @@ index e27d178..a454c35 100644
  // This is called when loading a save state.
  // Anything could have changed, so invalidate everything.
  static void invalidate_all_pages(void)
-@@ -3298,6 +3471,9 @@ static void invalidate_all_pages(void)
+@@ -3298,6 +3508,10 @@ static void invalidate_all_pages(void)
    u_int page;
    for(page=0;page<4096;page++)
      invalidate_page(page);
 +  ++inv_gen;
++  verify_epoch_next();
 +  for(page=0;page<2048;page++)
 +    page_inv_gen[page]=inv_gen;
    for(page=0;page<1048576;page++)
    {
      if(!g_dev.r4300.cached_interp.invalid_code[page]) {
-@@ -3326,6 +3502,19 @@ static void invalidate_all_pages(void)
+@@ -3326,6 +3540,19 @@ static void invalidate_all_pages(void)
    tlb_speed_hacks();
  }
  
@@ -994,7 +1085,7 @@ index e27d178..a454c35 100644
  void invalidate_cached_code_new_dynarec(struct r4300_core* r4300, uint32_t address, size_t size)
  {
      size_t i;
-@@ -3362,7 +3551,7 @@ void clean_blocks(u_int page)
+@@ -3362,7 +3589,7 @@ void clean_blocks(u_int page)
      if(!g_dev.r4300.cached_interp.invalid_code[head->vaddr>>12]) {
        // Don't restore blocks which are about to expire from the cache
        if((((uintptr_t)head->addr-(uintptr_t)out)<<(32-TARGET_SIZE_2))>0x60000000+(MAX_OUTPUT_BLOCK_SIZE<<(32-TARGET_SIZE_2))) {
@@ -1003,7 +1094,7 @@ index e27d178..a454c35 100644
            //DebugMessage(M64MSG_VERBOSE, "Possibly Restore %x (%x)",head->vaddr, (intptr_t)head->addr);
            u_int i,j;
            u_int inv=0;
-@@ -3405,6 +3594,7 @@ void clean_blocks(u_int page)
+@@ -3405,6 +3632,7 @@ void clean_blocks(u_int page)
                  if(ht_bin[1]&&ht_bin[1]->vaddr==head->vaddr) {
                    ht_bin[1]=clean_head; // Replace existing entry
                  }
@@ -1011,7 +1102,7 @@ index e27d178..a454c35 100644
                }
              }
            }
-@@ -4421,6 +4611,10 @@ static void wb_valid(signed char pre[],signed char entry[],u_int dirty_pre,u_int
+@@ -4421,6 +4649,10 @@ static void wb_valid(signed char pre[],signed char entry[],u_int dirty_pre,u_int
  }
  #endif
  
@@ -1022,7 +1113,7 @@ index e27d178..a454c35 100644
  // Write out a single register
  static void wb_register(signed char r,signed char regmap[],uint64_t dirty,uint64_t is32)
  {
-@@ -4739,8 +4933,8 @@ static void load_needed_regs(signed char i_regmap[],signed char next_regmap[])
+@@ -4739,8 +4971,8 @@ static void load_needed_regs(signed char i_regmap[],signed char next_regmap[])
  static void load_regs_entry(int t)
  {
    int hr;
@@ -1033,7 +1124,7 @@ index e27d178..a454c35 100644
    if(regs[t].regmap_entry[HOST_CCREG]!=CCREG) {
      emit_storereg(CCREG,HOST_CCREG);
    }
-@@ -5027,22 +5221,18 @@ static void do_cc(int i,signed char i_regmap[],int *adj,int addr,int taken,int i
+@@ -5027,22 +5259,18 @@ static void do_cc(int i,signed char i_regmap[],int *adj,int addr,int taken,int i
  #else
      emit_cmovs(&const_zero,HOST_CCREG);
  #endif
@@ -1059,7 +1150,7 @@ index e27d178..a454c35 100644
      jaddr=(intptr_t)out;
      emit_jns(0);
    }
-@@ -5267,9 +5457,9 @@ static void do_ccstub(int n)
+@@ -5267,9 +5495,9 @@ static void do_ccstub(int n)
    }
    // Update cycle count
    assert(branch_regs[i].regmap[HOST_CCREG]==CCREG||branch_regs[i].regmap[HOST_CCREG]==-1);
@@ -1071,7 +1162,7 @@ index e27d178..a454c35 100644
    if(stubs[n][6]==TAKEN) {
      if(internal_branch(branch_regs[i].is32,ba[i]))
        load_needed_regs(branch_regs[i].regmap,regs[(ba[i]-start)>>2].regmap_entry);
-@@ -5327,7 +5517,7 @@ static void do_cop1stub(int n)
+@@ -5327,7 +5555,7 @@ static void do_cop1stub(int n)
    }
  
    emit_movimm(start+(i*4)+ds,0); // Get PC
@@ -1080,7 +1171,7 @@ index e27d178..a454c35 100644
    emit_jmp((intptr_t)fp_exception);
  }
  
-@@ -5476,13 +5666,13 @@ static void do_readstub(int n)
+@@ -5476,13 +5704,13 @@ static void do_readstub(int n)
    int ds=in_delay_slot(i,i_regs);
  
  #if NEW_DYNAREC == NEW_DYNAREC_X86
@@ -1096,7 +1187,7 @@ index e27d178..a454c35 100644
    emit_call((intptr_t)ftable);
  #endif
  
-@@ -5585,13 +5775,13 @@ static void inline_readstub(int type, int i, u_int addr_const, char addr, struct
+@@ -5585,13 +5813,13 @@ static void inline_readstub(int type, int i, u_int addr_const, char addr, struct
    int ds=in_delay_slot(i,i_regs);
  
  #if NEW_DYNAREC == NEW_DYNAREC_X86
@@ -1112,7 +1203,7 @@ index e27d178..a454c35 100644
    emit_call((intptr_t)ftable);
  #endif
  
-@@ -5717,13 +5907,13 @@ static void do_writestub(int n)
+@@ -5717,13 +5945,13 @@ static void do_writestub(int n)
    int ds=in_delay_slot(i,i_regs);
  
  #if NEW_DYNAREC == NEW_DYNAREC_X86
@@ -1128,7 +1219,7 @@ index e27d178..a454c35 100644
    emit_call((intptr_t)ftable);
  #endif
  
-@@ -5808,13 +5998,13 @@ static void inline_writestub(int type, int i, u_int addr_const, char addr, struc
+@@ -5808,13 +6036,13 @@ static void inline_writestub(int type, int i, u_int addr_const, char addr, struc
    int ds=in_delay_slot(i,i_regs);
  
  #if NEW_DYNAREC == NEW_DYNAREC_X86
@@ -1144,7 +1235,7 @@ index e27d178..a454c35 100644
    emit_call((intptr_t)ftable);
  #endif
  
-@@ -5864,13 +6054,13 @@ static void cop0_assemble(int i,struct regstat *i_regs)
+@@ -5864,13 +6092,13 @@ static void cop0_assemble(int i,struct regstat *i_regs)
  
          //Always update the count even if it's only necessary when (copr==CP0_COUNT_REG||copr==CP0_RANDOM_REG)
  #if NEW_DYNAREC == NEW_DYNAREC_X86
@@ -1160,7 +1251,7 @@ index e27d178..a454c35 100644
          emit_call((intptr_t)MFC0_new);
  #endif
  
-@@ -5901,13 +6091,13 @@ static void cop0_assemble(int i,struct regstat *i_regs)
+@@ -5901,13 +6129,13 @@ static void cop0_assemble(int i,struct regstat *i_regs)
          save_regs(reglist);
  
  #if NEW_DYNAREC == NEW_DYNAREC_X86
@@ -1176,7 +1267,7 @@ index e27d178..a454c35 100644
          emit_call((intptr_t)DMFC0_new);
  #endif
  
-@@ -5942,13 +6132,13 @@ static void cop0_assemble(int i,struct regstat *i_regs)
+@@ -5942,13 +6170,13 @@ static void cop0_assemble(int i,struct regstat *i_regs)
      // Always update the pcaddr even if it's only necessary when (copr==CP0_COUNT_REG||copr==CP0_STATUS_REG||copr==CP0_CAUSE_REG)
  #if NEW_DYNAREC == NEW_DYNAREC_X86
      emit_pushimm((start+i*4)+is_delayslot);
@@ -1192,7 +1283,7 @@ index e27d178..a454c35 100644
      emit_movimm((start+i*4)+is_delayslot,ARG3_REG);
      emit_call((intptr_t)MTC0_new);
  #endif
-@@ -6000,13 +6190,13 @@ static void cop0_assemble(int i,struct regstat *i_regs)
+@@ -6000,13 +6228,13 @@ static void cop0_assemble(int i,struct regstat *i_regs)
        save_regs(reglist);
  
  #if NEW_DYNAREC == NEW_DYNAREC_X86
@@ -1208,7 +1299,7 @@ index e27d178..a454c35 100644
        emit_call((intptr_t)TLBWI_new);
  #endif
  
-@@ -6023,13 +6213,13 @@ static void cop0_assemble(int i,struct regstat *i_regs)
+@@ -6023,13 +6251,13 @@ static void cop0_assemble(int i,struct regstat *i_regs)
        save_regs(reglist);
  
  #if NEW_DYNAREC == NEW_DYNAREC_X86
@@ -1224,7 +1315,7 @@ index e27d178..a454c35 100644
        emit_call((intptr_t)TLBWR_new);
  #endif
  
-@@ -6043,7 +6233,7 @@ static void cop0_assemble(int i,struct regstat *i_regs)
+@@ -6043,7 +6271,7 @@ static void cop0_assemble(int i,struct regstat *i_regs)
         * guest clock lost two cycles on every exception return. */
        int count=ccadj[i]+1;
        if(i_regs->regmap[HOST_CCREG]!=CCREG) emit_loadreg(CCREG,HOST_CCREG);
@@ -1233,7 +1324,7 @@ index e27d178..a454c35 100644
        emit_jmp((intptr_t)jump_eret);
      }
    }
-@@ -6115,7 +6305,8 @@ static void cop1_assemble(int i,struct regstat *i_regs)
+@@ -6115,7 +6343,8 @@ static void cop1_assemble(int i,struct regstat *i_regs)
      if(copr==31)
      {
        if(fs>=0) emit_mov(sl,fs);
@@ -1243,7 +1334,7 @@ index e27d178..a454c35 100644
        set_rounding_mode(sl,temp);
      }
    }
-@@ -7699,11 +7890,11 @@ static void atomic_assemble(int i,struct regstat *i_regs)
+@@ -7699,11 +7928,11 @@ static void atomic_assemble(int i,struct regstat *i_regs)
    save_regs(reglist);
    ds=in_delay_slot(i,i_regs);
  #if NEW_DYNAREC == NEW_DYNAREC_X86
@@ -1257,7 +1348,7 @@ index e27d178..a454c35 100644
  #endif
    if(is_sc)
      emit_call((intptr_t)(is_d ? (void*)SCD_new : (void*)SC_new));
-@@ -7734,7 +7925,7 @@ static void syscall_assemble(int i,struct regstat *i_regs)
+@@ -7734,7 +7963,7 @@ static void syscall_assemble(int i,struct regstat *i_regs)
    assert(!is_delayslot);
    emit_movimm(start+i*4,0); // Get PC
    if((source[i]&0xfc00003f)==0x0c) {
@@ -1266,7 +1357,7 @@ index e27d178..a454c35 100644
      emit_jmp((intptr_t)jump_syscall);
    }
    else {
-@@ -7742,7 +7933,7 @@ static void syscall_assemble(int i,struct regstat *i_regs)
+@@ -7742,7 +7971,7 @@ static void syscall_assemble(int i,struct regstat *i_regs)
         resume at the next instruction, the branch destination or the
         exception vector. A branch is charged with its delay slot. */
      int n=intcall_is_branch(source[i])?2:1;
@@ -1275,7 +1366,7 @@ index e27d178..a454c35 100644
      emit_jmp((intptr_t)jump_intcall);
    }
  }
-@@ -7758,7 +7949,7 @@ static void intcall_exit(int i,struct regstat *i_regs)
+@@ -7758,7 +7987,7 @@ static void intcall_exit(int i,struct regstat *i_regs)
    wb_exception_dirtys(i_regs);
    emit_movimm(start+i*4,0);
    if(i_regs->regmap[HOST_CCREG]!=CCREG) emit_loadreg(CCREG,HOST_CCREG);
@@ -1284,7 +1375,7 @@ index e27d178..a454c35 100644
    emit_jmp((intptr_t)jump_intcall);
  }
  
-@@ -8016,7 +8207,7 @@ static void ujump_assemble(int i,struct regstat *i_regs)
+@@ -8016,7 +8245,7 @@ static void ujump_assemble(int i,struct regstat *i_regs)
    #endif
    do_cc(i,branch_regs[i].regmap,&adj,ba[i],TAKEN,0);
    if(i!=(ba[i]-start)>>2 || source[i+1]!=0) {
@@ -1293,7 +1384,7 @@ index e27d178..a454c35 100644
      load_regs_bt(branch_regs[i].regmap,branch_regs[i].is32,branch_regs[i].dirty,ba[i]);
      if(internal_branch(branch_regs[i].is32,ba[i]))
        assem_debug("branch: internal");
-@@ -8122,7 +8313,7 @@ static void rjump_assemble(int i,struct regstat *i_regs)
+@@ -8122,7 +8351,7 @@ static void rjump_assemble(int i,struct regstat *i_regs)
    //do_cc(i,branch_regs[i].regmap,&adj,-1,TAKEN);
    //if(adj) emit_addimm(cc,2*(ccadj[i]+2-adj),cc); // ??? - Shouldn't happen
    //assert(adj==0);
@@ -1302,7 +1393,7 @@ index e27d178..a454c35 100644
    add_stub(CC_STUB,(intptr_t)out,jump_vaddr_reg[rs],0,i,-1,TAKEN,0);
    emit_jns(0);
    //load_regs_bt(branch_regs[i].regmap,branch_regs[i].is32,branch_regs[i].dirty,-1);
-@@ -8227,7 +8418,7 @@ static void cjump_assemble(int i,struct regstat *i_regs)
+@@ -8227,7 +8456,7 @@ static void cjump_assemble(int i,struct regstat *i_regs)
      if(unconditional) {
        do_cc(i,branch_regs[i].regmap,&adj,ba[i],TAKEN,0);
        if(i!=(ba[i]-start)>>2 || source[i+1]!=0) {
@@ -1311,7 +1402,7 @@ index e27d178..a454c35 100644
          load_regs_bt(branch_regs[i].regmap,branch_regs[i].is32,branch_regs[i].dirty,ba[i]);
          if(branch_internal)
            assem_debug("branch: internal");
-@@ -8246,7 +8437,7 @@ static void cjump_assemble(int i,struct regstat *i_regs)
+@@ -8246,7 +8475,7 @@ static void cjump_assemble(int i,struct regstat *i_regs)
        }
      }
      else if(nop) {
@@ -1320,7 +1411,7 @@ index e27d178..a454c35 100644
        intptr_t jaddr=(intptr_t)out;
        emit_jns(0);
        add_stub(CC_STUB,jaddr,(intptr_t)out,0,i,start+i*4+8,NOTTAKEN,0);
-@@ -8254,21 +8445,21 @@ static void cjump_assemble(int i,struct regstat *i_regs)
+@@ -8254,21 +8483,21 @@ static void cjump_assemble(int i,struct regstat *i_regs)
      else {
        intptr_t taken=0,nottaken=0,nottaken1=0;
        do_cc(i,branch_regs[i].regmap,&adj,-1,0,invert);
@@ -1345,7 +1436,7 @@ index e27d178..a454c35 100644
            if(invert) taken=(intptr_t)out;
            else add_to_linker((intptr_t)out,ba[i],branch_internal);
            emit_jne(0);
-@@ -8297,7 +8488,7 @@ static void cjump_assemble(int i,struct regstat *i_regs)
+@@ -8297,7 +8526,7 @@ static void cjump_assemble(int i,struct regstat *i_regs)
        if(opcode[i]==4) // BEQ
        {
          if(s2l>=0) emit_cmp(s1l,s2l);
@@ -1354,7 +1445,7 @@ index e27d178..a454c35 100644
          if(invert){
            nottaken=(intptr_t)out;
            emit_jne(1);
-@@ -8309,7 +8500,7 @@ static void cjump_assemble(int i,struct regstat *i_regs)
+@@ -8309,7 +8538,7 @@ static void cjump_assemble(int i,struct regstat *i_regs)
        if(opcode[i]==5) // BNE
        {
          if(s2l>=0) emit_cmp(s1l,s2l);
@@ -1363,7 +1454,7 @@ index e27d178..a454c35 100644
          if(invert){
            nottaken=(intptr_t)out;
            emit_jeq(1);
-@@ -8349,7 +8540,7 @@ static void cjump_assemble(int i,struct regstat *i_regs)
+@@ -8349,7 +8578,7 @@ static void cjump_assemble(int i,struct regstat *i_regs)
          #ifdef CORTEX_A8_BRANCH_PREDICTION_HACK
          if(match&&(!branch_internal||!is_ds[(ba[i]-start)>>2])) {
            if(adj) {
@@ -1372,7 +1463,7 @@ index e27d178..a454c35 100644
              add_to_linker((intptr_t)out,ba[i],branch_internal);
            }else{
              emit_addnop(13);
-@@ -8359,7 +8550,7 @@ static void cjump_assemble(int i,struct regstat *i_regs)
+@@ -8359,7 +8588,7 @@ static void cjump_assemble(int i,struct regstat *i_regs)
          }else
          #endif
          {
@@ -1381,7 +1472,7 @@ index e27d178..a454c35 100644
            store_regs_bt(branch_regs[i].regmap,branch_regs[i].is32,branch_regs[i].dirty,ba[i]);
            load_regs_bt(branch_regs[i].regmap,branch_regs[i].is32,branch_regs[i].dirty,ba[i]);
            if(branch_internal)
-@@ -8379,7 +8570,7 @@ static void cjump_assemble(int i,struct regstat *i_regs)
+@@ -8379,7 +8608,7 @@ static void cjump_assemble(int i,struct regstat *i_regs)
  
        if(nottaken1) set_jump_target(nottaken1,(intptr_t)out);
        if(adj) {
@@ -1390,7 +1481,7 @@ index e27d178..a454c35 100644
        }
      } // (!unconditional)
    } // if(ooo)
-@@ -8397,14 +8588,14 @@ static void cjump_assemble(int i,struct regstat *i_regs)
+@@ -8397,14 +8626,14 @@ static void cjump_assemble(int i,struct regstat *i_regs)
          if((opcode[i]&0x2f)==4) // BEQ
          {
            if(s2h>=0) emit_cmp(s1h,s2h);
@@ -1407,7 +1498,7 @@ index e27d178..a454c35 100644
            taken=(intptr_t)out;
            emit_jne(1);
          }
-@@ -8430,14 +8621,14 @@ static void cjump_assemble(int i,struct regstat *i_regs)
+@@ -8430,14 +8659,14 @@ static void cjump_assemble(int i,struct regstat *i_regs)
        if((opcode[i]&0x2f)==4) // BEQ
        {
          if(s2l>=0) emit_cmp(s1l,s2l);
@@ -1424,7 +1515,7 @@ index e27d178..a454c35 100644
          nottaken=(intptr_t)out;
          emit_jeq(2);
        }
-@@ -8485,7 +8676,7 @@ static void cjump_assemble(int i,struct regstat *i_regs)
+@@ -8485,7 +8714,7 @@ static void cjump_assemble(int i,struct regstat *i_regs)
        do_cc(i,i_regmap,&adj,ba[i],TAKEN,0);
        if(i!=(ba[i]-start)>>2 || source[i+1]!=0) {
          assem_debug("cycle count (adj)");
@@ -1433,7 +1524,7 @@ index e27d178..a454c35 100644
          load_regs_bt(branch_regs[i].regmap,branch_regs[i].is32,branch_regs[i].dirty,ba[i]);
          if(branch_internal)
            assem_debug("branch: internal");
-@@ -8518,7 +8709,7 @@ static void cjump_assemble(int i,struct regstat *i_regs)
+@@ -8518,7 +8747,7 @@ static void cjump_assemble(int i,struct regstat *i_regs)
        if(cc==-1&&!likely[i]) {
          // Cycle count isn't in a register, temporarily load it then write it out
          emit_loadreg(CCREG,HOST_CCREG);
@@ -1442,7 +1533,7 @@ index e27d178..a454c35 100644
          intptr_t jaddr=(intptr_t)out;
          emit_jns(0);
          add_stub(CC_STUB,jaddr,(intptr_t)out,0,i,start+i*4+8,NOTTAKEN,0);
-@@ -8527,7 +8718,7 @@ static void cjump_assemble(int i,struct regstat *i_regs)
+@@ -8527,7 +8756,7 @@ static void cjump_assemble(int i,struct regstat *i_regs)
        else{
          cc=get_reg(i_regmap,CCREG);
          assert(cc==HOST_CCREG);
@@ -1451,7 +1542,7 @@ index e27d178..a454c35 100644
          intptr_t jaddr=(intptr_t)out;
          emit_jns(0);
          add_stub(CC_STUB,jaddr,(intptr_t)out,0,i,start+i*4+8,likely[i]?NULLDS:NOTTAKEN,0);
-@@ -8617,7 +8808,7 @@ static void sjump_assemble(int i,struct regstat *i_regs)
+@@ -8617,7 +8846,7 @@ static void sjump_assemble(int i,struct regstat *i_regs)
      if(unconditional) {
        do_cc(i,branch_regs[i].regmap,&adj,ba[i],TAKEN,0);
        if(i!=(ba[i]-start)>>2 || source[i+1]!=0) {
@@ -1460,7 +1551,7 @@ index e27d178..a454c35 100644
          load_regs_bt(branch_regs[i].regmap,branch_regs[i].is32,branch_regs[i].dirty,ba[i]);
          if(branch_internal)
            assem_debug("branch: internal");
-@@ -8636,7 +8827,7 @@ static void sjump_assemble(int i,struct regstat *i_regs)
+@@ -8636,7 +8865,7 @@ static void sjump_assemble(int i,struct regstat *i_regs)
        }
      }
      else if(nevertaken) {
@@ -1469,7 +1560,7 @@ index e27d178..a454c35 100644
        intptr_t jaddr=(intptr_t)out;
        emit_jns(0);
        add_stub(CC_STUB,jaddr,(intptr_t)out,0,i,start+i*4+8,NOTTAKEN,0);
-@@ -8644,7 +8835,7 @@ static void sjump_assemble(int i,struct regstat *i_regs)
+@@ -8644,7 +8873,7 @@ static void sjump_assemble(int i,struct regstat *i_regs)
      else {
        intptr_t nottaken=0;
        do_cc(i,branch_regs[i].regmap,&adj,-1,0,invert);
@@ -1478,7 +1569,7 @@ index e27d178..a454c35 100644
        if(!only32)
        {
          assert(s1h>=0);
-@@ -8702,7 +8893,7 @@ static void sjump_assemble(int i,struct regstat *i_regs)
+@@ -8702,7 +8931,7 @@ static void sjump_assemble(int i,struct regstat *i_regs)
          #ifdef CORTEX_A8_BRANCH_PREDICTION_HACK
          if(match&&(!branch_internal||!is_ds[(ba[i]-start)>>2])) {
            if(adj) {
@@ -1487,7 +1578,7 @@ index e27d178..a454c35 100644
              add_to_linker((intptr_t)out,ba[i],branch_internal);
            }else{
              emit_addnop(13);
-@@ -8712,7 +8903,7 @@ static void sjump_assemble(int i,struct regstat *i_regs)
+@@ -8712,7 +8941,7 @@ static void sjump_assemble(int i,struct regstat *i_regs)
          }else
          #endif
          {
@@ -1496,7 +1587,7 @@ index e27d178..a454c35 100644
            store_regs_bt(branch_regs[i].regmap,branch_regs[i].is32,branch_regs[i].dirty,ba[i]);
            load_regs_bt(branch_regs[i].regmap,branch_regs[i].is32,branch_regs[i].dirty,ba[i]);
            if(branch_internal)
-@@ -8731,7 +8922,7 @@ static void sjump_assemble(int i,struct regstat *i_regs)
+@@ -8731,7 +8960,7 @@ static void sjump_assemble(int i,struct regstat *i_regs)
        }
  
        if(adj) {
@@ -1505,7 +1596,7 @@ index e27d178..a454c35 100644
        }
      } // (!unconditional)
    } // if(ooo)
-@@ -8796,7 +8987,7 @@ static void sjump_assemble(int i,struct regstat *i_regs)
+@@ -8796,7 +9025,7 @@ static void sjump_assemble(int i,struct regstat *i_regs)
        do_cc(i,i_regmap,&adj,ba[i],TAKEN,0);
        if(i!=(ba[i]-start)>>2 || source[i+1]!=0) {
          assem_debug("cycle count (adj)");
@@ -1514,7 +1605,7 @@ index e27d178..a454c35 100644
          load_regs_bt(branch_regs[i].regmap,branch_regs[i].is32,branch_regs[i].dirty,ba[i]);
          if(branch_internal)
            assem_debug("branch: internal");
-@@ -8828,7 +9019,7 @@ static void sjump_assemble(int i,struct regstat *i_regs)
+@@ -8828,7 +9057,7 @@ static void sjump_assemble(int i,struct regstat *i_regs)
        if(cc==-1&&!likely[i]) {
          // Cycle count isn't in a register, temporarily load it then write it out
          emit_loadreg(CCREG,HOST_CCREG);
@@ -1523,7 +1614,7 @@ index e27d178..a454c35 100644
          intptr_t jaddr=(intptr_t)out;
          emit_jns(0);
          add_stub(CC_STUB,jaddr,(intptr_t)out,0,i,start+i*4+8,NOTTAKEN,0);
-@@ -8837,7 +9028,7 @@ static void sjump_assemble(int i,struct regstat *i_regs)
+@@ -8837,7 +9066,7 @@ static void sjump_assemble(int i,struct regstat *i_regs)
        else{
          cc=get_reg(i_regmap,CCREG);
          assert(cc==HOST_CCREG);
@@ -1532,7 +1623,7 @@ index e27d178..a454c35 100644
          intptr_t jaddr=(intptr_t)out;
          emit_jns(0);
          add_stub(CC_STUB,jaddr,(intptr_t)out,0,i,start+i*4+8,likely[i]?NULLDS:NOTTAKEN,0);
-@@ -8903,7 +9094,7 @@ static void fjump_assemble(int i,struct regstat *i_regs)
+@@ -8903,7 +9132,7 @@ static void fjump_assemble(int i,struct regstat *i_regs)
      assem_debug("cycle count (adj)");
      if(1) {
        intptr_t nottaken=0;
@@ -1541,7 +1632,7 @@ index e27d178..a454c35 100644
        if(1) {
          assert(fs>=0);
          emit_testimm(fs,0x800000);
-@@ -8930,7 +9121,7 @@ static void fjump_assemble(int i,struct regstat *i_regs)
+@@ -8930,7 +9159,7 @@ static void fjump_assemble(int i,struct regstat *i_regs)
        } // if(!only32)
  
        if(invert) {
@@ -1550,7 +1641,7 @@ index e27d178..a454c35 100644
          #ifdef CORTEX_A8_BRANCH_PREDICTION_HACK
          else if(match) emit_addnop(13);
          #endif
-@@ -8951,7 +9142,7 @@ static void fjump_assemble(int i,struct regstat *i_regs)
+@@ -8951,7 +9180,7 @@ static void fjump_assemble(int i,struct regstat *i_regs)
        }
  
        if(adj) {
@@ -1559,7 +1650,7 @@ index e27d178..a454c35 100644
        }
      } // (!unconditional)
    } // if(ooo)
-@@ -9003,7 +9194,7 @@ static void fjump_assemble(int i,struct regstat *i_regs)
+@@ -9003,7 +9232,7 @@ static void fjump_assemble(int i,struct regstat *i_regs)
      do_cc(i,i_regmap,&adj,ba[i],TAKEN,0);
      if(i!=(ba[i]-start)>>2 || source[i+1]!=0) {
        assem_debug("cycle count (adj)");
@@ -1568,7 +1659,7 @@ index e27d178..a454c35 100644
        load_regs_bt(branch_regs[i].regmap,branch_regs[i].is32,branch_regs[i].dirty,ba[i]);
        if(branch_internal)
          assem_debug("branch: internal");
-@@ -9034,7 +9225,7 @@ static void fjump_assemble(int i,struct regstat *i_regs)
+@@ -9034,7 +9263,7 @@ static void fjump_assemble(int i,struct regstat *i_regs)
        if(cc==-1&&!likely[i]) {
          // Cycle count isn't in a register, temporarily load it then write it out
          emit_loadreg(CCREG,HOST_CCREG);
@@ -1577,7 +1668,7 @@ index e27d178..a454c35 100644
          intptr_t jaddr=(intptr_t)out;
          emit_jns(0);
          add_stub(CC_STUB,jaddr,(intptr_t)out,0,i,start+i*4+8,NOTTAKEN,0);
-@@ -9043,7 +9234,7 @@ static void fjump_assemble(int i,struct regstat *i_regs)
+@@ -9043,7 +9272,7 @@ static void fjump_assemble(int i,struct regstat *i_regs)
        else{
          cc=get_reg(i_regmap,CCREG);
          assert(cc==HOST_CCREG);
@@ -1586,7 +1677,7 @@ index e27d178..a454c35 100644
          intptr_t jaddr=(intptr_t)out;
          emit_jns(0);
          add_stub(CC_STUB,jaddr,(intptr_t)out,0,i,start+i*4+8,likely[i]?NULLDS:NOTTAKEN,0);
-@@ -9212,7 +9403,7 @@ static void pagespan_assemble(int i,struct regstat *i_regs)
+@@ -9212,7 +9441,7 @@ static void pagespan_assemble(int i,struct regstat *i_regs)
        emit_jne(0);
      }
      if(s2l>=0) emit_cmp(s1l,s2l);
@@ -1595,7 +1686,7 @@ index e27d178..a454c35 100644
      nottaken=(intptr_t)out;
      emit_jne(0);
    }
-@@ -9220,12 +9411,12 @@ static void pagespan_assemble(int i,struct regstat *i_regs)
+@@ -9220,12 +9449,12 @@ static void pagespan_assemble(int i,struct regstat *i_regs)
    {
      if(s1h>=0) {
        if(s2h>=0) emit_cmp(s1h,s2h);
@@ -1610,7 +1701,7 @@ index e27d178..a454c35 100644
      nottaken=(intptr_t)out;
      emit_jeq(0);
      if(taken) set_jump_target(taken,(intptr_t)out);
-@@ -9353,7 +9544,7 @@ static void pagespan_assemble(int i,struct regstat *i_regs)
+@@ -9353,7 +9582,7 @@ static void pagespan_assemble(int i,struct regstat *i_regs)
  
    assert(i_regs->regmap[HOST_CCREG]==CCREG);
    if(!never) {
@@ -1619,7 +1710,7 @@ index e27d178..a454c35 100644
    wb_dirtys(regs[i].regmap,regs[i].is32,regs[i].dirty);
    if(likely[i]||known>=0)
    {
-@@ -9383,7 +9574,7 @@ static void pagespan_assemble(int i,struct regstat *i_regs)
+@@ -9383,7 +9612,7 @@ static void pagespan_assemble(int i,struct regstat *i_regs)
      // Not-taken path
      if(nottaken1) set_jump_target((intptr_t)nottaken1,(intptr_t)out);
      if(nottaken) set_jump_target((intptr_t)nottaken,(intptr_t)out);
@@ -1628,7 +1719,7 @@ index e27d178..a454c35 100644
      wb_dirtys(regs[i].regmap,regs[i].is32,regs[i].dirty);
      pagespan_link(i);
      emit_test(HOST_CCREG,HOST_CCREG);
-@@ -9427,7 +9618,7 @@ static void pagespan_ds(void)
+@@ -9427,7 +9656,7 @@ static void pagespan_ds(void)
    head->clean_addr=(void *)out;
    (void)ll_add(jump_in+page,vaddr,(void *)out,(void *)out,start,copy,slen*4);
    assert(regs[0].regmap_entry[HOST_CCREG]==CCREG);
@@ -1637,11 +1728,12 @@ index e27d178..a454c35 100644
    if(itype[0]==SYSCALL||(itype[0]==OTHER&&((source[0]&0xfc00003f)==0x0d||IS_TRAP(source[0])))) {
      /* Only the interpreter runs these. It runs the branch with them, which
         comes to the same again and has been paid for. */
-@@ -9631,8 +9822,11 @@ void new_dynarec_init(void)
+@@ -9631,8 +9860,12 @@ void new_dynarec_init(void)
    int n;
    for(n=0x80000;n<0x80800;n++)
      g_dev.r4300.cached_interp.invalid_code[n]=1;
 +  ++inv_gen;
++  verify_epoch_next();
 +  for(n=0;n<2048;n++)
 +    page_inv_gen[n]=inv_gen;
    for(n=0;n<65536;n++)
@@ -1650,7 +1742,7 @@ index e27d178..a454c35 100644
    memset(g_dev.r4300.new_dynarec_hot_state.mini_ht,-1,sizeof(g_dev.r4300.new_dynarec_hot_state.mini_ht));
    memset(restore_candidate,0,sizeof(restore_candidate));
    copy_size=0;
-@@ -11457,9 +11651,11 @@ int new_recompile_block(int addr)
+@@ -11457,9 +11690,11 @@ int new_recompile_block(int addr)
        {
          if(i<slen-2) {
            nr|=needed_reg[i+2];
@@ -1663,7 +1755,7 @@ index e27d178..a454c35 100644
              //if((regmap_entry[i+2][hr])>=0) if(!((nr>>hr)&1)) DebugMessage(M64MSG_VERBOSE, "%x-bogus(%d=%d)",start+i*4,hr,regmap_entry[i+2][hr]);
            }
          }
-@@ -11508,8 +11704,10 @@ int new_recompile_block(int addr)
+@@ -11508,8 +11743,10 @@ int new_recompile_block(int addr)
      else // Non-branch
      {
        if(i<slen-1) {
@@ -1675,7 +1767,7 @@ index e27d178..a454c35 100644
            if(regs[i].regmap[hr]!=regmap_pre[i+1][hr]) nr&=~(1LL<<hr);
            if(regs[i].regmap[hr]!=regmap_pre[i][hr]) nr&=~(1LL<<hr);
            if(regs[i].regmap[hr]<0) nr&=~(1LL<<hr);
-@@ -11569,6 +11767,54 @@ int new_recompile_block(int addr)
+@@ -11569,6 +11806,54 @@ int new_recompile_block(int addr)
      needed_reg[i]=nr;
  
      // Deallocate unneeded registers
@@ -1730,7 +1822,7 @@ index e27d178..a454c35 100644
      for(hr=0;hr<HOST_REGS;hr++)
      {
        if(!((nr>>hr)&1)) {
-@@ -11589,36 +11835,19 @@ int new_recompile_block(int addr)
+@@ -11589,36 +11874,19 @@ int new_recompile_block(int addr)
              }
            }
          }
@@ -1772,7 +1864,7 @@ index e27d178..a454c35 100644
            {
              regs[i].regmap[hr]=-1;
              regs[i].isconst&=~(1<<hr);
-@@ -11626,12 +11855,12 @@ int new_recompile_block(int addr)
+@@ -11626,12 +11894,12 @@ int new_recompile_block(int addr)
                 (branch_regs[i].regmap[hr]&63)!=rt1[i] && (branch_regs[i].regmap[hr]&63)!=rt2[i] &&
                 (branch_regs[i].regmap[hr]&63)!=rt1[i+1] && (branch_regs[i].regmap[hr]&63)!=rt2[i+1] &&
                 (branch_regs[i].regmap[hr]^64)!=us1[i+1] && (branch_regs[i].regmap[hr]^64)!=us2[i+1] &&
@@ -1788,7 +1880,7 @@ index e27d178..a454c35 100644
              {
                branch_regs[i].regmap[hr]=-1;
                branch_regs[i].regmap_entry[hr]=-1;
-@@ -11650,28 +11879,11 @@ int new_recompile_block(int addr)
+@@ -11650,28 +11918,11 @@ int new_recompile_block(int addr)
            // Non-branch
            if(i>0)
            {
@@ -1819,7 +1911,7 @@ index e27d178..a454c35 100644
                 (itype[i]!=SPAN||regs[i].regmap[hr]!=CCREG))
              {
                if(i<slen-1&&!is_ds[i]) {
-@@ -11695,6 +11907,8 @@ int new_recompile_block(int addr)
+@@ -11695,6 +11946,8 @@ int new_recompile_block(int addr)
      }
    }
  
@@ -1828,7 +1920,7 @@ index e27d178..a454c35 100644
    /* Pass 5 - Pre-allocate registers */
  
    // If a register is allocated during a loop, try to allocate it for the
-@@ -12120,6 +12334,7 @@ int new_recompile_block(int addr)
+@@ -12120,6 +12373,7 @@ int new_recompile_block(int addr)
        // Possible match
        if(itype[i]==LOAD||itype[i]==LOADLR||
           itype[i]==STORE||itype[i]==STORELR||itype[i]==C1LS) {
@@ -1836,7 +1928,7 @@ index e27d178..a454c35 100644
          for(hr=0;hr<HOST_REGS;hr++) {
            if(!IS_REG_EXCLUDED(hr)) {
              end[hr]=i-1;
-@@ -12128,12 +12343,12 @@ int new_recompile_block(int addr)
+@@ -12128,12 +12382,12 @@ int new_recompile_block(int addr)
                if(itype[j]==UJUMP||itype[j]==RJUMP||itype[j]==CJUMP||itype[j]==SJUMP||itype[j]==FJUMP) {
                  if(branch_regs[j].regmap[hr]>=0) break;
                  if(ooo[j]) {
@@ -1852,7 +1944,7 @@ index e27d178..a454c35 100644
                if(itype[j]==UJUMP||itype[j]==RJUMP||itype[j]==CJUMP||itype[j]==SJUMP||itype[j]==FJUMP) {
                  int t=(ba[j]-start)>>2;
                  if(t<j&&t>=earliest_available[hr]) {
-@@ -12705,7 +12920,7 @@ int new_recompile_block(int addr)
+@@ -12705,7 +12959,7 @@ int new_recompile_block(int addr)
          store_regs_bt(regs[i-1].regmap,regs[i-1].is32,regs[i-1].dirty,start+i*4);
          if(regs[i-1].regmap[HOST_CCREG]!=CCREG)
            emit_loadreg(CCREG,HOST_CCREG);
@@ -1861,7 +1953,7 @@ index e27d178..a454c35 100644
        }
        else if(!likely[i-2])
        {
-@@ -12728,7 +12943,7 @@ int new_recompile_block(int addr)
+@@ -12728,7 +12982,7 @@ int new_recompile_block(int addr)
      store_regs_bt(regs[i-1].regmap,regs[i-1].is32,regs[i-1].dirty,start+i*4);
      if(regs[i-1].regmap[HOST_CCREG]!=CCREG)
        emit_loadreg(CCREG,HOST_CCREG);
@@ -1870,7 +1962,7 @@ index e27d178..a454c35 100644
      add_to_linker((intptr_t)out,start+i*4,0);
      emit_jmp(0);
    }
-@@ -12779,20 +12994,21 @@ int new_recompile_block(int addr)
+@@ -12779,20 +13033,21 @@ int new_recompile_block(int addr)
        void *stub=out;
        void *addr=check_addr(link_addr[i][1]);
        emit_extjump(link_addr[i][0],link_addr[i][1]);
@@ -1897,7 +1989,7 @@ index e27d178..a454c35 100644
      }
      else
      {
-@@ -12843,6 +13059,7 @@ int new_recompile_block(int addr)
+@@ -12843,6 +13098,7 @@ int new_recompile_block(int addr)
            if(ht_bin[1]&&ht_bin[1]->vaddr==vaddr) {
              ht_bin[1]=head;
            }
@@ -1905,7 +1997,7 @@ index e27d178..a454c35 100644
          }
          else
          {
-@@ -12939,6 +13156,7 @@ int new_recompile_block(int addr)
+@@ -12939,6 +13195,7 @@ int new_recompile_block(int addr)
              ht_bin[0]=ht_bin[1];
              ht_bin[1]=NULL;
            }
@@ -1960,8 +2052,37 @@ index 52c13a4..c1bf1ec 100644
  /* Jump to the given address. This works for all r4300 emulator, but is slower.
   * Use this for common code which can be executed from any r4300 emulator. */
  void generic_jump_to(struct r4300_core* r4300, unsigned int address);
+diff --git a/mupen64plus-core/src/device/rcp/rdp/rdp_core.c b/mupen64plus-core/src/device/rcp/rdp/rdp_core.c
+index 6489b64..0436754 100644
+--- a/mupen64plus-core/src/device/rcp/rdp/rdp_core.c
++++ b/mupen64plus-core/src/device/rcp/rdp/rdp_core.c
+@@ -184,7 +184,7 @@ static void update_dpc_status(struct rdp_core* dp, uint32_t w, int from_rsp)
+             signal_rcp_interrupt(dp->mi, MI_INTR_DP);
+         if (dp->do_on_unfreeze & DELAY_UPDATESCREEN)
+             gfx.updateScreen();
+-        dp->do_on_unfreeze = 0;
++        dp->do_on_unfreeze &= LIST_DP | LIST_WAITS;
+ 
+         if (dp->dpc_regs[DPC_CURRENT_REG] < dp->dpc_regs[DPC_END_REG]
+             || (dp->dpc_regs[DPC_STATUS_REG] & DPC_STATUS_END_VALID))
+diff --git a/mupen64plus-core/src/device/rcp/rdp/rdp_core.h b/mupen64plus-core/src/device/rcp/rdp/rdp_core.h
+index c934319..9872d8a 100644
+--- a/mupen64plus-core/src/device/rcp/rdp/rdp_core.h
++++ b/mupen64plus-core/src/device/rcp/rdp/rdp_core.h
+@@ -79,7 +79,10 @@ enum dps_registers
+ enum
+ {
+     DELAY_DP_INT = 0x001,
+-    DELAY_UPDATESCREEN = 0x002
++    DELAY_UPDATESCREEN = 0x002,
++    /* PixelTether: the list drawn beside the game is done, and its end not told: with its RDP interrupt, waiting for the CPU */
++    LIST_DP = 0x010,
++    LIST_WAITS = 0x020
+ };
+ 
+ struct rdp_core
 diff --git a/mupen64plus-core/src/device/rcp/rsp/rsp_core.c b/mupen64plus-core/src/device/rcp/rsp/rsp_core.c
-index 460ea77..a6e3bb5 100644
+index 460ea77..117222b 100644
 --- a/mupen64plus-core/src/device/rcp/rsp/rsp_core.c
 +++ b/mupen64plus-core/src/device/rcp/rsp/rsp_core.c
 @@ -81,6 +81,7 @@ static void do_sp_dma(struct rsp_core* sp, const struct sp_dma* dma)
@@ -1972,7 +2093,32 @@ index 460ea77..a6e3bb5 100644
              memaddr += length;
              dramaddr += length;
              if (dramaddr <= 0x800000)
-@@ -440,6 +441,29 @@ static void rsp_read_env(void)
+@@ -270,8 +271,14 @@ void init_rsp(struct rsp_core* sp,
+     sp->ri = ri;
+ }
+ 
++#ifdef HAVE_GLIDEN64
++extern int pt_list_finish(void);
++#endif
+ void poweron_rsp(struct rsp_core* sp)
+ {
++#ifdef HAVE_GLIDEN64
++    pt_list_finish();
++#endif
+     memset(sp->mem, 0, SP_MEM_SIZE);
+     memset(sp->regs, 0, SP_REGS_COUNT*sizeof(uint32_t));
+     memset(sp->regs2, 0, SP_REGS2_COUNT*sizeof(uint32_t));
+@@ -287,6 +294,9 @@ void poweron_rsp(struct rsp_core* sp)
+ 
+ void nmi_rsp(struct rsp_core* sp)
+ {
++#ifdef HAVE_GLIDEN64
++    pt_list_finish();
++#endif
+     rsp_leave_task(sp);
+     sp->regs[SP_DMA_FULL_REG] = 0;
+     sp->regs[SP_DMA_BUSY_REG] = 0;
+@@ -440,8 +450,70 @@ static void rsp_read_env(void)
      }
  }
  
@@ -1999,10 +2145,85 @@ index 460ea77..a6e3bb5 100644
 +    return delay;
 +}
 +
++#ifdef HAVE_GLIDEN64
++extern unsigned pt_list_cycles;
++extern int pt_list_ask, pt_list_finish(void), pt_list_apart(void);
++
++/* The list drawn beside the game (GLideN64's PluginAPI.c) is waited for, and what there is to tell of it is where a state
++ * takes it from */
++void rsp_finish_list(struct rsp_core* sp)
++{
++    const int end = pt_list_finish();
++    if (end & 1) sp->dp->do_on_unfreeze |= LIST_DP;
++    if (end & 2) sp->dp->do_on_unfreeze |= LIST_WAITS;
++}
++
++/* 1: the list goes on once the CPU has done something, it is no end */
++static int tell_list_end(struct rsp_core* sp)
++{
++    int waits;
++
++    rsp_finish_list(sp);
++    waits = (sp->dp->do_on_unfreeze & LIST_WAITS) != 0;
++    if (sp->dp->do_on_unfreeze & LIST_DP)
++    {
++        if (sp->dp->dpc_regs[DPC_STATUS_REG] & DPC_STATUS_FREEZE)
++            sp->dp->do_on_unfreeze |= DELAY_DP_INT;
++        else
++        {
++            cp0_update_count(sp->mi->r4300);
++            add_interrupt_event(&sp->mi->r4300->cp0, DP_INT,
++                rdp_done_delay(r4300_cp0_regs(&sp->mi->r4300->cp0)[CP0_COUNT_REG]));
++        }
++    }
++    sp->dp->do_on_unfreeze &= ~(LIST_DP | LIST_WAITS);
++    return waits;
++}
++#else
++void rsp_finish_list(struct rsp_core* sp) { }
++#endif
++
  void do_SP_Task(struct rsp_core* sp)
  {
++    int apart = 0;
      uint32_t save_pc = sp->regs2[SP_PC_REG] & ~0xfff;
-@@ -537,7 +561,8 @@ void do_SP_Task(struct rsp_core* sp)
+ 
+     /* BROKE is of the program before, unless the CPU cleared it: without it,
+@@ -497,8 +569,24 @@ void do_SP_Task(struct rsp_core* sp)
+         sp->regs2[SP_PC_REG] &= 0xfff;
+ #if defined(PROFILE)
+         timed_section_start(TIMED_SECTION_GFX);
++#endif
++#ifdef HAVE_GLIDEN64
++        pt_list_ask = 1;
+ #endif
+         rsp.doRspCycles(0xffffffff);
++#ifdef HAVE_GLIDEN64
++        pt_list_ask = 0;
++        apart = pt_list_apart();
++        if (apart && ((sp->regs[SP_STATUS_REG] & (SP_STATUS_BROKE | SP_STATUS_INTR_BREAK)) != (SP_STATUS_BROKE | SP_STATUS_INTR_BREAK)
++                   || !(sp->mi->regs[MI_INTR_REG] & MI_INTR_SP)))
++        {
++            /* no interrupt is to tell its end: the CPU looks for it, and it is now */
++            const int end = pt_list_finish();
++            apart = 0;
++            if (end & 1) sp->mi->regs[MI_INTR_REG] |= MI_INTR_DP;
++            if (end & 2) sp->regs[SP_STATUS_REG] &= ~(SP_STATUS_TASKDONE | SP_STATUS_HALT | SP_STATUS_BROKE);
++        }
++#endif
+ #if defined(PROFILE)
+         timed_section_end(TIMED_SECTION_GFX);
+ #endif
+@@ -507,7 +595,7 @@ void do_SP_Task(struct rsp_core* sp)
+ 
+         g_rsp_task_consumes_dp = 0;
+ 
+-        if (sp->mi->regs[MI_INTR_REG] & MI_INTR_DP)
++        if (!apart && (sp->mi->regs[MI_INTR_REG] & MI_INTR_DP))
+         {
+             sp->mi->regs[MI_INTR_REG] &= ~MI_INTR_DP;
+             if (sp->dp->dpc_regs[DPC_STATUS_REG] & DPC_STATUS_FREEZE) {
+@@ -537,10 +625,15 @@ void do_SP_Task(struct rsp_core* sp)
                   * feeding the movie instead of dropping into the
                   * garbage submission that followed. */
                  cp0_update_count(sp->mi->r4300);
@@ -2012,6 +2233,31 @@ index 460ea77..a6e3bb5 100644
              }
          }
          sp_delay_time = 1000;
++#ifdef HAVE_GLIDEN64
++        if (apart)
++            sp_delay_time += pt_list_cycles;
++#endif
+ 
+         protect_framebuffers(&sp->dp->fb);
+     }
+@@ -702,6 +795,17 @@ void rsp_interrupt_event(void* opaque)
+         return;
+     }
+ 
++#ifdef HAVE_GLIDEN64
++    if (tell_list_end(sp))
++    {
++        sp->rsp_task_locked = 1;
++        sp->mi->r4300->cp0.interrupt_unsafe_state |= INTR_UNSAFE_RSP;
++        cp0_update_count(sp->mi->r4300);
++        add_interrupt_event(&sp->mi->r4300->cp0, SP_INT, 1000);
++        return;
++    }
++#endif
++
+     if (!sp->rsp_task_locked)
+     {
+         sp->regs[SP_STATUS_REG] |=
 diff --git a/mupen64plus-core/src/device/rcp/si/si_controller.c b/mupen64plus-core/src/device/rcp/si/si_controller.c
 index aef9d0c..19eef8a 100644
 --- a/mupen64plus-core/src/device/rcp/si/si_controller.c
@@ -2025,10 +2271,10 @@ index aef9d0c..19eef8a 100644
          invalidate_r4300_cached_code(si->mi->r4300, R4300_KSEG1 + dram_addr, PIF_RAM_SIZE);
      }
 diff --git a/mupen64plus-core/src/main/main.c b/mupen64plus-core/src/main/main.c
-index c880580..0080c7c 100644
+index c880580..44e21da 100644
 --- a/mupen64plus-core/src/main/main.c
 +++ b/mupen64plus-core/src/main/main.c
-@@ -776,6 +776,31 @@ unsigned int r4300_emumode;
+@@ -776,6 +776,47 @@ unsigned int r4300_emumode;
  unsigned int r4300_jit_backend;
  size_t rdram_size;
  
@@ -2057,17 +2303,35 @@ index c880580..0080c7c 100644
 +    return q;
 +}
 +
++/* The step this project measured to be better for a game than the catalog's: 48 games, 5000 frames of each at every quarter
++ * from 1 to 3. Only what gives more new pictures a second for no more work, and leaves the sound whole. By the two letters of the cartridge, so for each of its regions. */
++static unsigned pt_measured_quarters(void)
++{
++    static const struct { char game[3]; unsigned char quarters; } t[] = {
++        { "AD", 7 },    /* Worms Armageddon: 50.1 to 54.6, 4 % less */
++        { "MI", 7 },    /* Mission: Impossible: 34.0 to 36.8 pictures. 6 has 43, and holes in the sound */
++    };
++    const unsigned char *h = (const unsigned char *)&ROM_HEADER;
++    size_t i;
++    for (i = 0; i < sizeof(t) / sizeof(*t); i++)
++        if ((h[0x3c] == t[i].game[0] && h[0x3d] == t[i].game[1]) || (h[0x3f] == t[i].game[0] && h[0x3e] == t[i].game[1]))
++            return t[i].quarters;
++    return 0;
++}
++
  m64p_error main_run(void)
  {
      size_t i, k;
-@@ -861,7 +886,23 @@ m64p_error main_run(void)
+@@ -861,7 +902,25 @@ m64p_error main_run(void)
          disable_extra_mem = ForceDisableExtraMem;
  
      if (count_per_op <= 0)
 -        count_per_op = ROM_SETTINGS.countperop;
 +    {
-+        /* a quarter step for this game from the user's list, else the catalog's */
-+        const unsigned quarters = pt_speed_quarters(ROM_SETTINGS.MD5);
++        /* a quarter step for this game from the user's list, else from ours, else the catalog's */
++        unsigned quarters = pt_speed_quarters(ROM_SETTINGS.MD5);
++        if (!quarters)
++            quarters = pt_measured_quarters();
 +        count_per_op = quarters ? quarters : ROM_SETTINGS.countperop;
 +        count_per_op_denom_pot = quarters ? 2 : 0;
 +    }
@@ -2085,6 +2349,706 @@ index c880580..0080c7c 100644
  
      if (count_per_op_denom_pot > 20)
          count_per_op_denom_pot = 20;
+diff --git a/mupen64plus-core/src/main/savestates.c b/mupen64plus-core/src/main/savestates.c
+index 707cfc7..a7bf944 100644
+--- a/mupen64plus-core/src/main/savestates.c
++++ b/mupen64plus-core/src/main/savestates.c
+@@ -151,8 +151,10 @@ static void savestates_load_rdp(const struct rdp_saved_state *rdp, const unsigne
+ 
+ /* RDRAM is about to be read, or replaced: by the CPU, and not by a GPU that
+  * is still drawing into it as well */
++void rsp_finish_list(struct rsp_core* sp);
+ static void savestates_finish_rdp(void)
+ {
++   rsp_finish_list(&g_dev.sp);
+ #ifdef HAVE_PARALLEL
+    parallel_state_finish();
+ #endif
+@@ -451,6 +453,7 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
+     * parked interrupt: the game's in-flight frame never retires and it
+     * softlocks immediately on load (Blast Corps' logo cadence parks a
+     * DP interrupt during most of every frame). */
++   rsp_finish_list(&g_dev.sp);	/* of the game left behind */
+    g_dev.dp.do_on_unfreeze = GETDATA(curr, uint8_t);
+    g_dev.dp.dpc_regs[DPC_CLOCK_REG] = GETDATA(curr, uint32_t);
+    g_dev.dp.dpc_regs[DPC_BUFBUSY_REG] = GETDATA(curr, uint32_t);
+diff --git a/mupen64plus-rsp-hle/src/alist.c b/mupen64plus-rsp-hle/src/alist.c
+index c9456d3..34bb7b6 100644
+--- a/mupen64plus-rsp-hle/src/alist.c
++++ b/mupen64plus-rsp-hle/src/alist.c
+@@ -367,6 +367,9 @@ typedef int16_t ev_vr[8];
+ static int64_t ev_acc[8];
+ static uint8_t ev_ne[8], ev_co[8], ev_comp[8], ev_clip[8], ev_vce[8];
+ 
++#include "alist_neon.h"
++#ifndef PT_ALIST_NEON
++
+ static int64_t ev_s48(int64_t a)
+ {
+     return (int64_t)((uint64_t)a << 16) >> 16;
+@@ -543,9 +546,17 @@ static void ev_vcl(ev_vr vd, const ev_vr vs, const ev_vr vt, int e)
+     }
+ }
+ 
++#endif /* !PT_ALIST_NEON */
++
+ static void ev_lqv(struct hle_t* hle, ev_vr vr, uint16_t dmem)
+ {
+     unsigned i;
++#ifdef PT_ALIST_NEON
++    if ((dmem & 3) == 0 && (dmem & 0xfff) <= 0xff0) {
++        vst1q_s16(vr, vrev32q_s16(vld1q_s16((const int16_t*)(hle->alist_buffer + (dmem & 0xfff)))));
++        return;
++    }
++#endif
+     for (i = 0; i < 8; ++i)
+         vr[i] = *alist_s16(hle, (uint16_t)((dmem + 2*i) & 0xffe));
+ }
+@@ -553,6 +564,12 @@ static void ev_lqv(struct hle_t* hle, ev_vr vr, uint16_t dmem)
+ static void ev_sqv(struct hle_t* hle, const ev_vr vr, uint16_t dmem)
+ {
+     unsigned i;
++#ifdef PT_ALIST_NEON
++    if ((dmem & 3) == 0 && (dmem & 0xfff) <= 0xff0) {
++        vst1q_s16((int16_t*)(hle->alist_buffer + (dmem & 0xfff)), vrev32q_s16(vld1q_s16(vr)));
++        return;
++    }
++#endif
+     for (i = 0; i < 8; ++i)
+         *alist_s16(hle, (uint16_t)((dmem + 2*i) & 0xffe)) = vr[i];
+ }
+@@ -703,6 +720,9 @@ void alist_envmix_audio1(
+         p_wr += wstep;
+     }
+ 
++#ifdef PT_ALIST_NEON
++    ev_loop(hle, aux, v20, v21, v18, v19, v24, remaining, p_in, p_dl, p_dr, p_wl, p_wr);
++#else
+     /* ---- 0x1cf0: left advance (entered by both paths) ---- */
+     ev_vmudl(v23, v21, v24, 2);
+     ev_vmadm(v23, v20, v24, 2);
+@@ -780,6 +800,7 @@ void alist_envmix_audio1(
+         p_wr += wstep; /* j delay slot */
+     }
+ 
++#endif
+     /* ---- 0x1dfc: rhi/rlo/params join lhi/llo in the slab, and the DMA
+      * writes the whole 0x50-byte slab image out.  rhi is this block's
+      * clamped value; rlo is this block's advanced low half. ---- */
+@@ -1284,7 +1305,66 @@ void alist_envmix_lin(
+         int16_t dry_mask = (dry & 1) ? -1 : 0;
+         int16_t wet_mask = (wet & 1) ? -1 : 0;
+ 
+-        for (m = 0; m < blocks; ++m) {
++        m = 0;
++#ifdef PT_ALIST_NEON
++        if (pt_apart(in, dl) && pt_apart(in, dr) && pt_apart(in, wl) && pt_apart(in, wr) && pt_apart(dl, dr) &&
++                pt_apart(dl, wl) && pt_apart(dl, wr) && pt_apart(dr, wl) && pt_apart(dr, wr) && pt_apart(wl, wr)) {
++            int16x8_t hi[2], lo[2];
++            int c;
++            for (c = 0; c < 2; ++c) {
++                int16x8x2_t x = vld2q_s16((const int16_t*)lane[c]);
++                lo[c] = x.val[0];
++                hi[c] = x.val[1];
++            }
++            for (; m < blocks; ++m) {
++                int16x8_t vol8[2], raw, src[2];
++                for (c = 0; c < 2; ++c) {
++                    const int16_t up = (int16_t)((uint32_t)rt[c] >> 16);
++                    const int16x8_t t = vdupq_n_s16(tgt[c]);
++                    if (!init || m != 0) {
++                        /* the halves' carry goes in before the one saturation */
++                        const uint16x8_t was = vreinterpretq_u16_s16(lo[c]), sum = vaddq_u16(was, vdupq_n_u16((uint16_t)rt[c]));
++                        const int16x8_t carry = vreinterpretq_s16_u16(vcltq_u16(sum, was)); /* -1 */
++                        const int16x4_t u = vdup_n_s16(up);
++                        int32x4_t a = vsubw_s16(vaddl_s16(vget_low_s16(hi[c]), u), vget_low_s16(carry));
++                        int32x4_t b = vsubw_high_s16(vaddl_s16(vget_high_s16(hi[c]), u), carry);
++                        hi[c] = vqmovn_high_s32(vqmovn_s32(a), b);
++                        lo[c] = vreinterpretq_s16_u16(sum);
++                    }
++                    hi[c] = up >= 0 ? vminq_s16(hi[c], t) : vmaxq_s16(hi[c], t);
++                    vol8[c] = vrev32q_s16(hi[c]);
++                }
++                raw = vld1q_s16(in + m * 8);
++                for (c = 0; c < 2; ++c) {
++                    if (input_mode == ALIST_ENVMIX_IN_VMULF) {
++                        const int16_t phase = c == 0 ? (m == 0 ? dry_scale0 : dry_phase) : (m == 0 ? wet_scale0 : wet_phase);
++                        const int32x4_t half = vdupq_n_s32(0x8000);
++                        const int16x4_t p = vdup_n_s16(phase);
++                        src[c] = vshrn_high_n_s32(
++                            vshrn_n_s32(vaddq_s32(vshlq_n_s32(vmull_s16(vget_low_s16(raw), p), 1), half), 16),
++                            vaddq_s32(vshlq_n_s32(vmull_s16(vget_high_s16(raw), p), 1), half), 16);
++                    }
++                    else if (input_mode == ALIST_ENVMIX_IN_VXOR)
++                        src[c] = veorq_s16(raw, vdupq_n_s16(c == 0 ? dry_mask : wet_mask));
++                    else
++                        src[c] = raw;
++                }
++#define PT_SEND(to, side, gain) vst1q_s16((to) + m * 8, pt_mix(vld1q_s16((to) + m * 8), src[side], vqrdmulhq_n_s16(vol8[side], gain)))
++                PT_SEND(dl, 0, dry);
++                PT_SEND(dr, 1, dry);
++                PT_SEND(wl, 0, wet);
++                PT_SEND(wr, 1, wet);
++#undef PT_SEND
++            }
++            for (c = 0; c < 2; ++c) {
++                int16x8x2_t x;
++                x.val[0] = lo[c];
++                x.val[1] = hi[c];
++                vst2q_s16((int16_t*)lane[c], x);
++            }
++        }
++#endif
++        for (; m < blocks; ++m) {
+             int c;
+             int16_t l_vol[8], r_vol[8];
+ 
+@@ -1419,7 +1499,23 @@ void alist_envmix_nead(
+     while (count != 0) {
+         for (half = 0; half < halves; ++half) {
+             unsigned lane = (halves == 2) ? half : 0;
+-            for (i = 0; i < 8; ++i) {
++            i = 0;
++#ifdef PT_ALIST_NEON
++            if (pt_apart(in, dl) && pt_apart(in, dr) && pt_apart(in, wl) && pt_apart(in, wr) && pt_apart(dl, dr) &&
++                    pt_apart(dl, wl) && pt_apart(dl, wr) && pt_apart(dr, wl) && pt_apart(dr, wr) && pt_apart(wl, wr)) {
++                const int16x8_t s = vld1q_s16(in);
++                const int16x8_t l = veorq_s16(pt_scale(s, v[0 + lane]), vdupq_n_s16(xors[0]));
++                const int16x8_t r = veorq_s16(pt_scale(s, v[2 + lane]), vdupq_n_s16(xors[1]));
++                vst1q_s16(dl, vqaddq_s16(vld1q_s16(dl), l));
++                vst1q_s16(dr, vqaddq_s16(vld1q_s16(dr), r));
++                if (!skip_wet) {
++                    vst1q_s16(wl, vqaddq_s16(vld1q_s16(wl), veorq_s16(pt_scale(l, v[4 + lane]), vdupq_n_s16(xors[2]))));
++                    vst1q_s16(wr, vqaddq_s16(vld1q_s16(wr), veorq_s16(pt_scale(r, v[4 + lane]), vdupq_n_s16(xors[3]))));
++                }
++                i = 8;
++            }
++#endif
++            for (; i < 8; ++i) {
+                 int16_t s = in[i^S];
+                 int16_t l = (int16_t)(((int32_t)s * v[0 + lane]) >> 16) ^ xors[0];
+                 int16_t r = (int16_t)(((int32_t)s * v[2 + lane]) >> 16) ^ xors[1];
+@@ -1464,6 +1560,19 @@ void alist_mix(struct hle_t* hle, uint16_t dmemo, uint16_t dmemi, uint16_t count
+ 
+     count >>= 1;
+ 
++#ifdef PT_ALIST_NEON
++    while (count >= 8 && (o & 0xffe) <= 0xff0 && (i & 0xffe) <= 0xff0) {
++        int16_t* d = (int16_t*)(hle->alist_buffer + (o & 0xffe));
++        const int16_t* s = (const int16_t*)(hle->alist_buffer + (i & 0xffe));
++        if (!pt_apart(d, s))
++            break;
++        vst1q_s16(d, pt_mix(vld1q_s16(d), vld1q_s16(s), vdupq_n_s16(gain)));
++        o += 16;
++        i += 16;
++        count -= 8;
++    }
++#endif
++
+     while(count != 0) {
+         sample_mix((int16_t*)(hle->alist_buffer + (o & 0xffe)),
+                    *(const int16_t*)(hle->alist_buffer + (i & 0xffe)),
+@@ -1485,6 +1594,10 @@ void alist_mix(struct hle_t* hle, uint16_t dmemo, uint16_t dmemi, uint16_t count
+ static void mix8(int16_t* r, const int16_t* d, const int16_t* s, int16_t gain)
+ {
+     unsigned i;
++#ifdef PT_ALIST_NEON
++    vst1q_s16(r, pt_mix(vld1q_s16(d), vld1q_s16(s), vdupq_n_s16(gain)));
++    return;
++#endif
+     for (i = 0; i < 8; ++i) {
+         r[i] = d[i];
+         sample_mix(&r[i], s[i], gain);
+@@ -1494,6 +1607,12 @@ static void mix8(int16_t* r, const int16_t* d, const int16_t* s, int16_t gain)
+ static void load8(struct hle_t* hle, int16_t* v, uint16_t dmem)
+ {
+     unsigned i;
++#ifdef PT_ALIST_NEON
++    if ((dmem & 3) == 0 && (dmem & 0xfff) <= 0xff0) {
++        vst1q_s16(v, vrev32q_s16(vld1q_s16((const int16_t*)(hle->alist_buffer + (dmem & 0xfff)))));
++        return;
++    }
++#endif
+     for (i = 0; i < 8; ++i)
+         v[i] = *alist_s16(hle, (uint16_t)(dmem + 2*i));
+ }
+@@ -1501,6 +1620,12 @@ static void load8(struct hle_t* hle, int16_t* v, uint16_t dmem)
+ static void store8(struct hle_t* hle, uint16_t dmem, const int16_t* v)
+ {
+     unsigned i;
++#ifdef PT_ALIST_NEON
++    if ((dmem & 3) == 0 && (dmem & 0xfff) <= 0xff0) {
++        vst1q_s16((int16_t*)(hle->alist_buffer + (dmem & 0xfff)), vrev32q_s16(vld1q_s16(v)));
++        return;
++    }
++#endif
+     for (i = 0; i < 8; ++i)
+         *alist_s16(hle, (uint16_t)(dmem + 2*i)) = v[i];
+ }
+@@ -1698,7 +1823,7 @@ static int resample_hq_sample(struct hle_t* hle, unsigned ipos,
+                               uint32_t pitch, uint32_t pitch_accu,
+                               int16_t* out)
+ {
+-    const int16_t* k = resample_hq_taps(pitch, pitch_accu);
++    const int16_t* k = resample_hq_want != RESAMPLE_HQ_OFF ? resample_hq_taps(pitch, pitch_accu) : NULL;
+     int64_t        acc = 0;
+     int            taps;
+     int            t;
+@@ -1770,6 +1895,16 @@ void alist_resample(
+             continue;
+         }
+ 
++#ifdef PT_ALIST_NEON
++        if ((ipos & 0xfff) <= 0xff0) {
++            *sample(hle, opos++) = pt_taps(pt_four((const int16_t*)hle->alist_buffer, ipos & 0xfff), lut);
++            pitch_accu += pitch;
++            ipos       += (pitch_accu >> 16);
++            pitch_accu &= 0xffff;
++            --count;
++            continue;
++        }
++#endif
+         int32_t q0 = (int32_t)(((int64_t)2 * *sample(hle, ipos    ) * lut[0] + 0x8000) >> 16);
+         int32_t q1 = (int32_t)(((int64_t)2 * *sample(hle, ipos + 1) * lut[1] + 0x8000) >> 16);
+         int32_t q2 = (int32_t)(((int64_t)2 * *sample(hle, ipos + 2) * lut[2] + 0x8000) >> 16);
+@@ -1878,6 +2013,10 @@ void alist_resample_audio(
+             if (resample_hq_sample(hle, ipos, pitch, pitch_accu, &hq_out)) {
+                 block[lane] = hq_out;
+             }
++#ifdef PT_ALIST_NEON
++            else if ((ipos & 0xfff) <= 0xff0)
++                block[lane] = pt_taps(pt_four((const int16_t*)hle->alist_buffer, ipos & 0xfff), lut);
++#endif
+             else {
+                 /* Identical arithmetic to alist_resample: per-tap vmulf
+                  * with a tree of saturating vadds. */
+@@ -1999,6 +2138,16 @@ resample:
+             continue;
+         }
+ 
++#ifdef PT_ALIST_NEON
++        if ((ipos & 0xfff) <= 0xff0) {
++            *sample(hle, opos++) = pt_taps(pt_four((const int16_t*)hle->alist_buffer, ipos & 0xfff), lut);
++            pitch_accu += pitch;
++            ipos       += (pitch_accu >> 16);
++            pitch_accu &= 0xffff;
++            --count;
++            continue;
++        }
++#endif
+         int32_t q0 = (int32_t)(((int64_t)2 * *sample(hle, ipos    ) * lut[0] + 0x8000) >> 16);
+         int32_t q1 = (int32_t)(((int64_t)2 * *sample(hle, ipos + 1) * lut[1] + 0x8000) >> 16);
+         int32_t q2 = (int32_t)(((int64_t)2 * *sample(hle, ipos + 2) * lut[2] + 0x8000) >> 16);
+@@ -2105,6 +2254,10 @@ void alist_resample_naudio(
+                 continue;
+             }
+ 
++#ifdef PT_ALIST_NEON
++            *sample(hle, opos++) = pt_taps(vld1_s16(win[b]), lut);
++            continue;
++#endif
+             q0 = (int32_t)(((int64_t)2 * win[b][0] * lut[0] + 0x8000) >> 16);
+             int32_t q1 = (int32_t)(((int64_t)2 * win[b][1] * lut[1] + 0x8000) >> 16);
+             int32_t q2 = (int32_t)(((int64_t)2 * win[b][2] * lut[2] + 0x8000) >> 16);
+@@ -2311,6 +2464,31 @@ void alist_s8dec(struct hle_t* hle, bool init, bool loop, uint16_t dmemi, uint16
+  * games rely on for delay-style mixes. At least one block is always
+  * processed and trailing prefetches can read past the surface; both
+  * match the microcode. */
++#ifdef PT_ALIST_NEON
++void alist_mix_nead(struct hle_t* hle, uint16_t dmemo, uint16_t dmemi, uint16_t count, int16_t gain)
++{
++    int16_t d0[8], d1[8], s0[8], s1[8], r0[8], r1[8];
++    int32_t remaining = (int32_t)count;
++
++    load8(hle, d0, dmemo);
++    load8(hle, s0, dmemi);
++    load8(hle, d1, (uint16_t)(dmemo + 0x10));
++    load8(hle, s1, (uint16_t)(dmemi + 0x10));
++    do {
++        mix8(r0, d0, s0, gain);
++        mix8(r1, d1, s1, gain);
++        remaining -= 0x20;
++        dmemi += 0x20;
++        load8(hle, s0, dmemi);
++        store8(hle, dmemo, r0);
++        load8(hle, d0, (uint16_t)(dmemo + 0x20));
++        store8(hle, (uint16_t)(dmemo + 0x10), r1);
++        load8(hle, s1, (uint16_t)(dmemi + 0x10));
++        dmemo += 0x20;
++        load8(hle, d1, (uint16_t)(dmemo + 0x10));
++    } while (remaining > 0);
++}
++#else
+ void alist_mix_nead(struct hle_t* hle, uint16_t dmemo, uint16_t dmemi, uint16_t count, int16_t gain)
+ {
+     int16_t d0[8], d1[8], s0[8], s1[8], r0[8], r1[8];
+@@ -2355,6 +2533,7 @@ void alist_mix_nead(struct hle_t* hle, uint16_t dmemo, uint16_t dmemi, uint16_t
+             d1[i] = *alist_s16(hle, dmemo + 0x10 + (uint16_t)(i << 1));
+     } while (remaining > 0);
+ }
++#endif
+ 
+ /* Bit-exact reimplementation of the aspMain FILTER command (opcode 0x07),
+  * derived from the F3DZEX-era audio microcode (Zelda MM aspMain) and
+@@ -2912,10 +3091,16 @@ void alist_nead_s8(struct hle_t* hle, uint32_t w1, uint32_t w2,
+ /* The envelope mixer's accumulator and flags */
+ void alist_state(RdpEmitState* st)
+ {
++#ifdef PT_ALIST_NEON
++    ev_state(false);
++#endif
+     ST_LONG(st, ev_acc);
+     ST_BYTES(st, ev_ne);
+     ST_BYTES(st, ev_co);
+     ST_BYTES(st, ev_comp);
+     ST_BYTES(st, ev_clip);
+     ST_BYTES(st, ev_vce);
++#ifdef PT_ALIST_NEON
++    ev_state(true);
++#endif
+ }
+diff --git a/mupen64plus-rsp-hle/src/alist_neon.h b/mupen64plus-rsp-hle/src/alist_neon.h
+new file mode 100755
+index 0000000..19038f2
+--- /dev/null
++++ b/mupen64plus-rsp-hle/src/alist_neon.h
+@@ -0,0 +1,297 @@
++/* PixelTether: the mixers of alist.c eight samples at a time, for arm64. Each gives what the C it stands for gives, to the bit
++ * (tools/t_alist.sh compares them); PT_ALIST_PLAIN leaves the C. GPL-2.0-or-later. */
++#ifndef PT_ALIST_NEON_H
++#define PT_ALIST_NEON_H
++#if defined(__aarch64__) && !defined(MSB_FIRST) && !defined(PT_ALIST_PLAIN)
++#define PT_ALIST_NEON 1
++#include <arm_neon.h>
++
++/* clamp((0x8000 + 2*d*0x7fff + 2*s*gain) >> 16): the sum of the halves fits in 32 bits, and the shift rounds */
++static inline int16x8_t pt_mix(int16x8_t d, int16x8_t s, int16x8_t gain)
++{
++    const int16x8_t k = vdupq_n_s16(0x7fff);
++    int32x4_t a = vmlal_s16(vmull_s16(vget_low_s16(d), vget_low_s16(k)), vget_low_s16(s), vget_low_s16(gain));
++    int32x4_t b = vmlal_high_s16(vmull_high_s16(d, k), s, gain);
++    return vqrshrn_high_n_s32(vqrshrn_n_s32(a, 15), b, 15);
++}
++
++/* (s * v) >> 16, s signed and v not */
++static inline int16x8_t pt_scale(int16x8_t s, uint16_t v)
++{
++    const int32x4_t k = vdupq_n_s32(v);
++    return vshrn_high_n_s32(vshrn_n_s32(vmulq_s32(vmovl_s16(vget_low_s16(s)), k), 16), vmulq_s32(vmovl_high_s16(s), k), 16);
++}
++
++/* one buffer, or none of a block's 16 bytes shared: then a block at once is as good as a sample after the other */
++static inline int pt_apart(const void *a, const void *b)
++{
++    intptr_t d = (const char *)a - (const char *)b;
++    return d == 0 || d >= 16 || d <= -16;
++}
++
++/* four samples from @pos on, in their order; the caller has seen that they are all inside */
++static inline int16x4_t pt_four(const int16_t *buffer, unsigned pos)
++{
++    if (pos & 1) {
++        int16x8_t x = vrev32q_s16(vld1q_s16(buffer + pos - 1));
++        return vget_low_s16(vextq_s16(x, x, 1));
++    }
++    return vrev32_s16(vld1_s16(buffer + pos));
++}
++static inline int16_t pt_taps(int16x4_t x, const int16_t *lut)
++{
++    int16x4_t q = vqrdmulh_s16(x, vld1_s16(lut));
++    q = vqadd_s16(q, vrev32_s16(q));
++    return vqaddh_s16(vget_lane_s16(q, 0), vget_lane_s16(q, 2));
++}
++
++/* ---- the RSP's vectors, as ev_* in alist.c: the accumulator is of 48 bits, the flags are masks */
++static int64x2_t ev_a[4];
++static uint16x8_t ev_mne, ev_mco, ev_mcomp, ev_mclip;
++
++/* a saved state has them as the C keeps them */
++static inline uint16x8_t ev_mask(const uint8_t *f) { return vtstq_u16(vmovl_u8(vld1_u8(f)), vdupq_n_u16(1)); }
++static inline void ev_flag(uint8_t *f, uint16x8_t m) { vst1_u8(f, vand_u8(vmovn_u16(m), vdup_n_u8(1))); }
++static void ev_state(bool from)
++{
++    int i;
++    for (i = 0; i < 4; ++i)
++        if (from)
++            ev_a[i] = vld1q_s64(ev_acc + 2 * i);
++        else
++            vst1q_s64(ev_acc + 2 * i, ev_a[i]);
++    if (from) {
++        ev_mne = ev_mask(ev_ne); ev_mco = ev_mask(ev_co); ev_mcomp = ev_mask(ev_comp); ev_mclip = ev_mask(ev_clip);
++    } else {
++        ev_flag(ev_ne, ev_mne); ev_flag(ev_co, ev_mco); ev_flag(ev_comp, ev_mcomp); ev_flag(ev_clip, ev_mclip);
++    }
++}
++
++static inline int16x8_t ev_t(const int16_t *vt, int e) { return e < 0 ? vld1q_s16(vt) : vdupq_n_s16(vt[e]); }
++static inline int64x2_t ev_48(int64x2_t a) { return vshrq_n_s64(vshlq_n_s64(a, 16), 16); }
++static inline void ev_set(int32x4_t l, int32x4_t h)
++{
++    ev_a[0] = vmovl_s32(vget_low_s32(l)); ev_a[1] = vmovl_high_s32(l);
++    ev_a[2] = vmovl_s32(vget_low_s32(h)); ev_a[3] = vmovl_high_s32(h);
++}
++static inline void ev_add(int32x4_t l, int32x4_t h)
++{
++    ev_a[0] = ev_48(vaddw_s32(ev_a[0], vget_low_s32(l))); ev_a[1] = ev_48(vaddw_high_s32(ev_a[1], l));
++    ev_a[2] = ev_48(vaddw_s32(ev_a[2], vget_low_s32(h))); ev_a[3] = ev_48(vaddw_high_s32(ev_a[3], h));
++}
++static inline int32x4_t ev_up(int i) { return vshrn_high_n_s64(vshrn_n_s64(ev_a[i], 16), ev_a[i + 1], 16); }
++static inline int16x8_t ev_am(void) { return vqmovn_high_s32(vqmovn_s32(ev_up(0)), ev_up(2)); }
++static inline int16x8_t ev_low(void)
++{
++#define EV_L(i) vreinterpretq_s16_s64(ev_a[i])
++    return vuzp1q_s16(vuzp1q_s16(EV_L(0), EV_L(1)), vuzp1q_s16(EV_L(2), EV_L(3)));
++#undef EV_L
++}
++static inline void ev_put_low(int16x8_t v)
++{
++    const uint64x2_t m = vdupq_n_u64(0xffff);
++    uint32x4_t l = vmovl_u16(vget_low_u16(vreinterpretq_u16_s16(v))), h = vmovl_high_u16(vreinterpretq_u16_s16(v));
++    ev_a[0] = vbslq_s64(m, vreinterpretq_s64_u64(vmovl_u32(vget_low_u32(l))), ev_a[0]);
++    ev_a[1] = vbslq_s64(m, vreinterpretq_s64_u64(vmovl_high_u32(l)), ev_a[1]);
++    ev_a[2] = vbslq_s64(m, vreinterpretq_s64_u64(vmovl_u32(vget_low_u32(h))), ev_a[2]);
++    ev_a[3] = vbslq_s64(m, vreinterpretq_s64_u64(vmovl_high_u32(h)), ev_a[3]);
++}
++/* signed times unsigned: 32 bits hold it */
++static inline int32x4_t ev_su_l(int16x8_t s, int16x8_t u) { return vmulq_s32(vmovl_s16(vget_low_s16(s)), vreinterpretq_s32_u32(vmovl_u16(vget_low_u16(vreinterpretq_u16_s16(u))))); }
++static inline int32x4_t ev_su_h(int16x8_t s, int16x8_t u) { return vmulq_s32(vmovl_high_s16(s), vreinterpretq_s32_u32(vmovl_high_u16(vreinterpretq_u16_s16(u)))); }
++
++static inline void ev_vmudl(ev_vr vd, const ev_vr vs, const ev_vr vt, int e)
++{
++    uint16x8_t s = vreinterpretq_u16_s16(vld1q_s16(vs)), t = vreinterpretq_u16_s16(ev_t(vt, e));
++    uint32x4_t l = vshrq_n_u32(vmull_u16(vget_low_u16(s), vget_low_u16(t)), 16), h = vshrq_n_u32(vmull_high_u16(s, t), 16);
++    ev_set(vreinterpretq_s32_u32(l), vreinterpretq_s32_u32(h));
++    vst1q_s16(vd, vreinterpretq_s16_u16(vmovn_high_u32(vmovn_u32(l), h)));
++}
++static inline void ev_vmudm(ev_vr vd, const ev_vr vs, const ev_vr vt, int e)
++{
++    int16x8_t s = vld1q_s16(vs), t = ev_t(vt, e);
++    int32x4_t l = ev_su_l(s, t), h = ev_su_h(s, t);
++    ev_set(l, h);
++    vst1q_s16(vd, vshrn_high_n_s32(vshrn_n_s32(l, 16), h, 16));
++}
++static inline void ev_vmadm(ev_vr vd, const ev_vr vs, const ev_vr vt, int e)
++{
++    int16x8_t s = vld1q_s16(vs), t = ev_t(vt, e);
++    ev_add(ev_su_l(s, t), ev_su_h(s, t));
++    vst1q_s16(vd, ev_am());
++}
++static inline void ev_vmadn(ev_vr vd, const ev_vr vs, const ev_vr vt, int e)
++{
++    int16x8_t s = vld1q_s16(vs), t = ev_t(vt, e), low;
++    int32x4_t l, h;
++    uint16x8_t over, under;
++    const int32x4_t most = vdupq_n_s32(32767), least = vdupq_n_s32(-32768);
++    ev_add(ev_su_l(t, s), ev_su_h(t, s));
++    l = ev_up(0); h = ev_up(2);
++    over = vmovn_high_u32(vmovn_u32(vcgtq_s32(l, most)), vcgtq_s32(h, most));
++    under = vmovn_high_u32(vmovn_u32(vcltq_s32(l, least)), vcltq_s32(h, least));
++    low = ev_low();
++    vst1q_s16(vd, vreinterpretq_s16_u16(vbicq_u16(vorrq_u16(vreinterpretq_u16_s16(low), over), under)));
++}
++static inline void ev_vmadh(ev_vr vd, const ev_vr vs, const ev_vr vt, int e)
++{
++    int16x8_t s = vld1q_s16(vs), t = ev_t(vt, e);
++    int32x4_t l = vmull_s16(vget_low_s16(s), vget_low_s16(t)), h = vmull_high_s16(s, t);
++    ev_a[0] = ev_48(vaddq_s64(ev_a[0], vshll_n_s32(vget_low_s32(l), 16))); ev_a[1] = ev_48(vaddq_s64(ev_a[1], vshll_high_n_s32(l, 16)));
++    ev_a[2] = ev_48(vaddq_s64(ev_a[2], vshll_n_s32(vget_low_s32(h), 16))); ev_a[3] = ev_48(vaddq_s64(ev_a[3], vshll_high_n_s32(h, 16)));
++    vst1q_s16(vd, ev_am());
++}
++static inline void ev_vmulf(ev_vr vd, const ev_vr vs, const ev_vr vt, int e)
++{
++    int16x8_t s = vld1q_s16(vs), t = ev_t(vt, e);
++    const int64x2_t r = vdupq_n_s64(0x8000);
++    int32x4_t l = vmull_s16(vget_low_s16(s), vget_low_s16(t)), h = vmull_high_s16(s, t);
++    ev_a[0] = vaddq_s64(vshll_n_s32(vget_low_s32(l), 1), r); ev_a[1] = vaddq_s64(vshll_high_n_s32(l, 1), r);
++    ev_a[2] = vaddq_s64(vshll_n_s32(vget_low_s32(h), 1), r); ev_a[3] = vaddq_s64(vshll_high_n_s32(h, 1), r);
++    vst1q_s16(vd, ev_am());
++}
++static inline void ev_vmacf(ev_vr vd, const ev_vr vs, const ev_vr vt, int e)
++{
++    int16x8_t s = vld1q_s16(vs), t = ev_t(vt, e);
++    int32x4_t l = vmull_s16(vget_low_s16(s), vget_low_s16(t)), h = vmull_high_s16(s, t);
++    ev_a[0] = ev_48(vaddq_s64(ev_a[0], vshll_n_s32(vget_low_s32(l), 1))); ev_a[1] = ev_48(vaddq_s64(ev_a[1], vshll_high_n_s32(l, 1)));
++    ev_a[2] = ev_48(vaddq_s64(ev_a[2], vshll_n_s32(vget_low_s32(h), 1))); ev_a[3] = ev_48(vaddq_s64(ev_a[3], vshll_high_n_s32(h, 1)));
++    vst1q_s16(vd, ev_am());
++}
++static inline void ev_vxor(ev_vr vd, const ev_vr vs, const ev_vr vt, int e)
++{
++    int16x8_t v = veorq_s16(vld1q_s16(vs), ev_t(vt, e));
++    vst1q_s16(vd, v);
++    ev_put_low(v);
++}
++static inline void ev_vsubc(ev_vr vd, const ev_vr vs, const ev_vr vt, int e)
++{
++    int16x8_t s = vld1q_s16(vs), t = ev_t(vt, e), v = vsubq_s16(s, t);
++    ev_mne = vmvnq_u16(vceqq_s16(s, t));
++    ev_mco = vcltq_u16(vreinterpretq_u16_s16(s), vreinterpretq_u16_s16(t));
++    vst1q_s16(vd, v);
++    ev_put_low(v);
++}
++static inline void ev_vsub(ev_vr vd, const ev_vr vs, const ev_vr vt, int e)
++{
++    int16x8_t s = vld1q_s16(vs), t = ev_t(vt, e), c = vreinterpretq_s16_u16(ev_mco);	/* 0 or -1 */
++    int32x4_t l = vaddw_s16(vsubl_s16(vget_low_s16(s), vget_low_s16(t)), vget_low_s16(c));
++    int32x4_t h = vaddw_high_s16(vsubl_high_s16(s, t), c);
++    ev_put_low(vmovn_high_s32(vmovn_s32(l), h));
++    vst1q_s16(vd, vqmovn_high_s32(vqmovn_s32(l), h));
++    ev_mne = ev_mco = vdupq_n_u16(0);
++}
++static inline void ev_vge(ev_vr vd, const ev_vr vs, const ev_vr vt, int e)
++{
++    int16x8_t s = vld1q_s16(vs), t = ev_t(vt, e), v;
++    uint16x8_t c = vorrq_u16(vcgtq_s16(s, t), vbicq_u16(vceqq_s16(s, t), vandq_u16(ev_mne, ev_mco)));
++    v = vbslq_s16(c, s, t);
++    vst1q_s16(vd, v);
++    ev_put_low(v);
++    ev_mcomp = c;
++    ev_mclip = ev_mne = ev_mco = vdupq_n_u16(0);
++}
++static inline void ev_vcl(ev_vr vd, const ev_vr vs, const ev_vr vt, int e)
++{
++    /* (vce is never set by what runs here) */
++    int16x8_t s = vld1q_s16(vs), t = ev_t(vt, e), v;
++    uint16x8_t b = vreinterpretq_u16_s16(s), sn = ev_mco;
++    uint16x8_t c = vreinterpretq_u16_s16(vbslq_s16(sn, vnegq_s16(t), t));
++    uint16x8_t uz = vcgeq_u16(vaddq_u16(b, vreinterpretq_u16_s16(t)), b);
++    uint16x8_t len = vandq_u16(vceqq_u16(b, c), uz), gen = vcgeq_u16(b, c);
++    uint16x8_t le = vbslq_u16(vbicq_u16(sn, ev_mne), len, ev_mcomp);
++    uint16x8_t ge = vbslq_u16(vorrq_u16(ev_mne, sn), ev_mclip, gen);
++    v = vbslq_s16(vbslq_u16(sn, le, ge), vreinterpretq_s16_u16(c), s);
++    vst1q_s16(vd, v);
++    ev_put_low(v);
++    ev_mclip = ge;
++    ev_mcomp = le;
++    ev_mne = ev_mco = vdupq_n_u16(0);
++}
++
++/* cmd_ENVMIXER's loop with whole registers. What it does to a volume and its rate, hi:lo each, is
++ * the product of the two as 32 bits, 16 down and saturated to 32; a gain is a rounded product and a
++ * mix is pt_mix's. The accumulator that each leaves is the next one's to overwrite: only the last mix's stays. */
++static void ev_lqv(struct hle_t* hle, ev_vr vr, uint16_t dmem);
++static void ev_sqv(struct hle_t* hle, const ev_vr vr, uint16_t dmem);
++static inline int16x8_t ev_lq(struct hle_t *hle, uint16_t dmem) { ev_vr v; ev_lqv(hle, v, dmem); return vld1q_s16(v); }
++static inline void ev_sq(struct hle_t *hle, int16x8_t v, uint16_t dmem) { ev_vr m; vst1q_s16(m, v); ev_sqv(hle, m, dmem); }
++static inline int32x4_t ev_step4(int32x4_t v, int32x2_t rate)
++{
++    return vqshrn_high_n_s64(vqshrn_n_s64(vmull_lane_s32(vget_low_s32(v), rate, 0), 16), vmull_high_lane_s32(v, rate, 0), 16);
++}
++static inline void ev_step(int16x8_t *hi, int16x8_t *lo, int32x2_t rate)
++{
++    int32x4_t a = ev_step4(vreinterpretq_s32_s16(vzip1q_s16(*lo, *hi)), rate), b = ev_step4(vreinterpretq_s32_s16(vzip2q_s16(*lo, *hi)), rate);
++    *lo = vuzp1q_s16(vreinterpretq_s16_s32(a), vreinterpretq_s16_s32(b));
++    *hi = vuzp2q_s16(vreinterpretq_s16_s32(a), vreinterpretq_s16_s32(b));
++}
++static inline int16x8_t ev_bound(int16x8_t v, const ev_vr params, int e, int up)
++{
++    ev_vr m;
++    vst1q_s16(m, v);
++    if (up)
++        ev_vcl(m, m, params, e);
++    else
++        ev_vge(m, m, params, e);
++    return vld1q_s16(m);
++}
++static void ev_loop(struct hle_t *hle, int aux, ev_vr v20, ev_vr v21, ev_vr v18, ev_vr v19, const ev_vr v24, int32_t remaining,
++        uint16_t p_in, uint16_t p_dl, uint16_t p_dr, uint16_t p_wl, uint16_t p_wr)
++{
++    const uint16_t wstep = aux ? 0x10 : 0;
++    const int32x2_t rate_l = vdup_n_s32((int32_t)((uint32_t)(uint16_t)v24[1] << 16 | (uint16_t)v24[2]));
++    const int32x2_t rate_r = vdup_n_s32((int32_t)((uint32_t)(uint16_t)v24[4] << 16 | (uint16_t)v24[5]));
++    const int up_l = v24[1] > 0, up_r = v24[4] > 0;
++    const int16_t dry = v24[6], wet = v24[7];
++    const int16x8_t zero = vdupq_n_s16(0);
++    int16x8_t lhi = vld1q_s16(v20), llo = vld1q_s16(v21), rhi = vld1q_s16(v18), rlo = vld1q_s16(v19);
++    ev_vr was, in, gain, sev;
++
++    ev_step(&lhi, &llo, rate_l);
++    for (;;) {
++        int16x8_t x, dl, dr, wl, wr, g;
++        x = ev_lq(hle, p_in);
++        lhi = ev_bound(lhi, v24, 0, up_l);
++        dl = ev_lq(hle, p_dl);
++        ev_step(&rhi, &rlo, rate_r);
++        wl = aux ? ev_lq(hle, p_wl) : zero;
++        dl = pt_mix(dl, x, vqrdmulhq_n_s16(lhi, dry));
++        dr = ev_lq(hle, p_dr);
++        wr = aux ? ev_lq(hle, p_wr) : zero;
++        wl = pt_mix(wl, x, vqrdmulhq_n_s16(lhi, wet));
++        ev_sq(hle, dl, p_dl);
++        ev_sq(hle, lhi, ALIST_AUDIO_STATE_SLAB);
++        ev_sq(hle, llo, ALIST_AUDIO_STATE_SLAB + 0x10);
++        rhi = ev_bound(rhi, v24, 3, up_r);
++        if (aux)
++            ev_sq(hle, wl, p_wl);
++        ev_step(&lhi, &llo, rate_l);
++        dr = pt_mix(dr, x, vqrdmulhq_n_s16(rhi, dry));
++        g = vqrdmulhq_n_s16(rhi, wet);
++        ev_sq(hle, dr, p_dr);
++        if (aux)
++            ev_sq(hle, pt_mix(wr, x, g), p_wr);
++        remaining -= 0x10;
++        if (remaining <= 0) {
++            vst1q_s16(was, wr);
++            vst1q_s16(in, x);
++            vst1q_s16(gain, g);
++            break;
++        }
++        p_in += 0x10;
++        p_dl += 0x10;
++        p_dr += 0x10;
++        p_wl += wstep;
++        p_wr += wstep;
++    }
++    sev[6] = 32767;
++    ev_vmulf(was, was, sev, 6);
++    ev_vmacf(was, in, gain, -1);
++    vst1q_s16(v20, lhi);
++    vst1q_s16(v21, llo);
++    vst1q_s16(v18, rhi);
++    vst1q_s16(v19, rlo);
++}
++#endif
++#endif
+diff --git a/mupen64plus-rsp-hle/src/audio.c b/mupen64plus-rsp-hle/src/audio.c
+index 052721b..5b2f748 100644
+--- a/mupen64plus-rsp-hle/src/audio.c
++++ b/mupen64plus-rsp-hle/src/audio.c
+@@ -19,6 +19,9 @@
+  *   51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.          *
+  * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
+ 
++#if defined(__aarch64__) && !defined(PT_ALIST_PLAIN)
++#include <arm_neon.h>
++#endif
+ #include <assert.h>
+ #include <stddef.h>
+ #include <stdint.h>
+@@ -122,6 +125,24 @@ void adpcm_compute_residuals(int16_t* dst, const int16_t* src,
+ 
+     assert(count <= 8);
+ 
++#if defined(__aarch64__) && !defined(PT_ALIST_PLAIN)
++    /* PixelTether: the same sum by columns. It is kept modulo 2^32, as 32 bits do by themselves; and all of @src is read
++     * before anything is written, so only where the two are apart. */
++    if (count == 8 && (dst + 8 <= src || src + 8 <= dst)) {
++        const int16x8_t b1 = vld1q_s16(book1), b2 = vld1q_s16(book2), s = vld1q_s16(src), z = vdupq_n_s16(0);
++        int32x4_t lo = vshll_n_s16(vget_low_s16(s), 11), hi = vshll_n_s16(vget_high_s16(s), 11);
++        int16x8_t c;
++        lo = vmlal_n_s16(vmlal_n_s16(lo, vget_low_s16(b1), l1), vget_low_s16(b2), l2);
++        hi = vmlal_n_s16(vmlal_n_s16(hi, vget_high_s16(b1), l1), vget_high_s16(b2), l2);
++#define PT_COLUMN(j) c = vextq_s16(z, b2, 7 - (j)); \
++        lo = vmlal_laneq_s16(lo, vget_low_s16(c), s, j); hi = vmlal_laneq_s16(hi, vget_high_s16(c), s, j);
++        PT_COLUMN(0) PT_COLUMN(1) PT_COLUMN(2) PT_COLUMN(3) PT_COLUMN(4) PT_COLUMN(5) PT_COLUMN(6)
++#undef PT_COLUMN
++        vst1q_s16(dst, vcombine_s16(vqshrn_n_s32(lo, 11), vqshrn_n_s32(hi, 11)));
++        return;
++    }
++#endif
++
+     for(i = 0; i < count; ++i) {
+         /* The microcode sums the shifted residual, both recursive taps and
+          * the staircase dot product in the RSP's 48-bit accumulator and
 diff --git a/mupen64plus-rsp-hle/src/hle.c b/mupen64plus-rsp-hle/src/hle.c
 index 2de5e99..8cc8c50 100644
 --- a/mupen64plus-rsp-hle/src/hle.c
@@ -2144,6 +3108,86 @@ index e86d616..d2132f7 100644
  int HleForwardTask(void* user_defined)
  {
  #ifdef HAVE_LLE
+diff --git a/mupen64plus-rsp-hle/src/resample_hq.c b/mupen64plus-rsp-hle/src/resample_hq.c
+index 4f1a322..e7c740d 100644
+--- a/mupen64plus-rsp-hle/src/resample_hq.c
++++ b/mupen64plus-rsp-hle/src/resample_hq.c
+@@ -60,7 +60,7 @@
+  * every sample, which is thousands of sines each way and reads as a
+  * hang. */
+ static int16_t *hq_bank[3];     /* [band][phase][tap], Q15; 16/32/64 taps */
+-static int      hq_want;        /* taps the option asks for */
++int      resample_hq_want;        /* taps the option asks for */
+ static int      hq_last;        /* width of the bank last handed out */
+ 
+ static int hq_slot(int taps)
+@@ -182,12 +182,12 @@ void resample_hq_set_quality(int taps)
+     if (taps != RESAMPLE_HQ_16 && taps != RESAMPLE_HQ_32 && taps != RESAMPLE_HQ_64)
+         taps = RESAMPLE_HQ_OFF;
+ 
+-    hq_want = taps;          /* banks are kept; nothing to tear down */
++    resample_hq_want = taps;          /* banks are kept; nothing to tear down */
+ }
+ 
+ int resample_hq_enabled(void)
+ {
+-    return hq_want != RESAMPLE_HQ_OFF;
++    return resample_hq_want != RESAMPLE_HQ_OFF;
+ }
+ 
+ int resample_hq_taps_count(void)
+@@ -198,7 +198,7 @@ int resample_hq_taps_count(void)
+ void resample_hq_release(void)
+ {
+     hq_free();
+-    hq_want = RESAMPLE_HQ_OFF;
++    resample_hq_want = RESAMPLE_HQ_OFF;
+ }
+ 
+ /* Taps for an explicit width.  Shared by both entry points so neither can
+@@ -212,7 +212,7 @@ static const int16_t* hq_taps_for(int taps, uint32_t pitch, uint32_t pitch_accu)
+     if (slot < 0)
+         return NULL;
+     if (hq_bank[slot] == NULL && !hq_build(taps)) {
+-        hq_want = RESAMPLE_HQ_OFF;    /* out of memory: fall back to exact */
++        resample_hq_want = RESAMPLE_HQ_OFF;    /* out of memory: fall back to exact */
+         return NULL;
+     }
+ 
+@@ -232,16 +232,16 @@ static const int16_t* hq_taps_for(int taps, uint32_t pitch, uint32_t pitch_accu)
+ 
+ const int16_t* resample_hq_taps(uint32_t pitch, uint32_t pitch_accu)
+ {
+-    if (hq_want == RESAMPLE_HQ_OFF)
++    if (resample_hq_want == RESAMPLE_HQ_OFF)
+         return NULL;
+ 
+-    return hq_taps_for(hq_want, pitch, pitch_accu);
++    return hq_taps_for(resample_hq_want, pitch, pitch_accu);
+ }
+ 
+ const int16_t* resample_hq_taps_capped(uint32_t pitch, uint32_t pitch_accu,
+                                        int max_taps)
+ {
+-    int want = hq_want;
++    int want = resample_hq_want;
+ 
+     if (want == RESAMPLE_HQ_OFF)
+         return NULL;
+diff --git a/mupen64plus-rsp-hle/src/resample_hq.h b/mupen64plus-rsp-hle/src/resample_hq.h
+index a72e862..76f5cfe 100644
+--- a/mupen64plus-rsp-hle/src/resample_hq.h
++++ b/mupen64plus-rsp-hle/src/resample_hq.h
+@@ -19,6 +19,9 @@ void resample_hq_set_quality(int taps);
+ /* Non-zero when an enhanced kernel is selected. */
+ int  resample_hq_enabled(void);
+ 
++/* PixelTether: the same, to look at with no call for each sample: RESAMPLE_HQ_OFF or the taps */
++extern int resample_hq_want;
++
+ /* Number of taps the current kernel uses. */
+ int  resample_hq_taps_count(void);
+ 
 diff --git a/mupen64plus-video-gliden64/src/BufferCopy/ColorBufferToRDRAM.c b/mupen64plus-video-gliden64/src/BufferCopy/ColorBufferToRDRAM.c
 index da1cbe4..07e554b 100644
 --- a/mupen64plus-video-gliden64/src/BufferCopy/ColorBufferToRDRAM.c
@@ -2391,6 +3435,44 @@ index 4b06e38..8bd62b6 100644
  	}
  
  	if (config.stereo.mode != stereoOff)
+diff --git a/mupen64plus-video-gliden64/src/GBI.c b/mupen64plus-video-gliden64/src/GBI.c
+index d7a12ee..83c2b5d 100644
+--- a/mupen64plus-video-gliden64/src/GBI.c
++++ b/mupen64plus-video-gliden64/src/GBI.c
+@@ -418,6 +418,20 @@ static int ascii_tolower(int c)
+ 	return c;
+ }
+ 
++/* From what is in memory alone, not from what ran before: two linked consoles have to say the same */
++bool gli_GBI_needsCPU(u32 uc_start)
++{
++	const u32 at = uc_start & 0x1FFFFFFF;
++	const SpecialMicrocodeInfo * it;
++	u32 crc;
++	if (at > RDRAMSize + 1 - 4096)
++		return true;
++	crc = CRC_Calculate_Strict(0xFFFFFFFF, &RDRAM[at], 4096);
++	it = _findSpecialMicrocode(crc);
++	return it != NULL && it->crc == crc &&
++		(it->type == ZSortBOSS || it->type == F5Rogue || it->type == F5Indi_Naboo);
++}
++
+ void gli_GBI_loadMicrocode(u32 uc_start, u32 uc_dstart, u16 uc_dsize)
+ {
+ 	u32 uc_crc;
+diff --git a/mupen64plus-video-gliden64/src/GBI.h b/mupen64plus-video-gliden64/src/GBI.h
+index 507ee29..476e903 100644
+--- a/mupen64plus-video-gliden64/src/GBI.h
++++ b/mupen64plus-video-gliden64/src/GBI.h
+@@ -515,6 +515,8 @@ extern bool gli_GBI_hwlSupported;
+ 
+ void gli_GBI_init(void);
+ void gli_GBI_destroy(void);
++/* Whether a task of this microcode talks with the CPU as it runs, or leaves it something in DMEM */
++bool gli_GBI_needsCPU(u32 uc_start);
+ void gli_GBI_loadMicrocode(u32 uc_start, u32 uc_dstart, u16 uc_dsize);
+ 
+ /* Allows easier setting of GBI commands */
 diff --git a/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/opengl_ContextImpl.c b/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/opengl_ContextImpl.c
 index 0881c16..d3403bc 100644
 --- a/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/opengl_ContextImpl.c
@@ -2899,11 +3981,317 @@ index 2a5cfd2..c5b6212 100644
  }
  
  /* @p scaled to unit length by its first three lanes */
+diff --git a/mupen64plus-video-gliden64/src/PluginAPI.c b/mupen64plus-video-gliden64/src/PluginAPI.c
+index 3d1d70f..f5be50f 100644
+--- a/mupen64plus-video-gliden64/src/PluginAPI.c
++++ b/mupen64plus-video-gliden64/src/PluginAPI.c
+@@ -1,5 +1,8 @@
+ #include <stdlib.h>
+ #include <string.h>
++#include <fenv.h>
++#include <pthread.h>
++#include <semaphore.h>
+ #include <compat/strl.h>
+ #include <libretro.h>
+ #include "../../libretro/system_folder.h"
+@@ -36,6 +39,187 @@ static void list_done(void)
+ 	CheckInterrupts();
+ }
+ 
++/* PixelTether: from here on nothing the GPU draws goes back to the N64's memory. Set while two consoles are linked, for a game
++ * that only looks better with it: two kinds of GPU do not draw the same to the bit */
++int pt_no_copies;
++static void without_copies(void)
++{
++	if (pt_no_copies)
++		config.frameBufferEmulation.copyToRDRAM = ctDisable;
++}
++
++/* ---- PixelTether: a list drawn beside the game ----
++ *
++ * On the N64 the RSP and the RDP draw while the CPU goes on with the game. Here the list was read, and its drawing recorded,
++ * with the game stopped: a third of the time. Now another core does it, and the game hears of the end of the list
++ * pt_list_cycles of COUNT after its start, whether it was done long before or has to be waited for: what the game sees does
++ * not depend on how fast the host is, nor on there being a thread at all (OpenGL's context is one thread's).
++ *
++ * What the CPU may change meanwhile is taken as it was at the start: the registers, COUNT, DMEM, the rounding of the guest's
++ * FPU, which the recompiler has the host's in. RDRAM is not, as on the N64: a game leaves alone what is being drawn. Every
++ * entry of this plugin waits for the list first, so nothing in it is ever run by two threads at a time. */
++unsigned pt_list_cycles;	/* 0: the game waits for its lists, as ever */
++int pt_list_thread;		/* another thread may draw */
++int pt_list_late;		/* a test: draws at the last moment there is, with all the game wrote meanwhile. A game whose pictures are the
++				 * same like this has them the same however late the thread is */
++int pt_list_ask;		/* the core can be told of this task's end later */
++enum { LIST_WAITING = 1, LIST_TAKEN, LIST_DONE };
++static struct {
++	int out;		/* begun, its end not told yet */
++	int flying;		/* with the thread */
++	int runs, quit;
++	int state;
++	pthread_t thread;
++	sem_t go, done;
++	fenv_t fpu;
++	N64Regs reg;
++	u32 val[sizeof(N64Regs) / sizeof(u32 *)];
++	u8 *dmem;
++	u32 mem[0x1000 / 4];
++	void (*interrupts)(void);
++	u32 count;
++	int shadowed;
++} L;
++
++static void list_no_interrupts(void) { }
++
++static void list_shadow(void)
++{
++	u32 **r = (u32 **)&REG;
++	size_t i;
++	L.reg = REG;
++	for (i = 0; i < sizeof(N64Regs) / sizeof(u32 *); i++)
++		if (r[i]) {
++			L.val[i] = *r[i];
++			r[i] = &L.val[i];
++		}
++	*REG.MI_INTR = 0;
++	L.dmem = DMEM;
++	memcpy(L.mem, DMEM, sizeof(L.mem));
++	DMEM = (u8 *)L.mem;
++	L.interrupts = CheckInterrupts;
++	CheckInterrupts = list_no_interrupts;
++	L.count = core_cp0_count();
++	L.shadowed = 1;
++}
++
++/* Who draws the list: whoever gets to it first. A game with nothing to do until its list is done comes for it before the
++ * other thread is awake, and loses no time */
++static bool list_mine(void)
++{
++	int is = LIST_WAITING;
++	return __atomic_compare_exchange_n(&L.state, &is, LIST_TAKEN, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
++}
++
++static void *list_thread(void *u)
++{
++	(void)u;
++	for (;;) {
++		while (sem_wait(&L.go))
++			;
++		if (L.quit)
++			return NULL;
++		if (!list_mine())
++			continue;
++		fesetenv(&L.fpu);
++		gli_RSP_ProcessDList();
++		__atomic_store_n(&L.state, LIST_DONE, __ATOMIC_RELEASE);
++		sem_post(&L.done);
++	}
++}
++
++static u32 l_listDP;	/* the list raised the RDP's interrupt */
++static void list_wait(void)
++{
++	if (L.flying) {
++		if (list_mine()) {
++			fenv_t mine;
++			fegetenv(&mine);
++			fesetenv(&L.fpu);
++			gli_RSP_ProcessDList();
++			fesetenv(&mine);
++		} else {
++			/* a sleep and its end take longer than most of these waits */
++			int i;
++			for (i = 0; i < 4000 && __atomic_load_n(&L.state, __ATOMIC_ACQUIRE) != LIST_DONE; i++)
++#if defined(__aarch64__) || defined(__arm__)
++				__asm__ __volatile__("yield");
++#else
++				__builtin_ia32_pause();
++#endif
++			while (sem_wait(&L.done))
++				;
++		}
++		L.flying = 0;
++	}
++	if (L.shadowed) {
++		l_listDP = *REG.MI_INTR & MI_INTR_DP;
++		REG = L.reg;
++		DMEM = L.dmem;
++		CheckInterrupts = L.interrupts;
++		L.shadowed = 0;
++	}
++}
++
++/* Its end: 0 there is none to tell, or 4, with 1 when the RDP is to interrupt, 2 when it stopped to wait for the CPU */
++int pt_list_finish(void)
++{
++	if (!L.out)
++		return 0;
++	list_wait();
++	L.out = 0;
++	return 4 | (l_listDP ? 1 : 0) | (RSP.infloop ? 2 : 0);
++}
++
++int pt_list_apart(void)
++{
++	return L.out;
++}
++
++static bool list_begin(void)
++{
++	if (!pt_list_ask || !pt_list_cycles || ConfigOpen || config.stereo.mode != stereoOff || RSP.infloop ||
++		gli_GBI_needsCPU(*(u32 *)&DMEM[0x0FD0]))
++		return false;
++	list_shadow();
++	L.out = 1;
++	if (pt_list_thread && !pt_list_late && !L.runs) {
++		sem_init(&L.go, 0, 0);
++		sem_init(&L.done, 0, 0);
++		L.quit = 0;
++		L.runs = !pthread_create(&L.thread, NULL, list_thread, NULL);
++	}
++	if (pt_list_late || (pt_list_thread && L.runs)) {
++		fegetenv(&L.fpu);
++		L.flying = 1;
++		__atomic_store_n(&L.state, LIST_WAITING, __ATOMIC_RELEASE);
++		if (!pt_list_late)
++			sem_post(&L.go);
++	} else {
++		gli_RSP_ProcessDList();
++		list_wait();
++	}
++	return true;
++}
++
++static void list_close(void)
++{
++	pt_list_finish();
++	if (!L.runs)
++		return;
++	L.quit = 1;
++	sem_post(&L.go);
++	pthread_join(L.thread, NULL);
++	sem_destroy(&L.go);
++	sem_destroy(&L.done);
++	L.runs = 0;
++}
++
++void pt_list_wait(void)
++{
++	list_wait();
++}
++
+ /* ---- paths ---- */
+ 
+ /* <system>/parallel-n64, UTF-8 with forward slashes, no trailing slash */
+@@ -107,15 +291,19 @@ EXPORT int CALL gliden64InitiateGFX(GFX_INFO _gfxInfo)
+ 
+ EXPORT void CALL gliden64ProcessDList(void)
+ {
++	pt_list_finish();
++	without_copies();
+ 	if (!l_bRomOpen) {
+ 		list_done();
+ 		return;
+ 	}
+-	gli_RSP_ProcessDList();
++	if (!list_begin())
++		gli_RSP_ProcessDList();
+ }
+ 
+ EXPORT void CALL gliden64ProcessRDPList(void)
+ {
++	list_wait();
+ 	if (!l_bRomOpen) {
+ 		*REG.DPC_CURRENT = *REG.DPC_END;
+ 		list_done();
+@@ -126,6 +314,7 @@ EXPORT void CALL gliden64ProcessRDPList(void)
+ 
+ EXPORT void CALL gliden64RomClosed(void)
+ {
++	list_close();
+ 	if (!l_bRomOpen)
+ 		return;
+ 
+@@ -139,6 +328,7 @@ EXPORT void CALL gliden64RomClosed(void)
+ 
+ EXPORT int CALL gliden64RomOpen(void)
+ {
++	list_wait();
+ 	RDRAMSize = 8 * 1024 * 1024 - 1;
+ 	if (l_bRomOpen)
+ 		return 1;
+@@ -157,25 +347,30 @@ EXPORT int CALL gliden64RomOpen(void)
+ 
+ EXPORT void CALL gliden64ShowCFB(void)
+ {
++	list_wait();
+ 	if (l_bRomOpen)
+ 		gDP.changed |= CHANGED_CPU_FB_WRITE;
+ }
+ 
+ EXPORT void CALL gliden64UpdateScreen(void)
+ {
++	list_wait();
++	without_copies();
+ 	if (l_bRomOpen)
+ 		gli_VI_UpdateScreen();
+ }
+ 
+ unsigned gli_core_count(void)
+ {
+-	return core_cp0_count();
++	return L.shadowed ? L.count : core_cp0_count();
+ }
+ 
+ /* A state was loaded. Nothing is drawn or waited for here: the frontend's
+  * own context may be the current one. */
+ void gliden64_state_loaded(void)
+ {
++	list_wait();
++	without_copies();
+ 	if (l_bRomOpen)
+ 		gli_fb_state_loaded();
+ }
+@@ -190,30 +385,35 @@ EXPORT void CALL gliden64ViWidthChanged(void)
+ 
+ EXPORT void CALL gliden64FBWrite(unsigned int addr, unsigned int size)
+ {
++	list_wait();
+ 	if (l_bRomOpen)
+ 		gli_fbinfo_write(addr, size);
+ }
+ 
+ EXPORT void CALL gliden64FBRead(unsigned int addr)
+ {
++	list_wait();
+ 	if (l_bRomOpen)
+ 		gli_fbinfo_read(addr);
+ }
+ 
+ EXPORT void CALL gliden64FBGetFrameBufferInfo(void *pinfo)
+ {
++	list_wait();
+ 	if (l_bRomOpen)
+ 		gli_fbinfo_get_info(pinfo);
+ }
+ 
+ EXPORT void CALL gliden64DestroyGfxContext(void)
+ {
++	list_wait();
+ 	if (l_bRomOpen)
+ 		gli_window_destroy_gfx_context();
+ }
+ 
+ EXPORT void CALL gliden64ReinitGfxContext(void)
+ {
++	list_wait();
+ 	if (l_bRomOpen)
+ 		gli_window_reinit_gfx_context();
+ }
 diff --git a/mupen64plus-video-gliden64/src/RdramWrite.c b/mupen64plus-video-gliden64/src/RdramWrite.c
-index d0b3090..d1deabb 100644
+index d0b3090..29d1785 100644
 --- a/mupen64plus-video-gliden64/src/RdramWrite.c
 +++ b/mupen64plus-video-gliden64/src/RdramWrite.c
-@@ -1,126 +1,194 @@
+@@ -1,126 +1,195 @@
 -#include <math.h>
 -
 -#include <retro_inline.h>
@@ -3028,6 +4416,7 @@ index d0b3090..d1deabb 100644
 -DEFINE_WRITE(gli_rdram_write_rgba32, u32, u32, 0, 0, to_rgba32)
 -DEFINE_WRITE(gli_rdram_write_rgba16, u32, u16, 1, 0, to_rgba16)
 +#include <math.h>
++#include <string.h>
 +
 +#include <retro_inline.h>
 +
@@ -3221,7 +4610,7 @@ index d0b3090..d1deabb 100644
  void gli_rdram_write_rgba16_dithered(const u32 *_src, const gli_rdram_write *_w, int _magicSquare)
  {
  	const u8 *pattern = dither_patterns[_magicSquare != 0];
-@@ -134,21 +202,27 @@ void gli_rdram_write_rgba16_dithered(const u32 *_src, const gli_rdram_write *_w,
+@@ -134,21 +203,32 @@ void gli_rdram_write_rgba16_dithered(const u32 *_src, const gli_rdram_write *_w,
  #undef TO_DITHERED
  }
  
@@ -3255,6 +4644,11 @@ index d0b3090..d1deabb 100644
 +void gli_rdram_write_white(u32 _address, u32 _size)
 +{
 +	u32 x, y;
++	/* PixelTether: all of its bytes alike, with none left over from the swapped pairs */
++	if (_size == G_IM_SIZ_32b || VI.width * VI.height % 2 == 0) {
++		memset(RDRAM + _address, 0xFF, (size_t)VI.width * VI.height * (_size == G_IM_SIZ_32b ? 4 : 2));
++		return;
++	}
 +	if (_size == G_IM_SIZ_32b) {
 +		u32 *dst = (u32 *)(RDRAM + _address);
 +		for (y = 0; y < VI.height; ++y)
@@ -3267,6 +4661,58 @@ index d0b3090..d1deabb 100644
 +				dst[(x + y * VI.width) ^ 1] = 0xFFFF;
 +	}
 +}
+diff --git a/mupen64plus-video-gliden64/src/convert.c b/mupen64plus-video-gliden64/src/convert.c
+index 9dbfae8..26a3d7b 100644
+--- a/mupen64plus-video-gliden64/src/convert.c
++++ b/mupen64plus-video-gliden64/src/convert.c
+@@ -1,3 +1,7 @@
++#include <string.h>
++#if defined(__aarch64__) && !defined(MSB_FIRST)
++#include <arm_neon.h>
++#endif
+ #include "convert.h"
+ 
+ const volatile unsigned char Five2Eight[32] =
+@@ -123,7 +127,38 @@ void gli_UnswapCopyWrap(const u8 *src, u32 srcIdx, u8 *dest, u32 destIdx, u32 de
+ 
+ 	/* copy dwords */
+ 	numDWords = numBytes >> 2;
+-	while (numDWords--) {
++	/* PixelTether: a word at once, or four, as far as the destination goes without coming round */
++#ifndef MSB_FIRST
++	while (numDWords > 0) {
++		const u32 at = destIdx & destMask;
++		u32 run = (destMask + 1 - at) >> 2;
++		if (run == 0)
++			break;
++		if (run > (u32)numDWords)
++			run = (u32)numDWords;
++		numDWords -= (int)run;
++		destIdx += run << 2;
++		for (i = at; run != 0; ) {
++			u32 w;
++#ifdef __aarch64__
++			if (run >= 4) {
++				vst1q_u8(dest + i, vrev32q_u8(vld1q_u8(src + srcIdx)));
++				i += 16;
++				srcIdx += 16;
++				run -= 4;
++				continue;
++			}
++#endif
++			memcpy(&w, src + srcIdx, 4);
++			w = __builtin_bswap32(w);
++			memcpy(dest + i, &w, 4);
++			i += 4;
++			srcIdx += 4;
++			--run;
++		}
++	}
++#endif
++	while (numDWords-- > 0) {
+ 		dest[(destIdx + 3) & destMask] = src[srcIdx++];
+ 		dest[(destIdx + 2) & destMask] = src[srcIdx++];
+ 		dest[(destIdx + 1) & destMask] = src[srcIdx++];
 diff --git a/mupen64plus-video-gliden64/src/gli_drawer.h b/mupen64plus-video-gliden64/src/gli_drawer.h
 index 1434f00..3487031 100644
 --- a/mupen64plus-video-gliden64/src/gli_drawer.h

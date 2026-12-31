@@ -64,6 +64,7 @@ static void out_video(const void *data, unsigned w, unsigned h, size_t pitch)
 {
 	struct ahead_frame *f;
 	unsigned i, k;
+	size_t size;
 	if (!on_thread()) {
 		video(data, w, h, pitch);
 		return;
@@ -73,8 +74,9 @@ static void out_video(const void *data, unsigned w, unsigned h, size_t pitch)
 	f->w = w;
 	f->h = h;
 	f->pitch = pitch;
-	if (!data)
+	if (!data || !h)
 		return;
+	size = pitch * (h - 1) + (size_t)w * 4;	/* the last row ends where the picture does */
 	if (f->buf < 0) {
 		pthread_mutex_lock(&A.lock);
 		for (i = 0; i < AHEAD_BUFS; i++) {
@@ -87,17 +89,17 @@ static void out_video(const void *data, unsigned w, unsigned h, size_t pitch)
 		pthread_mutex_unlock(&A.lock);
 		if (i == AHEAD_BUFS)
 			return;
-		if (A.buf[i].size < pitch * h) {
+		if (A.buf[i].size < size) {
 			free(A.buf[i].p);
-			A.buf[i].p = malloc(pitch * h);
-			A.buf[i].size = A.buf[i].p ? pitch * h : 0;
+			A.buf[i].p = malloc(size);
+			A.buf[i].size = A.buf[i].p ? size : 0;
 			if (!A.buf[i].p)
 				return;
 		}
 		f->buf = (int)i;
-	} else if (A.buf[f->buf].size < pitch * h)
+	} else if (A.buf[f->buf].size < size)
 		return;
-	memcpy(A.buf[f->buf].p, data, pitch * h);
+	memcpy(A.buf[f->buf].p, data, size);
 }
 static size_t out_batch(const int16_t *d, size_t n)
 {
