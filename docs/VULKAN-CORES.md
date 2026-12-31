@@ -20,6 +20,7 @@ console (RG34XX-SP: H700, Mali-G31); where nothing else is said, what is below w
 - **Speed report** (core option, off): per frame, what the processor, the GPU, the copies and the frontend took, the picture's size and the
   clocks, to `PixelTether-n64-report.txt` next to the game (`PixelTether/meter-*.txt` in the BIOS folder when that place cannot be written to). It
   only reads.
+  On ARM, also what the processor counts of the emulator's thread (cycles, instructions, code lines, lines from RAM and pages fetched), if the kernel has perf events.
 - **Pictures are shown when they are done.** On our own device a picture used to be waited for on the call after it was drawn. The first report from a console
   (H700, Mali-G31, December 2026) showed games at 37 to 75 % speed with the processor idle for most of it: they draw a picture every two to six calls and the GPU took
   30 to 65 ms for one. Now the call that finds it done shows it, and only the next picture waits for it. With a GPU made as slow on the PC (`PTVK_TEST_GPU=ms`):

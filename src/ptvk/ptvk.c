@@ -19,6 +19,8 @@
 #include <glob.h>
 #include <stddef.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
+#include <linux/perf_event.h>
 #include <time.h>
 #include <unistd.h>
 #include <libretro.h>
@@ -1433,6 +1435,81 @@ static long gpu_mhz(const char *what)
 	globfree(&g);
 	return v / 1000000;
 }
+static long ram_mhz(void)
+{
+	return number_in("/sys/class/devfreq/dmc/cur_freq") / 1000000;
+}
+/* What the processor itself counts of the emulator's thread: whether it is short of work done or waits for memory. Reading them
+ * needs nothing but a kernel that has them; without it the report says so and goes on. */
+#define COUNTERS 5
+static struct {
+	int fd[COUNTERS], why;
+	bool tried;
+	pthread_t who;
+	unsigned long long last[COUNTERS];
+	double sum[COUNTERS];	/* this stretch */
+} C = { .fd = { -1, -1, -1, -1, -1 } };
+static void counters_close(void)
+{
+	int i;
+	for (i = 0; i < COUNTERS; i++) {
+		if (C.fd[i] >= 0)
+			close(C.fd[i]);
+		C.fd[i] = -1;
+	}
+	C.tried = false;
+}
+/* of the calling thread */
+static void counters_open(void)
+{
+#if defined(__aarch64__)	/* of every ARMv8 processor: cycles, instructions, lines the code and the second cache had to fetch, pages looked up */
+	static const struct { unsigned type, config; } what[COUNTERS] = { { PERF_TYPE_RAW, 0x11 }, { PERF_TYPE_RAW, 0x08 }, { PERF_TYPE_RAW, 0x01 },
+		{ PERF_TYPE_RAW, 0x17 }, { PERF_TYPE_RAW, 0x05 } };
+#else
+	static const struct { unsigned type, config; } what[COUNTERS] = { { PERF_TYPE_HARDWARE, PERF_COUNT_HW_CPU_CYCLES },
+		{ PERF_TYPE_HARDWARE, PERF_COUNT_HW_INSTRUCTIONS }, { PERF_TYPE_HW_CACHE, PERF_COUNT_HW_CACHE_L1I | PERF_COUNT_HW_CACHE_RESULT_MISS << 16 },
+		{ PERF_TYPE_HARDWARE, PERF_COUNT_HW_CACHE_MISSES }, { PERF_TYPE_HW_CACHE, PERF_COUNT_HW_CACHE_DTLB | PERF_COUNT_HW_CACHE_RESULT_MISS << 16 } };
+#endif
+	int i;
+	counters_close();
+	C.tried = true;
+	C.who = pthread_self();
+	C.why = 0;
+	for (i = 0; i < COUNTERS; i++) {
+		struct perf_event_attr a;
+		memset(&a, 0, sizeof a);
+		a.size = sizeof a;
+		a.type = what[i].type;
+		a.config = what[i].config;
+		a.exclude_kernel = a.exclude_hv = 1;
+		C.fd[i] = (int)syscall(SYS_perf_event_open, &a, 0, -1, -1, 0);
+		if (C.fd[i] < 0 && !C.why)
+			C.why = errno;
+		if (C.fd[i] < 0 || read(C.fd[i], &C.last[i], sizeof C.last[i]) != sizeof C.last[i])
+			C.last[i] = 0;
+	}
+	if (C.why && M.f)
+		fprintf(M.f, "processor counters: %s\n", C.fd[0] < 0 && C.fd[1] < 0 ? strerror(C.why) : "some are missing");
+}
+static void counters_read(void)
+{
+	unsigned long long v;
+	int i;
+	if (!C.tried || !pthread_equal(C.who, pthread_self()))
+		return;
+	for (i = 0; i < COUNTERS; i++)
+		if (C.fd[i] >= 0 && read(C.fd[i], &v, sizeof v) == sizeof v) {
+			C.sum[i] += (double)(v - C.last[i]);
+			C.last[i] = v;
+		}
+}
+static void counters_line(double frames)
+{
+	if (C.sum[0] > 0)
+		fprintf(M.f, " | per frame: %.2f M cycles, %.2f M instructions; fetched: code %.1f K, from RAM %.1f K, pages %.1f K", C.sum[0] / frames / 1e6,
+			C.sum[1] / frames / 1e6, C.sum[2] / frames / 1e3, C.sum[3] / frames / 1e3, C.sum[4] / frames / 1e3);
+	memset(C.sum, 0, sizeof C.sum);
+}
 static void meter_line(const char *what, double frames, double pics, double real, double run, double gpu, double copy, double shown)
 {
 	fprintf(M.f, "%-8s %6.0f frames  %5.1f fps, %3.0f%% speed, %4.1f new pictures a second | per frame: %6.2f ms = processor %6.2f + waits for the GPU %6.2f + copies %5.2f + frontend %5.2f",
@@ -1443,9 +1520,11 @@ static void meter_stretch(void)
 	double real = now_ms() - M.start;
 	if (M.n && M.f) {
 		meter_line("", M.n, M.pics, real, M.run, M.gpu, M.copy, M.shown);
-		fprintf(M.f, " | slowest %.1f ms | %u ahead | %ux%u | %ld MHz, GPU %ld of %ld MHz, %ld C\n", M.worst, A.most, M.w, M.h,
-			number_in("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq") / 1000, gpu_mhz("cur_freq"), gpu_mhz("max_freq"),
+		fprintf(M.f, " | slowest %.1f ms | %u ahead | %ux%u | %ld MHz, GPU %ld of %ld MHz, RAM %ld MHz, %ld C", M.worst, A.most, M.w, M.h,
+			number_in("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq") / 1000, gpu_mhz("cur_freq"), gpu_mhz("max_freq"), ram_mhz(),
 			number_in("/sys/class/thermal/thermal_zone0/temp") / 1000);
+		counters_line(M.n);
+		fputc('\n', M.f);
 		fflush(M.f);
 		M.total += M.n;
 		M.t_pics += M.pics;
@@ -1480,7 +1559,7 @@ static void word_in(const char *path, char *w, size_t n)
 }
 static void meter_begin(const struct retro_game_info *g)
 {
-	static const char *const how[] = { "?", "the frontend's device, no copies", "our own device", "the processor" };
+	static const char *const how[] = { "?", "our own device", "the frontend's device, no copies", "the processor" };
 	const char *name = g && g->path ? strrchr(g->path, '/') : NULL;
 	char gov[32], cpus[32];
 	memset(&M, 0, sizeof M);
@@ -1501,6 +1580,8 @@ static void meter_begin(const struct retro_game_info *g)
 		retro_get_system_av_info(&av);
 		M.fps = av.timing.fps;
 	}
+	counters_close();
+	memset(C.sum, 0, sizeof C.sum);
 	M.on = true;
 	M.start = now_ms();
 }
@@ -1631,6 +1712,7 @@ static void meter_end(void)
 		meter_line("ALL", M.total, M.t_pics, M.t_real, M.t_run, M.t_gpu, M.t_copy, M.t_shown);
 		fputc('\n', M.f);
 	}
+	counters_close();
 	fclose(M.f);
 	memset(&M, 0, sizeof M);
 }
@@ -1680,14 +1762,18 @@ static void one_frame(void)
 		return;
 	}
 	W.who = pthread_self();
+	if (!C.tried || !pthread_equal(C.who, W.who))
+		counters_open();
 	t = now_ms();
 	core_run();
 	t = now_ms() - t;
 	M.run += t;
 	if (t > M.worst)
 		M.worst = t;
-	if (++M.n >= 300)
+	if (++M.n >= 300) {
+		counters_read();
 		meter_stretch();
+	}
 }
 
 RETRO_API void retro_run(void)

@@ -20,6 +20,10 @@ own) leaves out the black border a game draws around its picture. Our own device
 Donald Duck and Castlevania in Fast. Faster, with the N64's memory and sound the same to the bit: audio mixing with NEON, fewer checks of code already checked
 (Conker 3 % fewer instructions), quicker copies (Carmageddon 15 %, Ocarina 11 %, Shadow Man 10 %). Ten games have their lists drawn by another core while the game
 goes on (5 to 18 % less time on the PC, the same pictures): only those where that changes nothing. Worms Armageddon and Mission: Impossible run at a better step.
+Then for the RK3326, whose second cache (256 KB) does not hold a game's translated code: that code is 10 to 12 % shorter (addresses already known to
+be aligned are not tested again, one branch for alignment and mapping, 64-bit write backs in two instructions, which was meant to be there and never matched),
+and the jumps of Conker's Bad Fur Day stay linked when it changes its TLB. In a simulation of those caches: Conker 13 % less time, Banjo-Kazooie, Donkey Kong 64
+and Ocarina 3 to 4 %. Same memory and sound in 48 games. The speed report shows what the processor counts (cycles, instructions, fetches from RAM) where the kernel lets it.
 All of it measured on a PC and under QEMU only.
 
 ## v0.10.20 — 2026-12-30 (tested on PC, not run on a console)
