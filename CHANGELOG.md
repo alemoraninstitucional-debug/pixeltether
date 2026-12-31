@@ -6,6 +6,10 @@ Two Vulkan cores: N64 (n64vk: parallel-n64 with GLideN64 on Vulkan, solo and lin
 a driver in a separate process, draws on the frontend's device or on its own, and steps down by itself when a driver fails twice in
 a row. Options of our own: Picture or Speed (N64) and a speed report. The link core also compares the GPU: pictures copied to the N64's
 memory differ between GPUs. The app (0.10.21) offers these cores only where a Vulkan driver works. See docs/VULKAN-CORES.md.
+n64gl: the same N64 emulator on OpenGL ES for consoles without a Vulkan driver; in Fast the two link with each other in most games. N64: newer
+recompiler (mupen64plus-core-dento), pictures already on screen are not sent again, "Keep Full Speed" for devices that fall behind. Seven games
+(Donkey Kong 64, both Castlevanias, Pokemon Stadium, Nightmare Creatures, Mario Party, Shadow Man) no longer have their graphics microcode interpreted: 14 to
+58 % fewer processor instructions.
 
 ## v0.10.20 — 2026-12-30 (tested on PC, not run on a console)
 

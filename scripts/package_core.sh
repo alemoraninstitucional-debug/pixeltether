@@ -6,7 +6,7 @@
 # plus dist/cores/<id>-v<X.Y.Z>/components.json (the manifest published in the release notes) and SHA256SUMS.
 # The core's version comes from its source (PT_CORE_VERSION / PT_GB_CORE_VERSION), MIN_APP (default: the
 # current app VERSION) is the oldest PixelTether that may install it. Builds nothing: run scripts/build_all.sh.
-# Usage: package_core.sh gpsp|gambatte|nes|snes|neogeo|psx|n64|n64vk|psxvk   (n64 = EXPERIMENTAL, aarch64 only: no armhf build exists)
+# Usage: package_core.sh gpsp|gambatte|nes|snes|neogeo|psx|n64|n64vk|n64gl|psxvk   (n64 = EXPERIMENTAL, aarch64 only: no armhf build exists)
 # Env: PT_DIST_DIR / PT_STAGE_DIR (output / scratch roots, tests), PT_ANDROID_TWIN (gpsp: twin .so path).
 set -eu
 V=$(cd "$(dirname "$0")/.." && pwd)
@@ -17,7 +17,7 @@ case $ID in
   nes|snes|neogeo|psx|n64)             # lockstep link cores (src/ptlock): build with tools/build_ptlock.sh arm64 / armhf (n64: arm64 only)
             H=$V/src/ptlock/ptlock.c; DEF=PTL_VERSION; LOCK=1
             LABEL=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['name'])" "$V/packaging/cores-meta/$ID.json") ;;
-  n64vk|psxvk)                         # Vulkan emulators (src/ptvk): tools/build_ptvk.sh, and for n64vk also build_ptlock.sh
+  n64vk|n64gl|psxvk)                   # Vulkan emulators (src/ptvk): tools/build_ptvk.sh, and for n64vk and n64gl also build_ptlock.sh
             H=$V/src/ptvk/ptvk.c; DEF=PTVK_VERSION; LOCK=2; MIN_APP=${MIN_APP:-0.10.21}      # the first app that looks for a driver
             [ "$ID" = psxvk ] || { H=$V/src/ptlock/ptlock.c; DEF=PTL_VERSION; }
             LABEL=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['name'])" "$V/packaging/cores-meta/$ID.json") ;;
@@ -30,7 +30,7 @@ TAG=$ID-v$CV
 D=${PT_DIST_DIR:-$V/dist/cores}/$TAG; R=$D/release; S=${PT_STAGE_DIR:-$V/tmp}/corestage-$ID
 rm -rf "$D" "$S"; mkdir -p "$R" "$S"
 c=$S/z/PixelTether-$TAG-core
-mkdir -p "$c/aarch64"; [ "$ID" = n64 ] || [ "$ID" = n64vk ] || mkdir -p "$c/armhf"     # N64 lockstep only runs between matching 64-bit devices
+mkdir -p "$c/aarch64"; [ "${ID#n64}" != "$ID" ] || mkdir -p "$c/armhf"     # N64 lockstep only runs between matching 64-bit devices
 if [ "${LOCK:-0}" = 1 ]; then
   # lockstep cores: release builds from build/ptlock-{arm64,armhf} (buster, glibc 2.28), checked for the version
   ARCHES="aarch64:arm64 armhf:armhf"; [ "$ID" = n64 ] && ARCHES="aarch64:arm64"
@@ -60,11 +60,11 @@ if [ "${LOCK:-0}" = 1 ]; then
   python3 "$V/packaging/components.py" core "$ID" "$c" "$MIN_APP" "PixelTether-$TAG-core.zip" "$c/components.json"
   rm -f "$c/core-meta.json"
 elif [ "${LOCK:-0}" = 2 ]; then
-  ARCHES="aarch64:arm64 armhf:armhf"; STK=swanstation; [ "$ID" = n64vk ] && { ARCHES="aarch64:arm64"; STK=parallel_n64; }
+  ARCHES="aarch64:arm64 armhf:armhf"; STK=swanstation; [ "$ID" != psxvk ] && { ARCHES="aarch64:arm64"; STK=parallel_n64; }
   SRCDIR=/root/gbl/stock/$STK
   for a in $ARCHES; do
     B=$V/build/ptvk-${a#*:}; so=$B/${ID}_pixeltether_libretro.so
-    if [ "$ID" = n64vk ]; then so=$V/build/ptlock-${a#*:}/${ID}_pixeltether_libretro.so; cp "$B/${ID}_pixeltether_stock.so" "$c/${a%%:*}/"; fi
+    if [ "$ID" != psxvk ]; then so=$V/build/ptlock-${a#*:}/${ID}_pixeltether_libretro.so; cp "$B/${ID}_pixeltether_stock.so" "$c/${a%%:*}/"; fi
     python3 "$V/packaging/components.py" check-so "$so" "$ID" "$CV" || { echo "stale or missing $so"; exit 1; }
     cp "$so" "$c/${a%%:*}/"
   done

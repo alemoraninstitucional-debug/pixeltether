@@ -17,6 +17,7 @@ import vulkan  # noqa: E402
 N64 = dict(SNES_META, name="Mupen64Plus-Next", stock="mupen64plus_next_libretro.so", systems=["n64"],
            playlists={"n64": "Nintendo - Nintendo 64.lpl"}, es_ext={"n64": ".z64"}, muos_folders={"n64": ["N64"]})
 N64VK = dict(N64, name="N64 Vulkan", stock=None, requires="vulkan", instead_of="n64")
+N64GL = dict(N64VK, name="N64 OpenGL", requires=None)
 PSXVK = dict(N64VK, name="PS1 Vulkan", systems=["psx"], playlists={}, es_ext={}, muos_folders={}, capability="solo")
 del PSXVK["instead_of"]
 
@@ -118,6 +119,33 @@ class VulkanCores(UpdBase):
         self.addCleanup(cores.load_catalog, self.app + "-none")
         cores.load_catalog(self.app)
         self.assertEqual(cores.SYSTEM_CORE["psx"], "psx")
+
+    ALL = BOTH + (("n64gl", "1.0.0", N64GL, ("aarch64",)),)
+
+    def test_three_n64_cores(self):
+        self.assertEqual(self.offered(self.check(*self.ALL)), ["n64vk"])
+        self.probe("CHOSEN none", 1)
+        info = self.check(*self.ALL)
+        self.assertEqual((self.offered(info), [u["core"] for u in info["core_no_driver"]]), (["n64gl"], ["n64vk"]))
+        self.assertEqual(self.offered(self.check(self.BOTH[0], self.ALL[2])), ["n64gl"])
+
+    def test_who_has_the_ordinary_one_keeps_getting_it(self):
+        info = self.check(self.BOTH[0])
+        updater.apply(self.f, info)
+        self.probe("CHOSEN none", 1)
+        newer = ("n64", "1.0.1", N64, ("aarch64",))
+        self.assertEqual(self.offered(self.check(newer, *self.ALL[1:])), ["n64", "n64gl"])
+
+    def test_which_of_three_a_system_gets(self):
+        for c in self.ALL:
+            info = self.check(c)
+            updater.apply(self.f, info)
+        self.addCleanup(cores.load_catalog, self.app + "-none")
+        for driver, want in ((True, "n64vk"), (False, "n64gl")):
+            self.probe("CHOSEN a b: Mali" if driver else "CHOSEN none", 0 if driver else 1)
+            vulkan.detect(self.app, "aarch64")
+            cores.load_catalog(self.app)
+            self.assertEqual(cores.SYSTEM_CORE["n64"], want)
 
     def test_unknown_requirement_needs_a_newer_app(self):
         info = self.check(("n64vk", "1.0.0", dict(N64VK, requires="holodeck"), ("aarch64",)))

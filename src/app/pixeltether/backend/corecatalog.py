@@ -13,7 +13,8 @@ Manifest fields of a core release (kind "core"), all checked by validate_core():
   systems [...], playlists {system: "*.lpl"}, es_ext {system: ".ext"}, muos_folders {system: [folder names]},
   files {arch: {"so": {sha256, size}, "info": {sha256, size}, "stock" (optional): {sha256, size}}}.
   requires (optional): what the console must have, "vulkan" = a Vulkan driver (backend/vulkan.py); instead_of
-  (optional): the id of the ordinary core of the same system, which stays for consoles without it.
+  (optional): the id of the ordinary core of the same system. Of the cores of one system the first of these that the
+  console can use is its core: with a requirement and instead_of, with instead_of alone, the ordinary one.
 Unknown systems are dropped (ignored), not fatal. Capabilities: what the app must provide. Every capability
 this app supports is self-contained in the core (it uses the existing link session / status files, as gpSP
 and Gambatte do); anything else is refused with "requires a newer PixelTether".
@@ -217,14 +218,21 @@ def _variants(app_dir, arch):
         return []
 
 
+def choice(man, driver):
+    """Where a core stands among those of its system: the lowest that the console can use is the one."""
+    if man["requires"] and not (driver and man["instead_of"]):
+        return 3                                # no driver; or one that takes nobody's place (PS1 Vulkan)
+    return 0 if man["requires"] else 1 if man["instead_of"] else 2
+
+
 def merge_into(mod, app_dir):
     """Add the catalog cores to cores.py's tables (CORES, SYSTEM_CORE, PLAYLISTS, ES_EXT, MUOS_FOLDER_RE).
-    A system already served by a core keeps it: a Vulkan core comes after the ordinary ones, but where the last look
-    found a driver (backend/vulkan.py) one that is ``instead_of`` another comes first. Returns the merged ids."""
+    A system already served by a core keeps it; choice() has the order, by whether the last look found a Vulkan driver
+    (backend/vulkan.py). Returns the merged ids."""
     added = []
     cat = load(app_dir)
     driver = any(m["requires"] for m in cat.values()) and (vulkan.cached(app_dir) or {}).get("driver")
-    for cid, man in sorted(cat.items(), key=lambda c: (1 if not c[1]["requires"] else 0 if driver and c[1]["instead_of"] else 2, c[0])):
+    for cid, man in sorted(cat.items(), key=lambda c: (choice(c[1], driver), c[0])):
         if cid in mod.CORES:
             continue
         mod.CORES[cid] = spec_of(man)

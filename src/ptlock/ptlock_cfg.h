@@ -3,7 +3,10 @@
 #define PTLOCK_CFG_H
 
 /* N64VK: the N64 link core around the Vulkan emulator (src/ptvk). An N64 in everything but the names below, the
- * emulator's option names and its button layout. */
+ * emulator's option names and its button layout. N64GL: the same emulator again, on OpenGL ES; the two link with each other. */
+#ifdef PTL_SYS_N64GL
+#define PTL_SYS_N64VK
+#endif
 #ifdef PTL_SYS_N64VK
 #define PTL_SYS_N64
 #endif
@@ -33,6 +36,13 @@
 #define PTL_STOCK_CANDIDATES "pcsx_rearmed_libretro.so"
 #define PTL_STOCK_HINT "pcsx_rearmed_libretro.so"
 #define PTL_EXTENSIONS "cue|bin|img|iso|chd|pbp|m3u|exe"
+#elif defined(PTL_SYS_N64GL)
+#define PTL_ID "n64gl"
+#define PTL_LINK_SYS "n64"
+#define PTL_NAME "Parallel N64 OpenGL"
+#define PTL_STOCK_CANDIDATES "n64gl_pixeltether_stock.so"
+#define PTL_STOCK_HINT "n64gl_pixeltether_stock.so"
+#define PTL_EXTENSIONS "n64|z64|v64|zip"
 #elif defined(PTL_SYS_N64VK)
 #define PTL_ID "n64vk"
 #define PTL_LINK_SYS "n64"      /* what rooms and the other console know it as: another N64 emulator is "another core" */
@@ -47,7 +57,7 @@
 #define PTL_STOCK_HINT "mupen64plus_next_libretro.so"
 #define PTL_EXTENSIONS "n64|z64|v64|zip"
 #else
-#error "define PTL_SYS_NES, PTL_SYS_SNES, PTL_SYS_NEOGEO, PTL_SYS_PSX, PTL_SYS_N64 or PTL_SYS_N64VK"
+#error "define PTL_SYS_NES, PTL_SYS_SNES, PTL_SYS_NEOGEO, PTL_SYS_PSX, PTL_SYS_N64, PTL_SYS_N64VK or PTL_SYS_N64GL"
 #endif
 #ifndef PTL_LINK_SYS
 #define PTL_LINK_SYS PTL_ID

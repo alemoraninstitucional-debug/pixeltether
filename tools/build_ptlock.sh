@@ -31,7 +31,7 @@ case $arch in
     (cd $V/src/ptlock && LDFLAGS="-Wl,-z,max-page-size=16384" make -s OUT=$out LIBS="-ldl" CC=$NDKB/aarch64-linux-android29-clang) > $out/build.log 2>&1 ;;   # LIBS: bionic has pthread in libc
   *) echo "unknown arch"; exit 2 ;;
 esac
-for s in nes snes neogeo psx n64 n64vk; do
+for s in nes snes neogeo psx n64 n64vk n64gl; do
   f=$out/${s}_pixeltether_libretro.so
   if [ ! -f $f ] || ! strings $f | grep -q "PixelTether-core $s "; then echo "BUILD FAILED ($arch $s)"; tail -5 $out/build.log; exit 1; fi
 done

@@ -117,16 +117,19 @@ elif [[ " $SYSTEMS " == *" n64 "* ]]; then
   fi
 fi
 N64OPT="parallel-n64-gfxplugin=angrylion;parallel-n64-rspplugin=cxd4;parallel-n64-cpucore=dynamic_recompiler_ari64"
-if [[ " $SYSTEMS " == *" n64vk "* ]] && [ ! -f $B/n64vk_pixeltether_stock.so ]; then
-  echo "SKIP n64vk: no pinned stock core (tools/build_ptvk.sh $ARCH)"
-elif [[ " $SYSTEMS " == *" n64vk "* ]]; then
-  # N64 (the Vulkan emulator of src/ptvk, without a driver): link key R3, 6-byte pads (N64 word + stick), pinned stock core next to the link core, software RDP.
+# no console here: the OpenGL core finds the stand-in it was linked against (tools/build_ptvk.sh) in place of the console's library
+if [ $ARCH != x86_64 ] && [ -f $V/build/ptvk-$ARCH/work/libGLESv2.so ]; then mkdir -p $B/gles; cp $V/build/ptvk-$ARCH/work/libGLESv2.so $B/gles/libGLESv2.so.2; RUN="$RUN -E LD_LIBRARY_PATH=$B/gles"; fi
+for V6 in n64vk n64gl; do
+if [[ " $SYSTEMS " == *" $V6 "* ]] && [ ! -f $B/${V6}_pixeltether_stock.so ]; then
+  echo "SKIP $V6: no pinned stock core (tools/build_ptvk.sh $ARCH)"
+elif [[ " $SYSTEMS " == *" $V6 "* ]]; then
+  # N64 (the Vulkan emulator of src/ptvk and the same on OpenGL, without a driver): link key R3, 6-byte pads (N64 word + stick), pinned stock core next to the link core, software RDP.
   # RAM_OFF 0x100 = the test ROM's state block (gen_n64_rom.py). Peer mode first, then the phone room.
-  nx() { sc=$1; shift; (cd $B && env PTVK_DRIVER=none CORE=$B/n64vk_pixeltether_libretro.so ROM_A=$B/roms/lock_test.z64 ROM_B=$B/roms/lock_test.z64 \
-      STOCK=$B WORK=/tmp/ld_n64vk_${sc}_$ARCH SCENARIO=$sc FRAMES=$FR LINK_BIT=15 PAD_MASK=0x3FFF NO_SRAM=1 RAM_OFF=0x100 \
+  nx() { sc=$1; shift; (cd $B && env PTVK_DRIVER=none CORE=$B/${V6}_pixeltether_libretro.so ROM_A=$B/roms/lock_test.z64 ROM_B=$B/roms/lock_test.z64 \
+      STOCK=$B WORK=/tmp/ld_${V6}_${sc}_$ARCH SCENARIO=$sc FRAMES=$FR LINK_BIT=15 PAD_MASK=0x3FFF NO_SRAM=1 RAM_OFF=0x100 \
       ANALOG=1 PAD_SUMS=1 OPTS_A="$N64OPT" OPTS_B="$N64OPT" "$@" timeout 900 $RUN $B/lock_duo 2>&1); }
   for sc in run diffrom drcdiff; do
-    echo "== n64vk $sc"
+    echo "== $V6 $sc"
     case $sc in
       run) o=$(nx run) ;;
       diffrom) o=$(nx diffrom ROM_B=$B/roms/lock_test_b.z64) ;;
@@ -135,10 +138,10 @@ elif [[ " $SYSTEMS " == *" n64vk "* ]]; then
     echo "$o" | grep -E "^(ok|FAIL|RESULT|before)"; grep -q "RESULT $sc=PASS" <<<"$o" || fail=1
   done
   if [ -x $B/lock_room ]; then
-    echo "== n64vk room (phone lockstep, 2 and 4 players)"
-    rm -rf /tmp/lr_n64vk_$ARCH
-    o=$(cd $B && PTVK_DRIVER=none SYS=n64 N64_KEYS=parallel-n64- N64OPT="$N64OPT" timeout 1200 $RUN $B/lock_room $B/n64vk_pixeltether_libretro.so $B/roms/lock_test.z64 \
-        $B/roms/lock_test_b.z64 $B /tmp/lr_n64vk_$ARCH $FR 2>/tmp/lr_n64vk_${ARCH}.err)
+    echo "== $V6 room (phone lockstep, 2 and 4 players)"
+    rm -rf /tmp/lr_${V6}_$ARCH
+    o=$(cd $B && PTVK_DRIVER=none SYS=n64 N64_KEYS=parallel-n64- N64OPT="$N64OPT" timeout 1200 $RUN $B/lock_room $B/${V6}_pixeltether_libretro.so $B/roms/lock_test.z64 \
+        $B/roms/lock_test_b.z64 $B /tmp/lr_${V6}_$ARCH $FR 2>/tmp/lr_${V6}_${ARCH}.err)
     rc=$?
     echo "$o" | grep -E "^(ok|FAIL|RESULT|before)"
     if [ $rc != 0 ]; then fail=1; fi
@@ -147,6 +150,7 @@ elif [[ " $SYSTEMS " == *" n64vk "* ]]; then
     done
   fi
 fi
+done
 if [[ " $SYSTEMS " == *" neogeo "* ]]; then
   # No free Neo Geo content exists (the BIOS is copyrighted): the Neo Geo build runs here with the NES stock core
   # standing in for fbneo, which checks its BIOS handling (missing / different / same neogeo.zip) and the link.

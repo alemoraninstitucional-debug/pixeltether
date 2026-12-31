@@ -1,11 +1,13 @@
-# Vulkan cores: N64 and PS1
+# Vulkan cores: N64 and PS1, and the N64 one on OpenGL
 
-Source of two emulator cores that draw with Vulkan, for consoles that have a Vulkan driver. **Not released yet, and not run on a
+Source of two emulator cores that draw with Vulkan, for consoles that have a Vulkan driver, and of the N64 one on OpenGL ES for those
+that have none. **Not released yet, and not run on a
 real console yet**: everything below was checked on a PC, on software Vulkan drivers, and on ARM under QEMU.
 
 | Core | Emulator | Link play |
 |---|---|---|
 | `n64vk` (arm64) | [parallel-n64](https://github.com/libretro/parallel-n64) with GLideN64's Vulkan renderer, GPL-2.0 | yes, the same core for solo and link |
+| `n64gl` (arm64) | the same emulator and patches, GLideN64's OpenGL ES renderer | yes, also with `n64vk` (below) |
 | `psxvk` (arm64, armhf) | [SwanStation](https://github.com/libretro/swanstation), GPL-3.0 | no: linked PS1 play is the `psx` core |
 
 `src/ptvk` (GPL-2.0-or-later) sits in front of the emulator, in the same file:
@@ -20,16 +22,25 @@ real console yet**: everything below was checked on a PC, on software Vulkan dri
 - **Picture or Speed** (N64): *Balanced* leaves the options as chosen; *Fast* drops copies and effects, except in the games known to
   need them; *Faithful* is the slowest.
 
-The app offers these cores only where a Vulkan driver works.
+- **Keep Full Speed** (N64): when the device falls behind, the game is told that its graphics chip takes longer, so it draws fewer pictures
+  instead of running in slow motion. It is taken away by itself where it does not help. Off while linked.
+
+`n64gl` has the same options, report and speed control. It draws in the frontend's own OpenGL context, and with the processor where the
+frontend has none.
+
+The app offers the Vulkan cores only where a driver works. For N64 a console gets the first it can use: `n64vk`, `n64gl`, `n64`.
 
 ## Link play and GPUs
 GLideN64 copies pictures back to the N64's memory, and two kinds of GPU do not draw the same to the bit. With the same 700 to 1000
 frames and buttons on two drivers, the N64's memory differed in 13 of 16 games with the copies and in 3 without. So the
-GPU is part of what both consoles must share, unless both use *Fast*. The games that keep their copies in *Fast*, or
+GPU and its driver, Vulkan or OpenGL, are part of what both consoles must share, unless both use *Fast*. The games that keep their copies in *Fast*, or
 write pictures to memory anyway, always need the same GPU: Banjo-Kazooie, Banjo-Tooie, Conker, Donkey Kong 64, Mario Kart 64, Paper Mario and Perfect Dark.
 
+`n64vk` and `n64gl` in *Fast*, from one saved state and 700 frames on: the same memory to the bit in the other 10 of 16 games tried, and
+a different one in the 6 of that list that were in the test. While linked, those copies land at a fixed moment, not when the GPU is done.
+
 ## Build
-`tools/build_ptvk.sh x86_64|arm64|armhf`, then `tools/build_ptlock.sh <arch>` (N64 link) and `scripts/package_core.sh n64vk|psxvk`. Clone the
+`tools/build_ptvk.sh x86_64|arm64|armhf`, then `tools/build_ptlock.sh <arch>` (N64 link) and `scripts/package_core.sh n64vk|n64gl|psxvk`. Clone the
 two emulators with their history into `/root/gbl/stock/parallel_n64` and `/root/gbl/stock/swanstation`, each at the commit named in
 the script, first: it copies them from there and applies `src/ptvk/patches`. ARM builds use the Debian 10 chroot of
 `scripts/setup_buster_toolchain.sh` (glibc 2.28).
@@ -37,15 +48,28 @@ the script, first: it copies them from there and applies `src/ptvk/patches`. ARM
 ## What the patches change
 - N64: pipelines compiled ahead on helper threads and kept on disk; fallback without extended dynamic state; timing step per game;
   NEON maths on arm64, with a fix: a zero vector gave NaN instead of zero (`tools/t_neon.sh`).
+- N64: the recompiler has the later work of mupen64plus-core-dento and mupen64plus-pow2 (beebono, GPL-2.0-or-later), and shorter arm64 code for
+  storing registers and for comparing with zero.
+- N64: a picture the screen has already is neither drawn nor sent again: 0 to 80 % of them, by game, with the same pictures and memory.
+- N64: the graphics microcode of Donkey Kong 64, Mario Party, both Castlevanias, Pokemon Stadium, Shadow Man and Nightmare Creatures was taken for
+  Gauntlet Legends' and interpreted instruction by instruction; now only Gauntlet Legends' is.
+- N64: loading textures and copying pictures and depth back to the N64's memory with NEON; each compared with the plain code, value by value.
+- N64: buttons are asked for once a frame, not each time the game reads them (Nightmare Creatures does thousands of times).
+- N64, on a device of our own: the GPU leaves the picture in the frontend's order of colours, and it is handed over without a copy.
 - PS1: pipeline cache on disk; a notice when no BIOS is found and the free one built in is used.
 
 ## Checked
+- 48 N64 games start and run 1500 frames or more on arm64 (QEMU) or the PC.
 - 16 N64 games, 2400 frames each with buttons pressed, and 5 PS1 games: no crash. Conker and others compared by eye with angrylion (exact, by software).
 - *Fast* against *Balanced*, 16 games for up to 9000 frames with pauses, a picture every 150 frames: under 1 % of the pixels differ in all of them. That
   run found Conker's pause screen all white and Paper Mario's kerbs with the wrong textures; both are fixed. Earlier, Star Fox 64
   showed a strip of noise at the edge of a menu in *Balanced* only. Deeper into the games nothing has been compared.
 - Reference pictures identical on both ways of drawing; the link tests pass on x86_64 and on arm64 (QEMU).
-- llvmpipe (Mesa 25) drops large triangles close to the camera in Ocarina of Time. SwiftShader and angrylion draw them: it is that driver.
+- `n64gl`: 16 games, 900 frames each, on Mesa's GL ES 3.2; by eye the same as `n64vk`. GL ES 2 alone was not tried.
+- llvmpipe crashes in 16-bit shader arithmetic of `n64gl`; the test host raises the precision there, the core does not.
+- *Keep Full Speed* on a made-up device 12 times slower than the PC, speed without and with: Ocarina 33 to 49 %, Smash 46 to 65, Majora 37 to 52,
+  Paper Mario 59 to 77; Conker, Banjo, Donkey Kong 64, Perfect Dark and Turok 2 gain next to nothing. Pictures a second go down (Smash 26 to 16).
+- llvmpipe (Mesa 25) drops large triangles close to the camera in Ocarina of Time, Donkey Kong 64 and Castlevania. SwiftShader and angrylion draw them: it is that driver.
 - GLideN64's "N64 Depth Compare" loses objects in Super Smash Bros. on llvmpipe and nearly halves the speed. No mode uses it.
 
 ## Where the time goes
@@ -64,11 +88,16 @@ Share of the main thread on a PC (x86-64), in Conker, Super Smash Bros. and Mari
 ARM handhelds will differ: that is what the speed report is for.
 
 ## Ideas, by what these numbers say
-1. **Recompiled code first**: it is over half of the time. Fewer block checks, and a list of timing steps per game.
+1. **Recompiled code first**: it is over half of the time. A list of timing steps per game was measured: our default costs about the least already.
 2. **Graphics on another thread**: only at the Vulkan layer (`vkr_*`), where just the read-back returns something to the game. That layer
    and the driver are 2 to 4 % of the time, so little to gain; the wider cut would have to copy the N64's memory for each list.
-3. **Skipping draws when late**: the final picture only, never lists that are copied to the N64's memory, and never while linked.
-4. **Profile-guided builds**: the profile has to be taken on arm64, with real games.
+3. **Profile-guided builds**: tried on arm64 with 48 games (`tools/pgo_n64.sh <folder of games>`, then `PTVK_PGO=use`), and not the default: 1 to 2 % more
+   instructions, not fewer (Donkey Kong 64 12 %), and a few bytes of the N64's memory differ in 14 of the 48. What it may gain in the processor's caches
+   only a console can tell.
+
+Processor instructions on arm64 (QEMU, 1000 frames, drawing nothing), after against before the microcode fix: Nightmare Creatures -58 %, Legacy of Darkness
+-53, Castlevania -48, Donkey Kong 64 -46, Pokemon Stadium -43, Shadow Man -18, Mario Party -14. Handing over the picture without a copy: -2 to -5 % in
+six other games. Instructions are not time: only a console tells how much faster it is.
 
 Tried and left out: link-time optimization. 1 to 2 % faster on the PC, and it changed 11 pictures of Super Smash Bros. in 1200 frames, the
 same ones every time, where the ordinary build repeats itself exactly.

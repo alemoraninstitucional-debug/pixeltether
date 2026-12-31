@@ -4,6 +4,8 @@
  *   - the frontend has Vulkan and would use that same driver: the core draws on the frontend's device, no copies;
  *   - it has not: the core draws on a device of its own, and the frontend gets an ordinary XRGB8888 picture;
  *   - there is no driver: the core draws with the processor, and the player is told. It always starts.
+ * With PTVK_GL the same file makes the N64 core for consoles without such a driver: the same emulator on OpenGL ES, in the
+ * frontend's context; the options, the report and the speed control are the same ones.
  * PTVK_DRIVER=file|none and PTVK_PRESENT=own|frontend decide by hand; `ptvk_probe` says what it finds. */
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -43,10 +45,17 @@ __attribute__((used)) const char ptvk_core_id[] = "PixelTether-core psxvk " PTVK
 #endif
 #if defined(PTVK_SYS_N64)
 #define WHAT "N64"
+#ifdef PTVK_GL
+#define SHORT "n64gl"
+#define API "opengl"
+#else
 #define SHORT "n64"
+#define API "vulkan"
+#endif
 #define KEY_METER "parallel-n64-pixeltether-meter"
+#define KEY_PACE "parallel-n64-pixeltether-pace"
 #define KEY_MODE "parallel-n64-pixeltether-mode"
-static const struct kv vulkan_set[] = { { "parallel-n64-gfxplugin", "gliden64" }, { "parallel-n64-gliden64-API", "vulkan" }, { 0 } };
+static const struct kv vulkan_set[] = { { "parallel-n64-gfxplugin", "gliden64" }, { "parallel-n64-gliden64-API", API }, { 0 } };
 static const struct kv plain_set[] = { { "parallel-n64-gfxplugin", "angrylion" }, { 0 } };
 #elif defined(PTVK_SYS_PSX)
 #define WHAT "PS1"
@@ -69,6 +78,9 @@ static const struct own { const char *key, *desc, *info; struct retro_core_optio
 	{ KEY_MODE, "PixelTether: Picture or Speed (Restart)", "Balanced: every option below as it is chosen. Fast: leaves out copies and effects "
 	  "few games need, whatever is chosen below. Faithful: the slowest and closest to the console. Linked consoles need the same one.",
 	  { { "balanced", "Balanced" }, { "fast", "Fast" }, { "faithful", "Faithful" }, { 0 } }, "balanced" },
+	{ KEY_PACE, "PixelTether: Keep Full Speed", "When this device falls behind, the game is told that its graphics chip takes longer: it "
+	  "draws fewer pictures instead of running in slow motion. Does nothing at full speed, nor while linked.",
+	  { { "enabled", "On" }, { "disabled", "Off" }, { 0 } }, "enabled" },
 #endif
 	{ KEY_METER, "PixelTether: Write Speed Report", "Writes what each frame waits for (processor, GPU, copies) to PixelTether/meter-" SHORT ".txt in the "
 	  "system (BIOS) folder.", { { "disabled", "Off" }, { "enabled", "On" }, { 0 } }, "disabled" },
@@ -152,8 +164,54 @@ FWV(retro_get_system_info, (struct retro_system_info *i), (i))
 FWV(retro_get_system_av_info, (struct retro_system_av_info *i), (i))
 FWV(retro_set_audio_sample, (retro_audio_sample_t c), (c))
 FWV(retro_set_audio_sample_batch, (retro_audio_sample_batch_t c), (c))
-FWV(retro_set_input_poll, (retro_input_poll_t c), (c))
-FWV(retro_set_input_state, (retro_input_state_t c), (c))
+
+/* Buttons change when they are polled: once a frame is enough; some games read the controller thousands of times in one (Nightmare
+ * Creatures while it waits), and each reading asks the frontend some twenty questions. Asked once, remembered until the next frame. */
+static retro_input_poll_t fe_poll;
+static retro_input_state_t fe_input;
+static struct { unsigned at; int16_t v; } pad[4][8][3][32];	/* port, device, index, button (+16: stick clicks and the mask) */
+static unsigned frame_no = 1, polled;	/* frame_no goes up at each retro_run */
+
+static void poll_once(void)
+{
+	if (polled == frame_no)
+		return;
+	polled = frame_no;
+	memset(pad, 0, sizeof pad);
+	if (fe_poll)
+		fe_poll();
+}
+
+static int16_t input_once(unsigned port, unsigned dev, unsigned idx, unsigned id)
+{
+	unsigned k = id == RETRO_DEVICE_ID_JOYPAD_MASK ? 31 : id;
+	if (!fe_input)
+		return 0;
+	if (port >= 4 || (dev != RETRO_DEVICE_JOYPAD && dev != RETRO_DEVICE_ANALOG) || idx >= 3 || k >= 32)
+		return fe_input(port, dev, idx, id);
+	if (pad[port][dev][idx][k].at != frame_no) {
+		pad[port][dev][idx][k].v = fe_input(port, dev, idx, id);
+		pad[port][dev][idx][k].at = frame_no;
+	}
+	return pad[port][dev][idx][k].v;
+}
+
+RETRO_API void retro_set_input_poll(retro_input_poll_t c)
+{
+	void (*f)(retro_input_poll_t) = (void (*)(retro_input_poll_t))sym("retro_set_input_poll");
+	fe_poll = c;
+	if (f)
+		f(poll_once);
+}
+
+RETRO_API void retro_set_input_state(retro_input_state_t c)
+{
+	void (*f)(retro_input_state_t) = (void (*)(retro_input_state_t))sym("retro_set_input_state");
+	fe_input = c;
+	frame_no++;
+	if (f)
+		f(input_once);
+}
 FWV(retro_set_controller_port_device, (unsigned p, unsigned d), (p, d))
 FWV(retro_reset, (void), ())
 FWD(size_t, retro_serialize_size, (void), (), return 0)
@@ -170,8 +228,10 @@ static struct {
 	bool on;
 	FILE *f;
 	unsigned n;		/* frames in this stretch */
+	unsigned pics;		/* of them, with a new picture: the game's own frames */
 	double start, run, worst, gpu, copy, shown;	/* ms */
-	unsigned long total;
+	unsigned long total, t_pics;
+	double fps;		/* full speed */
 	double t_run, t_gpu, t_copy, t_shown, t_real;
 } M;
 static double now_ms(void)
@@ -220,7 +280,9 @@ static struct {
 	VkPhysicalDeviceMemoryProperties mp;
 	struct slot s[SLOTS];
 	unsigned cur;
-	bool coherent, ready, wanted, lost;
+	bool coherent, cached, ready, wanted, lost;
+	const void *shown;	/* the picture the frontend had last: it may look at it again until it has another */
+	struct { VkBuffer buf; VkDeviceMemory mem; } old[SLOTS];
 	pthread_mutex_t lock;
 } V;
 
@@ -313,6 +375,8 @@ static void vk_stop(void)
 			if (s->fence) vkDestroyFence(V.device, s->fence, NULL);
 			if (s->buf) vkDestroyBuffer(V.device, s->buf, NULL);
 			if (s->mem) vkFreeMemory(V.device, s->mem, NULL);
+			if (V.old[i].buf) vkDestroyBuffer(V.device, V.old[i].buf, NULL);
+			if (V.old[i].mem) vkFreeMemory(V.device, V.old[i].mem, NULL);
 		}
 		if (V.pool) vkDestroyCommandPool(V.device, V.pool, NULL);
 		vkDestroyDevice(V.device, NULL);
@@ -320,6 +384,7 @@ static void vk_stop(void)
 	if (V.instance)
 		vkDestroyInstance(V.instance, NULL);
 	memset(&V, 0, sizeof V);
+	unsetenv("PT_WINDOW_BGRA");
 	image = NULL;
 	nwaits = ncmds = 0;
 	signal_sem = VK_NULL_HANDLE;
@@ -329,6 +394,9 @@ static void vk_stop(void)
 static retro_environment_t env;
 static enum { UNDECIDED, FRONTEND, OWN, PLAIN } mode;	/* in the order they are tried */
 static struct ptvk_driver driver;
+#ifdef PTVK_GL
+static bool gl_refused;	/* the frontend has no OpenGL */
+#endif
 static void say_line(const char *t) { say("%s", t); }
 static void tell(const char *t)
 {
@@ -387,6 +455,9 @@ static void plan_read(void)
 }
 static void plan_begin(void)
 {
+#ifdef PTVK_GL
+	return;		/* the frontend is drawing with this very driver already */
+#endif
 	if (mode == PLAIN || getenv("PTVK_PRESENT"))
 		return;
 	plan_read();
@@ -426,8 +497,29 @@ static void tell_link(void)
 		for (; *c && c != end; c++)
 			x = (x ^ (uint8_t)*c) * 16777619u;
 		snprintf(id, sizeof id, "%06x", x & 0xffffff);
+#ifdef PTVK_GL
+		id[0] = 'G';	/* the same GPU does not draw the same with the other driver */
+#endif
 	}
 	setenv("PTVK_N64_GPU", id, 1);
+}
+#endif
+#ifdef PTVK_GL
+/* which GPU it is can be asked once there is a context */
+static retro_hw_context_reset_t core_reset;
+static retro_hw_get_proc_address_t gl_function;
+static void context_is_there(void)
+{
+	const unsigned char *(*get)(unsigned) = (const unsigned char *(*)(unsigned))(gl_function ? gl_function("glGetString") : NULL);
+	const unsigned char *name;
+	if (!get)
+		get = (const unsigned char *(*)(unsigned))dlsym(RTLD_DEFAULT, "glGetString");
+	name = get ? get(0x1F01) : NULL;	/* GL_RENDERER */
+	snprintf(driver.gpu, sizeof driver.gpu, "%s", name ? (const char *)name : "OpenGL");
+	say("%s: %s, OpenGL", WHAT, driver.gpu);
+	tell_link();
+	if (core_reset)
+		core_reset();
 }
 #endif
 static void plan_worked(void)
@@ -445,6 +537,11 @@ static void decide(void)
 	bool shares;
 	if (mode != UNDECIDED)
 		return;
+#ifdef PTVK_GL
+	mode = gl_refused || (getenv("PTVK_DRIVER") && !strcmp(getenv("PTVK_DRIVER"), "none")) ? PLAIN : FRONTEND;
+	snprintf(driver.gpu, sizeof driver.gpu, "OpenGL");
+	return;
+#endif
 #ifdef __ANDROID__
 	/* Android's own loader and driver, the only ones an app may open */
 	snprintf(driver.lib, sizeof driver.lib, "libvulkan.so");
@@ -583,6 +680,8 @@ static bool vk_start(void)
 		set_image, sync_index, sync_mask, set_cmds, wait_sync, lockq, unlockq, set_signal };
 	say("%s, Vulkan %u.%u, device by %s", pp.deviceName, VK_VERSION_MAJOR(pp.apiVersion), VK_VERSION_MINOR(pp.apiVersion), ok ? "the core" : "ptvk");
 	V.ready = true;
+	/* the picture in the frontend's order of colours: handed over as it is (deliver) */
+	setenv("PT_WINDOW_BGRA", "1", 1);
 	if (hw.context_reset)
 		hw.context_reset();
 	return true;
@@ -601,8 +700,17 @@ static bool slot_memory(struct slot *s, VkDeviceSize need)
 
 	if (s->size >= need)
 		return true;
+	for (k = 0; k < SLOTS && s->map && s->map == V.shown; k++)
+		if (!V.old[k].mem) {
+			V.old[k].buf = s->buf;
+			V.old[k].mem = s->mem;
+			s->buf = VK_NULL_HANDLE;
+			s->mem = VK_NULL_HANDLE;
+			break;
+		}
 	if (s->buf) vkDestroyBuffer(V.device, s->buf, NULL);
 	if (s->mem) vkFreeMemory(V.device, s->mem, NULL);
+	s->map = NULL;
 	s->buf = VK_NULL_HANDLE; s->mem = VK_NULL_HANDLE; s->size = 0;
 	bi.size = need;
 	bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
@@ -616,6 +724,7 @@ static bool slot_memory(struct slot *s, VkDeviceSize need)
 	return false;
 found:
 	V.coherent = V.mp.memoryTypes[t].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+	V.cached = V.mp.memoryTypes[t].propertyFlags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
 	ai.allocationSize = mr.size;
 	ai.memoryTypeIndex = t;
 	if (vkAllocateMemory(V.device, &ai, NULL, &s->mem) != VK_SUCCESS ||
@@ -719,16 +828,29 @@ static void deliver(struct slot *s)
 {
 	const uint32_t *in = s->map;
 	size_t n = (size_t)s->w * s->h, i;
-	uint32_t *o = out_buffer(n);
+	bool as_is = V.cached && (s->format == VK_FORMAT_B8G8R8A8_UNORM || s->format == VK_FORMAT_B8G8R8A8_SRGB);
+	uint32_t *o = as_is ? NULL : out_buffer(n);
 	double t;
 
 	s->frame = false;
 	wait_slot(s);
-	if (!o)
+	if (!o && !as_is)
 		return;
 	if (!V.coherent) {
 		VkMappedMemoryRange r = { VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, NULL, s->mem, 0, VK_WHOLE_SIZE };
 		vkInvalidateMappedMemoryRanges(V.device, 1, &r);
+	}
+	if (as_is) {	/* nothing to copy: the GPU left it as the frontend wants it */
+		show(in, s->w, s->h, (size_t)s->w * 4);
+		V.shown = in;
+		for (i = 0; i < SLOTS; i++)
+			if (V.old[i].mem) {
+				vkDestroyBuffer(V.device, V.old[i].buf, NULL);
+				vkFreeMemory(V.device, V.old[i].mem, NULL);
+				V.old[i].buf = VK_NULL_HANDLE;
+				V.old[i].mem = VK_NULL_HANDLE;
+			}
+		return;
 	}
 	t = M.on ? now_ms() : 0;
 	switch (s->format) {
@@ -754,6 +876,8 @@ static void refresh(const void *data, unsigned w, unsigned h, size_t pitch)
 	struct slot *s = &V.s[V.cur], *old = NULL;
 	bool frame = false;
 	unsigned i;
+
+	M.pics += data != NULL;
 
 	if (data == RETRO_HW_FRAME_BUFFER_VALID && B.armed && !V.lost && ++B.drawn >= ENOUGH)
 		plan_worked();
@@ -1020,12 +1144,29 @@ static bool environment(unsigned cmd, void *data)
 	}
 	case RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER:
 		decide();
+#ifdef PTVK_GL
+		break;
+#endif
 		if (mode == PLAIN)
 			break;
 		*(unsigned *)data = RETRO_HW_CONTEXT_VULKAN;
 		return true;
 	case RETRO_ENVIRONMENT_SET_HW_RENDER: {
 		struct retro_hw_render_callback *c = data;
+#ifdef PTVK_GL
+		decide();
+		if (mode == PLAIN || c->context_type == RETRO_HW_CONTEXT_VULKAN)
+			return false;
+		core_reset = c->context_reset;
+		c->context_reset = context_is_there;
+		if (env(cmd, data)) {
+			gl_function = c->get_proc_address;
+			return true;
+		}
+		c->context_reset = core_reset;
+		gl_refused = true;
+		return false;
+#endif
 		if (c->context_type != RETRO_HW_CONTEXT_VULKAN)
 			return false;
 		decide();
@@ -1102,23 +1243,24 @@ static long number_in(const char *path)
 	}
 	return v;
 }
-static void meter_line(const char *what, double frames, double real, double run, double gpu, double copy, double shown)
+static void meter_line(const char *what, double frames, double pics, double real, double run, double gpu, double copy, double shown)
 {
-	fprintf(M.f, "%-8s %6.0f frames  %5.1f fps | per frame: %6.2f ms = processor %6.2f + waits for the GPU %6.2f + copies %5.2f + frontend %5.2f",
-		what, frames, frames * 1e3 / real, run / frames, (run - gpu - copy - shown) / frames, gpu / frames, copy / frames, shown / frames);
+	fprintf(M.f, "%-8s %6.0f frames  %5.1f fps, %3.0f%% speed, %4.1f new pictures a second | per frame: %6.2f ms = processor %6.2f + waits for the GPU %6.2f + copies %5.2f + frontend %5.2f",
+		what, frames, frames * 1e3 / real, M.fps > 0 ? frames * 1e5 / real / M.fps : 0, pics * 1e3 / real, run / frames, (run - gpu - copy - shown) / frames, gpu / frames, copy / frames, shown / frames);
 }
 static void meter_stretch(void)
 {
 	double real = now_ms() - M.start;
 	if (M.n && M.f) {
-		meter_line("", M.n, real, M.run, M.gpu, M.copy, M.shown);
+		meter_line("", M.n, M.pics, real, M.run, M.gpu, M.copy, M.shown);
 		fprintf(M.f, " | slowest %.1f ms | %ld MHz, %ld C\n", M.worst, number_in("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq") / 1000,
 			number_in("/sys/class/thermal/thermal_zone0/temp") / 1000);
 		fflush(M.f);
 		M.total += M.n;
+		M.t_pics += M.pics;
 		M.t_run += M.run; M.t_gpu += M.gpu; M.t_copy += M.copy; M.t_shown += M.shown; M.t_real += real;
 	}
-	M.n = 0;
+	M.n = M.pics = 0;
 	M.run = M.worst = M.gpu = M.copy = M.shown = 0;
 	M.start = now_ms();
 }
@@ -1138,16 +1280,138 @@ static void meter_begin(const struct retro_game_info *g)
 	fprintf(M.f, "mode: %s, step: %s\n", option_is(KEY_MODE, "fast") ? "fast" : option_is(KEY_MODE, "faithful") ? "faithful" : "balanced",
 		getenv("PTVK_N64_STEP") ? getenv("PTVK_N64_STEP") : "?");
 #endif
+	{
+		struct retro_system_av_info av;
+		memset(&av, 0, sizeof av);
+		retro_get_system_av_info(&av);
+		M.fps = av.timing.fps;
+	}
 	M.on = true;
 	M.start = now_ms();
 }
+#if defined(PTVK_SYS_N64)
+/* Keeps up on a device that is too slow for the game: see pt_rdp_interval in the emulator. Every half second, by the time that
+ * went by against the time that was played: late, the interval grows, the more the later; on time for a while, it shrinks a
+ * step, and if that was one too many, the next try waits longer. Where fewer pictures do not make up for it (the game works as
+ * much without them, or does not wait for the chip), it is taken away and tried again much later: that is seen by leaving it
+ * out for a second and a half, there and then, as no two scenes cost the same. */
+extern unsigned pt_rdp_interval;
+static struct {
+	double field, start, test_slow, test_time;	/* ms */
+	double fixed, fields, sum;				/* the interval, in fields; what it was, for the report */
+	double without, with;				/* how late it is without, and with as long an interval as there is */
+	unsigned n, windows, calm, wait, full, rest, look, sure;
+	bool on, tried;
+} P;
+enum { PACE_WINDOW = 30, PACE_WAIT = 4, PACE_WAIT_MOST = 40, PACE_JUDGE = 4, PACE_LOOK = 3, PACE_REST = 60 };
+#define PACE_MOST 3.25	/* fields: 20 pictures a second at 60 Hz, or a little less */
+#define PACE_WORTH .88	/* what is left of the lateness has to be under this part */
+static double pace_now(void)
+{
+	return P.test_slow > 0 ? P.test_time : now_ms();
+}
+static void pace_begin(void)
+{
+	struct retro_system_av_info av;
+	const char *slow = getenv("PTVK_TEST_SLOW");	/* tests: a device so many times slower, by a clock of its own */
+	memset(&P, 0, sizeof P);
+	memset(&av, 0, sizeof av);
+	retro_get_system_av_info(&av);
+	P.on = option_is(KEY_PACE, "enabled") && av.timing.fps > 1;
+	P.field = av.timing.fps > 1 ? 1e3 / av.timing.fps : 1e3 / 60;
+	P.test_slow = slow ? atof(slow) : 0;
+	P.wait = PACE_WAIT;
+	P.start = pace_now();
+	pt_rdp_interval = 0;
+	if (getenv("PTVK_TEST_FIELDS")) {
+		P.on = false;
+		P.fixed = atof(getenv("PTVK_TEST_FIELDS"));
+	}
+}
+static void pace(void)
+{
+	const char *linked = getenv("PT_LINKED");
+	const double COUNT = 46875.0;	/* a millisecond of the console's */
+	double late;
+	if (!P.on || (linked && *linked == '1')) {
+		pt_rdp_interval = (unsigned)(P.fixed * P.field * COUNT);
+		P.fields = 0;
+		P.n = 0;
+		P.start = pace_now();
+		return;
+	}
+	if (++P.n < PACE_WINDOW)
+		return;
+	late = (pace_now() - P.start) / (P.n * P.field);
+	P.start = pace_now();
+	P.n = 0;
+	P.windows++;
+	if (late > 3)	/* a menu, a pause, a state: not the game */
+		return;
+	if (P.sure)
+		P.sure--;
+	if (P.rest) {
+		P.rest--;
+	} else if (P.look) {
+		if (--P.look < PACE_LOOK - 1)	/* the first is of both */
+			P.without += late / (PACE_LOOK - 1);
+		if (!P.look) {
+			if (P.with > P.without * PACE_WORTH)
+				P.rest = PACE_REST;
+			else {
+				P.fields = PACE_MOST;
+				P.sure = PACE_REST;
+			}
+		}
+	} else if (late > 1.04) {
+		double step = (late - 1) * 2;
+		if (P.tried && P.calm < PACE_WAIT && (P.wait *= 2) > PACE_WAIT_MOST)
+			P.wait = PACE_WAIT_MOST;
+		P.tried = false;
+		P.calm = 0;
+		if (P.fields < PACE_MOST) {
+			P.fields = (P.fields < 1 ? 1 : P.fields) + (step < .25 ? .25 : step > 1 ? 1 : step);
+			if (P.fields > PACE_MOST)
+				P.fields = PACE_MOST;
+			P.full = 0;
+			P.with = 0;
+		} else if (!P.sure) {
+			if (++P.full > 1)	/* the first is of before, too */
+				P.with += late / (PACE_JUDGE - 1);
+			if (P.full == PACE_JUDGE) {
+				P.full = 0;
+				P.fields = 0;
+				P.without = 0;
+				P.look = PACE_LOOK;
+			}
+		}
+	} else if (++P.calm >= P.wait && P.fields > 0) {
+		if (P.tried && P.wait > PACE_WAIT)
+			P.wait /= 2;
+		P.fields -= .25;
+		if (P.fields < 1)
+			P.fields = 0;
+		P.tried = true;
+		P.calm = 0;
+	}
+	if (P.fields < PACE_MOST && !P.look)
+		P.full = 0, P.with = 0;
+	P.sum += P.fields;
+	pt_rdp_interval = (unsigned)(P.fields * P.field * COUNT);
+}
+#endif
 static void meter_end(void)
 {
+#if defined(PTVK_SYS_N64)
+	if (P.test_slow > 0 && M.n)
+		say("test: %.1f times slower: %.1f%% speed, %.1f new pictures a second, interval %.2f fields", P.test_slow,
+			M.n * P.field * 100 / P.test_time, M.pics * 1e3 / P.test_time, P.windows ? P.sum / P.windows : 0);
+#endif
 	if (!M.f)
 		return;
 	meter_stretch();
 	if (M.total) {
-		meter_line("ALL", M.total, M.t_real, M.t_run, M.t_gpu, M.t_copy, M.t_shown);
+		meter_line("ALL", M.total, M.t_pics, M.t_real, M.t_run, M.t_gpu, M.t_copy, M.t_shown);
 		fputc('\n', M.f);
 	}
 	fclose(M.f);
@@ -1159,6 +1423,21 @@ RETRO_API void retro_run(void)
 	double t;
 	if (!f && !(f = (void (*)(void))sym("retro_run")))
 		return;
+	frame_no++;
+#if defined(PTVK_SYS_N64)
+	if (P.test_slow > 0) {
+		struct timespec a, b;	/* this thread's work alone: a test machine has no GPU */
+		clock_gettime(CLOCK_THREAD_CPUTIME_ID, &a);
+		f();
+		clock_gettime(CLOCK_THREAD_CPUTIME_ID, &b);
+		t = ((b.tv_sec - a.tv_sec) * 1e3 + (b.tv_nsec - a.tv_nsec) / 1e6) * P.test_slow;
+		P.test_time += t > P.field ? t : P.field;
+		M.n++;
+		pace();
+		return;
+	}
+	pace();
+#endif
 	if (!M.on) {
 		f();
 		return;
@@ -1210,9 +1489,26 @@ RETRO_API bool retro_load_game(const struct retro_game_info *g)
 	read_cartridge(g);
 #endif
 	prepare();
+#ifdef PTVK_GL
+	if (!f)
+		return false;
+	if (!f(g)) {
+		if (!gl_refused || mode == PLAIN)
+			return false;
+		tell(WHAT ": the frontend has no OpenGL, drawing with the processor (slow)");
+		mode = UNDECIDED;
+		prepare();
+		if (!f(g))
+			return false;
+	}
+#else
 	if (!f || !begin(f(g)))
 		return false;
+#endif
 	meter_begin(g);
+#if defined(PTVK_SYS_N64)
+	pace_begin();
+#endif
 	return true;
 }
 RETRO_API bool retro_load_game_special(unsigned t, const struct retro_game_info *g, size_t n)

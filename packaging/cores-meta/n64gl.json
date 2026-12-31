@@ -1,0 +1,23 @@
+{
+ "capability": "link-serial",
+ "es_ext": {
+  "n64": ".z64"
+ },
+ "instead_of": "n64",
+ "label": "PixelTether Link (N64 OpenGL)",
+ "muos_folders": {
+  "n64": [
+   "Nintendo N64",
+   "Nintendo 64",
+   "N64"
+  ]
+ },
+ "name": "N64 OpenGL",
+ "playlists": {
+  "n64": "Nintendo - Nintendo 64.lpl"
+ },
+ "stock": "mupen64plus_next_libretro.so",
+ "systems": [
+  "n64"
+ ]
+}

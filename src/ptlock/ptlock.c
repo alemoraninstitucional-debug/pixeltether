@@ -1401,6 +1401,7 @@ static void run_muted_frame(void)
 static bool link_unserialize(const void *data, size_t size)
 {
 #ifdef PTL_SYS_N64
+  setenv("PT_LINKED", "1", 1);   /* the Vulkan core: pictures reach the console's memory at the same moment of the game on both */
   av_muted = true;
   bool ok = S.unserialize(data, size);
   av_muted = false;
@@ -1502,6 +1503,9 @@ static void end_session(int msg, bool notify)
     free(own_snap); own_snap = NULL; own_snap_len = 0;
     sram_mirror();
   }
+#ifdef PTL_SYS_N64
+  setenv("PT_LINKED", "0", 1);
+#endif
 #ifdef PTL_SYS_N64
   if (was != ST_IDLE && S.lib) for (unsigned p = 0; p < 4; p++) S.set_controller_port_device(p, RETRO_DEVICE_JOYPAD);
 #endif

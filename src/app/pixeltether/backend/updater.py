@@ -476,9 +476,9 @@ def _frontend_arch(adir):
 
 
 def _drop_by_console(best, adir, bundled, no_driver, quick):
-    """What this console cannot use goes out of ``best``: cores without a build for its frontend, and of a Vulkan core
-    and the ordinary one of the same system, the one that does not fit (the ordinary one is not taken from who has it)."""
-    if not any(u["_manifest"]["requires"] or len(u["_manifest"]["files"]) == 1 for u in best.values()):
+    """What this console cannot use goes out of ``best``: cores without a build for its frontend, Vulkan cores without a
+    driver, and of the cores of one system all but the first (corecatalog.choice). None is taken from who has it."""
+    if not any(u["_manifest"]["requires"] or u["_manifest"]["instead_of"] or len(u["_manifest"]["files"]) == 1 for u in best.values()):
         return
     arch = _frontend_arch(adir)
     for name in sorted(best):
@@ -486,7 +486,7 @@ def _drop_by_console(best, adir, bundled, no_driver, quick):
             _log("check: %s has no %s build: not offered" % (name, arch))
             del best[name]
     if not any(u["_manifest"]["requires"] for u in best.values()):
-        return
+        return _drop_replaced(best, bundled, False)
     vk = (vulkan.cached(adir) if quick else None) or vulkan.detect(adir, arch)
     _log("check: Vulkan driver: %s" % (vk["gpu"] or "yes" if vk["driver"] else "none"))
     for name in sorted(best):
@@ -497,8 +497,15 @@ def _drop_by_console(best, adir, bundled, no_driver, quick):
             if name not in bundled:
                 no_driver.append({"core": name, "name": man["name"], "instead_of": man["instead_of"]})
                 del best[name]
-        elif man["instead_of"] in best and man["instead_of"] not in bundled:
-            del best[man["instead_of"]]
+    _drop_replaced(best, bundled, vk["driver"])
+
+
+def _drop_replaced(best, bundled, driver):
+    for name in sorted(best, key=lambda n: corecatalog.choice(best[n]["_manifest"], driver)):
+        of = best[name]["_manifest"]["instead_of"] if name in best else None
+        for other in sorted(best) if of else ():
+            if other != name and other not in bundled and of in (other, best[other]["_manifest"]["instead_of"]):
+                del best[other]
 
 
 def core_updates(releases, app_version, adir, no_driver=None, quick=False):

@@ -561,7 +561,7 @@
   "cores.mark_update": "! update {version}",
   "cores.mark_not_installed": "not installed",
   "cores.new_available": "New core available: {name} ({version})",
-  "cores.no_vulkan": "{name}: this console has no Vulkan driver, so the ordinary core is used.",
+  "cores.no_vulkan": "{name}: this console has no Vulkan driver, so another core is used.",
   "cores.needs_app": "{name} {version} requires updating PixelTether",
   "cores.repair": "Repair cores",
   "update.cores_only": "Only cores: {list}, {size}. Update?",
