@@ -12,6 +12,8 @@ Manifest fields of a core release (kind "core"), all checked by validate_core():
   stock_so (optional pinned stock emulator file: "<id>_pixeltether_stock.so", no _libretro suffix),
   systems [...], playlists {system: "*.lpl"}, es_ext {system: ".ext"}, muos_folders {system: [folder names]},
   files {arch: {"so": {sha256, size}, "info": {sha256, size}, "stock" (optional): {sha256, size}}}.
+  requires (optional): what the console must have, "vulkan" = a Vulkan driver (backend/vulkan.py); instead_of
+  (optional): the id of the ordinary core of the same system, which stays for consoles without it.
 Unknown systems are dropped (ignored), not fatal. Capabilities: what the app must provide. Every capability
 this app supports is self-contained in the core (it uses the existing link session / status files, as gpSP
 and Gambatte do); anything else is refused with "requires a newer PixelTether".
@@ -20,6 +22,11 @@ Reserved ids (no core yet, never shown to users): nes, snes, neogeo, n64.
 import json
 import os
 import re
+
+try:
+    from . import vulkan
+except ImportError:
+    import vulkan
 
 SCHEMA = 1
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,23}$")
@@ -42,7 +49,9 @@ KNOWN_SYSTEMS = ("gb", "gbc", "gba", "nes", "fds", "snes", "sfc", "neogeo", "neo
                  "genesis", "megadrive", "pce", "ngp", "ngpc", "ws", "wsc", "psx")
 # capability -> what this app provides for it ("self-contained": the core does the link flow itself over the
 # existing link session; the app only installs it and brings the link up)
-CAPABILITIES = {"link-serial": "self-contained", "link-ir": "self-contained", "rfu": "self-contained"}
+CAPABILITIES = {"link-serial": "self-contained", "link-ir": "self-contained", "rfu": "self-contained",
+                "solo": "no link"}
+REQUIREMENTS = ("vulkan",)
 KNOWN_CAPABILITIES = tuple(CAPABILITIES) + ("netplay-lockstep",)
 CATALOG_DIR = "catalog"
 # what a core release manifest says about the two built-in cores (packaging/components.py writes it from this)
@@ -126,6 +135,9 @@ def validate_core(m, raw_len=0):
         out["stock"] = m["stock"]
     else:
         out["stock"] = None
+    out["requires"] = _str(m, "requires", ID_RE) if m.get("requires") is not None else None
+    out["instead_of"] = _str(m, "instead_of", ID_RE) if m.get("instead_of") is not None else None
+    _need(out["instead_of"] != cid, "bad instead_of")
     sysl = m.get("systems")
     _need(isinstance(sysl, list) and 0 < len(sysl) <= MAX_LIST and all(isinstance(s, str) for s in sysl), "bad systems")
     out["systems"] = [s for s in sysl if s in KNOWN_SYSTEMS]            # unknown system -> ignored
@@ -150,7 +162,7 @@ def validate_core(m, raw_len=0):
 
 def supported(man):
     """(True, None) or (False, reason key) for a validated core manifest on this app."""
-    if man["capability"] not in CAPABILITIES:
+    if man["capability"] not in CAPABILITIES or man.get("requires") not in (None,) + REQUIREMENTS:
         return False, "msg.core_needs_newer_app"
     return True, None
 
@@ -207,9 +219,12 @@ def _variants(app_dir, arch):
 
 def merge_into(mod, app_dir):
     """Add the catalog cores to cores.py's tables (CORES, SYSTEM_CORE, PLAYLISTS, ES_EXT, MUOS_FOLDER_RE).
-    A system already served by a core keeps it. Returns the merged ids."""
+    A system already served by a core keeps it: a Vulkan core comes after the ordinary ones, but where the last look
+    found a driver (backend/vulkan.py) one that is ``instead_of`` another comes first. Returns the merged ids."""
     added = []
-    for cid, man in sorted(load(app_dir).items()):
+    cat = load(app_dir)
+    driver = any(m["requires"] for m in cat.values()) and (vulkan.cached(app_dir) or {}).get("driver")
+    for cid, man in sorted(cat.items(), key=lambda c: (1 if not c[1]["requires"] else 0 if driver and c[1]["instead_of"] else 2, c[0])):
         if cid in mod.CORES:
             continue
         mod.CORES[cid] = spec_of(man)

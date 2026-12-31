@@ -1,0 +1,140 @@
+diff --git a/src/common/vulkan/pipeline.c b/src/common/vulkan/pipeline.c
+index a49f632..62b2725 100644
+--- a/src/common/vulkan/pipeline.c
++++ b/src/common/vulkan/pipeline.c
+@@ -256,6 +256,7 @@ void vulkan_descriptor_set_texture(VkDescriptorSet set, uint32_t binding, VkImag
+ 
+ VkPipelineCache g_vulkan_pipeline_cache;
+ static char     s_cache_path[2048]; /* empty if it is not kept */
++static size_t   s_cache_size;       /* what the file has */
+ 
+ /* The start of it, which is packed like this whatever the driver */
+ #define CACHE_HEADER_SIZE (16u + VK_UUID_SIZE)
+@@ -311,6 +312,7 @@ static void *read_cache(size_t *size)
+ void vulkan_pipeline_cache_open(const char *directory)
+ {
+    s_cache_path[0]         = '\0';
++   s_cache_size            = 0;
+    g_vulkan_pipeline_cache = VK_NULL_HANDLE;
+    if (directory[0])
+    {
+@@ -333,7 +335,10 @@ void vulkan_pipeline_cache_open(const char *directory)
+       if (file_view_open(&file, s_cache_path))
+       {
+          if (is_cache_usable(file.data, file.size))
++         {
+             g_vulkan_pipeline_cache = create_cache(file.data, file.size);
++            s_cache_size            = file.size;
++         }
+          else
+             Log_Writef(s_channel, s_channel, LOGLEVEL_WARNING, "'%s' is from another driver or damaged",
+                   s_cache_path);
+@@ -344,18 +349,27 @@ void vulkan_pipeline_cache_open(const char *directory)
+       g_vulkan_pipeline_cache = create_cache(NULL, 0);
+ }
+ 
+-void vulkan_pipeline_cache_close(void)
++void vulkan_pipeline_cache_save(void)
+ {
+-   if (g_vulkan_pipeline_cache == VK_NULL_HANDLE)
++   size_t size;
++   void  *data;
++   if (!s_cache_path[0] || !(data = read_cache(&size)))
+       return;
+-   if (s_cache_path[0])
++   if (size != s_cache_size)
+    {
+-      size_t size;
+-      void  *data = read_cache(&size);
+-      if (data && !filestream_write_file_atomic(s_cache_path, data, (int64_t)size))
++      if (filestream_write_file_atomic(s_cache_path, data, (int64_t)size))
++         s_cache_size = size;
++      else
+          Log_Writef(s_channel, s_channel, LOGLEVEL_ERROR, "Failed to write '%s'", s_cache_path);
+-      free(data);
+    }
++   free(data);
++}
++
++void vulkan_pipeline_cache_close(void)
++{
++   if (g_vulkan_pipeline_cache == VK_NULL_HANDLE)
++      return;
++   vulkan_pipeline_cache_save();
+    vkDestroyPipelineCache(g_vulkan.device, g_vulkan_pipeline_cache, NULL);
+    g_vulkan_pipeline_cache = VK_NULL_HANDLE;
+ }
+diff --git a/src/common/vulkan/pipeline.h b/src/common/vulkan/pipeline.h
+index 59c2979..857df7d 100644
+--- a/src/common/vulkan/pipeline.h
++++ b/src/common/vulkan/pipeline.h
+@@ -67,6 +67,7 @@ extern VkPipelineCache g_vulkan_pipeline_cache;
+ /* directory ends with a separator; nothing is kept if it is empty. */
+ void vulkan_pipeline_cache_open(const char *directory);
+ void vulkan_pipeline_cache_close(void);
++void vulkan_pipeline_cache_save(void); /* now, where it has more than the file */
+ /* One of its own for another thread, with what is in there now, and then what that added put back. */
+ VkPipelineCache vulkan_pipeline_cache_split(void);
+ void vulkan_pipeline_cache_join(VkPipelineCache cache);
+diff --git a/src/core/gpu_hw_vulkan.c b/src/core/gpu_hw_vulkan.c
+index 5746834..22ed9fd 100644
+--- a/src/core/gpu_hw_vulkan.c
++++ b/src/core/gpu_hw_vulkan.c
+@@ -610,26 +610,15 @@ static bool compile_batch_pipelines(GPUTextureFilter filter, bool true_color, bo
+    return true;
+ }
+ 
+-/* The worker makes the pipelines of batches for every filter, from the one in use on, so that it does not take a
+- * while when a game first uses one, or the filter changes. */
++/* The worker makes the pipelines of batches for the filter in use. Not for the others: on a small console that is minutes of
++ * one core for pictures nobody asked for. */
+ static void run_worker(void *data)
+ {
+-   const unsigned first            = (unsigned)g_gpu_hw.texture_filter;
+-   const bool     true_color       = g_gpu_hw.true_color;
+-   const bool     scaled_dithering = g_gpu_hw.scaled_dithering;
+-   unsigned       i;
+-
+    (void)data;
+    thread_lower_priority();
+-   for (i = 0; i < (unsigned)GPU_TEXTURE_FILTER_COUNT; i++)
+-   {
+-      const GPUTextureFilter filter = (GPUTextureFilter)((first + i) % (unsigned)GPU_TEXTURE_FILTER_COUNT);
+-      if (!g_gpu_hw.supports_dual_source_blend && GPU_HW_FILTER_BLENDS(filter))
+-         continue;
+-      if (!compile_batch_pipelines(filter, true_color, scaled_dithering, s_vk.worker_cache, &s_vk.worker_quit))
+-         return;
+-   }
+-   s_vk.all_compiled = true;
++   if (compile_batch_pipelines(g_gpu_hw.texture_filter, g_gpu_hw.true_color, g_gpu_hw.scaled_dithering,
++            s_vk.worker_cache, &s_vk.worker_quit))
++      __atomic_store_n(&s_vk.all_compiled, true, __ATOMIC_RELEASE);
+ }
+ 
+ static void start_worker(void)
+@@ -1512,6 +1501,12 @@ static void update_display(void)
+    const uint32_t                 height     = crtc->display_vram_height * scale;
+ 
+    end_pass();
++   /* All made: into the file now, not only at the end, for a console that is switched off mid-game. */
++   if (s_vk.worker && __atomic_load_n(&s_vk.all_compiled, __ATOMIC_ACQUIRE))
++   {
++      stop_worker();
++      vulkan_pipeline_cache_save();
++   }
+    gpu_set_display_parameters();
+    if (GPU_IS_DISPLAY_DISABLED())
+    {
+diff --git a/src/core/system.c b/src/core/system.c
+index a3848a5..d0273de 100644
+--- a/src/core/system.c
++++ b/src/core/system.c
+@@ -614,6 +614,8 @@ static bool boot_content(const system_boot_parameters_t *params, cd_image_t **me
+          Log_Writef(s_channel, s_channel, LOGLEVEL_ERROR, "The OpenBIOS that is built in does not decode");
+          return false;
+       }
++      host_osd_message(8.0f, "No PlayStation BIOS found: using the free one built in, some games may fail. "
++            "Put yours (scph5501.bin, scph5502.bin...) in the BIOS folder.");
+    }
+    return true;
+ }

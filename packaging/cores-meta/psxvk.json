@@ -1,0 +1,24 @@
+{
+ "capability": "solo",
+ "es_ext": {
+  "psx": ".chd"
+ },
+ "label": "PixelTether (PS1 Vulkan)",
+ "muos_folders": {
+  "psx": [
+   "Sony PlayStation",
+   "Sony - PlayStation",
+   "PSX",
+   "PS1"
+  ]
+ },
+ "name": "PS1 Vulkan",
+ "playlists": {
+  "psx": "Sony - PlayStation.lpl"
+ },
+ "requires": "vulkan",
+ "stock": "pcsx_rearmed_libretro.so",
+ "systems": [
+  "psx"
+ ]
+}

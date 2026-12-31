@@ -310,6 +310,7 @@ int main(void)
   if (!strcmp(sc, "drcdiff")) {
     for (int t = 0; t < 750 && !(C[0].m_drc && C[1].m_drc); t++) usleep(20000);
     CHECK(C[0].m_drc && C[1].m_drc, "different dynarecs / emulation settings: both refuse with the settings message ('%s' / '%s')", C[0].last, C[1].last);
+    for (int t = 0; t < 100 && (C[0].state || C[1].state); t++) usleep(20000);   /* the message comes first, the state with the end of that frame */
     CHECK(C[0].state == 0 && C[1].state == 0, "no link, both back to normal play");
     goto out;
   }

@@ -94,6 +94,7 @@ It has these parts:
 | **gpSP PixelTether core** (GBA, 2.3.13) | *Two local GBAs* link mode (cable or Wireless Adapter): each console runs **both** GBAs (yours, plus a hidden copy of your friend's) in perfect sync, with the fast recompiler (DRC) on. Also joins 2–4 player GBA **phone rooms** (gpSP 2.x). |
 | **Gambatte PixelTether core** (GB/GBC, 1.3.14) | *Direct Link Auto*: the classic serial link plus GBC infrared over an authenticated connection. |
 | **NES / SNES / Neo Geo link cores** (1.1.0) | Installed through *Check for update*: 2-player lockstep link wrapping the stock FCEUmm, Snes9x or FBNeo core (keeps the guest's own `.srm` save untouched during the link). |
+| **N64 and PS1 Vulkan cores** (source only, not released) | Emulators that draw with Vulkan, for consoles with a Vulkan driver. *PC-tested, not yet run on a console.* See [docs/VULKAN-CORES.md](docs/VULKAN-CORES.md). |
 | **PixelTether Room** (Android, `android-v0.4.19`) | Optional Android 10+ (arm64) app that opens a Wi-Fi Direct room and runs the GBA link server for 2 to 4 players (with the phone optionally playing as Player 1). *PC-tested, not yet confirmed on a phone.* |
 
 ### Meet Pixelthe
@@ -840,6 +841,7 @@ Tiene estas partes:
 | **Core gpSP PixelTether** (GBA, 2.3.13) | Modo *Two local GBAs* (cable o Wireless Adapter): cada consola ejecuta **las dos** GBA (la tuya y una copia oculta de la de tu amigo) perfectamente sincronizadas, con el recompilador rápido (DRC) activo. También se une a **salas del celular** de 2 a 4 jugadores en GBA (gpSP 2.x). |
 | **Core Gambatte PixelTether** (GB/GBC, 1.3.14) | *Direct Link Auto*: el enlace serie clásico más el infrarrojo de GBC sobre una conexión autenticada. |
 | **Cores de enlace NES / SNES / Neo Geo** (1.1.0) | Se instalan desde *Buscar actualización*: enlace lockstep de 2 jugadores sobre el core original FCEUmm, Snes9x o FBNeo (mantiene intacto el `.srm` propio del invitado durante el enlace). |
+| **Núcleos Vulkan de N64 y PS1** (solo código, sin publicar) | Emuladores que dibujan con Vulkan, para consolas con driver Vulkan. *Probados en PC, aún no en una consola.* Ver [docs/VULKAN-CORES.md](docs/VULKAN-CORES.md) (en inglés). |
 | **PixelTether Room** (Android, `android-v0.4.19`) | App opcional de Android 10+ (arm64) que abre una sala Wi-Fi Direct y corre el servidor de enlace de GBA para 2 a 4 jugadores (con el celular jugando opcionalmente como Jugador 1). *Probado en PC, aún sin confirmar en un celular.* |
 
 ### Conoce a Pixelthe

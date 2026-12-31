@@ -279,8 +279,13 @@ enum { M_WAITING = 0, M_WAIT_NOLINK, M_LINKED_P1, M_LINKED_P2, M_CANCELLED, M_EN
 #endif
 
 #ifdef PTL_SYS_N64
+#ifdef PTL_SYS_N64VK
+#define PTL_MSG_DRC_EN "Cannot link: the N64 emulation settings or the GPU differ. Same N64 core options on both; if the consoles differ, Picture or Speed: Fast on both. Then reload the game"
+#define PTL_MSG_DRC_ES "No se puede enlazar: ajustes de N64 o GPU distintos. Mismas opciones del core en las dos; si las consolas son distintas, Picture or Speed: Fast en ambas. Luego recarga el juego"
+#else
 #define PTL_MSG_DRC_EN "Cannot link: the N64 emulation settings differ (kind of device, dynarec / CPU core, RDP and RSP plugins, framebuffer options). Both devices need the same kind and the same N64 core options (change them, then reload the game)."
 #define PTL_MSG_DRC_ES "No se puede enlazar: la configuración de emulación N64 es distinta (tipo de dispositivo, dynarec / núcleo de CPU, plugins RDP y RSP, opciones de framebuffer). Los dos dispositivos necesitan el mismo tipo y las mismas opciones del core N64 (cámbialas y vuelve a cargar el juego)."
+#endif
 #else
 #define PTL_MSG_DRC_EN "Cannot link: a 32-bit and a 64-bit device cannot play PS1 together: use the same kind of device."
 #define PTL_MSG_DRC_ES "No se puede enlazar: un dispositivo de 32 bits y uno de 64 bits no pueden jugar PS1 juntos: usa el mismo tipo de dispositivo."
@@ -544,14 +549,28 @@ static int16_t n64_synth(unsigned port, unsigned device, unsigned index, unsigne
     if (index == RETRO_DEVICE_INDEX_ANALOG_LEFT) {
       if (id == RETRO_DEVICE_ID_ANALOG_X) return (int16_t)(uint16_t)(p >> 16);
       if (id == RETRO_DEVICE_ID_ANALOG_Y) return (int16_t)(uint16_t)(p >> 32);
+#ifndef PTL_SYS_N64VK
     } else if (index == RETRO_DEVICE_INDEX_ANALOG_RIGHT) {      /* the C buttons as a fully pushed right stick */
       if (id == RETRO_DEVICE_ID_ANALOG_X) return (b & N_CL) ? -0x7FFF : (b & N_CR) ? 0x7FFF : 0;
       if (id == RETRO_DEVICE_ID_ANALOG_Y) return (b & N_CU) ? -0x7FFF : (b & N_CD) ? 0x7FFF : 0;
+#endif
     }
     return 0;
   }
   if (dev != RETRO_DEVICE_JOYPAD) return 0;
   unsigned m = 0;
+#ifdef PTL_SYS_N64VK
+  /* its independent layout: every button on one of its own */
+  if (b & N_CR) m |= 1u << RETRO_DEVICE_ID_JOYPAD_R;
+  if (b & N_CL) m |= 1u << RETRO_DEVICE_ID_JOYPAD_L;
+  if (b & N_CD) m |= 1u << RETRO_DEVICE_ID_JOYPAD_A;
+  if (b & N_CU) m |= 1u << RETRO_DEVICE_ID_JOYPAD_X;
+  if (b & N_L) m |= 1u << RETRO_DEVICE_ID_JOYPAD_SELECT;
+  if (b & N_R) m |= 1u << RETRO_DEVICE_ID_JOYPAD_R2;
+#else
+  if (b & N_L) m |= 1u << RETRO_DEVICE_ID_JOYPAD_L;
+  if (b & N_R) m |= 1u << RETRO_DEVICE_ID_JOYPAD_R;
+#endif
   if (b & N_A) m |= 1u << RETRO_DEVICE_ID_JOYPAD_B;
   if (b & N_B) m |= 1u << RETRO_DEVICE_ID_JOYPAD_Y;
   if (b & N_Z) m |= 1u << RETRO_DEVICE_ID_JOYPAD_L2;
@@ -560,8 +579,6 @@ static int16_t n64_synth(unsigned port, unsigned device, unsigned index, unsigne
   if (b & N_DD) m |= 1u << RETRO_DEVICE_ID_JOYPAD_DOWN;
   if (b & N_DL) m |= 1u << RETRO_DEVICE_ID_JOYPAD_LEFT;
   if (b & N_DR) m |= 1u << RETRO_DEVICE_ID_JOYPAD_RIGHT;
-  if (b & N_L) m |= 1u << RETRO_DEVICE_ID_JOYPAD_L;
-  if (b & N_R) m |= 1u << RETRO_DEVICE_ID_JOYPAD_R;
   if (id == RETRO_DEVICE_ID_JOYPAD_MASK) return (int16_t)m;
   return id < 16 ? (int16_t)((m >> id) & 1u) : 0;
 }
@@ -585,11 +602,11 @@ static ptl_pad_t n64_local(uint16_t ret)
 {
   char v[16];
   if (n64m.age++ % 120 == 0) {
-    n64m.alt = get_frontend_opt("mupen64plus-alt-map", v, sizeof(v)) && strcmp(v, "False");
-    n64m.c[0] = n64_cmap("mupen64plus-r-cbutton", RETRO_DEVICE_ID_JOYPAD_A);
-    n64m.c[1] = n64_cmap("mupen64plus-l-cbutton", RETRO_DEVICE_ID_JOYPAD_Y);
-    n64m.c[2] = n64_cmap("mupen64plus-d-cbutton", RETRO_DEVICE_ID_JOYPAD_B);
-    n64m.c[3] = n64_cmap("mupen64plus-u-cbutton", RETRO_DEVICE_ID_JOYPAD_X);
+    n64m.alt = get_frontend_opt(N64_OPT "alt-map", v, sizeof(v)) && strcmp(v, "False") && strcmp(v, "disabled");
+    n64m.c[0] = n64_cmap(N64_OPT "r-cbutton", RETRO_DEVICE_ID_JOYPAD_A);
+    n64m.c[1] = n64_cmap(N64_OPT "l-cbutton", RETRO_DEVICE_ID_JOYPAD_Y);
+    n64m.c[2] = n64_cmap(N64_OPT "d-cbutton", RETRO_DEVICE_ID_JOYPAD_B);
+    n64m.c[3] = n64_cmap(N64_OPT "u-cbutton", RETRO_DEVICE_ID_JOYPAD_X);
   }
 #define RB(x) (((ret) >> RETRO_DEVICE_ID_JOYPAD_##x) & 1u)
   unsigned w = 0;
@@ -923,15 +940,23 @@ static char sys_drc[96];   /* dynarec / emulation settings of this device, part 
  * is in it too: the dynarecs and the GPU drivers of other architectures are not interchangeable. */
 static void n64_snapshot_ident(void)
 {
+#ifdef PTL_SYS_N64VK
+  static const char *const keys[] = { "cpucore", "gfxplugin", "rspplugin", "gliden64-EnableFBEmulation",
+    "gliden64-EnableCopyColorToRDRAM", "gliden64-EnableCopyDepthToRDRAM", "gliden64-EnableCopyColorFromRDRAM",
+    "gliden64-EnableCopyAuxToRDRAM", "gliden64-EnableN64DepthCompare", "virefresh", "count-per-op", "disable_expmem", "64dd-hardware",
+    "pixeltether-mode", NULL };
+  static const char *const dflt[] = { "dynamic_recompiler", "gliden64", "auto" };
+#else
   static const char *const keys[] = { "cpucore", "rdp-plugin", "rsp-plugin", "ThreadedRenderer", "EnableFBEmulation",
     "EnableCopyAuxToRDRAM", "EnableCopyColorToRDRAM", "EnableCopyColorFromRDRAM", "EnableCopyDepthToRDRAM", "Framerate",
     "virefresh", "CountPerOp", "CountPerOpDenomPot", "ForceDisableExtraMem", "IgnoreTLBExceptions", NULL };
   static const char *const dflt[] = { "dynamic_recompiler", "gliden64", "hle" };   /* the core's own defaults */
+#endif
   char all[1024] = "", val[96], key[96], cpu[24], rdp[24], rsp[24], hx[65];
   uint8_t raw[32];
   size_t k = 0;
   for (unsigned i = 0; keys[i]; i++) {
-    snprintf(key, sizeof(key), "mupen64plus-%s", keys[i]);
+    snprintf(key, sizeof(key), N64_OPT "%s", keys[i]);
     if (!get_frontend_opt(key, val, sizeof(val))) snprintf(val, sizeof(val), "%s", i < 3 ? dflt[i] : "-");
     int n = snprintf(all + k, sizeof(all) - k, "%s=%s;", keys[i], val);
     if (n > 0 && k + (size_t)n < sizeof(all)) k += (size_t)n;
@@ -953,6 +978,18 @@ static void n64_snapshot_ident(void)
   snprintf(sys_drc, sizeof(sys_drc), "%s/%s/%s/%s/%.8s", arch, cpu, rdp, rsp, hx);
   pt_li_logf("N64 emulation settings %s: %s", sys_drc, all);
 }
+#ifdef PTL_SYS_N64VK
+/* the cycles an instruction this game runs with here: the emulator says it once it runs (its option, the player's list of
+ * games or its catalog), and two consoles with different ones are not the same N64; and the GPU, when what it draws gets
+ * into the game's memory ("any" when it does not) */
+static void n64_speed_ident(void)
+{
+  const char *q = getenv("PTVK_N64_STEP"), *gpu = getenv("PTVK_N64_GPU");
+  char *at = strstr(sys_drc, "/x");
+  size_t n = at ? (size_t)(at - sys_drc) : strlen(sys_drc);
+  snprintf(sys_drc + n, sizeof(sys_drc) - n, "/x%.7s/g%.6s", q ? q : "?", gpu ? gpu : "?");
+}
+#endif
 #endif
 #ifdef PTL_SYS_PSX
 /* PCSX-ReARMed's recompiler differs across the pinned builds: armhf and arm64 (also the Android build) use its
@@ -978,10 +1015,10 @@ static void psx_refresh_drc(void)
 static void ident_text(char *out, size_t len)
 {
 #ifdef PTL_HAS_DRC
-  snprintf(out, len, "sys=%s\ncore=%s\ndrc=%s\nrom=%s\nbios=%s\nver=%s\ndelay=%d\n", PTL_ID, S.ident, sys_drc,
+  snprintf(out, len, "sys=%s\ncore=%s\ndrc=%s\nrom=%s\nbios=%s\nver=%s\ndelay=%d\n", PTL_LINK_SYS, S.ident, sys_drc,
            rom_sha, bios_sha, PTL_VERSION, PTL_DELAY);
 #else
-  snprintf(out, len, "sys=%s\ncore=%s\nrom=%s\nbios=%s\nver=%s\ndelay=%d\n", PTL_ID, S.ident, rom_sha, bios_sha,
+  snprintf(out, len, "sys=%s\ncore=%s\nrom=%s\nbios=%s\nver=%s\ndelay=%d\n", PTL_LINK_SYS, S.ident, rom_sha, bios_sha,
            PTL_VERSION, PTL_DELAY);
 #endif
 }
@@ -1010,7 +1047,7 @@ static int ident_line(const char *t, const char *k, char *out, size_t len)
 static int ident_check(const char *peer)
 {
   char v[256];
-  if (!ident_line(peer, "sys", v, sizeof(v)) || strcmp(v, PTL_ID)) return M_DIFF_SYSTEM;
+  if (!ident_line(peer, "sys", v, sizeof(v)) || strcmp(v, PTL_LINK_SYS)) return M_DIFF_SYSTEM;
   if (!ident_line(peer, "core", v, sizeof(v)) || strcmp(v, S.ident)) return M_DIFF_CORE;
 #ifdef PTL_HAS_DRC
   if (!ident_line(peer, "drc", v, sizeof(v)) || strcmp(v, sys_drc)) return M_DIFF_DRC;
@@ -1329,7 +1366,7 @@ static char *pack_opts(size_t *out_len)
     nt++;
   }
   pthread_mutex_unlock(&opt_lock);
-  opt_set_kv(tmp, &nt, PTL_MAX_OPTS, "mupen64plus-alt-map", "False");
+  opt_set_kv(tmp, &nt, PTL_MAX_OPTS, N64_OPT "alt-map", N64_LINK_MAP);
   for (unsigned i = 0; i < nt; i++) {
     int n = snprintf(o + k, cap - k, "%s=%s\n", tmp[i].k, tmp[i].v);
     if (n < 0 || (size_t)n >= cap - k) break;
@@ -1567,7 +1604,7 @@ static void room_start_info(const struct pt_li_phone_info *pi)
   memcpy(cc.key, rkey, 32);
   cc.name = rm_name;
   cc.lockstep = 1;
-  cc.sys_id = PTL_ID;
+  cc.sys_id = PTL_LINK_SYS;
 #ifdef PTL_HAS_DRC
   snprintf(rm_core, sizeof(rm_core), "%.*s [drc:%s]", (int)(sizeof(rm_core) - 48), S.ident, sys_drc);
   cc.core_ident = rm_core;
@@ -1887,6 +1924,9 @@ static void start_wait(void)
   /* Re-read live pcsx_rearmed_drc / pcsx_rearmed_bios options on the main thread before linking. */
   psx_refresh_drc();
   find_bios(NULL);
+#endif
+#ifdef PTL_SYS_N64VK
+  n64_speed_ident();
 #endif
   net_stop();
   room_stop();

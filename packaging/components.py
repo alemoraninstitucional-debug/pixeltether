@@ -59,6 +59,8 @@ def core_manifest(cid, core_dir, min_app, asset):
     if meta is None:
         with open(os.path.join(core_dir, "core-meta.json")) as f:
             meta = json.load(f)
+        if not meta.get("stock"):               # muOS lists our core beside this one: without it nobody could choose it
+            raise SystemExit("%s: core-meta.json names no stock core" % cid)
     so, info = "%s_pixeltether_libretro.so" % cid, "%s_pixeltether_libretro.info" % cid
     files, ver = {}, None
     for arch in sorted(os.listdir(core_dir)):

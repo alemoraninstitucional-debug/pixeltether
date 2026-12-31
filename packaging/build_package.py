@@ -19,7 +19,7 @@ import zlib
 FIXED_TIME = (2026, 1, 1, 0, 0, 0)
 HERE = os.path.dirname(os.path.abspath(__file__))
 MARKS = re.compile(rb"nintendo|game[ _-]?boy", re.I)
-VERSION = "0.10.20"
+VERSION = "0.10.21"
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "app", "pixeltether", "backend"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import components  # noqa: E402
@@ -286,6 +286,12 @@ def main():
         dest = os.path.join(tree, "bin", arch)
         os.makedirs(dest, exist_ok=True)
         shutil.copyfile(found, os.path.join(dest, "pt_probe"))
+        # is there a Vulkan driver (backend/vulkan.py): tools/build_ptvk.sh
+        vk = next((p for p in (os.path.join(root, "build/ptvk-%s/ptvk_probe" % s) for s in suffixes) if os.path.isfile(p)), None)
+        if vk:
+            shutil.copyfile(vk, os.path.join(dest, "ptvk_probe"))
+        else:
+            notes.append("WARNING: no ptvk_probe for %s (tools/build_ptvk.sh): the Vulkan cores are not offered there" % arch)
     with open(os.path.join(tree, "BUILD-ID"), "w") as f:     # read by the updater / status screen (diagnostic)
         f.write(build_id(tree) + "\n")
     notes.append("build id: %s" % open(os.path.join(tree, "BUILD-ID")).read().strip())

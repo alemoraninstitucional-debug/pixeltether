@@ -51,6 +51,7 @@ import zipfile
 
 import corecatalog
 import coreversion
+import vulkan
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -441,7 +442,9 @@ def check(fetcher=None, timeout=TIMEOUT):
         raise UpdateError("msg.update_no_asset", "%s has no %s package" % (best["tag_name"], var))
     out["app_update"] = out["update"]
     out["cores"] = {k: {"bundled": v} for k, v in coreversion.bundled_versions(adir).items()}
-    ups, unsupported = core_updates(data, cur, adir)
+    no_driver = []
+    ups, unsupported = core_updates(data, cur, adir, no_driver, quick=timeout < TIMEOUT)
+    out["core_no_driver"] = no_driver
     for u in ups:
         c = out["cores"].setdefault(u["core"], {})
         c["latest"], c["name"], c["new"] = u["version"], u["name"], u["new"]
@@ -462,11 +465,48 @@ def check(fetcher=None, timeout=TIMEOUT):
     return out
 
 
-def core_updates(releases, app_version, adir):
+def _frontend_arch(adir):
+    """The ABI of the RetroArch this console starts (retroarch.py), or None."""
+    try:
+        import cores
+        return cores.Ctx(os.environ.get("PIXELTETHER_FW_ROOT") or "/", adir).arch
+    except Exception as e:                      # never in the way of an update check
+        _log("check: frontend not known (%s)" % e)
+        return None
+
+
+def _drop_by_console(best, adir, bundled, no_driver, quick):
+    """What this console cannot use goes out of ``best``: cores without a build for its frontend, and of a Vulkan core
+    and the ordinary one of the same system, the one that does not fit (the ordinary one is not taken from who has it)."""
+    if not any(u["_manifest"]["requires"] or len(u["_manifest"]["files"]) == 1 for u in best.values()):
+        return
+    arch = _frontend_arch(adir)
+    for name in sorted(best):
+        if arch and arch not in best[name]["_manifest"]["files"]:
+            _log("check: %s has no %s build: not offered" % (name, arch))
+            del best[name]
+    if not any(u["_manifest"]["requires"] for u in best.values()):
+        return
+    vk = (vulkan.cached(adir) if quick else None) or vulkan.detect(adir, arch)
+    _log("check: Vulkan driver: %s" % (vk["gpu"] or "yes" if vk["driver"] else "none"))
+    for name in sorted(best):
+        man = best[name]["_manifest"] if name in best else None
+        if not man or not man["requires"]:
+            continue
+        if not vk["driver"]:
+            if name not in bundled:
+                no_driver.append({"core": name, "name": man["name"], "instead_of": man["instead_of"]})
+                del best[name]
+        elif man["instead_of"] in best and man["instead_of"] not in bundled:
+            del best[man["instead_of"]]
+
+
+def core_updates(releases, app_version, adir, no_driver=None, quick=False):
     """(updates, unsupported): the newest core release per core id that is newer than the core the app carries
     (or a core the app does not have yet). A core release counts only with a valid manifest whose core /
     version match its tag and whose asset is attached; anything else is skipped (logged). A newer core that
-    needs a newer app (min_app, or a capability this app does not provide) goes to ``unsupported``."""
+    needs a newer app (min_app, or a capability this app does not provide) goes to ``unsupported``. Vulkan cores left
+    out because the console has no driver are added to ``no_driver``; ``quick``: the last answer about it will do."""
     bundled = coreversion.bundled_versions(adir)
     best, unsup = {}, {}
     for r in releases:
@@ -500,6 +540,7 @@ def core_updates(releases, app_version, adir):
                           "asset": {"name": asset.get("name"), "size": asset.get("size"),
                                     "digest": asset.get("digest") or None},
                           "_url": asset["browser_download_url"], "_manifest": man}
+    _drop_by_console(best, adir, bundled, no_driver if no_driver is not None else [], quick)
     out = []
     for name in sorted(best):
         b = coreversion.parse(bundled.get(name) or "0.0.0")

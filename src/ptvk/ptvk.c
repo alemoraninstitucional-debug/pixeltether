@@ -1,0 +1,1235 @@
+/* ptvk: the PixelTether Vulkan cores (N64, PS1), GPL-2.0-or-later. From SP Kit's vkbridge.
+ *
+ * The emulator linked into this file has a Vulkan renderer, which needs a driver and a frontend with Vulkan. This finds the driver (ptvk_driver.c) and then, in this order:
+ *   - the frontend has Vulkan and would use that same driver: the core draws on the frontend's device, no copies;
+ *   - it has not: the core draws on a device of its own, and the frontend gets an ordinary XRGB8888 picture;
+ *   - there is no driver: the core draws with the processor, and the player is told. It always starts.
+ * PTVK_DRIVER=file|none and PTVK_PRESENT=own|frontend decide by hand; `ptvk_probe` says what it finds. */
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <pthread.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <errno.h>
+#include <stddef.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+#include <libretro.h>
+#define VK_NO_PROTOTYPES
+#include <libretro_vulkan.h>
+#include "ptvk_driver.h"
+
+#define SLOTS 3
+
+static void say(const char *f, ...)
+{
+	va_list a;
+	va_start(a, f);
+	fputs("[ptvk] ", stderr);
+	vfprintf(stderr, f, a);
+	fputc('\n', stderr);
+	va_end(a);
+}
+
+/* ---- the real core */
+struct kv { const char *key, *value; };
+#define PTVK_VERSION "1.0.0"
+#if defined(PTVK_SYS_PSX)	/* installed as it is; the N64 one has the link core in front (src/ptlock), which says its own */
+__attribute__((used)) const char ptvk_core_id[] = "PixelTether-core psxvk " PTVK_VERSION;
+#endif
+#if defined(PTVK_SYS_N64)
+#define WHAT "N64"
+#define SHORT "n64"
+#define KEY_METER "parallel-n64-pixeltether-meter"
+#define KEY_MODE "parallel-n64-pixeltether-mode"
+static const struct kv vulkan_set[] = { { "parallel-n64-gfxplugin", "gliden64" }, { "parallel-n64-gliden64-API", "vulkan" }, { 0 } };
+static const struct kv plain_set[] = { { "parallel-n64-gfxplugin", "angrylion" }, { 0 } };
+#elif defined(PTVK_SYS_PSX)
+#define WHAT "PS1"
+#define SHORT "psx"
+#define KEY_METER "swanstation_PixelTether_Meter"
+static const struct kv vulkan_set[] = { { "swanstation_GPU_Renderer", "Vulkan" }, { 0 } };
+static const struct kv plain_set[] = { { "swanstation_GPU_Renderer", "Software" }, { 0 } };
+#else
+#error "PTVK_SYS_N64 or PTVK_SYS_PSX"
+#endif
+/* Starting values where ours differ from the core's own; what the player chooses still wins. */
+static const struct kv defaults[] = {
+#if defined(PTVK_SYS_N64)
+	{ "parallel-n64-screensize", "640x480" },
+#endif
+	{ 0 } };
+/* Options of our own, shown before the emulator's. The link core compares and sends KEY_MODE like any other. */
+static const struct own { const char *key, *desc, *info; struct retro_core_option_value v[4]; const char *def; } own_options[] = {
+#if defined(PTVK_SYS_N64)
+	{ KEY_MODE, "PixelTether: Picture or Speed (Restart)", "Balanced: every option below as it is chosen. Fast: leaves out copies and effects "
+	  "few games need, whatever is chosen below. Faithful: the slowest and closest to the console. Linked consoles need the same one.",
+	  { { "balanced", "Balanced" }, { "fast", "Fast" }, { "faithful", "Faithful" }, { 0 } }, "balanced" },
+#endif
+	{ KEY_METER, "PixelTether: Write Speed Report", "Writes what each frame waits for (processor, GPU, copies) to PixelTether/meter-" SHORT ".txt in the "
+	  "system (BIOS) folder.", { { "disabled", "Off" }, { "enabled", "On" }, { 0 } }, "disabled" },
+};
+#define N_OWN (sizeof own_options / sizeof *own_options)
+#if defined(PTVK_SYS_N64)
+#define G "parallel-n64-gliden64-"
+static const struct kv fast_set[] = { { G "EnableCopyColorToRDRAM", "Off" }, { G "EnableCopyDepthToRDRAM", "Off" }, { G "EnableCopyAuxToRDRAM", "False" },
+	{ G "EnableCopyColorFromRDRAM", "False" }, { G "EnableN64DepthCompare", "False" }, { G "EnableHWLighting", "False" },
+	{ G "EnableLODEmulation", "False" }, { G "MultiSampling", "0" }, { G "FXAA", "0" }, { 0 } };
+static const struct kv faithful_set[] = { { G "EnableCopyColorToRDRAM", "Sync" }, { G "EnableCopyDepthToRDRAM", "Software" }, { G "EnableCopyAuxToRDRAM", "True" },
+	{ G "EnableN64DepthCompare", "False" }, { G "EnableLODEmulation", "True" }, { 0 } };
+#undef G
+/* Games whose pictures come out wrong without the copies to RDRAM (Banjo's jigsaw and Perfect Dark's blur, compared here picture by
+ * picture; their sequels share the engine): "fast" leaves them theirs. By the cartridge's code: Banjo-Kazooie, Banjo-Tooie, DK64, Perfect Dark */
+static const char needs_copies[][3] = { "BK", "B7", "DO", "PD" };
+/* and those that get pictures into RDRAM whatever the options (Mario Kart 64's screen, Paper Mario's) */
+static const char always_copies[][3] = { "KT", "MQ" };
+static bool copies_needed, copies_anyway;
+static bool cartridge_is(const uint8_t *h, const char *c)	/* byte orders: z64, v64, n64 */
+{
+	return h[0] == 0x80 ? h[0x3c] == c[0] && h[0x3d] == c[1] : h[0] == 0x37 ? h[0x3d] == c[0] && h[0x3c] == c[1] :
+		h[0] == 0x40 && h[0x3f] == c[0] && h[0x3e] == c[1];
+}
+static void read_cartridge(const struct retro_game_info *g)
+{
+	uint8_t h[64];
+	FILE *f;
+	size_t i, n = 0;
+	copies_needed = copies_anyway = false;
+	if (g && g->data && g->size >= sizeof h)
+		n = sizeof h, memcpy(h, g->data, n);
+	else if (g && g->path && (f = fopen(g->path, "rb"))) {
+		n = fread(h, 1, sizeof h, f);
+		fclose(f);
+	}
+	if (n != sizeof h)
+		return;
+	for (i = 0; i < sizeof needs_copies / sizeof *needs_copies; i++)
+		copies_needed |= cartridge_is(h, needs_copies[i]);
+	for (i = 0; i < sizeof always_copies / sizeof *always_copies; i++)
+		copies_anyway |= cartridge_is(h, always_copies[i]);
+}
+#endif
+static const char *lookup(const struct kv *t, const char *key)
+{
+	for (; t->key; t++)
+		if (!strcmp(t->key, key))
+			return t->value;
+	return NULL;
+}
+/* The emulator is in this same file: its own retro_* functions are renamed to core_retro_* when it is linked
+ * (tools/build_ptvk.sh), so that ours are the ones a frontend sees. */
+#define CORE_FUNCTIONS(X) X(retro_init) X(retro_deinit) X(retro_api_version) X(retro_get_system_info) \
+	X(retro_get_system_av_info) X(retro_set_audio_sample) X(retro_set_audio_sample_batch) X(retro_set_input_poll) \
+	X(retro_set_input_state) X(retro_set_controller_port_device) X(retro_reset) X(retro_run) X(retro_serialize_size) \
+	X(retro_serialize) X(retro_unserialize) X(retro_cheat_reset) X(retro_cheat_set) X(retro_get_region) \
+	X(retro_get_memory_data) X(retro_get_memory_size) X(retro_set_environment) X(retro_set_video_refresh) \
+	X(retro_load_game) X(retro_load_game_special) X(retro_unload_game)
+#define X(n) extern void core_##n(void);
+CORE_FUNCTIONS(X)
+#undef X
+static void *sym(const char *n)
+{
+#define X(f) if (!strcmp(n, #f)) return (void *)core_##f;
+	CORE_FUNCTIONS(X)
+#undef X
+	return NULL;
+}
+#define FWD(ret, name, params, args, none) \
+	RETRO_API ret name params { static ret (*f) params; if (!f) f = (ret (*) params)sym(#name); if (!f) none; return f args; }
+#define FWV(name, params, args) \
+	RETRO_API void name params { static void (*f) params; if (!f) f = (void (*) params)sym(#name); if (f) f args; }
+
+FWV(retro_init, (void), ())
+FWV(retro_deinit, (void), ())
+FWD(unsigned, retro_api_version, (void), (), return RETRO_API_VERSION)
+FWV(retro_get_system_info, (struct retro_system_info *i), (i))
+FWV(retro_get_system_av_info, (struct retro_system_av_info *i), (i))
+FWV(retro_set_audio_sample, (retro_audio_sample_t c), (c))
+FWV(retro_set_audio_sample_batch, (retro_audio_sample_batch_t c), (c))
+FWV(retro_set_input_poll, (retro_input_poll_t c), (c))
+FWV(retro_set_input_state, (retro_input_state_t c), (c))
+FWV(retro_set_controller_port_device, (unsigned p, unsigned d), (p, d))
+FWV(retro_reset, (void), ())
+FWD(size_t, retro_serialize_size, (void), (), return 0)
+FWD(bool, retro_serialize, (void *d, size_t n), (d, n), return false)
+FWD(bool, retro_unserialize, (const void *d, size_t n), (d, n), return false)
+FWV(retro_cheat_reset, (void), ())
+FWV(retro_cheat_set, (unsigned i, bool e, const char *c), (i, e, c))
+FWD(unsigned, retro_get_region, (void), (), return 0)
+FWD(void *, retro_get_memory_data, (unsigned i), (i), return NULL)
+FWD(size_t, retro_get_memory_size, (unsigned i), (i), return 0)
+
+/* ---- the speed report */
+static struct {
+	bool on;
+	FILE *f;
+	unsigned n;		/* frames in this stretch */
+	double start, run, worst, gpu, copy, shown;	/* ms */
+	unsigned long total;
+	double t_run, t_gpu, t_copy, t_shown, t_real;
+} M;
+static double now_ms(void)
+{
+	struct timespec t;
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return t.tv_sec * 1e3 + t.tv_nsec / 1e6;
+}
+#define TIMED(into, what) do { double t_ = M.on ? now_ms() : 0; what; if (M.on) (into) += now_ms() - t_; } while (0)
+
+static PFN_vkGetInstanceProcAddr timed_gipa(PFN_vkGetInstanceProcAddr f);
+static void tell(const char *t);
+
+/* ---- Vulkan */
+#define IFN(X) X(vkCreateDevice) X(vkEnumeratePhysicalDevices) X(vkGetPhysicalDeviceQueueFamilyProperties) \
+	X(vkGetPhysicalDeviceMemoryProperties) X(vkGetPhysicalDeviceProperties) X(vkGetPhysicalDeviceFeatures) \
+	X(vkGetDeviceProcAddr) X(vkDestroyInstance)
+#define DFN(X) X(vkDestroyDevice) X(vkDeviceWaitIdle) X(vkGetDeviceQueue) X(vkQueueSubmit) X(vkCreateFence) X(vkDestroyFence) \
+	X(vkWaitForFences) X(vkResetFences) X(vkCreateCommandPool) X(vkDestroyCommandPool) X(vkAllocateCommandBuffers) \
+	X(vkBeginCommandBuffer) X(vkEndCommandBuffer) X(vkCmdPipelineBarrier) X(vkCmdCopyImageToBuffer) X(vkCreateBuffer) \
+	X(vkDestroyBuffer) X(vkGetBufferMemoryRequirements) X(vkAllocateMemory) X(vkFreeMemory) X(vkBindBufferMemory) \
+	X(vkMapMemory) X(vkInvalidateMappedMemoryRanges)
+#define DECL(n) static PFN_##n n;
+IFN(DECL)
+DFN(DECL)
+static PFN_vkGetInstanceProcAddr gipa;
+
+struct slot {
+	VkFence fence;
+	VkCommandBuffer cmd;
+	VkBuffer buf;
+	VkDeviceMemory mem;
+	VkDeviceSize size;
+	void *map;
+	unsigned w, h;
+	VkFormat format;
+	bool busy, frame;
+};
+static struct {
+	VkInstance instance;
+	VkPhysicalDevice gpu;
+	VkDevice device;
+	VkQueue queue;
+	uint32_t family;
+	VkCommandPool pool;
+	VkPhysicalDeviceMemoryProperties mp;
+	struct slot s[SLOTS];
+	unsigned cur;
+	bool coherent, ready, wanted, lost;
+	pthread_mutex_t lock;
+} V;
+
+static struct retro_hw_render_callback hw;
+static const struct retro_hw_render_context_negotiation_interface_vulkan *neg;
+static struct retro_hw_render_interface_vulkan iface;
+static const struct retro_vulkan_image *image;
+static const VkSemaphore *waits;
+static uint32_t nwaits, ncmds, capcmds;
+static VkCommandBuffer *cmds;
+static VkSemaphore signal_sem;
+
+static void set_image(void *h, const struct retro_vulkan_image *i, uint32_t n, const VkSemaphore *s, uint32_t fam)
+{
+	(void)h; (void)fam;
+	image = i;
+	nwaits = n;
+	waits = s;
+}
+static uint32_t sync_index(void *h) { (void)h; return V.cur; }
+static uint32_t sync_mask(void *h) { (void)h; return (1u << SLOTS) - 1; }
+static void set_cmds(void *h, uint32_t n, const VkCommandBuffer *c)
+{
+	(void)h;
+	if (n + 1 > capcmds) {
+		VkCommandBuffer *p = realloc(cmds, (n + 8) * sizeof *p);
+		if (!p)
+			return;
+		cmds = p;
+		capcmds = n + 8;
+	}
+	memcpy(cmds, c, n * sizeof *c);
+	ncmds = n;
+}
+static void wait_slot(struct slot *s)
+{
+	VkResult r = VK_SUCCESS;
+	if (s->busy) {
+		/* Drivers have said "timeout" long before it: the time is ours. A stopped GPU ends the picture for good, a slow one must not. */
+		double from = now_ms();
+		while ((r = vkWaitForFences(V.device, 1, &s->fence, VK_TRUE, 1000000000ull)) == VK_TIMEOUT && now_ms() - from < 5000)
+			usleep(200);
+		if (M.on)
+			M.gpu += now_ms() - from;
+	}
+	if (r != VK_SUCCESS && !V.lost) {
+		V.lost = true;
+		say("the GPU did not finish a frame (%d)", (int)r);
+		tell(WHAT ": the GPU stopped answering. Save if you can and start the game again");
+	}
+	s->busy = false;
+}
+static void wait_sync(void *h) { (void)h; wait_slot(&V.s[V.cur]); }
+static void lockq(void *h) { (void)h; pthread_mutex_lock(&V.lock); }
+static void unlockq(void *h) { (void)h; pthread_mutex_unlock(&V.lock); }
+static void set_signal(void *h, VkSemaphore s) { (void)h; signal_sem = s; }
+
+static VkInstance make_instance(void *o, const VkInstanceCreateInfo *ci)
+{
+	PFN_vkCreateInstance f = (PFN_vkCreateInstance)gipa(NULL, "vkCreateInstance");
+	VkInstance i = VK_NULL_HANDLE;
+	VkResult r = f ? f(ci, NULL, &i) : VK_ERROR_INITIALIZATION_FAILED;
+	(void)o;
+	if (r != VK_SUCCESS)
+		say("vkCreateInstance: %d", r);
+	return r == VK_SUCCESS ? i : VK_NULL_HANDLE;
+}
+static VkDevice make_device(VkPhysicalDevice gpu, void *o, const VkDeviceCreateInfo *ci)
+{
+	VkDevice d = VK_NULL_HANDLE;
+	VkResult r = vkCreateDevice(gpu, ci, NULL, &d);
+	(void)o;
+	if (r != VK_SUCCESS)
+		say("vkCreateDevice: %d", r);
+	return r == VK_SUCCESS ? d : VK_NULL_HANDLE;
+}
+
+static void vk_stop(void)
+{
+	unsigned i;
+	if (V.device) {
+		vkDeviceWaitIdle(V.device);
+		if (V.ready && hw.context_destroy)
+			hw.context_destroy();
+		if (neg && neg->destroy_device)
+			neg->destroy_device();
+		vkDeviceWaitIdle(V.device);
+		for (i = 0; i < SLOTS; i++) {
+			struct slot *s = &V.s[i];
+			if (s->fence) vkDestroyFence(V.device, s->fence, NULL);
+			if (s->buf) vkDestroyBuffer(V.device, s->buf, NULL);
+			if (s->mem) vkFreeMemory(V.device, s->mem, NULL);
+		}
+		if (V.pool) vkDestroyCommandPool(V.device, V.pool, NULL);
+		vkDestroyDevice(V.device, NULL);
+	}
+	if (V.instance)
+		vkDestroyInstance(V.instance, NULL);
+	memset(&V, 0, sizeof V);
+	image = NULL;
+	nwaits = ncmds = 0;
+	signal_sem = VK_NULL_HANDLE;
+}
+
+/* ---- which driver, and who draws */
+static retro_environment_t env;
+static enum { UNDECIDED, FRONTEND, OWN, PLAIN } mode;	/* in the order they are tried */
+static struct ptvk_driver driver;
+static void say_line(const char *t) { say("%s", t); }
+static void tell(const char *t)
+{
+	struct retro_message m = { t, 360 };
+	say("%s", t);
+	env(RETRO_ENVIRONMENT_SET_MESSAGE, &m);
+}
+static bool option_is(const char *key, const char *value)
+{
+	struct retro_variable v = { key, NULL };
+	return env(RETRO_ENVIRONMENT_GET_VARIABLE, &v) && v.value && !strcmp(v.value, value);
+}
+static bool our_file(char *path, size_t n, const char *name)
+{
+	const char *dir = NULL;
+	if (!env(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &dir) || !dir || !*dir || strlen(dir) + strlen(name) + 16 > n)
+		return false;
+	sprintf(path, "%s/PixelTether", dir);
+	if (mkdir(path, 0755) && errno != EEXIST)
+		return false;
+	sprintf(path, "%s/PixelTether/%s", dir, name);
+	return true;
+}
+
+/* A driver may pass the probe and still fail with a whole emulator. What is about to be tried is written down first and
+ * crossed out once it has drawn; two starts in a row that never got there and the next one tries the next way: the
+ * frontend's device, our own, the processor. That last one is slow, so after a few starts Vulkan gets another chance.
+ * Another driver or version of this starts afresh. */
+#define ENOUGH 60	/* pictures */
+static struct { int from, fails, plain; unsigned drawn; bool armed; } B;
+static void plan_write(void)
+{
+	char path[1024], tmp[1032];
+	FILE *f;
+	if (!our_file(path, sizeof path, "vulkan-" SHORT ".txt"))
+		return;
+	sprintf(tmp, "%s.new", path);
+	if (!(f = fopen(tmp, "w")))
+		return;
+	fprintf(f, "%s %s %s\n%d %d %d\n", PTVK_VERSION, driver.lib, driver.gpu, B.from, B.fails, B.plain);
+	fflush(f);
+	fsync(fileno(f));
+	if (fclose(f) || rename(tmp, path))
+		unlink(tmp);
+}
+static void plan_read(void)
+{
+	char path[1024], had[1024] = "", key[1024];
+	FILE *f;
+	if (!our_file(path, sizeof path, "vulkan-" SHORT ".txt") || !(f = fopen(path, "r")))
+		return;
+	snprintf(key, sizeof key, "%s %s %s\n", PTVK_VERSION, driver.lib, driver.gpu);
+	if (!fgets(had, sizeof had, f) || strcmp(had, key) || fscanf(f, "%d %d %d", &B.from, &B.fails, &B.plain) != 3)
+		B.from = B.fails = B.plain = 0;
+	fclose(f);
+}
+static void plan_begin(void)
+{
+	if (mode == PLAIN || getenv("PTVK_PRESENT"))
+		return;
+	plan_read();
+	if (B.fails >= 2) {
+		B.from = (B.from > (int)mode ? B.from : (int)mode) + 1;
+		B.fails = B.plain = 0;
+		say("the last starts did not draw: trying another way");
+	}
+	if (B.from >= PLAIN && ++B.plain > 3) {
+		B.from = 0;
+		B.fails = 1;
+		B.plain = 0;
+	}
+	if (B.from > (int)mode)
+		mode = B.from >= PLAIN ? PLAIN : OWN;
+	say("this start: %s", mode == PLAIN ? "the processor" : mode == OWN ? "our own device" : "the frontend's device");
+	if (mode == PLAIN)
+		tell(WHAT ": Vulkan did not start here, drawing with the processor (slow). Choose the ordinary " WHAT " core");
+	else {
+		B.fails++;
+		B.armed = true;
+		B.drawn = 0;
+	}
+	plan_write();
+}
+#if defined(PTVK_SYS_N64)
+/* What the GPU draws goes back to the N64's memory through those copies, and no two kinds of GPU draw the same to the bit: two
+ * linked consoles would drift apart. The link core puts this in what both must have the same: the GPU, or "any" with no copies. */
+static void tell_link(void)
+{
+	char id[16] = "any";
+	if (mode == PLAIN)
+		strcpy(id, "cpu");
+	else if (copies_needed || copies_anyway || !option_is(KEY_MODE, "fast")) {
+		uint32_t x = 2166136261u;
+		const char *c = driver.gpu, *end = strrchr(c, ',');	/* its last part is the memory */
+		for (; *c && c != end; c++)
+			x = (x ^ (uint8_t)*c) * 16777619u;
+		snprintf(id, sizeof id, "%06x", x & 0xffffff);
+	}
+	setenv("PTVK_N64_GPU", id, 1);
+}
+#endif
+static void plan_worked(void)
+{
+	if (!B.armed)
+		return;
+	B.armed = false;
+	B.fails = 0;
+	plan_write();
+}
+static void decide(void)
+{
+	const char *p = getenv("PTVK_PRESENT");
+	unsigned pref = RETRO_HW_CONTEXT_NONE;
+	bool shares;
+	if (mode != UNDECIDED)
+		return;
+#ifdef __ANDROID__
+	/* Android's own loader and driver, the only ones an app may open */
+	snprintf(driver.lib, sizeof driver.lib, "libvulkan.so");
+	mode = OWN;
+	return;
+#endif
+	if (!ptvk_find_driver(NULL, &driver, say_line)) {
+		tell(WHAT ": no Vulkan driver works here, drawing with the processor (slow)");
+		mode = PLAIN;
+		return;
+	}
+	/* Pickles on the muOS port for RK3326 shares images between Vulkan and GL where the kernel has this heap */
+	{
+		char comm[32] = "";
+		FILE *f = fopen("/proc/self/comm", "r");
+		if (f) {
+			if (!fgets(comm, sizeof comm, f))
+				comm[0] = 0;
+			fclose(f);
+		}
+		shares = !strncmp(comm, "muxretro", 8) && !access("/dev/dma_heap/system-uncached", R_OK | W_OK);
+	}
+	if (!env(RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER, &pref))
+		pref = RETRO_HW_CONTEXT_NONE;
+	mode = driver.system && (pref == RETRO_HW_CONTEXT_VULKAN || shares) ? FRONTEND : OWN;
+	if (p && !strcmp(p, "own"))
+		mode = OWN;
+	if (p && !strcmp(p, "frontend"))
+		mode = FRONTEND;
+	say("%s: %s, drawn on %s device", WHAT, driver.gpu, mode == OWN ? "our own" : "the frontend's");
+}
+/* the option values that go with that */
+static const char *forced(const char *key)
+{
+	if (!lookup(vulkan_set, key)) {
+#if defined(PTVK_SYS_N64)
+		if (lookup(fast_set, key) && option_is(KEY_MODE, "fast") && !(copies_needed && strstr(key, "ToRDRAM")))
+			return lookup(fast_set, key);
+		if (lookup(faithful_set, key) && option_is(KEY_MODE, "faithful"))
+			return lookup(faithful_set, key);
+#endif
+		return NULL;
+	}
+	decide();
+	return lookup(mode == PLAIN ? plain_set : vulkan_set, key);
+}
+
+static bool vk_start(void)
+{
+	static const VkApplicationInfo plain = { VK_STRUCTURE_TYPE_APPLICATION_INFO, NULL, "PixelTether", 0, "ptvk", 0, VK_API_VERSION_1_1 };
+	const VkApplicationInfo *app = neg && neg->get_application_info ? neg->get_application_info() : NULL;
+	VkInstanceCreateInfo ii = { VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO };
+	struct retro_vulkan_context c;
+	VkPhysicalDeviceProperties pp;
+	pthread_mutexattr_t ma;
+	uint32_t n = 1;
+	unsigned i;
+	bool ok = false;
+
+	gipa = (PFN_vkGetInstanceProcAddr)ptvk_open_driver(&driver, say_line);
+	if (!gipa)
+		return false;
+	pthread_mutexattr_init(&ma);
+	pthread_mutexattr_settype(&ma, PTHREAD_MUTEX_RECURSIVE);
+	pthread_mutex_init(&V.lock, &ma);
+	if (!app)
+		app = &plain;
+	ii.pApplicationInfo = app;
+	V.instance = neg && neg->interface_version >= 2 && neg->create_instance ?
+		neg->create_instance(timed_gipa(gipa), app, make_instance, NULL) : make_instance(NULL, &ii);
+	if (!V.instance)
+		return false;
+#define LOADI(n) if (!(n = (PFN_##n)gipa(V.instance, #n))) { say("no " #n); return false; }
+	IFN(LOADI)
+	if (vkEnumeratePhysicalDevices(V.instance, &n, &V.gpu) < 0 || !n) {
+		say("no Vulkan GPU");
+		return false;
+	}
+	memset(&c, 0, sizeof c);
+	if (neg && neg->interface_version >= 2 && neg->create_device2)
+		ok = neg->create_device2(&c, V.instance, V.gpu, VK_NULL_HANDLE, timed_gipa(gipa), make_device, NULL);
+	else if (neg && neg->create_device) {
+		static const VkPhysicalDeviceFeatures none;
+		ok = neg->create_device(&c, V.instance, V.gpu, VK_NULL_HANDLE, timed_gipa(gipa), NULL, 0, NULL, 0, &none);
+	}
+	if (ok) {
+		V.gpu = c.gpu;
+		V.device = c.device;
+		V.queue = c.queue;
+		V.family = c.queue_family_index;
+	} else {
+		float prio = 1;
+		VkQueueFamilyProperties q[16];
+		VkPhysicalDeviceFeatures ft;
+		VkDeviceQueueCreateInfo qi = { VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO };
+		VkDeviceCreateInfo di = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO };
+		n = 16;
+		vkGetPhysicalDeviceQueueFamilyProperties(V.gpu, &n, q);
+		for (i = 0; i < n && !(q[i].queueFlags & VK_QUEUE_GRAPHICS_BIT); i++) ;
+		if (i == n)
+			return false;
+		V.family = i;
+		qi.queueFamilyIndex = i;
+		qi.queueCount = 1;
+		qi.pQueuePriorities = &prio;
+		vkGetPhysicalDeviceFeatures(V.gpu, &ft);
+		di.queueCreateInfoCount = 1;
+		di.pQueueCreateInfos = &qi;
+		di.pEnabledFeatures = &ft;
+		if (!(V.device = make_device(V.gpu, NULL, &di)))
+			return false;
+	}
+#define LOADD(n) if (!(n = (PFN_##n)vkGetDeviceProcAddr(V.device, #n))) { say("no " #n); return false; }
+	DFN(LOADD)
+	if (!V.queue)
+		vkGetDeviceQueue(V.device, V.family, 0, &V.queue);
+	vkGetPhysicalDeviceMemoryProperties(V.gpu, &V.mp);
+	vkGetPhysicalDeviceProperties(V.gpu, &pp);
+	{
+		VkCommandPoolCreateInfo pi = { VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, NULL, VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, V.family };
+		VkCommandBufferAllocateInfo ai = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
+		VkFenceCreateInfo fi = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
+		if (vkCreateCommandPool(V.device, &pi, NULL, &V.pool) != VK_SUCCESS)
+			return false;
+		ai.commandPool = V.pool;
+		ai.commandBufferCount = 1;
+		for (i = 0; i < SLOTS; i++)
+			if (vkAllocateCommandBuffers(V.device, &ai, &V.s[i].cmd) != VK_SUCCESS ||
+			    vkCreateFence(V.device, &fi, NULL, &V.s[i].fence) != VK_SUCCESS)
+				return false;
+	}
+	PFN_vkGetInstanceProcAddr given = timed_gipa(gipa);
+	iface = (struct retro_hw_render_interface_vulkan){
+		RETRO_HW_RENDER_INTERFACE_VULKAN, RETRO_HW_RENDER_INTERFACE_VULKAN_VERSION, &V,
+		V.instance, V.gpu, V.device, (PFN_vkGetDeviceProcAddr)given(V.instance, "vkGetDeviceProcAddr"), given, V.queue, V.family,
+		set_image, sync_index, sync_mask, set_cmds, wait_sync, lockq, unlockq, set_signal };
+	say("%s, Vulkan %u.%u, device by %s", pp.deviceName, VK_VERSION_MAJOR(pp.apiVersion), VK_VERSION_MINOR(pp.apiVersion), ok ? "the core" : "ptvk");
+	V.ready = true;
+	if (hw.context_reset)
+		hw.context_reset();
+	return true;
+}
+
+static bool slot_memory(struct slot *s, VkDeviceSize need)
+{
+	static const VkMemoryPropertyFlags want[] = {
+		VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+		VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
+		VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT };
+	VkBufferCreateInfo bi = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+	VkMemoryAllocateInfo ai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+	VkMemoryRequirements mr;
+	unsigned k, t;
+
+	if (s->size >= need)
+		return true;
+	if (s->buf) vkDestroyBuffer(V.device, s->buf, NULL);
+	if (s->mem) vkFreeMemory(V.device, s->mem, NULL);
+	s->buf = VK_NULL_HANDLE; s->mem = VK_NULL_HANDLE; s->size = 0;
+	bi.size = need;
+	bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+	if (vkCreateBuffer(V.device, &bi, NULL, &s->buf) != VK_SUCCESS)
+		return false;
+	vkGetBufferMemoryRequirements(V.device, s->buf, &mr);
+	for (k = 0; k < 3; k++)
+		for (t = 0; t < V.mp.memoryTypeCount; t++)
+			if ((mr.memoryTypeBits >> t & 1) && (V.mp.memoryTypes[t].propertyFlags & want[k]) == want[k])
+				goto found;
+	return false;
+found:
+	V.coherent = V.mp.memoryTypes[t].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+	ai.allocationSize = mr.size;
+	ai.memoryTypeIndex = t;
+	if (vkAllocateMemory(V.device, &ai, NULL, &s->mem) != VK_SUCCESS ||
+	    vkBindBufferMemory(V.device, s->buf, s->mem, 0) != VK_SUCCESS ||
+	    vkMapMemory(V.device, s->mem, 0, VK_WHOLE_SIZE, 0, &s->map) != VK_SUCCESS)
+		return false;
+	s->size = need;
+	return true;
+}
+
+static void record(struct slot *s, unsigned w, unsigned h)
+{
+	VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, NULL };
+	VkImageMemoryBarrier b = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+	VkBufferMemoryBarrier hb = { VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER };
+	const VkImageSubresourceRange *r = &image->create_info.subresourceRange;
+	bool general = image->image_layout == VK_IMAGE_LAYOUT_GENERAL;
+	VkImageLayout src = general ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+	VkBufferImageCopy c = { 0 };
+
+	vkBeginCommandBuffer(s->cmd, &bi);
+	b.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+	b.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+	b.oldLayout = image->image_layout;
+	b.newLayout = src;
+	b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	b.image = image->create_info.image;
+	b.subresourceRange = *r;
+	vkCmdPipelineBarrier(s->cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &b);
+	c.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	c.imageSubresource.mipLevel = r->baseMipLevel;
+	c.imageSubresource.baseArrayLayer = r->baseArrayLayer;
+	c.imageSubresource.layerCount = 1;
+	c.imageExtent.width = w;
+	c.imageExtent.height = h;
+	c.imageExtent.depth = 1;
+	vkCmdCopyImageToBuffer(s->cmd, image->create_info.image, src, s->buf, 1, &c);
+	b.srcAccessMask = 0;
+	b.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+	b.oldLayout = src;
+	b.newLayout = image->image_layout;
+	hb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+	hb.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+	hb.srcQueueFamilyIndex = hb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	hb.buffer = s->buf;
+	hb.size = VK_WHOLE_SIZE;
+	vkCmdPipelineBarrier(s->cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT,
+		0, 0, NULL, 1, &hb, 1, &b);
+	vkEndCommandBuffer(s->cmd);
+	s->w = w;
+	s->h = h;
+	s->format = image->create_info.format;
+}
+
+/* ---- picture out */
+static retro_video_refresh_t video;
+static enum retro_pixel_format core_format = RETRO_PIXEL_FORMAT_0RGB1555;
+static uint32_t *out;
+static size_t out_size;
+
+static void show(const void *data, unsigned w, unsigned h, size_t pitch)
+{
+	TIMED(M.shown, video(data, w, h, pitch));
+}
+
+static uint32_t *out_buffer(size_t px)
+{
+	if (px > out_size) {
+		free(out);
+		out = malloc(px * 4);
+		out_size = out ? px : 0;
+	}
+	return out;
+}
+
+/* The pictures the bridge can read, all of 4 bytes. Any other is refused before it is copied: it would come out
+ * wrong, and one of 8 bytes would not fit in the slot. */
+static bool readable(VkFormat f)
+{
+	static VkFormat told = VK_FORMAT_UNDEFINED;
+	static bool said;
+	switch (f) {
+	case VK_FORMAT_R8G8B8A8_UNORM:
+	case VK_FORMAT_R8G8B8A8_SRGB:
+	case VK_FORMAT_A8B8G8R8_UNORM_PACK32:
+	case VK_FORMAT_A8B8G8R8_SRGB_PACK32:
+	case VK_FORMAT_B8G8R8A8_UNORM:
+	case VK_FORMAT_B8G8R8A8_SRGB:
+	case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
+		return true;
+	default:
+		if (!said || told != f)
+			say("picture format %d is not supported: nothing to show", f);
+		said = true;
+		told = f;
+		return false;
+	}
+}
+
+static void deliver(struct slot *s)
+{
+	const uint32_t *in = s->map;
+	size_t n = (size_t)s->w * s->h, i;
+	uint32_t *o = out_buffer(n);
+	double t;
+
+	s->frame = false;
+	wait_slot(s);
+	if (!o)
+		return;
+	if (!V.coherent) {
+		VkMappedMemoryRange r = { VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, NULL, s->mem, 0, VK_WHOLE_SIZE };
+		vkInvalidateMappedMemoryRanges(V.device, 1, &r);
+	}
+	t = M.on ? now_ms() : 0;
+	switch (s->format) {
+	case VK_FORMAT_B8G8R8A8_UNORM:
+	case VK_FORMAT_B8G8R8A8_SRGB:
+		memcpy(o, in, n * 4);
+		break;
+	case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
+		for (i = 0; i < n; i++)
+			o[i] = (in[i] >> 2 & 0xff) << 16 | (in[i] >> 12 & 0xff) << 8 | (in[i] >> 22 & 0xff);
+		break;
+	default:	/* R8G8B8A8: readable() let no other through */
+		for (i = 0; i < n; i++)
+			o[i] = (in[i] & 0xff) << 16 | (in[i] & 0xff00) | (in[i] >> 16 & 0xff);
+	}
+	if (M.on)
+		M.copy += now_ms() - t;
+	show(o, s->w, s->h, (size_t)s->w * 4);
+}
+
+static void refresh(const void *data, unsigned w, unsigned h, size_t pitch)
+{
+	struct slot *s = &V.s[V.cur], *old = NULL;
+	bool frame = false;
+	unsigned i;
+
+	if (data == RETRO_HW_FRAME_BUFFER_VALID && B.armed && !V.lost && ++B.drawn >= ENOUGH)
+		plan_worked();
+	if (mode == FRONTEND) {
+		show(data, w, h, pitch);
+		return;
+	}
+	if (data && data != RETRO_HW_FRAME_BUFFER_VALID) {	/* a picture the core drew without the GPU */
+		uint32_t *o;
+		unsigned y, x;
+		if (core_format == RETRO_PIXEL_FORMAT_XRGB8888) {
+			show(data, w, h, pitch);
+			return;
+		}
+		if (!(o = out_buffer((size_t)w * h)))
+			return;
+		for (y = 0; y < h; y++) {
+			const uint16_t *p = (const uint16_t *)((const char *)data + y * pitch);
+			for (x = 0; x < w; x++) {
+				uint32_t v = p[x], r, g, b;
+				if (core_format == RETRO_PIXEL_FORMAT_RGB565)
+					r = v >> 11, g = v >> 5 & 63, g = g << 2 | g >> 4;
+				else
+					r = v >> 10 & 31, g = v >> 5 & 31, g = g << 3 | g >> 2;
+				b = v & 31;
+				o[y * w + x] = (r << 3 | r >> 2) << 16 | g << 8 | (b << 3 | b >> 2);
+			}
+		}
+		show(o, w, h, (size_t)w * 4);
+		return;
+	}
+	if (!V.ready || V.lost) {
+		show(NULL, w, h, 0);
+		return;
+	}
+	for (i = 0; i < SLOTS; i++)
+		if (V.s[i].frame)
+			old = &V.s[i];
+	if (data && image && w && h && readable(image->create_info.format)) {
+		if (slot_memory(s, (VkDeviceSize)w * h * 4)) {
+			record(s, w, h);
+			frame = true;
+		} else if (!V.lost) {
+			V.lost = true;
+			say("no memory for the picture");
+		}
+	}
+	if (frame || ncmds || signal_sem) {
+		VkPipelineStageFlags st[16];
+		VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
+		VkCommandBuffer one = s->cmd;
+		if (frame && ncmds)
+			cmds[ncmds++] = s->cmd;
+		si.pCommandBuffers = ncmds ? cmds : &one;
+		si.commandBufferCount = ncmds ? ncmds : frame;
+		if (data && !ncmds && nwaits && nwaits <= 16) {
+			for (i = 0; i < nwaits; i++)
+				st[i] = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+			si.waitSemaphoreCount = nwaits;
+			si.pWaitSemaphores = waits;
+			si.pWaitDstStageMask = st;
+		}
+		if (signal_sem) {
+			si.signalSemaphoreCount = 1;
+			si.pSignalSemaphores = &signal_sem;
+		}
+		vkResetFences(V.device, 1, &s->fence);
+		pthread_mutex_lock(&V.lock);
+		if (vkQueueSubmit(V.queue, 1, &si, s->fence) == VK_SUCCESS)
+			s->busy = true;
+		else {
+			frame = false;
+			if (!V.lost)
+				say("vkQueueSubmit failed");
+			V.lost = true;
+		}
+		pthread_mutex_unlock(&V.lock);
+	}
+	ncmds = 0;
+	nwaits = 0;
+	signal_sem = VK_NULL_HANDLE;
+	s->frame = frame;
+	/* The CPU goes on with the next frame while the GPU draws this one: it is shown on the next call */
+	if (old)
+		deliver(old);
+	else
+		show(NULL, w, h, 0);
+	V.cur = (V.cur + 1) % SLOTS;
+	wait_slot(&V.s[V.cur]);
+}
+
+/* ---- frontend side */
+static bool rgb32;
+
+/* The frontend gets the core's options with our starting values */
+static const char *default_for(const char *key, const char *was)
+{
+	const char *v = key ? lookup(defaults, key) : NULL;
+	return v ? v : was;
+}
+#define COPY_DEFS(name, type) \
+	static type *name(const type *d, bool ours) \
+	{ \
+		size_t n = 0, i, k = ours ? N_OWN : 0; \
+		type *c; \
+		if (!d) \
+			return NULL; \
+		while (d[n].key) \
+			n++; \
+		if (!(c = calloc(k + n + 1, sizeof *c))) \
+			return (type *)d; \
+		for (i = 0; i < k; i++) { \
+			c[i].key = own_options[i].key; \
+			c[i].desc = own_options[i].desc; \
+			c[i].info = own_options[i].info; \
+			memcpy(c[i].values, own_options[i].v, sizeof own_options[i].v); \
+			c[i].default_value = own_options[i].def; \
+		} \
+		memcpy(c + k, d, (n + 1) * sizeof *c); \
+		for (i = k; i < k + n; i++) \
+			c[i].default_value = default_for(c[i].key, c[i].default_value); \
+		return c; \
+	}
+COPY_DEFS(defs1, struct retro_core_option_definition)
+COPY_DEFS(defs2, struct retro_core_option_v2_definition)
+
+/* The emulators also wait for the GPU by themselves. For the report only, those waits are timed as well: they get our
+ * functions in place of the driver's. */
+static struct {
+	bool on;
+	pthread_t who;		/* the thread the frontend runs us on: what others wait for costs no frame by itself */
+	PFN_vkGetInstanceProcAddr gipa;
+	PFN_vkGetDeviceProcAddr gdpa;
+	PFN_vkWaitForFences fences;
+	PFN_vkDeviceWaitIdle device;
+	PFN_vkQueueWaitIdle queue;
+	const struct retro_hw_render_interface_vulkan *real;
+	const struct retro_hw_render_context_negotiation_interface_vulkan *neg;
+} W;
+#define WAITING(what) do { if (pthread_equal(W.who, pthread_self())) TIMED(M.gpu, r = what); else r = what; } while (0)
+static VKAPI_ATTR VkResult VKAPI_CALL w_fences(VkDevice d, uint32_t n, const VkFence *f, VkBool32 all, uint64_t t)
+{
+	VkResult r;
+	WAITING(W.fences(d, n, f, all, t));
+	return r;
+}
+static VKAPI_ATTR VkResult VKAPI_CALL w_device(VkDevice d) { VkResult r; WAITING(W.device(d)); return r; }
+static VKAPI_ATTR VkResult VKAPI_CALL w_queue(VkQueue q) { VkResult r; WAITING(W.queue(q)); return r; }
+static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL w_gdpa(VkDevice d, const char *n);
+static PFN_vkVoidFunction timed_one(const char *n, PFN_vkVoidFunction f)
+{
+#define SWAP(name, at, ours) if (f && !strcmp(n, name)) { W.at = (void *)f; return (PFN_vkVoidFunction)ours; }
+	SWAP("vkWaitForFences", fences, w_fences)
+	SWAP("vkDeviceWaitIdle", device, w_device)
+	SWAP("vkQueueWaitIdle", queue, w_queue)
+	SWAP("vkGetDeviceProcAddr", gdpa, w_gdpa)
+#undef SWAP
+	return f;
+}
+static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL w_gdpa(VkDevice d, const char *n) { return timed_one(n, W.gdpa(d, n)); }
+static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL w_gipa(VkInstance i, const char *n) { return timed_one(n, W.gipa(i, n)); }
+static PFN_vkGetInstanceProcAddr timed_gipa(PFN_vkGetInstanceProcAddr f)
+{
+	if (!W.on)
+		return f;
+	W.gipa = f;
+	return w_gipa;
+}
+static void w_sync(void *h) { TIMED(M.gpu, W.real->wait_sync_index(h)); }
+/* the frontend's own device: what it hands the emulator goes through here */
+static const struct retro_hw_render_interface_vulkan *timed_interface(const struct retro_hw_render_interface_vulkan *i)
+{
+	static struct retro_hw_render_interface_vulkan mine;
+	if (!W.on || !i || i->interface_version != RETRO_HW_RENDER_INTERFACE_VULKAN_VERSION)
+		return i;
+	W.real = i;
+	W.gdpa = i->get_device_proc_addr;
+	mine = *i;
+	mine.get_device_proc_addr = w_gdpa;
+	mine.get_instance_proc_addr = timed_gipa(i->get_instance_proc_addr);
+	mine.wait_sync_index = w_sync;
+	return &mine;
+}
+static bool w_create(struct retro_vulkan_context *c, VkInstance i, VkPhysicalDevice g, VkSurfaceKHR s, PFN_vkGetInstanceProcAddr p,
+	const char **e, unsigned ne, const char **l, unsigned nl, const VkPhysicalDeviceFeatures *f)
+{
+	return W.neg->create_device(c, i, g, s, timed_gipa(p), e, ne, l, nl, f);
+}
+static bool w_create2(struct retro_vulkan_context *c, VkInstance i, VkPhysicalDevice g, VkSurfaceKHR s, PFN_vkGetInstanceProcAddr p,
+	retro_vulkan_create_device_wrapper_t w, void *o)
+{
+	return W.neg->create_device2(c, i, g, s, timed_gipa(p), w, o);
+}
+static const void *timed_negotiation(const struct retro_hw_render_context_negotiation_interface_vulkan *n)
+{
+	static struct retro_hw_render_context_negotiation_interface_vulkan mine;
+	if (!W.on || !n)
+		return n;
+	W.neg = n;
+	memset(&mine, 0, sizeof mine);
+	memcpy(&mine, n, n->interface_version >= 2 ? sizeof mine : offsetof(struct retro_hw_render_context_negotiation_interface_vulkan, create_instance));
+	if (mine.create_device)
+		mine.create_device = w_create;
+	if (n->interface_version >= 2 && mine.create_device2)
+		mine.create_device2 = w_create2;
+	return &mine;
+}
+
+/* pictures of our own are XRGB8888 */
+static void tell_format(void)
+{
+	enum retro_pixel_format x = RETRO_PIXEL_FORMAT_XRGB8888;
+	if (!rgb32)
+		rgb32 = env(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &x);
+}
+
+static bool environment(unsigned cmd, void *data)
+{
+	switch (cmd) {
+	case RETRO_ENVIRONMENT_GET_VARIABLE: {
+		struct retro_variable *v = data;
+		const char *f = v && v->key ? forced(v->key) : NULL;
+		if (!f)
+			break;
+		v->value = f;
+		return true;
+	}
+	case RETRO_ENVIRONMENT_SET_CORE_OPTIONS:
+		return env(cmd, defs1(data, true));
+	case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_INTL: {
+		struct retro_core_options_intl o;
+		if (!data)
+			break;
+		o = *(struct retro_core_options_intl *)data;
+		o.us = defs1(o.us, true);
+		o.local = defs1(o.local, false);
+		return env(cmd, &o);
+	}
+	case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2: {
+		struct retro_core_options_v2 o;
+		if (!data)
+			break;
+		o = *(struct retro_core_options_v2 *)data;
+		o.definitions = defs2(o.definitions, true);
+		return env(cmd, &o);
+	}
+	case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL: {
+		struct retro_core_options_v2_intl o;
+		struct retro_core_options_v2 us, local;
+		if (!data)
+			break;
+		o = *(struct retro_core_options_v2_intl *)data;
+		if (o.us) {
+			us = *o.us;
+			us.definitions = defs2(us.definitions, true);
+			o.us = &us;
+		}
+		if (o.local) {
+			local = *o.local;
+			local.definitions = defs2(local.definitions, false);
+			o.local = &local;
+		}
+		return env(cmd, &o);
+	}
+	case RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER:
+		decide();
+		if (mode == PLAIN)
+			break;
+		*(unsigned *)data = RETRO_HW_CONTEXT_VULKAN;
+		return true;
+	case RETRO_ENVIRONMENT_SET_HW_RENDER: {
+		struct retro_hw_render_callback *c = data;
+		if (c->context_type != RETRO_HW_CONTEXT_VULKAN)
+			return false;
+		decide();
+		if (mode == FRONTEND) {
+			if (env(cmd, data))
+				return true;
+			say("the frontend refused Vulkan: drawing on our own device");
+			mode = OWN;
+			tell_format();
+		}
+		if (mode != OWN)
+			return false;
+		hw = *c;
+		V.wanted = true;
+		return true;
+	}
+	case RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE:
+		if (((const struct retro_hw_render_context_negotiation_interface *)data)->interface_type != RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN)
+			return false;
+		if (mode == FRONTEND)
+			return env(cmd, (void *)timed_negotiation(data));
+		neg = data;
+		return true;
+	case RETRO_ENVIRONMENT_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT: {
+		struct retro_hw_render_context_negotiation_interface *i = data;
+		if (mode == FRONTEND)
+			break;
+		i->interface_version = i->interface_type == RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN ? 2 : 0;
+		return true;
+	}
+	case RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE:
+		if (mode == FRONTEND) {
+			if (!env(cmd, data))
+				return false;
+			*(const struct retro_hw_render_interface_vulkan **)data = timed_interface(*(const struct retro_hw_render_interface_vulkan **)data);
+			return true;
+		}
+		if (!V.ready)
+			return false;
+		*(const struct retro_hw_render_interface_vulkan **)data = &iface;
+		return true;
+	case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT:
+		if (mode == FRONTEND)
+			break;
+		core_format = *(const enum retro_pixel_format *)data;
+		return core_format <= RETRO_PIXEL_FORMAT_RGB565;
+	}
+	return env(cmd, data);
+}
+
+RETRO_API void retro_set_environment(retro_environment_t e)
+{
+	void (*f)(retro_environment_t) = (void (*)(retro_environment_t))sym("retro_set_environment");
+	env = e;
+	if (f)
+		f(environment);
+}
+RETRO_API void retro_set_video_refresh(retro_video_refresh_t v)
+{
+	void (*f)(retro_video_refresh_t) = (void (*)(retro_video_refresh_t))sym("retro_set_video_refresh");
+	video = v;
+	if (f)
+		f(refresh);
+}
+
+static long number_in(const char *path)
+{
+	long v = 0;
+	FILE *f = fopen(path, "r");
+	if (f) {
+		if (fscanf(f, "%ld", &v) != 1)
+			v = 0;
+		fclose(f);
+	}
+	return v;
+}
+static void meter_line(const char *what, double frames, double real, double run, double gpu, double copy, double shown)
+{
+	fprintf(M.f, "%-8s %6.0f frames  %5.1f fps | per frame: %6.2f ms = processor %6.2f + waits for the GPU %6.2f + copies %5.2f + frontend %5.2f",
+		what, frames, frames * 1e3 / real, run / frames, (run - gpu - copy - shown) / frames, gpu / frames, copy / frames, shown / frames);
+}
+static void meter_stretch(void)
+{
+	double real = now_ms() - M.start;
+	if (M.n && M.f) {
+		meter_line("", M.n, real, M.run, M.gpu, M.copy, M.shown);
+		fprintf(M.f, " | slowest %.1f ms | %ld MHz, %ld C\n", M.worst, number_in("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq") / 1000,
+			number_in("/sys/class/thermal/thermal_zone0/temp") / 1000);
+		fflush(M.f);
+		M.total += M.n;
+		M.t_run += M.run; M.t_gpu += M.gpu; M.t_copy += M.copy; M.t_shown += M.shown; M.t_real += real;
+	}
+	M.n = 0;
+	M.run = M.worst = M.gpu = M.copy = M.shown = 0;
+	M.start = now_ms();
+}
+static void meter_begin(const struct retro_game_info *g)
+{
+	static const char *const how[] = { "?", "the frontend's device, no copies", "our own device", "the processor" };
+	const char *name = g && g->path ? strrchr(g->path, '/') : NULL;
+	char path[1024];
+	struct stat st;
+	memset(&M, 0, sizeof M);
+	if (!W.on || !our_file(path, sizeof path, "meter-" SHORT ".txt"))
+		return;
+	if (!(M.f = fopen(path, !stat(path, &st) && st.st_size > 256 << 10 ? "w" : "a")))
+		return;
+	fprintf(M.f, "\n== %s | %s | %s, drawn on %s\n", name ? name + 1 : g && g->path ? g->path : "?", WHAT " " PTVK_VERSION, driver.gpu, how[mode]);
+#if defined(PTVK_SYS_N64)
+	fprintf(M.f, "mode: %s, step: %s\n", option_is(KEY_MODE, "fast") ? "fast" : option_is(KEY_MODE, "faithful") ? "faithful" : "balanced",
+		getenv("PTVK_N64_STEP") ? getenv("PTVK_N64_STEP") : "?");
+#endif
+	M.on = true;
+	M.start = now_ms();
+}
+static void meter_end(void)
+{
+	if (!M.f)
+		return;
+	meter_stretch();
+	if (M.total) {
+		meter_line("ALL", M.total, M.t_real, M.t_run, M.t_gpu, M.t_copy, M.t_shown);
+		fputc('\n', M.f);
+	}
+	fclose(M.f);
+	memset(&M, 0, sizeof M);
+}
+RETRO_API void retro_run(void)
+{
+	static void (*f)(void);
+	double t;
+	if (!f && !(f = (void (*)(void))sym("retro_run")))
+		return;
+	if (!M.on) {
+		f();
+		return;
+	}
+	W.who = pthread_self();
+	t = now_ms();
+	f();
+	t = now_ms() - t;
+	M.run += t;
+	if (t > M.worst)
+		M.worst = t;
+	if (++M.n >= 300)
+		meter_stretch();
+}
+
+static bool begin(bool loaded)
+{
+	void (*stop)(void) = (void (*)(void))sym("retro_unload_game");
+	if (!loaded && B.armed) {	/* the emulator refused the game: no fault of the driver */
+		B.armed = false;
+		B.fails--;
+		plan_write();
+	}
+	if (!loaded || !V.wanted || V.ready)
+		return loaded;
+	if (vk_start())
+		return true;
+	vk_stop();
+	if (stop)
+		stop();
+	return false;
+}
+static void prepare(void)
+{
+	decide();
+	plan_begin();
+#if defined(PTVK_SYS_N64)
+	tell_link();
+#endif
+	W.on = getenv("PTVK_METER") || option_is(KEY_METER, "enabled");
+	W.who = pthread_self();
+	if (mode != FRONTEND)
+		tell_format();
+}
+RETRO_API bool retro_load_game(const struct retro_game_info *g)
+{
+	bool (*f)(const struct retro_game_info *) = (bool (*)(const struct retro_game_info *))sym("retro_load_game");
+#if defined(PTVK_SYS_N64)
+	read_cartridge(g);
+#endif
+	prepare();
+	if (!f || !begin(f(g)))
+		return false;
+	meter_begin(g);
+	return true;
+}
+RETRO_API bool retro_load_game_special(unsigned t, const struct retro_game_info *g, size_t n)
+{
+	bool (*f)(unsigned, const struct retro_game_info *, size_t) = (bool (*)(unsigned, const struct retro_game_info *, size_t))sym("retro_load_game_special");
+	prepare();
+	return f && begin(f(t, g, n));
+}
+RETRO_API void retro_unload_game(void)
+{
+	void (*f)(void) = (void (*)(void))sym("retro_unload_game");
+	meter_end();
+	if (B.drawn)
+		plan_worked();
+	B.drawn = 0;
+	vk_stop();
+	V.wanted = false;
+	hw = (struct retro_hw_render_callback){ 0 };
+	neg = NULL;
+	if (f)
+		f();
+}

@@ -6,7 +6,7 @@
 # plus dist/cores/<id>-v<X.Y.Z>/components.json (the manifest published in the release notes) and SHA256SUMS.
 # The core's version comes from its source (PT_CORE_VERSION / PT_GB_CORE_VERSION), MIN_APP (default: the
 # current app VERSION) is the oldest PixelTether that may install it. Builds nothing: run scripts/build_all.sh.
-# Usage: package_core.sh gpsp|gambatte|nes|snes|neogeo|psx|n64   (n64 = EXPERIMENTAL, aarch64 only: no armhf build exists)
+# Usage: package_core.sh gpsp|gambatte|nes|snes|neogeo|psx|n64|n64vk|psxvk   (n64 = EXPERIMENTAL, aarch64 only: no armhf build exists)
 # Env: PT_DIST_DIR / PT_STAGE_DIR (output / scratch roots, tests), PT_ANDROID_TWIN (gpsp: twin .so path).
 set -eu
 V=$(cd "$(dirname "$0")/.." && pwd)
@@ -17,6 +17,10 @@ case $ID in
   nes|snes|neogeo|psx|n64)             # lockstep link cores (src/ptlock): build with tools/build_ptlock.sh arm64 / armhf (n64: arm64 only)
             H=$V/src/ptlock/ptlock.c; DEF=PTL_VERSION; LOCK=1
             LABEL=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['name'])" "$V/packaging/cores-meta/$ID.json") ;;
+  n64vk|psxvk)                         # Vulkan emulators (src/ptvk): tools/build_ptvk.sh, and for n64vk also build_ptlock.sh
+            H=$V/src/ptvk/ptvk.c; DEF=PTVK_VERSION; LOCK=2; MIN_APP=${MIN_APP:-0.10.21}      # the first app that looks for a driver
+            [ "$ID" = psxvk ] || { H=$V/src/ptlock/ptlock.c; DEF=PTL_VERSION; }
+            LABEL=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['name'])" "$V/packaging/cores-meta/$ID.json") ;;
   *) echo "unknown core $ID (a new core needs its own entry here and a core-meta.json)"; exit 1 ;;
 esac
 CV=$(sed -n "s/^#define $DEF \"\\([0-9.]*\\)\".*/\\1/p" "$H")
@@ -26,7 +30,7 @@ TAG=$ID-v$CV
 D=${PT_DIST_DIR:-$V/dist/cores}/$TAG; R=$D/release; S=${PT_STAGE_DIR:-$V/tmp}/corestage-$ID
 rm -rf "$D" "$S"; mkdir -p "$R" "$S"
 c=$S/z/PixelTether-$TAG-core
-mkdir -p "$c/aarch64"; [ "$ID" = n64 ] || mkdir -p "$c/armhf"     # N64 lockstep only runs between matching 64-bit devices
+mkdir -p "$c/aarch64"; [ "$ID" = n64 ] || [ "$ID" = n64vk ] || mkdir -p "$c/armhf"     # N64 lockstep only runs between matching 64-bit devices
 if [ "${LOCK:-0}" = 1 ]; then
   # lockstep cores: release builds from build/ptlock-{arm64,armhf} (buster, glibc 2.28), checked for the version
   ARCHES="aarch64:arm64 armhf:armhf"; [ "$ID" = n64 ] && ARCHES="aarch64:arm64"
@@ -50,6 +54,24 @@ if [ "${LOCK:-0}" = 1 ]; then
   esac
   printf 'Pinned stock emulator: %s_pixeltether_stock.so = %s, built unmodified from %s at commit %s.\n' \
     "$ID" "$STK" "$(git -C $SRCDIR remote get-url origin)" "$(git -C $SRCDIR rev-parse HEAD)" > "$c/STOCK-CORE.txt"
+  sed "s/^display_version = .*/display_version = \"$CV\"/" "$V/packaging/cores-info/${ID}_pixeltether_libretro.info" \
+    > "$c/${ID}_pixeltether_libretro.info"
+  cp "$V/packaging/cores-meta/$ID.json" "$c/core-meta.json"
+  python3 "$V/packaging/components.py" core "$ID" "$c" "$MIN_APP" "PixelTether-$TAG-core.zip" "$c/components.json"
+  rm -f "$c/core-meta.json"
+elif [ "${LOCK:-0}" = 2 ]; then
+  ARCHES="aarch64:arm64 armhf:armhf"; STK=swanstation; [ "$ID" = n64vk ] && { ARCHES="aarch64:arm64"; STK=parallel_n64; }
+  SRCDIR=/root/gbl/stock/$STK
+  for a in $ARCHES; do
+    B=$V/build/ptvk-${a#*:}; so=$B/${ID}_pixeltether_libretro.so
+    if [ "$ID" = n64vk ]; then so=$V/build/ptlock-${a#*:}/${ID}_pixeltether_libretro.so; cp "$B/${ID}_pixeltether_stock.so" "$c/${a%%:*}/"; fi
+    python3 "$V/packaging/components.py" check-so "$so" "$ID" "$CV" || { echo "stale or missing $so"; exit 1; }
+    cp "$so" "$c/${a%%:*}/"
+  done
+  for l in LICENSE COPYING mupen64plus-core/LICENSES mupen64plus-video-gliden64/LICENSE; do if [ -f "$SRCDIR/$l" ]; then cp "$SRCDIR/$l" "$c/$STK-LICENSE.txt"; break; fi; done
+  [ -f "$c/$STK-LICENSE.txt" ] || { echo "no licence text in $SRCDIR"; exit 1; }
+  printf 'Emulator: %s from %s at commit %s, with src/ptvk/patches/%s.patch and src/ptvk in front (both in the Source zip).\n' \
+    "$STK" "$(git -C $SRCDIR remote get-url origin)" "$(git -C $SRCDIR rev-parse HEAD)" "$STK" > "$c/EMULATOR.txt"
   sed "s/^display_version = .*/display_version = \"$CV\"/" "$V/packaging/cores-info/${ID}_pixeltether_libretro.info" \
     > "$c/${ID}_pixeltether_libretro.info"
   cp "$V/packaging/cores-meta/$ID.json" "$c/core-meta.json"
@@ -104,7 +126,7 @@ printf 'PixelTether %s link core %s (glibc >= 2.28), for PixelTether %s or newer
   "$LABEL" "$CV" "$MIN_APP" "$TAG" > "$c/README.txt"
 (cd "$S/z" && zip -qrX "$R/PixelTether-$TAG-core.zip" .)
 python3 "$V/packaging/source_snapshot.py" "$V" "$S/src"
-if [ "${LOCK:-0}" = 1 ] && [ "$STK" != fbneo ]; then     # GPL / licence: the pinned emulator's exact source (FBNeo: 189 MB, commit in STOCK-CORE.txt)
+if [ "${LOCK:-0}" != 0 ] && [ "$STK" != fbneo ]; then     # GPL / licence: the pinned emulator's exact source (FBNeo: 189 MB, commit in STOCK-CORE.txt)
   mkdir -p "$S/src/third_party"
   git -C "$SRCDIR" archive --prefix="third_party/$STK-$(git -C $SRCDIR rev-parse --short HEAD)/" HEAD | tar -x -C "$S/src"
 fi

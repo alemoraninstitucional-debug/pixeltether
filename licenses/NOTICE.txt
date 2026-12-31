@@ -1,6 +1,12 @@
 PixelTether bundles patched builds of:
   - gpSP (libretro port)  - GNU GPL v2 - https://github.com/libretro/gpsp
   - Gambatte (libretro)   - GNU GPL v2 - https://github.com/libretro/gambatte-libretro
+The Vulkan cores, distributed apart from the app, are built from:
+  - parallel-n64 (libretro), with GLideN64 and Mupen64Plus - GNU GPL v2; angrylion RDP Plus,
+    its software renderer, has its own licence - https://github.com/libretro/parallel-n64
+  - SwanStation (libretro), from DuckStation - GNU GPL v3 - https://github.com/libretro/swanstation
+  - ptvk (src/ptvk), from SP Kit's vkbridge - GNU GPL v2 or later
+  - the Vulkan headers (Khronos) - Apache 2.0 or MIT - and libretro's headers - MIT
 Corresponding source for the patched cores is provided on request with the release
 (see source archives shipped alongside this package, if present).
 Console and format names are trademarks of their respective owners and are used only

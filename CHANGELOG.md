@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased — source only (tested on PC and on ARM under QEMU, not run on a console)
+
+Two Vulkan cores: N64 (n64vk: parallel-n64 with GLideN64 on Vulkan, solo and link) and PS1 (psxvk: SwanStation). src/ptvk finds
+a driver in a separate process, draws on the frontend's device or on its own, and steps down by itself when a driver fails twice in
+a row. Options of our own: Picture or Speed (N64) and a speed report. The link core also compares the GPU: pictures copied to the N64's
+memory differ between GPUs. The app (0.10.21) offers these cores only where a Vulkan driver works. See docs/VULKAN-CORES.md.
+
 ## v0.10.20 — 2026-12-30 (tested on PC, not run on a console)
 
 Core updater. updates.json in the repository lists the newest app and the newest release of each core (link, size, sha256,

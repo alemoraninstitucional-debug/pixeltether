@@ -1,0 +1,24 @@
+{
+ "capability": "link-serial",
+ "es_ext": {
+  "n64": ".z64"
+ },
+ "instead_of": "n64",
+ "label": "PixelTether Link (N64 Vulkan)",
+ "muos_folders": {
+  "n64": [
+   "Nintendo N64",
+   "Nintendo 64",
+   "N64"
+  ]
+ },
+ "name": "N64 Vulkan",
+ "playlists": {
+  "n64": "Nintendo - Nintendo 64.lpl"
+ },
+ "requires": "vulkan",
+ "stock": "mupen64plus_next_libretro.so",
+ "systems": [
+  "n64"
+ ]
+}

@@ -34,10 +34,11 @@ except ImportError:  # run as a script
     import firmware
     import retroarch
 try:
-    from . import corecatalog, coreversion
+    from . import corecatalog, coreversion, vulkan
 except ImportError:
     import corecatalog
     import coreversion
+    import vulkan
 
 PACKAGE_VERSION = "0.8"
 CORES = {
@@ -1092,6 +1093,9 @@ def cmd_tidy(ctx):
 
 def cmd_install(ctx, name=None, update=False):
     recover(ctx)
+    if any(m["requires"] for m in corecatalog.load(ctx.app_dir).values()):     # a driver may have come or gone
+        ctx.log("cores install: Vulkan driver: %s" % (vulkan.detect(ctx.app_dir, ctx.arch)["gpu"] or "none"))
+        ctx.catalog = load_catalog(ctx.app_dir)
     retired = _retire_muos_overrides(ctx)
     keys = [_spec(name)[0]] if name else sorted(CORES)
     man = ctx.manifest()

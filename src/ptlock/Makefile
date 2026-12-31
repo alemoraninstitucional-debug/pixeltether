@@ -1,4 +1,4 @@
-# PixelTether lockstep link cores: make [CC=...] [OUT=dir]  ->  $(OUT)/{nes,snes,neogeo,psx,n64}_pixeltether_libretro.so
+# PixelTether lockstep link cores: make [CC=...] [OUT=dir]  ->  $(OUT)/{nes,snes,neogeo,psx,n64,n64vk}_pixeltether_libretro.so
 CC ?= gcc
 OUT ?= .
 PTH_DIR ?= ../pt_host
@@ -14,7 +14,7 @@ DEPS = ptlock.c ptlock_cfg.h pt_linkinfo.h $(PTH_SRCS) \
 
 all: $(OUT)/nes_pixeltether_libretro.so $(OUT)/snes_pixeltether_libretro.so \
      $(OUT)/neogeo_pixeltether_libretro.so $(OUT)/psx_pixeltether_libretro.so \
-     $(OUT)/n64_pixeltether_libretro.so
+     $(OUT)/n64_pixeltether_libretro.so $(OUT)/n64vk_pixeltether_libretro.so
 
 $(OUT)/nes_pixeltether_libretro.so: $(DEPS)
 	$(CC) $(CFLAGS) -DPTL_SYS_NES -o $@ ptlock.c $(PTH_SRCS) $(LDFLAGS) $(LIBS)
@@ -26,6 +26,8 @@ $(OUT)/psx_pixeltether_libretro.so: $(DEPS)
 	$(CC) $(CFLAGS) -DPTL_SYS_PSX -o $@ ptlock.c $(PTH_SRCS) $(LDFLAGS) $(LIBS)
 $(OUT)/n64_pixeltether_libretro.so: $(DEPS)
 	$(CC) $(CFLAGS) -DPTL_SYS_N64 -o $@ ptlock.c $(PTH_SRCS) $(LDFLAGS) $(LIBS)
+$(OUT)/n64vk_pixeltether_libretro.so: $(DEPS)
+	$(CC) $(CFLAGS) -DPTL_SYS_N64VK -o $@ ptlock.c $(PTH_SRCS) $(LDFLAGS) $(LIBS)
 
 clean:
 	rm -f $(OUT)/*_pixeltether_libretro.so

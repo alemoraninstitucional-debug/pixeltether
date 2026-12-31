@@ -177,6 +177,7 @@ class UpdBase(unittest.TestCase):
             f.write("#!/bin/bash\n")
         write_app_cores(self.app, {"gpsp": "1.0.0", "gambatte": "1.0.0"})
         env = mock.patch.dict(os.environ, {"PT_ALLOW_TEST": "1", "PT_UPDATE_APP_DIR": self.app,
+                                           "PIXELTETHER_FW_ROOT": self.tmp, "PIXELTETHER_PROC_ROOT": self.tmp,
                                            "PIXELTETHER_STATUS": os.path.join(self.tmp, "run", "status.json")})
         env.start()
         self.addCleanup(env.stop)
@@ -518,7 +519,8 @@ class NewCoreOnFirmware:
         blob, man = core_zip("snes", "1.0.0", arches=(self.ra_arch or "aarch64",))
         r = core_release("snes", "1.0.0", blob, man)
         f = Fake([app_release(APP), r], {r["assets"][0]["browser_download_url"]: blob})
-        with mock.patch.dict(os.environ, {"PT_ALLOW_TEST": "1", "PT_UPDATE_APP_DIR": self.app}):
+        with mock.patch.dict(os.environ, {"PT_ALLOW_TEST": "1", "PT_UPDATE_APP_DIR": self.app,
+                                          "PIXELTETHER_FW_ROOT": self.root}):
             info = updater.check(f)
             self.assertEqual([u["core"] for u in info["core_updates"]], ["snes"])
             updater.apply(f, info)
@@ -554,7 +556,8 @@ class MuosNewCore(NewCoreOnFirmware, FwBase):
         blob, man = core_zip("snes", "1.0.0", arches=("aarch64",))
         r = core_release("snes", "1.0.0", blob, man)
         f = Fake([app_release(APP), r], {r["assets"][0]["browser_download_url"]: blob})
-        with mock.patch.dict(os.environ, {"PT_ALLOW_TEST": "1", "PT_UPDATE_APP_DIR": self.app}):
+        with mock.patch.dict(os.environ, {"PT_ALLOW_TEST": "1", "PT_UPDATE_APP_DIR": self.app,
+                                          "PIXELTETHER_FW_ROOT": self.root}):
             updater.apply(f, updater.check(f))
         os.makedirs(os.path.join(self.root, "mnt/mmc/ROMS/Nintendo SNES-SFC"))
         self.assertEqual(self.run_cmd("install")[0], 0)
@@ -650,7 +653,8 @@ class PinnedStockInstall(FwBase):
         blob, man = core_zip(cid, ver, meta=meta, arches=("aarch64",), stock=stock)
         r = core_release(cid, ver, blob, man)
         f = Fake([app_release(APP), r], {r["assets"][0]["browser_download_url"]: blob})
-        with mock.patch.dict(os.environ, {"PT_ALLOW_TEST": "1", "PT_UPDATE_APP_DIR": self.app}):
+        with mock.patch.dict(os.environ, {"PT_ALLOW_TEST": "1", "PT_UPDATE_APP_DIR": self.app,
+                                          "PIXELTETHER_FW_ROOT": self.root}):
             info = updater.check(f)
             self.assertEqual([u["core"] for u in info["core_updates"]], [cid])
             updater.apply(f, info)
@@ -774,7 +778,8 @@ class KnulliPinnedStock(FwBase):
         blob, man = core_zip("nes", "1.4.0", meta=NES_META, arches=("aarch64",), stock=stk)
         r = core_release("nes", "1.4.0", blob, man)
         f = Fake([app_release(APP), r], {r["assets"][0]["browser_download_url"]: blob})
-        with mock.patch.dict(os.environ, {"PT_ALLOW_TEST": "1", "PT_UPDATE_APP_DIR": self.app}):
+        with mock.patch.dict(os.environ, {"PT_ALLOW_TEST": "1", "PT_UPDATE_APP_DIR": self.app,
+                                          "PIXELTETHER_FW_ROOT": self.root}):
             updater.apply(f, updater.check(f))
         rc, res = self.run_cmd("install", "nes")
         self.assertEqual(rc, 0, res)

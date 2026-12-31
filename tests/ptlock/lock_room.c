@@ -859,7 +859,7 @@ static int run_drc(const char *core, const char *rom, const char *work_dir)
   snprintf(base, sizeof(base), "%s/s_drc", work_dir);
   mkdir(base, 0700);
   memset(C, 0, MAX_CON * sizeof(*C));
-  snprintf(C[1].opt_key, sizeof(C[1].opt_key), "%s", IS_N64 ? "mupen64plus-cpucore" : "pcsx_rearmed_drc");   /* console 1 runs the interpreter */
+  snprintf(C[1].opt_key, sizeof(C[1].opt_key), "%s", IS_N64 ? (getenv("N64_KEYS") ? "parallel-n64-cpucore" : "mupen64plus-cpucore") : "pcsx_rearmed_drc");   /* console 1 runs the interpreter */
   snprintf(C[1].opt_val, sizeof(C[1].opt_val), "%s", IS_N64 ? "cached_interpreter" : "disabled");
 
   pid_t pids[2] = { 0, 0 };
@@ -1152,7 +1152,7 @@ int main(int argc, char **argv)
   if (n64) {
     SYS_ID = "n64"; SYS_FPS = 60.0; RAM_OFF = 0x100; PAD_MASK = 0x3FFFu; LINK_BIT = RETRO_DEVICE_ID_JOYPAD_R3;
     RAM_AT_0 = 0; SRAM_TESTS = 0; RAM_LEN = 32; IS_N64 = 1; CORRUPT_A = 0x1000; CORRUPT_B = 0x2000;
-    OPT_KEY = "mupen64plus-astick-sensitivity"; OPT_VAL = "100";
+    OPT_KEY = getenv("N64_KEYS") ? "parallel-n64-astick-sensitivity" : "mupen64plus-astick-sensitivity"; OPT_VAL = "100";
   }
   if (psx) {
     SYS_ID = "psx"; SYS_FPS = 59.94; RAM_OFF = 0x20100; PAD_MASK = 0x7FFFu; LINK_BIT = RETRO_DEVICE_ID_JOYPAD_R3;

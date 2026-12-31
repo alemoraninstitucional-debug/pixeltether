@@ -2581,6 +2581,8 @@ class CoresActionScreen(Screen):
                 app.update_info = d
             for u in as_list(d.get("core_unsupported")):
                 self.log.append(("fmt", "cores.needs_app", {"name": u.get("name"), "version": u.get("version")}, "warn"))
+            for u in as_list(d.get("core_no_driver")):
+                self.log.append(("fmt", "cores.no_vulkan", {"name": u.get("name")}, "muted"))
             ups = as_list(d.get("core_updates"))
             if not ups:
                 self.run_install(app)
