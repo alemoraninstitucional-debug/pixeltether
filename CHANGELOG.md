@@ -1,5 +1,16 @@
 # Changelog
 
+## psxgl-v1.6.1 — 2027-01-01 (tested on PC and, under QEMU, with the RG34XX-SP's Mali driver; not run on a console)
+
+1.6.0 crashed the frontend on a RG34XX-SP: the link core asks for the save memory each frame, which took the OpenGL context from the thread that makes frames ahead; the refusal
+was taken for a lost context and everything was made again, on both threads. Those calls no longer want the context, and a context in use elsewhere is waited for. Test: tools/t_gl_threads.sh.
+Mali's driver waits for the GPU in glReadPixels into a buffer and at the next framebuffer: a compute shader copies the picture instead, from VRAM itself (one pass less). OpenGL ES 3.0 reads it once it is there.
+Programs are kept between starts, batches' are made before the first one. The record of failed starts begins afresh.
+
+## n64gl-v1.6.1 — 2027-01-01 (tested on PC and, under QEMU, with the RG34XX-SP's Mali driver; not run on a console)
+
+The same as psxgl-v1.6.1 but for VRAM (some waiting for the GPU is left: it draws in several framebuffers). Link core: the copy of the last picture went past its end by as much as its left edge had been cut (a crash where the buffer ends with a page).
+
 ## v0.10.26 — 2027-01-01 (tested on PC, not run on a console)
 
 Cores > Restore original cores: "Remove the Vulkan driver" (with the Vulkan cores this app installed and all they came with) and "Uninstall PixelTether

@@ -156,6 +156,25 @@ static int16_t ahead_input(unsigned port, unsigned dev, unsigned idx, unsigned k
 	A.want[port][dev][idx] |= 1u << k;
 	return A.pad[port][dev][idx][k];
 }
+/* Many a frame, and nothing that draws: the OpenGL context stays. Giving it up ends the picture the GPU is in the middle of. */
+static bool draws_nothing(unsigned cmd)
+{
+	switch (cmd) {
+	case RETRO_ENVIRONMENT_GET_VARIABLE:
+	case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
+	case RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE:
+	case RETRO_ENVIRONMENT_GET_FASTFORWARDING:
+	case RETRO_ENVIRONMENT_GET_THROTTLE_STATE:
+	case RETRO_ENVIRONMENT_GET_TARGET_REFRESH_RATE:
+	case RETRO_ENVIRONMENT_GET_INPUT_BITMASKS:
+	case RETRO_ENVIRONMENT_GET_CAN_DUPE:
+	case RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
+	case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
+	case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:
+		return true;
+	}
+	return false;
+}
 /* All that the emulator asks the frontend goes through here */
 static bool ask_env(unsigned cmd, void *data)
 {
@@ -166,7 +185,7 @@ static bool ask_env(unsigned cmd, void *data)
 			*(bool *)data = true;
 			return true;
 		}
-		if (cmd == RETRO_ENVIRONMENT_GET_VARIABLE)	/* (many a frame, and nothing to draw) */
+		if (draws_nothing(cmd))
 			r = env(cmd, data);
 		else {
 			gl_out();

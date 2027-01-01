@@ -4,15 +4,19 @@
  * frame begins, and there are frontends without OpenGL. On ours it is as with Vulkan: the GPU draws one picture while the
  * emulator makes the next, frames may be made ahead, and any frontend gets an ordinary XRGB8888 picture.
  *
- * The emulator draws into `fbo` as it would into the frontend's. A last pass turns the picture over and into the
- * frontend's order of colours, and glReadPixels leaves it in a buffer that is looked at once its fence says so.
+ * The emulator draws into `fbo` as it would into the frontend's. A compute shader writes the picture into a buffer, the right
+ * way up and in the frontend's order of colours, and the buffer is looked at once its fence says so. Not glReadPixels into
+ * a buffer: Mali's driver waits there for the GPU to draw the whole picture, and then again at the next framebuffer, so
+ * that the emulator and the GPU took turns. Without compute shaders (OpenGL ES 3.0) a last pass turns the picture over,
+ * and it is read when it is there.
  * Our context is current only while the emulator runs: every call of the frontend's finds its own (gl_out, gl_in). */
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
-#include <GLES3/gl3.h>
+#include <GLES3/gl31.h>
 #include <fcntl.h>
 #include <sys/ioctl.h>
 
+#define KEPT_FILE "opengl-" SHORT ".bin"
 #define GL_PICS 3	/* on screen, on its way, being drawn */
 #define EFN(X) X(eglGetProcAddress) X(eglGetDisplay) X(eglInitialize) X(eglBindAPI) X(eglQueryAPI) X(eglChooseConfig) X(eglCreateContext) \
 	X(eglDestroyContext) X(eglCreatePbufferSurface) X(eglDestroySurface) X(eglMakeCurrent) X(eglGetCurrentDisplay) \
@@ -23,17 +27,19 @@
 	X(glGenBuffers) X(glDeleteBuffers) X(glBindBuffer) X(glBufferData) X(glMapBufferRange) X(glUnmapBuffer) X(glFenceSync) X(glDeleteSync) \
 	X(glClientWaitSync) X(glFlush) X(glReadPixels) X(glPixelStorei) X(glCreateShader) X(glShaderSource) X(glCompileShader) \
 	X(glCreateProgram) X(glAttachShader) X(glLinkProgram) X(glGetProgramiv) X(glDeleteShader) X(glDeleteProgram) X(glUseProgram) \
-	X(glGetUniformLocation) X(glUniform1i) X(glGenVertexArrays) X(glDeleteVertexArrays) X(glBindVertexArray) X(glBindSampler) \
+	X(glGetUniformLocation) X(glUniform1i) X(glUniform2i) X(glGenVertexArrays) X(glDeleteVertexArrays) X(glBindVertexArray) X(glBindSampler) \
 	X(glDrawArrays) X(glViewport) X(glDisable) X(glColorMask) X(glClear) X(glClearColor) X(glInvalidateFramebuffer)
+/* (OpenGL ES 3.1) */
+#define CFN(X) X(glDispatchCompute) X(glMemoryBarrier) X(glBindBufferBase) X(glGetIntegerv) X(glProgramBinary) X(glGetProgramBinary) X(glUniform4i) X(glUniform4iv)
 static struct {
 #define X(n) __typeof__(&n) n;
-	EFN(X) GFN(X)
+	EFN(X) GFN(X) CFN(X)
 #undef X
 } gl;
 struct pic {
 	GLuint tex, fbo, buf;
 	GLsync fence;
-	void *map;
+	void *map, *mem;	/* mem: without compute shaders */
 	unsigned w, h;		/* what there is room for */
 	unsigned pw, ph;	/* what is in it */
 	bool frame;
@@ -48,6 +54,9 @@ static struct {
 	unsigned version;	/* 30, 31, 32 */
 	GLuint fbo, tex, depth, program, vao;
 	GLint flip;
+	bool compute;
+	GLint view, active;	/* (uniforms) */
+	struct { GLuint tex; int32_t view[4], active[4]; } from;	/* this picture is there, not in `tex` */
 	unsigned w, h, want_w, want_h;
 	struct pic p[GL_PICS];
 	unsigned cur;
@@ -204,17 +213,13 @@ static bool gl_open(void)
 	return get && (gl_context_on(gl_gbm("/dev/dri/renderD128", get), "gbm") || gl_context_on(gl_gbm("/dev/dri/card0", get), "gbm"));
 }
 
-static GLuint gl_program(void)
+static GLuint gl_linked(const char *const *src, const GLenum *kind, int n)
 {
-	static const char *const src[2] = {
-		"#version 300 es\nvoid main() { vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)); gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }\n",
-		"#version 300 es\nprecision highp float;\nprecision highp int;\nuniform highp sampler2D s;\nuniform int top;\nout vec4 c;\n"
-		"void main() { c = vec4(texelFetch(s, ivec2(int(gl_FragCoord.x), top - int(gl_FragCoord.y)), 0).bgr, 1.0); }\n" };
 	GLuint p = gl.glCreateProgram();
 	GLint ok = 0;
 	int i;
-	for (i = 0; i < 2; i++) {
-		GLuint s = gl.glCreateShader(i ? GL_FRAGMENT_SHADER : GL_VERTEX_SHADER);
+	for (i = 0; i < n; i++) {
+		GLuint s = gl.glCreateShader(kind[i]);
 		gl.glShaderSource(s, 1, &src[i], NULL);
 		gl.glCompileShader(s);
 		gl.glAttachShader(p, s);
@@ -226,9 +231,120 @@ static GLuint gl_program(void)
 		gl.glDeleteProgram(p);
 		return 0;
 	}
+	return p;
+}
+/* A linked program, kept from one start to the next: Mali's compiler takes half a second to get going, and with this one
+ * kept there is nothing left for it to do */
+static void gl_kept_key(char *key, size_t n, const char *src)
+{
+	const char *v = (const char *)gl.glGetString(GL_VERSION);
+	unsigned h = 2166136261u;
+	for (; *src; src++)
+		h = (h ^ (unsigned char)*src) * 16777619u;
+	snprintf(key, n, "%s | %s | %08x\n", driver.gpu, v ? v : "", h);
+}
+static GLuint gl_kept(const char *src)
+{
+	char path[1024], key[512], had[512];
+	GLint ok = 0, formats = 0;
+	GLuint p = 0;
+	unsigned head[2];
+	void *data = NULL;
+	FILE *f;
+	gl.glGetIntegerv(GL_NUM_PROGRAM_BINARY_FORMATS, &formats);
+	if (formats < 1 || !our_file(path, sizeof path, KEPT_FILE) || !(f = fopen(path, "rb")))
+		return 0;
+	gl_kept_key(key, sizeof key, src);
+	if (fgets(had, sizeof had, f) && !strcmp(had, key) && fread(head, sizeof head, 1, f) == 1 && head[1] && head[1] < 1 << 20 &&
+	    (data = malloc(head[1])) && fread(data, head[1], 1, f) == 1) {
+		p = gl.glCreateProgram();
+		gl.glProgramBinary(p, head[0], data, (GLsizei)head[1]);
+		gl.glGetProgramiv(p, GL_LINK_STATUS, &ok);
+		if (!ok) {
+			gl.glDeleteProgram(p);
+			p = 0;
+		}
+	}
+	free(data);
+	fclose(f);
+	return p;
+}
+static void gl_keep(GLuint p, const char *src)
+{
+	char path[1024], tmp[1032], key[512];
+	GLint size = 0, formats = 0;
+	GLenum format = 0;
+	unsigned head[2];
+	void *data;
+	bool ok;
+	FILE *f;
+	gl.glGetIntegerv(GL_NUM_PROGRAM_BINARY_FORMATS, &formats);
+	if (formats < 1 || !our_file(path, sizeof path, KEPT_FILE))
+		return;
+	gl.glGetProgramiv(p, GL_PROGRAM_BINARY_LENGTH, &size);
+	if (size < 1 || !(data = malloc((size_t)size)))
+		return;
+	gl.glGetProgramBinary(p, size, &size, &format, data);
+	sprintf(tmp, "%s.new", path);
+	if (gl.glGetError() == GL_NO_ERROR && size > 0 && (f = fopen(tmp, "wb"))) {
+		gl_kept_key(key, sizeof key, src);
+		head[0] = format;
+		head[1] = (unsigned)size;
+		ok = fputs(key, f) >= 0 && fwrite(head, sizeof head, 1, f) == 1 && fwrite(data, (size_t)size, 1, f) == 1;
+		ok = !fclose(f) && ok;
+		if (!ok || rename(tmp, path))
+			unlink(tmp);
+	}
+	free(data);
+}
+static GLuint gl_compute(void)
+{
+	static const char *const src =
+		"#version 310 es\nprecision highp float;\nprecision highp int;\nlayout(local_size_x = 8, local_size_y = 8) in;\n"
+		"uniform highp sampler2D s;\nuniform ivec2 size;\nuniform ivec4 view, active_;\nlayout(std430, binding = 0) writeonly buffer B { uint o[]; };\n"
+		"void main() { ivec2 p = ivec2(gl_GlobalInvocationID.xy); if (p.x >= size.x || p.y >= size.y) return;\n"
+		"ivec2 a = p - active_.xy; vec3 c = vec3(0.0);\n"
+		"if (a.x >= 0 && a.y >= 0 && a.x < active_.z && a.y < active_.w) {\n"
+		/* (the same size, as nearly always: whole numbers; else the nearest) */
+		"  ivec2 w = abs(view.zw), t = w == active_.zw ? a : ivec2((vec2(a) + 0.5) * vec2(w) / vec2(active_.zw));\n"
+		"  t = mix(t, -1 - t, lessThan(view.zw, ivec2(0))) + view.xy;\n"
+		"  c = texelFetch(s, t, 0).bgr; }\n"
+		"o[p.y * size.x + p.x] = packUnorm4x8(vec4(c, 1.0)); }\n";
+	static const GLenum kind = GL_COMPUTE_SHADER;
+	const char *test = getenv("PTVK_TEST_COMPUTE");
+	GLint blocks = 0;
+	GLuint p;
+	if (GX.version < 31 || (test && *test == '0'))
+		return 0;
+#define X(n) if (!(gl.n = (__typeof__(gl.n))gl_proc(#n))) return 0;
+	CFN(X)
+#undef X
+	gl.glGetIntegerv(GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS, &blocks);
+	p = blocks > 0 ? gl_kept(src) : 0;
+	if (!p && blocks > 0 && (p = gl_linked(&src, &kind, 1)))
+		gl_keep(p, src);
+	while (gl.glGetError() != GL_NO_ERROR)
+		;
+	return p;
+}
+static GLuint gl_program(void)
+{
+	static const char *const src[2] = {
+		"#version 300 es\nvoid main() { vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)); gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }\n",
+		"#version 300 es\nprecision highp float;\nprecision highp int;\nuniform highp sampler2D s;\nuniform int top;\nout vec4 c;\n"
+		"void main() { c = vec4(texelFetch(s, ivec2(int(gl_FragCoord.x), top - int(gl_FragCoord.y)), 0).bgr, 1.0); }\n" };
+	static const GLenum kinds[2] = { GL_VERTEX_SHADER, GL_FRAGMENT_SHADER };
+	GLuint p = gl_compute();
+	GX.compute = p != 0;
+	if (!p && !(p = gl_linked(src, kinds, 2)))
+		return 0;
 	gl.glUseProgram(p);
 	gl.glUniform1i(gl.glGetUniformLocation(p, "s"), 0);
-	GX.flip = gl.glGetUniformLocation(p, "top");
+	GX.flip = gl.glGetUniformLocation(p, GX.compute ? "size" : "top");
+	if (GX.compute) {
+		GX.view = gl.glGetUniformLocation(p, "view");
+		GX.active = gl.glGetUniformLocation(p, "active_");
+	}
 	gl.glUseProgram(0);
 	return p;
 }
@@ -321,6 +437,7 @@ static void gl_free(struct pic *s)
 	if (s->fbo) gl.glDeleteFramebuffers(1, &s->fbo);
 	if (s->tex) gl.glDeleteTextures(1, &s->tex);
 	if (s->buf) gl.glDeleteBuffers(1, &s->buf);
+	free(s->mem);
 	memset(s, 0, sizeof *s);
 }
 /* the picture is turned over, and on its way to memory */
@@ -336,19 +453,50 @@ static bool gl_take(struct pic *s, unsigned w, unsigned h)
 	gl.glBindVertexArray(0);
 	if (s->w != w || s->h != h) {
 		gl_free(s);
+		if (GX.compute) {
+			gl.glGenBuffers(1, &s->buf);
+			gl.glBindBuffer(GL_PIXEL_PACK_BUFFER, s->buf);
+			gl.glBufferData(GL_PIXEL_PACK_BUFFER, (GLsizeiptr)w * (h + 1) * 4, NULL, GL_DYNAMIC_READ);	/* (one row more: a frontend may copy whole rows of a picture whose left edge is cut) */
+			gl.glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+			s->w = w;
+			s->h = h;
+		}
+	}
+	if (!GX.compute && !s->tex) {
+		if (!(s->mem = malloc((size_t)w * (h + 1) * 4)))
+			return false;
 		s->tex = gl_texture(w, h);
 		gl.glGenFramebuffers(1, &s->fbo);
 		gl.glBindFramebuffer(GL_FRAMEBUFFER, s->fbo);
 		gl.glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s->tex, 0);
-		gl.glGenBuffers(1, &s->buf);
-		gl.glBindBuffer(GL_PIXEL_PACK_BUFFER, s->buf);
-		gl.glBufferData(GL_PIXEL_PACK_BUFFER, (GLsizeiptr)w * h * 4, NULL, GL_STREAM_READ);
 		s->w = w;
 		s->h = h;
 	}
 	if (GX.depth) {		/* nobody reads it again: a tile GPU need not write it to memory */
 		gl.glBindFramebuffer(GL_FRAMEBUFFER, GX.fbo);
 		gl.glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &rest);
+	}
+	if (GX.compute) {
+		t = M.on ? now_ms() : 0;
+		gl.glUseProgram(GX.program);
+		gl.glUniform2i(GX.flip, (GLint)w, (GLint)h);
+		if (GX.from.tex) {
+			gl.glUniform4iv(GX.view, 1, GX.from.view);
+			gl.glUniform4iv(GX.active, 1, GX.from.active);
+		} else {
+			gl.glUniform4i(GX.view, 0, (GLint)h, (GLint)w, -(GLint)h);
+			gl.glUniform4i(GX.active, 0, 0, (GLint)w, (GLint)h);
+		}
+		gl.glActiveTexture(GL_TEXTURE0);
+		gl.glBindTexture(GL_TEXTURE_2D, GX.from.tex ? GX.from.tex : GX.tex);
+		gl.glBindSampler(0, 0);
+		gl.glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, s->buf);
+		gl.glDispatchCompute((w + 7) / 8, (h + 7) / 8, 1);
+		gl.glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
+		gl.glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, 0);
+		if (M.on)
+			M.copy += now_ms() - t;
+		goto drawn;
 	}
 	gl.glBindFramebuffer(GL_FRAMEBUFFER, s->fbo);
 	gl.glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &color);	/* all of it is drawn: what it had need not be read */
@@ -368,19 +516,10 @@ static bool gl_take(struct pic *s, unsigned w, unsigned h)
 	gl.glBindTexture(GL_TEXTURE_2D, GX.tex);
 	gl.glBindSampler(0, 0);
 	gl.glDrawArrays(GL_TRIANGLES, 0, 3);
-	gl.glBindBuffer(GL_PIXEL_PACK_BUFFER, s->buf);
-	gl.glPixelStorei(GL_PACK_ALIGNMENT, 4);
-	gl.glPixelStorei(GL_PACK_ROW_LENGTH, 0);
-	gl.glPixelStorei(GL_PACK_SKIP_ROWS, 0);
-	gl.glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
-	t = M.on ? now_ms() : 0;
-	gl.glReadPixels(0, 0, (GLsizei)w, (GLsizei)h, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
-	if (M.on)	/* a driver that waits for the GPU here is seen in the report */
-		M.copy += now_ms() - t;
+drawn:
 	s->fence = gl.glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
 	gl.glFlush();
 	ok = s->fence != NULL;
-	gl.glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
 	gl.glBindTexture(GL_TEXTURE_2D, 0);
 	gl.glBindVertexArray(0);
 	gl.glUseProgram(0);
@@ -397,14 +536,23 @@ static void gl_give(struct pic *s)
 	s->frame = false;
 	gl_wait(s);
 	t = M.on ? now_ms() : 0;
-	if (!V.lost) {
+	if (!V.lost && !GX.compute) {	/* it is there: nothing to wait for */
+		gl.glBindFramebuffer(GL_FRAMEBUFFER, s->fbo);
+		gl.glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+		gl.glPixelStorei(GL_PACK_ALIGNMENT, 4);
+		gl.glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+		gl.glPixelStorei(GL_PACK_SKIP_ROWS, 0);
+		gl.glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
+		gl.glReadPixels(0, 0, (GLsizei)s->pw, (GLsizei)s->ph, GL_RGBA, GL_UNSIGNED_BYTE, s->mem);
+		gl.glBindFramebuffer(GL_FRAMEBUFFER, GX.fbo);
+	} else if (!V.lost) {
 		gl.glBindBuffer(GL_PIXEL_PACK_BUFFER, s->buf);
-		s->map = gl.glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, (GLsizeiptr)s->pw * s->ph * 4, GL_MAP_READ_BIT);
+		s->map = gl.glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, (GLsizeiptr)s->pw * (s->ph + 1) * 4, GL_MAP_READ_BIT);
 		gl.glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
 	}
 	if (M.on)
 		M.copy += now_ms() - t;
-	show(s->map, s->pw, s->ph, (size_t)s->pw * 4);
+	show(GX.compute ? s->map : V.lost ? NULL : s->mem, s->pw, s->ph, (size_t)s->pw * 4);
 	if (s->map)		/* the one before: until now the frontend could look at it again */
 		for (i = 0; i < GL_PICS; i++)
 			if (&GX.p[i] != s)
@@ -419,7 +567,7 @@ static void gl_refresh(const void *data, unsigned w, unsigned h)
 	for (i = 0; i < GL_PICS; i++)
 		if (GX.p[i].frame)
 			old = &GX.p[i];
-	if (data && w && h && !V.lost && w <= GX.w && h <= GX.h && (frame = gl_take(s, w, h))) {
+	if (data && w && h && !V.lost && (GX.from.tex || (w <= GX.w && h <= GX.h)) && (frame = gl_take(s, w, h))) {
 		s->frame = true;
 		GX.cur = (GX.cur + 1) % GL_PICS;
 		if (V.gpu_ms > 0) {
@@ -433,6 +581,19 @@ static void gl_refresh(const void *data, unsigned w, unsigned h)
 		show(NULL, w, h, 0);
 }
 
+#if defined(PTVK_SYS_PSX)
+extern bool (*pt_gl_picture)(unsigned texture, const int32_t view[4], const int32_t active[4], unsigned width, unsigned height);
+static void refresh(const void *data, unsigned w, unsigned h, size_t pitch);
+static bool gl_picture(unsigned texture, const int32_t view[4], const int32_t active[4], unsigned w, unsigned h)
+{
+	GX.from.tex = texture;
+	memcpy(GX.from.view, view, sizeof GX.from.view);
+	memcpy(GX.from.active, active, sizeof GX.from.active);
+	refresh(RETRO_HW_FRAME_BUFFER_VALID, w, h, 0);
+	GX.from.tex = 0;
+	return true;
+}
+#endif
 static bool gl_begin(void)	/* with the context current: what we draw with, then the emulator's own */
 {
 	gl.glGenVertexArrays(1, &GX.vao);
@@ -443,6 +604,9 @@ static bool gl_begin(void)	/* with the context current: what we draw with, then 
 	}
 	gl.glClearColor(0, 0, 0, 1);
 	gl.glClear(GL_COLOR_BUFFER_BIT);
+#if defined(PTVK_SYS_PSX)
+	pt_gl_picture = GX.compute ? gl_picture : NULL;
+#endif
 	V.ready = true;
 	if (hw.context_reset)
 		hw.context_reset();
@@ -452,7 +616,14 @@ static bool gl_begin(void)	/* with the context current: what we draw with, then 
  * starts drawing afresh, as it does in a frontend's own context */
 static void gl_again(void)
 {
-	say("the context was lost (%#x): another one", (unsigned)gl.eglGetError());
+	EGLint why = gl.eglGetError();
+	if (why == EGL_BAD_ACCESS) {	/* not lost: the thread that goes ahead is drawing with it */
+		park();
+		if (gl_current(true))
+			return;
+		why = gl.eglGetError();
+	}
+	say("the context was lost (%#x): another one", (unsigned)why);
 	memset(GX.p, 0, sizeof GX.p);
 	GX.fbo = GX.tex = GX.depth = GX.program = GX.vao = 0;
 	GX.w = GX.h = GX.cur = 0;
@@ -545,5 +716,8 @@ static void gl_stop(void (*unload)(void))
 	memset(GX.p, 0, sizeof GX.p);
 	GX.fbo = GX.tex = GX.depth = GX.program = GX.vao = 0;
 	GX.w = GX.h = GX.want_w = GX.want_h = GX.cur = GX.in = 0;
+#if defined(PTVK_SYS_PSX)
+	pt_gl_picture = NULL;
+#endif
 	memset(&V, 0, sizeof V);
 }

@@ -1005,10 +1005,22 @@ index 14bdf60..c2194d0 100644
        update_command_tick_event();
        if (!sw->error && g_gpu.renderer->state_loaded)
 diff --git a/src/core/gpu_hw_opengl.c b/src/core/gpu_hw_opengl.c
-index c3b33d7..02f0856 100644
+index c3b33d7..2e8e06a 100644
 --- a/src/core/gpu_hw_opengl.c
 +++ b/src/core/gpu_hw_opengl.c
-@@ -1022,6 +1022,8 @@ static void update_display(void)
+@@ -265,7 +265,10 @@ static GLuint batch_program(gpu_hw_render_mode_t mode, GPUTextureMode texture_mo
+ static bool precompile_batch_programs(void)
+ {
+    unsigned mode, texture_mode;
+-   if (g_gpu_hw.shader_precompile_mode != GPU_SHADER_PRECOMPILE_MODE_ENABLED)
++   /* "Lazy" has no thread to do it in here: where programs are kept it is once, before the game's first start, in place of
++    * the game stopping at each. */
++   if (g_gpu_hw.shader_precompile_mode == GPU_SHADER_PRECOMPILE_MODE_DISABLED ||
++         (g_gpu_hw.shader_precompile_mode == GPU_SHADER_PRECOMPILE_MODE_LAZY && !s_gl.shader_cache.index_file))
+       return true;
+    for (mode = 0; mode < GPU_HW_RENDER_MODE_COUNT; mode++)
+       for (texture_mode = 0; texture_mode < NUM_TEXTURE_MODES; texture_mode++)
+@@ -1022,6 +1025,8 @@ static void update_display(void)
     const uint32_t                 height     = crtc->display_vram_height * scale;
     gpu_hw_display_uniforms_t      uniforms;
  
@@ -1200,10 +1212,38 @@ index 711bbe6..46bf961 100644
  
  /* What the GPU draws on, NULL while nothing runs. The host sets it. */
 diff --git a/src/core/host_display_opengl.c b/src/core/host_display_opengl.c
-index 57e929a..6c95728 100644
+index 57e929a..5050e94 100644
 --- a/src/core/host_display_opengl.c
 +++ b/src/core/host_display_opengl.c
-@@ -320,6 +320,11 @@ static void opengl_render(host_display_t *base)
+@@ -12,6 +12,10 @@
+ 
+ static const char s_channel[] = "GPU_HW_OpenGL";
+ 
++/* Set by src/ptvk, if it can take the picture from where it is: then there is one pass less to draw. view: where in the
++ * texture, active: where in the picture, each x, y, width, height from the top; the rest of the picture is black. */
++bool (*pt_gl_picture)(unsigned texture, const int32_t view[4], const int32_t active[4], unsigned width, unsigned height);
++
+ typedef struct opengl_display
+ {
+    host_display_t     base;
+@@ -122,9 +126,13 @@ static GLuint make_sampler(GLint filter)
+ 
+ static bool create_resources(opengl_display_t *display)
+ {
+-   display->picture_program   = make_program(display, true, &display->picture_source);
+-   display->crosshair_program = make_program(display, false, &display->crosshair_source);
+-   if (!display->picture_program || !display->crosshair_program)
++   /* With pt_gl_picture they are hardly ever needed, and making them takes longer than all that comes from the cache. */
++   if (!pt_gl_picture)
++   {
++      display->picture_program   = make_program(display, true, &display->picture_source);
++      display->crosshair_program = make_program(display, false, &display->crosshair_source);
++   }
++   if (!pt_gl_picture && (!display->picture_program || !display->crosshair_program))
+    {
+       Log_Write(s_channel, s_channel, LOGLEVEL_ERROR, "Failed to make the display programs");
+       return false;
+@@ -320,12 +328,36 @@ static void opengl_render(host_display_t *base)
  
     if (g_retro_skip_video_this_frame)
        return;
@@ -1215,7 +1255,32 @@ index 57e929a..6c95728 100644
     if (!base->texture || width == 0 || height == 0)
     {
        g_retro_video_refresh_callback(NULL, 0, 0, 0);
-@@ -360,6 +365,7 @@ static void opengl_render(host_display_t *base)
+       return;
+    }
+ 
++   if (pt_gl_picture && !host_display_crosshair_rect(base, HOST_SIZE(width, height), rect))
++   {
++      const int32_t view[4]   = { base->view_x, base->view_y, base->view_width, base->view_height };
++      const int32_t active[4] = { (int32_t)(HOST_SIZE_WIDTH(base->active_start) * scale),
++         (int32_t)(HOST_SIZE_HEIGHT(base->active_start) * scale), (int32_t)(HOST_SIZE_WIDTH(base->active_size) * scale),
++         (int32_t)(HOST_SIZE_HEIGHT(base->active_size) * scale) };
++      if (pt_gl_picture((unsigned)(uintptr_t)base->texture, view, active, width, height))
++      {
++         base->handed_over = true;
++         gl_program_forget();
++         return;
++      }
++   }
++
++   if (!display->picture_program)
++   {
++      display->picture_program   = make_program(display, true, &display->picture_source);
++      display->crosshair_program = make_program(display, false, &display->crosshair_source);
++   }
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)base->callback->get_current_framebuffer());
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(0, 0, (GLsizei)width, (GLsizei)height);
+@@ -360,6 +392,7 @@ static void opengl_render(host_display_t *base)
     }
  
     g_retro_video_refresh_callback(RETRO_HW_FRAME_BUFFER_VALID, width, height, 0);

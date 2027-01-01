@@ -627,7 +627,9 @@ static void stock_video(const void *data, unsigned w, unsigned h, size_t pitch)
   if (data == RETRO_HW_FRAME_BUFFER_VALID) {            /* rendered by the GPU into the frontend's framebuffer: nothing to copy */
     lf_w = w; lf_h = h; lf_pitch = 0; lf_hw = true; lf_have = false;
   } else if (data && pitch * h <= sizeof(last_frame)) {
-    memcpy(last_frame, data, pitch * h);
+    /* the last row ends where the picture does: with its left edge cut (src/ptvk), what follows is not ours to read */
+    size_t row = (size_t)w * 4 < pitch ? (size_t)w * 4 : pitch;
+    if (h) memcpy(last_frame, data, pitch * (h - 1) + row);
     lf_w = w; lf_h = h; lf_pitch = pitch; lf_have = true; lf_hw = false;
   }
   if (fe_video) fe_video(data, w, h, pitch);

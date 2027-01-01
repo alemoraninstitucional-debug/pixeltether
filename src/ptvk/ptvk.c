@@ -302,9 +302,13 @@ FWD(bool, retro_serialize, (void *d, size_t n), (d, n), return false, park_and_s
 FWD(bool, retro_unserialize, (const void *d, size_t n), (d, n), return false, park_and_forget())
 FWV(retro_cheat_reset, (void), (), park())
 FWV(retro_cheat_set, (unsigned i, bool e, const char *c), (i, e, c), park())
-FWD(unsigned, retro_get_region, (void), (), return 0, )
-FWD(void *, retro_get_memory_data, (unsigned i), (i), return NULL, )
-FWD(size_t, retro_get_memory_size, (unsigned i), (i), return 0, )
+/* These draw nothing and are asked at any time, each frame by the link core: with a frame in the making on the other thread,
+ * which has the OpenGL context then. They must neither wait for it nor want the context. */
+#define FWD_ANY_TIME(ret, name, params, args, none) \
+	RETRO_API ret name params { static ret (*f) params; if (!f) f = (ret (*) params)sym(#name); if (!f) return none; return f args; }
+FWD_ANY_TIME(unsigned, retro_get_region, (void), (), 0)
+FWD_ANY_TIME(void *, retro_get_memory_data, (unsigned i), (i), NULL)
+FWD_ANY_TIME(size_t, retro_get_memory_size, (unsigned i), (i), 0)
 
 /* ---- the speed report */
 static struct {
@@ -525,9 +529,11 @@ static bool our_file(char *path, size_t n, const char *name)
 #ifdef PTVK_GL
 #define PLAN_FILE "opengl-" SHORT ".txt"
 #define API_NAME "OpenGL"
+#define PLAN_VERSION PTVK_VERSION "b"	/* what 1.6.0 wrote down was its own fault: it ended in the slowest way */
 #else
 #define PLAN_FILE "vulkan-" SHORT ".txt"
 #define API_NAME "Vulkan"
+#define PLAN_VERSION PTVK_VERSION
 #endif
 static struct { int from, fails, plain; unsigned drawn; bool armed; } B;
 static void plan_write(void)
@@ -539,7 +545,7 @@ static void plan_write(void)
 	sprintf(tmp, "%s.new", path);
 	if (!(f = fopen(tmp, "w")))
 		return;
-	fprintf(f, "%s own-first %s %s\n%d %d %d\n", PTVK_VERSION, driver.lib, driver.gpu, B.from, B.fails, B.plain);
+	fprintf(f, "%s own-first %s %s\n%d %d %d\n", PLAN_VERSION, driver.lib, driver.gpu, B.from, B.fails, B.plain);
 	fflush(f);
 	fsync(fileno(f));
 	if (fclose(f) || rename(tmp, path))
@@ -551,7 +557,7 @@ static void plan_read(void)
 	FILE *f;
 	if (!our_file(path, sizeof path, PLAN_FILE) || !(f = fopen(path, "r")))
 		return;
-	snprintf(key, sizeof key, "%s own-first %s %s\n", PTVK_VERSION, driver.lib, driver.gpu);
+	snprintf(key, sizeof key, "%s own-first %s %s\n", PLAN_VERSION, driver.lib, driver.gpu);
 	if (!fgets(had, sizeof had, f) || strcmp(had, key) || fscanf(f, "%d %d %d", &B.from, &B.fails, &B.plain) != 3)
 		B.from = B.fails = B.plain = 0;
 	fclose(f);
@@ -1167,7 +1173,7 @@ static void refresh(const void *data, unsigned w, unsigned h, size_t pitch)
 					y->buf = x.buf; y->mem = x.mem; y->size = x.size; y->map = x.map;
 					break;
 				}
-		if (slot_memory(s, (VkDeviceSize)w * h * 4)) {
+		if (slot_memory(s, (VkDeviceSize)w * (h + 1) * 4)) {	/* (one row more: see gl_take) */
 			record(s, w, h);
 			frame = true;
 		} else if (!V.lost) {
