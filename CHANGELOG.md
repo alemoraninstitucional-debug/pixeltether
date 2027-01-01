@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.10.26 — 2027-01-01 (tested on PC, not run on a console)
+
+Cores > Restore original cores: "Remove the Vulkan driver" (with the Vulkan cores this app installed and all they came with) and "Uninstall PixelTether
+cores". Only what this app installed, never SP Kit's; nothing changes while muOS still assigns one of those cores. Works after app updates too.
+
 ## v0.10.25 — 2027-01-01 (tested on PC, not run on a console)
 
 With a Vulkan driver the app also offers, installs and updates the OpenGL cores (N64, PS1): the update check used to leave them out. Vulkan stays the default.

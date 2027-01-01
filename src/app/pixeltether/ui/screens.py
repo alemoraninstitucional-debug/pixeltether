@@ -2589,11 +2589,15 @@ class CoresActionScreen(Screen):
         (self.title_key, self.desc_key, self.run_key, self.busy_key, self.args, self.ok_key) = self.KINDS[kind]
         self.log = []               # ("ok"|"warn"|"err"|"kv", ...) entries, translated lazily
         self.plan = None            # install_plan of `cores info` (install/update screens)
+        self.driver_ours = self.any_core = False    # what this app put here and can take out (`cores info`)
         self.authorized = set()     # paths the user already said yes to: never asked twice
 
     def on_enter(self, app):
-        if self.kind in ("install", "update"):
+        if self.kind in ("install", "update", "restore"):
             def cb(res):
+                if res.ok and isinstance(res.data, dict):
+                    self.driver_ours = res.data.get("vulkan_driver_ours") is True
+                    self.any_core = any(isinstance(c, dict) and c.get("installed") for c in as_list(res.data.get("cores")))
                 if res.ok and isinstance(res.data, dict) and isinstance(res.data.get("install_plan"), dict):
                     self.plan = res.data["install_plan"]
             self.poll_job(app, ["cores", "info"], cb, 30.0)
@@ -2621,6 +2625,10 @@ class CoresActionScreen(Screen):
             rows += [item("replace", t("cores.menu_replace")), item("restore-originals", t("cores.menu_restore_originals"))]
         elif self.kind == "restore":        # the Restore entry reaches both kinds: installed cores and replaced system cores
             rows.append(item("restore-originals", t("cores.menu_restore_originals")))
+            if self.driver_ours:            # never SP Kit's: that one is removed from SP Kit
+                rows.append(item("remove-driver", t("cores.menu_remove_driver")))
+            if self.any_core:
+                rows.append(item("uninstall", t("cores.menu_uninstall")))
         for e in self.log:
             if e[0] == "ok":
                 rows.append(text(t(e[1]), "ok"))
@@ -2643,6 +2651,12 @@ class CoresActionScreen(Screen):
         if row.id == "restore-originals":
             app.push(ReplaceCoresScreen("restore"))
             return
+        if row.id == "remove-driver":
+            app.ask(app.tr("cores.remove_driver_confirm"), lambda: self._take_out(app, "remove-driver", "cores.driver_removed"))
+            return
+        if row.id == "uninstall":
+            app.ask(app.tr("cores.uninstall_confirm"), lambda: self._take_out(app, "uninstall", "cores.uninstalled_ok"))
+            return
         if row.id != "run":
             return
         if self.kind == "restore":
@@ -2656,6 +2670,16 @@ class CoresActionScreen(Screen):
             self._look_online(app)
         else:
             self.run_install(app)
+
+    def _take_out(self, app, what, ok_key):
+        def after(app, data):
+            if data.get("cores_removed"):
+                self.log.append(("kv", "cores.list_removed", ", ".join(str(x) for x in as_list(data["cores_removed"]))))
+            if as_list(data.get("kept_modified")):
+                self.log.append(("warn", "cores.kept_modified"))
+            self.on_enter(app)          # the options that are left
+        self.log = []
+        self._exec(app, ["cores", what], "cores.removing", ok_key, after)
 
     def run_install(self, app):
         self._exec(app, list(self.args), self.busy_key, self.ok_key)

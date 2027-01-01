@@ -1493,7 +1493,7 @@ def cmd_uninstall(ctx, name=None):
     if not any(CORES.get(e["core"], {}).get("requires") for e in rest):        # nobody left to use it
         for d in sorted({os.path.dirname(ctx.full(e["path"])) for e in man["entries"]}):
             try:
-                removed += vkdriver.unplace(d)
+                removed += vkdriver.unplace(d, vkdriver.ours(ctx.app_dir))
             except OSError as e:
                 ctx.log("uninstall: the Vulkan driver stays in %s: %s" % (d, e))
     man["entries"] = rest
@@ -1517,6 +1517,65 @@ def cmd_uninstall(ctx, name=None):
     return {"uninstalled": keys[0] if len(keys) == 1 else keys, "removed": removed, "kept_modified": kept,
             "already_missing": missing, "unregistered": unregistered, "overlay_unmounted": overlay_unmounted,
             "ra_overrides_removed": ra_undone}
+
+
+VK_LEFT = ("vulkan-n64.txt", "vulkan-n64.txt.new", "vulkan-psx.txt", "vulkan-psx.txt.new", "meter-n64.txt", "meter-psx.txt")
+
+
+def _vk_left(ctx):
+    """What the Vulkan cores themselves wrote while playing (src/ptvk/ptvk.c, our_file): <system folder>/PixelTether."""
+    gone = []
+    for cfg in _ra_cfg_files(ctx):
+        try:
+            m = re.search(r'^\s*system_directory\s*=\s*"([^"]*)"', _read_text(cfg), re.M)
+        except OSError:
+            continue
+        v = m.group(1).strip() if m else ""
+        if not v or v.lower() == "default" or v[0] in "~:":
+            continue
+        d = os.path.join(ctx.full(v), "PixelTether")
+        if os.path.islink(d) or not os.path.isdir(d):
+            continue
+        for p in (os.path.join(d, n) for n in VK_LEFT):
+            if os.path.isfile(p) and not os.path.islink(p):
+                os.unlink(p)
+                gone.append(p)
+        if not os.listdir(d):
+            os.rmdir(d)
+    return gone
+
+
+def cmd_remove_driver(ctx):
+    """The Vulkan driver this app brought goes, and with it the Vulkan cores this app installed and all that came with
+    them: defaults, menu entries, RetroArch settings, the downloaded copies. Only files this app put there (its store, its
+    manifest): SP Kit's driver and cores are its own to remove. Games and saves stay. All or nothing is decided first."""
+    recover(ctx)
+    if not vkdriver.have(ctx.app_dir):
+        raise CoreError("msg.vkdriver_not_ours")
+    man = ctx.manifest()
+    down = {k for k, m in corecatalog.load(ctx.app_dir).items() if m["requires"]}
+    vk = sorted({e["core"] for e in man["entries"]} & ({k for k in CORES if CORES[k].get("requires")} | down))
+    used = muos_assignments(ctx, vk)
+    if used:
+        raise CoreError("msg.vkdriver_still_used", ", ".join(used[:4]) + (" ..." if len(used) > 4 else ""))
+    dirs = {os.path.dirname(ctx.full(e["path"])) for e in man["entries"]}
+    known, removed = vkdriver.ours(ctx.app_dir), []
+    for s_, d_ in sorted(man["defaults"].items()):      # also one the player chose: its core is about to go
+        if d_.get("core") in vk:
+            cmd_restore(ctx, s_)
+    for k in vk:
+        removed += cmd_uninstall(ctx, k)["removed"]
+    names = {k: CORES[k].get("name") or k for k in vk}
+    for d in sorted(dirs):
+        removed += vkdriver.unplace(d, known)
+    removed += _vk_left(ctx)
+    for k in sorted(set(vk) | down):
+        removed += corecatalog.forget(ctx.app_dir, k)
+    removed += vkdriver.forget(ctx.app_dir)         # last: until here a second try still knows it is ours
+    left = vulkan.detect(ctx.app_dir, ctx.arch)
+    ctx.catalog = load_catalog(ctx.app_dir)
+    ctx.log("vulkan driver removed, with %s; %d files" % (", ".join(vk) or "no core", len(removed)))
+    return {"driver_removed": True, "cores_removed": [names[k] for k in vk], "removed": removed, "other_driver": left["gpu"]}
 
 
 # ------------------------------------------------------------------ RetroArch low-latency overrides (our cores only)
@@ -3388,6 +3447,7 @@ def cmd_info(ctx):
             "cores_dir": ctx.cores_dir_lexical(), "core_info_dir": ctx.info_dir_lexical(),
             "partition": part, "install_plan": install_plan(ctx, t, perr),
             "package": {"src_dir": src, "probe": os.path.isfile(ctx.probe_path()), "version": PACKAGE_VERSION},
+            "vulkan_driver_ours": vkdriver.have(ctx.app_dir),
             "cores": out, "defaults": {s: {"core": d["core"], "adapter": d["adapter"]} for s, d in defaults.items()},
             "default_support": default_support(ctx), "default_supported": default_support(ctx)["supported"],
             "per_core": {k: {"arch": ctx.arch_for(k), "variant": ctx.variant_for(k),
@@ -4429,6 +4489,7 @@ def main(argv, root=None, app_dir=None, arch=None, out=None):
         table = {"info": (cmd_info, 0, 0), "list": (cmd_info, 0, 0), "install": (cmd_install, 0, 1),
                  "census": (cmd_census, 0, 0), "tidy": (cmd_tidy, 0, 0), "check": (cmd_check, 0, 0),
                  "update": (cmd_update, 0, 1), "uninstall": (cmd_uninstall, 0, 1),
+                 "remove-driver": (cmd_remove_driver, 0, 0),
                  "set-default": (cmd_set_default, 0, 2), "restore": (cmd_restore, 0, 1),
                  "restore-default": (cmd_restore, 1, 1)}
         if sub not in table or not table[sub][1] <= len(args) <= table[sub][2] or (

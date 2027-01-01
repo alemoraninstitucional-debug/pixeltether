@@ -44,6 +44,19 @@ the app asks the kernel instead of using this table.
 `gbm_pixeltether_driver.so`. Only PixelTether's Vulkan cores (1.6.1 or newer) look for it there, after every other driver:
 the system's own, ARM's `libmali`, each one registered in `icd.d`, and SP Kit's. Each is tried by drawing with it, so a console that already has
 one that works (the muOS port for the R36S, for example) keeps it and is offered nothing. No system file and
-no loader setting is changed. Uninstalling the cores takes the copy next to them away.
+no loader setting is changed. 
+
+## Taking it out
+
+*Cores > Restore original cores > Remove the Vulkan driver* (from 0.10.26). It is there only where this app put the driver; one from SP Kit or the
+system is removed where it came from. With the driver go the Vulkan cores this app installed (N64, PS1), their defaults, list entries and
+RetroArch settings, the copies it downloaded and the notes those cores wrote. Games, saves, and the OpenGL cores stay, and so does
+SwanStation's shader cache, whose name other SwanStation cores use too. If muOS still opens games with one of these cores it says so and changes
+nothing: muOS's own assignment files are not edited.
+
+*Uninstall PixelTether cores*, in the same place, takes out every core this app installed.
+
+The driver and the record of what was installed are in `conf`, which an app update keeps, so both options also work after updating, also when a
+later version brings another driver.
 
 If it does not draw right it is deleted at once, OpenGL is used, and it is not offered again until the kernel or the driver changes.

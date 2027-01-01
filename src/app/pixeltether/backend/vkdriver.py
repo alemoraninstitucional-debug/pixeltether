@@ -244,12 +244,37 @@ def place(app_dir, cores_dir):
     return True
 
 
-def unplace(cores_dir):
-    """Take our copies (and nothing else of that name) out of a cores folder."""
+def have(app_dir):
+    """This app put a driver here, this version of it or the one of another version of the app. SP Kit's is never that."""
+    return os.path.isfile(os.path.join(store(app_dir), DRIVER))
+
+
+def ours(app_dir):
+    """{file name: SHA-256s} of the copies that are this app's: what it has in its store now, and this version's."""
+    out = {here: {sha} for _n, _s, _z, here, sha in FILES}
+    for here in out:
+        p = os.path.join(store(app_dir), here)
+        if os.path.isfile(p):
+            out[here].add(_sha(p))
+    return out
+
+
+def forget(app_dir):
+    """Take the driver out of the app's store. conf/ goes from version to version of the app, so this is the only way out."""
+    d, gone = store(app_dir), []
+    for p in (d, d + ".part"):
+        if os.path.isdir(p) and not os.path.islink(p):
+            gone += [os.path.join(p, n) for n in sorted(os.listdir(p))]
+            shutil.rmtree(p)
+    return gone
+
+
+def unplace(cores_dir, known=None):
+    """Take our copies (and nothing else of that name) out of a cores folder. ``known``: ours()."""
     gone = []
     for _n, _s, _z, here, sha in FILES:
         p = os.path.join(cores_dir, here)
-        if os.path.isfile(p) and not os.path.islink(p) and _sha(p) == sha:
+        if os.path.isfile(p) and not os.path.islink(p) and _sha(p) in (known or {}).get(here, {sha}):
             os.unlink(p)
             gone.append(p)
     return gone
