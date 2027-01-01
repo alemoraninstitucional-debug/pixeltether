@@ -282,14 +282,14 @@
   "neogeo": {
    "assets": [
     {
-     "name": "PixelTether-neogeo-v1.4.0-core.zip",
-     "sha256": "9337cf77f71e1c7b47e8e89261464aa838a1ca5c2577bcac04350dd51d43a2c4",
-     "size": 57382233
+     "name": "PixelTether-neogeo-v1.5.0-core.zip",
+     "sha256": "05e95687d4a64f6b637e7d28f67e36a9434b529ba262b194b250811e75026e66",
+     "size": 38526248
     }
    ],
-   "date": "2026-12-18",
+   "date": "2027-01-01",
    "manifest": {
-    "asset": "PixelTether-neogeo-v1.4.0-core.zip",
+    "asset": "PixelTether-neogeo-v1.5.0-core.zip",
     "capability": "link-serial",
     "core": "neogeo",
     "es_ext": {
@@ -298,12 +298,12 @@
     "files": {
      "aarch64": {
       "info": {
-       "sha256": "d1f88ceffef0479c92d15f5d9c158915c6c7cdcc36f2239c55c70381fc60243d",
+       "sha256": "336061bab5c902fceb64fc8a76511871d40fb25893be131cb2feb79ff6fac28f",
        "size": 630
       },
       "so": {
-       "sha256": "a65021dbfb982bddddee6746bab6f1a70688f8dffd2db56ec4aa78add931adab",
-       "size": 135120
+       "sha256": "bef3f805131be2e2940ab72bc3b87189e44de9815df526531a8c87308ba9c8da",
+       "size": 140064
       },
       "stock": {
        "sha256": "111d73074420551c035488fbc2968d24289725ca5331ee751e7e0eca442fe58e",
@@ -312,12 +312,12 @@
      },
      "armhf": {
       "info": {
-       "sha256": "d1f88ceffef0479c92d15f5d9c158915c6c7cdcc36f2239c55c70381fc60243d",
+       "sha256": "336061bab5c902fceb64fc8a76511871d40fb25893be131cb2feb79ff6fac28f",
        "size": 630
       },
       "so": {
-       "sha256": "a4dabd92a0cb2b94496207b17e263ba91c08eeb8a58fb825c621ccefd571b02e",
-       "size": 101768
+       "sha256": "c8e5a131658b5bcf425e98dc42953b9f2fa8013e80f136c3a96b4fb56d9e7d6d",
+       "size": 106836
       },
       "stock": {
        "sha256": "0e6cea644e4556a5900aa5bde45ce426a307c882a9e28b3dc5f7f791f514a5e1",
@@ -328,7 +328,7 @@
     "info": "neogeo_pixeltether_libretro.info",
     "kind": "core",
     "label": "PixelTether Link (FBNeo)",
-    "min_app": "0.10.16",
+    "min_app": "0.10.23",
     "muos_folders": {
      "neogeo": [
       "SNK Neo Geo",
@@ -347,11 +347,11 @@
     "systems": [
      "neogeo"
     ],
-    "version": "1.4.0"
+    "version": "1.5.0"
    },
    "prerelease": true,
-   "release": "https://github.com/alemoraninstitucional-debug/pixeltether/releases/tag/neogeo-v1.4.0",
-   "version": "1.4.0"
+   "release": "https://github.com/alemoraninstitucional-debug/pixeltether/releases/tag/neogeo-v1.5.0",
+   "version": "1.5.0"
   },
   "nes": {
    "assets": [
