@@ -22,7 +22,7 @@ and optional NES / SNES / Neo Geo / N64 / PS1 link cores) for playing linked gam
   Join on the other; the room asks to accept. After a Wi-Fi link each console picks its connection
   mode (Normal / Optimized / Turbo; B keeps the highlighted one). Manage Wi-Fi networks in Settings &
   status > Wi-Fi (on-screen keyboard).
-- Phone rooms (Android): PixelTether Room (android-v0.4.29, Android 10+, arm64; GBA rooms
+- Phone rooms (Android): PixelTether Room (android-v0.4.30, Android 10+, arm64; GBA rooms
   field-tested, other systems on PC only) hosts 2-4 player rooms ("Android server", fixed 192.168.49.100-249 with
   no gateway/DNS; R2 in gpSP 2.x uploads game + state; phone can also play as Player 1).
 - Diagnostics & logs: after Diagnostics, with internet, the app offers a QR code to open a pre-filled

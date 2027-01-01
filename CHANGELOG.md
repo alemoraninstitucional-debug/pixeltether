@@ -1,5 +1,9 @@
 # Changelog
 
+## android-v0.4.30 — 2027-01-01 (tested on PC and on an Android emulator, not on a real phone)
+
+The second N64 or PS1 game opened without ending the app was yellow and stretched: the core told the pixel format only once, and the app forgets it with each game. It is told for each game now, on Vulkan and on OpenGL. New test: tests/ptvk/two_games.c fails with the four former cores and passes with the new ones.
+
 ## android-v0.4.29 — 2027-01-01 (tested on PC and, against GitHub, on an Android emulator; not on a real phone)
 
 The app said it was up to date: it read the first 30 releases, and GitHub puts one day's releases in order of name, so 0.4.28 was 32nd. The newest is found by its android-v tag now.

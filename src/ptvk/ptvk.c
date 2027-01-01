@@ -1277,7 +1277,6 @@ static void refresh(const void *data, unsigned w, unsigned h, size_t pitch)
 }
 
 /* ---- frontend side */
-static bool rgb32;
 
 /* The frontend gets the core's options with our starting values */
 static const char *default_for(const char *key, const char *was)
@@ -1393,12 +1392,11 @@ static const void *timed_negotiation(const struct retro_hw_render_context_negoti
 	return &mine;
 }
 
-/* pictures of our own are XRGB8888 */
+/* pictures of our own are XRGB8888. Said for each game: this library may stay loaded (the phone app), and the frontend forgets */
 static void tell_format(void)
 {
 	enum retro_pixel_format x = RETRO_PIXEL_FORMAT_XRGB8888;
-	if (!rgb32)
-		rgb32 = env(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &x);
+	env(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &x);
 }
 
 static bool environment(unsigned cmd, void *data)
