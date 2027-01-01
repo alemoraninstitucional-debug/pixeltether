@@ -156,66 +156,6 @@
    "release": "https://github.com/alemoraninstitucional-debug/pixeltether/releases/tag/gpsp-v2.3.13",
    "version": "2.3.13"
   },
-  "n64": {
-   "assets": [
-    {
-     "name": "PixelTether-n64-v1.4.1-core.zip",
-     "sha256": "b7af3f135a08fcbfa96cdcf16bcaa41289366bb16872dc53f491cba81afac577",
-     "size": 1291427
-    }
-   ],
-   "date": "2026-12-18",
-   "manifest": {
-    "asset": "PixelTether-n64-v1.4.1-core.zip",
-    "capability": "link-serial",
-    "core": "n64",
-    "es_ext": {
-     "n64": ".z64"
-    },
-    "files": {
-     "aarch64": {
-      "info": {
-       "sha256": "1742b4f129248911edcbae50d90db0370e81cc56bd94283027cbb4b083e58d21",
-       "size": 831
-      },
-      "so": {
-       "sha256": "b8c5af786451f5295cb5769f55b6887fa93137cd636d0ec5cbd1cd6b025b79d1",
-       "size": 139536
-      },
-      "stock": {
-       "sha256": "444ef60b0134b23cae4e93f6a732c9f966a93debde285351ef9f74aef538a4e9",
-       "size": 3129592
-      }
-     }
-    },
-    "info": "n64_pixeltether_libretro.info",
-    "kind": "core",
-    "label": "PixelTether Link (Mupen64Plus-Next)",
-    "min_app": "0.10.17",
-    "muos_folders": {
-     "n64": [
-      "Nintendo N64",
-      "Nintendo 64",
-      "N64"
-     ]
-    },
-    "name": "Mupen64Plus-Next",
-    "playlists": {
-     "n64": "Nintendo - Nintendo 64.lpl"
-    },
-    "schema": 1,
-    "so": "n64_pixeltether_libretro.so",
-    "stock": "mupen64plus_next_libretro.so",
-    "stock_so": "n64_pixeltether_stock.so",
-    "systems": [
-     "n64"
-    ],
-    "version": "1.4.1"
-   },
-   "prerelease": true,
-   "release": "https://github.com/alemoraninstitucional-debug/pixeltether/releases/tag/n64-v1.4.1",
-   "version": "1.4.1"
-  },
   "n64gl": {
    "assets": [
     {
@@ -487,56 +427,57 @@
    "release": "https://github.com/alemoraninstitucional-debug/pixeltether/releases/tag/nes-v1.4.0",
    "version": "1.4.0"
   },
-  "psx": {
+  "psxgl": {
    "assets": [
     {
-     "name": "PixelTether-psx-v1.4.0-core.zip",
-     "sha256": "b81d4466fdef793b58f58082939be2224c0d73345f6b987a34eb674724883880",
-     "size": 1312390
+     "name": "PixelTether-psxgl-v1.5.0-core.zip",
+     "sha256": "90b95430c87546268202b473fe40225a9c84ed7a5a29e2072122237b3c18f769",
+     "size": 3039266
     }
    ],
-   "date": "2026-12-18",
+   "date": "2027-01-01",
    "manifest": {
-    "asset": "PixelTether-psx-v1.4.0-core.zip",
+    "asset": "PixelTether-psxgl-v1.5.0-core.zip",
     "capability": "link-serial",
-    "core": "psx",
+    "core": "psxgl",
     "es_ext": {
      "psx": ".chd"
     },
     "files": {
      "aarch64": {
       "info": {
-       "sha256": "fa4893f24737a69aea7766fd0e8292fb35fecdf27c1ebc4d3a53c0e649489a2e",
-       "size": 668
+       "sha256": "26919deed10a3c49ce18579e42c093834f9977775bdce7bdee810db537f8c60d",
+       "size": 809
       },
       "so": {
-       "sha256": "da08447aabac76be0dfa07cae42d09492c92563ecff20df55cdd9e73985ce11d",
-       "size": 140200
+       "sha256": "2031ca1c7a40a9ffff1839eddb07a31fed99a1fdde28b395a560abd42981c3fe",
+       "size": 144864
       },
       "stock": {
-       "sha256": "7d8774c91a5483b3a89f0565b2f017bd782683c7a32bdf410dc1347420f60514",
-       "size": 1702144
+       "sha256": "e574b0d4f3fa9e60ac52f89940ae7e476299b0ca9131b40749e8844a4259270a",
+       "size": 4059184
       }
      },
      "armhf": {
       "info": {
-       "sha256": "fa4893f24737a69aea7766fd0e8292fb35fecdf27c1ebc4d3a53c0e649489a2e",
-       "size": 668
+       "sha256": "26919deed10a3c49ce18579e42c093834f9977775bdce7bdee810db537f8c60d",
+       "size": 809
       },
       "so": {
-       "sha256": "c9d4cc169af4b83a412cfb5b3c9f71e236efb75e3a5f2e723bfc6b541a1272ad",
-       "size": 106804
+       "sha256": "bc02e79c33d5bc73e40da6a0dc132cc22ac0b410caf98ea33c8afeeef6b81bf5",
+       "size": 107464
       },
       "stock": {
-       "sha256": "b2a3e893cd8df5a4dd0bc77bf0eb84615411ed98be304f06ffdc4352cc727a40",
-       "size": 1109568
+       "sha256": "5a3f8e7b371094eb0a03c53f4d3b3758ed30ebd669cb37b69bb64e712a37b4da",
+       "size": 3796480
       }
      }
     },
-    "info": "psx_pixeltether_libretro.info",
+    "info": "psxgl_pixeltether_libretro.info",
+    "instead_of": "psx",
     "kind": "core",
-    "label": "PixelTether Link (PCSX-ReARMed)",
-    "min_app": "0.10.16",
+    "label": "PixelTether Link (PS1 OpenGL)",
+    "min_app": "0.10.23",
     "muos_folders": {
      "psx": [
       "Sony PlayStation",
@@ -545,22 +486,22 @@
       "PS1"
      ]
     },
-    "name": "PCSX-ReARMed",
+    "name": "PS1 OpenGL",
     "playlists": {
      "psx": "Sony - PlayStation.lpl"
     },
     "schema": 1,
-    "so": "psx_pixeltether_libretro.so",
+    "so": "psxgl_pixeltether_libretro.so",
     "stock": "pcsx_rearmed_libretro.so",
-    "stock_so": "psx_pixeltether_stock.so",
+    "stock_so": "psxgl_pixeltether_stock.so",
     "systems": [
      "psx"
     ],
-    "version": "1.4.0"
+    "version": "1.5.0"
    },
    "prerelease": true,
-   "release": "https://github.com/alemoraninstitucional-debug/pixeltether/releases/tag/psx-v1.4.0",
-   "version": "1.4.0"
+   "release": "https://github.com/alemoraninstitucional-debug/pixeltether/releases/tag/psxgl-v1.5.0",
+   "version": "1.5.0"
   },
   "psxvk": {
    "assets": [
@@ -711,5 +652,21 @@
   }
  },
  "kind": "updates",
+ "retired": [
+  {
+   "id": "n64",
+   "replaced_by": [
+    "n64vk",
+    "n64gl"
+   ]
+  },
+  {
+   "id": "psx",
+   "replaced_by": [
+    "psxvk",
+    "psxgl"
+   ]
+  }
+ ],
  "schema": 1
 }
