@@ -6,7 +6,11 @@ With a Vulkan driver the app also offers, installs and updates the OpenGL cores 
 A Vulkan driver (malisx2 0.8.1, MIT) is offered where no installed one draws and the console has what it needs (kbase 11.7+, Mali v7 or v9, glibc 2.34,
 64-bit); kept only if it draws right, in the app's own folders. See docs/VULKAN-DRIVER.md.
 
-## n64vk-v1.6.1 and psxvk-v1.6.1 — 2027-01-01 (tested on PC and under QEMU, not run on a console)
+## n64vk-v1.6.1 — 2027-01-01 (tested on PC and under QEMU, not run on a console)
+
+The search for a driver also tries each one registered in icd.d, any version of SP Kit's, and the one the app brings. Emulation unchanged: links with 1.6.0.
+
+## psxvk-v1.6.1 — 2027-01-01 (tested on PC and under QEMU, not run on a console)
 
 The search for a driver also tries each one registered in icd.d, any version of SP Kit's, and the one the app brings. Emulation unchanged: links with 1.6.0.
 
