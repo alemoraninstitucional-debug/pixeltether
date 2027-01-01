@@ -21,14 +21,14 @@
   "gambatte": {
    "assets": [
     {
-     "name": "PixelTether-gambatte-v1.4.0-core.zip",
-     "sha256": "8a37c92a3e599d87c48089ab0afe3721d87546280decf73f5226e2fc02bf5402",
-     "size": 1075003
+     "name": "PixelTether-gambatte-v1.4.1-core.zip",
+     "sha256": "f3e4dbff3f3715fe9e49697930c1a9d824f98e10ccd59d45a0b1ed56b970a8c6",
+     "size": 1077141
     }
    ],
-   "date": "2026-12-18",
+   "date": "2027-01-01",
    "manifest": {
-    "asset": "PixelTether-gambatte-v1.4.0-core.zip",
+    "asset": "PixelTether-gambatte-v1.4.1-core.zip",
     "capability": "link-serial",
     "core": "gambatte",
     "es_ext": {
@@ -38,29 +38,29 @@
     "files": {
      "aarch64": {
       "info": {
-       "sha256": "c0269ccdd8b1644e87c24e67ac992bb6c3c8c599a141e34f78c4a9ba684bf71c",
+       "sha256": "8c623538a3d6a425e07087e388b4ac1ff4fb5efe921410c8570b96c23ca56205",
        "size": 428
       },
       "so": {
-       "sha256": "2381b6205c2733bac4ff1f736743630210368ead0c451a167a4979616a3812d2",
-       "size": 5079936
+       "sha256": "f0510f18204161cda8dd44636d1cd9b467b98d6ce62a7a43ec7cf7bb039306b8",
+       "size": 5087024
       }
      },
      "armhf": {
       "info": {
-       "sha256": "c0269ccdd8b1644e87c24e67ac992bb6c3c8c599a141e34f78c4a9ba684bf71c",
+       "sha256": "8c623538a3d6a425e07087e388b4ac1ff4fb5efe921410c8570b96c23ca56205",
        "size": 428
       },
       "so": {
-       "sha256": "c9564ef482acdf47eb64dbd2748272269ec74c82a3f6febc7f5a7ad395e53879",
-       "size": 2704020
+       "sha256": "c8f6d22d16e457b50c111fe1989da02491eaf2b264949a706134203aa3e05a7f",
+       "size": 2706016
       }
      }
     },
     "info": "gambatte_pixeltether_libretro.info",
     "kind": "core",
     "label": "PixelTether Link (Gambatte)",
-    "min_app": "0.10.16",
+    "min_app": "0.10.23",
     "muos_folders": {
      "gb": [
       "Nintendo Game Boy",
@@ -85,11 +85,11 @@
      "gb",
      "gbc"
     ],
-    "version": "1.4.0"
+    "version": "1.4.1"
    },
    "prerelease": true,
-   "release": "https://github.com/alemoraninstitucional-debug/pixeltether/releases/tag/gambatte-v1.4.0",
-   "version": "1.4.0"
+   "release": "https://github.com/alemoraninstitucional-debug/pixeltether/releases/tag/gambatte-v1.4.1",
+   "version": "1.4.1"
   },
   "gpsp": {
    "assets": [
