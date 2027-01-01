@@ -9,6 +9,6 @@ $2"
 msg="$msg
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
-git -c user.name=pixeltether -c user.email=dev@pixeltether.local commit -qm "$msg"
+git -c user.name=alemoraninstitucional-debug -c user.email=355136353+alemoraninstitucional-debug@users.noreply.github.com commit -qm "$msg"
 git log --oneline | head -3
 git status --short | head -5

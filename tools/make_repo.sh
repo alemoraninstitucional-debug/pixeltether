@@ -36,7 +36,7 @@ G
 cd "$R"
 git init -q -b main
 git add -A
-git -c user.name=pixeltether -c user.email=dev@pixeltether.local commit -q -m "PixelTether v0.8 source
+git -c user.name=alemoraninstitucional-debug -c user.email=355136353+alemoraninstitucional-debug@users.noreply.github.com commit -q -m "PixelTether v0.8 source
 
 Universal Compatibility, Performance & Stability. Patched gpSP and Gambatte libretro cores,
 SDL2 app, network broker, core installer, packaging, docs and licenses. Not tested on hardware.

@@ -9,6 +9,6 @@ for t in "$@"; do gh api "repos/$REPO/releases/tags/$t" > "$T/$t.json"; done
 python3 "$V/tools/update_catalog.py" add "$V/updates.json" "$T"/*.json
 cp "$V/updates.json" "$R/updates.json"; cd "$R"; git add updates.json
 if git diff --cached --quiet; then echo "catalog: nothing to push"; exit 0; fi
-git -c user.name=pixeltether -c user.email=dev@pixeltether.local commit -q -m "updates.json: $*" -- updates.json
+git -c user.name=alemoraninstitucional-debug -c user.email=355136353+alemoraninstitucional-debug@users.noreply.github.com commit -q -m "updates.json: $*" -- updates.json
 gh auth setup-git >/dev/null 2>&1 || true
 git push -q origin main; git log --oneline -1

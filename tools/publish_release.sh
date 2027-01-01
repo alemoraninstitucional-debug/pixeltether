@@ -35,7 +35,7 @@ if [ -d /root/gbl/repo-git-keep ]; then rm -rf "$R/.git"; mv /root/gbl/repo-git-
 cd "$R"
 git add -A
 if ! git diff --cached --quiet; then
-  git -c user.name=pixeltether -c user.email=dev@pixeltether.local commit -q -F "$V/packaging/COMMIT-MSG-v$VER.txt"
+  git -c user.name=alemoraninstitucional-debug -c user.email=355136353+alemoraninstitucional-debug@users.noreply.github.com commit -q -F "$V/packaging/COMMIT-MSG-v$VER.txt"
 fi
 gh auth setup-git >/dev/null 2>&1 || true
 git push -q origin main
