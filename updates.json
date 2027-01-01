@@ -94,14 +94,14 @@
   "gpsp": {
    "assets": [
     {
-     "name": "PixelTether-gpsp-v2.3.13-core.zip",
-     "sha256": "86a61384f54367d528b92c1164a0240f19ec88d6f79ac6b0c87e15e73959657d",
-     "size": 1092387
+     "name": "PixelTether-gpsp-v2.3.14-core.zip",
+     "sha256": "2deb500a153ae931d739e5d127521a7cef0ee52bafcd58b4227fe5564e45cd27",
+     "size": 1110124
     }
    ],
-   "date": "2026-12-12",
+   "date": "2027-01-01",
    "manifest": {
-    "asset": "PixelTether-gpsp-v2.3.13-core.zip",
+    "asset": "PixelTether-gpsp-v2.3.14-core.zip",
     "capability": "link-serial",
     "core": "gpsp",
     "es_ext": {
@@ -110,29 +110,29 @@
     "files": {
      "aarch64": {
       "info": {
-       "sha256": "a1b21631ff90e625958b7e1cd2703025e2b2d6605309fc65b9ebbfd71ba5c5ed",
+       "sha256": "03d29e62526c7f23fc8841a23b30986251f9bc02251c7d45ad38746f610e41e5",
        "size": 435
       },
       "so": {
-       "sha256": "fc7094561e1a772653a59fc964ea6ec7828b8ca52aa0587bd368114f094a06cd",
-       "size": 1186968
+       "sha256": "4f6b48ab81fed435f7bd9592f3ced2022f400f1338e29853682f2410a6bae553",
+       "size": 1194504
       }
      },
      "armhf": {
       "info": {
-       "sha256": "a1b21631ff90e625958b7e1cd2703025e2b2d6605309fc65b9ebbfd71ba5c5ed",
+       "sha256": "03d29e62526c7f23fc8841a23b30986251f9bc02251c7d45ad38746f610e41e5",
        "size": 435
       },
       "so": {
-       "sha256": "3acffd1f64c0196f677ed73d06849de7155b40d3c0d08319efd66289ef58595b",
-       "size": 996040
+       "sha256": "f7194d1ac80364970ff42fcd3714f5c9ee79645dbd634181e0a81920666844a2",
+       "size": 1006648
       }
      }
     },
     "info": "gpsp_pixeltether_libretro.info",
     "kind": "core",
     "label": "PixelTether Link (gpSP)",
-    "min_app": "0.10.13",
+    "min_app": "0.10.23",
     "muos_folders": {
      "gba": [
       "Nintendo Game Boy Advance",
@@ -150,11 +150,11 @@
     "systems": [
      "gba"
     ],
-    "version": "2.3.13"
+    "version": "2.3.14"
    },
    "prerelease": true,
-   "release": "https://github.com/alemoraninstitucional-debug/pixeltether/releases/tag/gpsp-v2.3.13",
-   "version": "2.3.13"
+   "release": "https://github.com/alemoraninstitucional-debug/pixeltether/releases/tag/gpsp-v2.3.14",
+   "version": "2.3.14"
   },
   "n64gl": {
    "assets": [
