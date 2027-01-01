@@ -2660,7 +2660,24 @@ class CoresActionScreen(Screen):
     def run_install(self, app):
         self._exec(app, list(self.args), self.busy_key, self.ok_key)
 
-    def _look_online(self, app):
+    def _driver(self, app, d, go_on):
+        """A Vulkan driver for a console that only lacks that (backend/vkdriver.py): asked once, then it looks again."""
+        from . import update
+        drv = d.get("vulkan_driver")
+
+        def cb(res):
+            r = res.data if isinstance(res.data, dict) else {}
+            if res.ok and r.get("ok"):
+                self.log.append(("fmt", "cores.vkdrv_ok", {"gpu": r.get("gpu")}, "ok"))
+            elif r.get("reason") == "draws_wrong":
+                self.log.append(("fmt", "cores.vkdrv_wrong", {}, "warn"))
+            else:
+                self.log.append(("fmt", "cores.vkdrv_failed", {"why": app.msg(r.get("error") or res.error or "msg.update_failed")}, "warn"))
+            self._look_online(app, driver_asked=True)
+        app.ask(app.tr("cores.vkdrv_prompt", name=drv.get("name"), gpu=drv.get("gpu"), size=update.fmt_size(int(drv.get("size") or 0))),
+                lambda: self.job(app, ["update", "vulkan-driver"], "cores.vkdrv_busy", cb, update.APPLY_TIMEOUT), yes_no=True, on_no=go_on)
+
+    def _look_online(self, app, driver_asked=False):
         """Before installing: which link cores of the repository's list are missing here or newer (v0.10.20). The app
         only carries gpSP and Gambatte; the rest is downloaded. Without internet it says so and installs what it has."""
         from . import update
@@ -2672,10 +2689,19 @@ class CoresActionScreen(Screen):
                 self.log.append(("fmt", "cores.online_failed", {"why": app.msg(res.error or "msg.unknown_error")}, "warn"))
             else:
                 app.update_info = d
+            if not driver_asked and isinstance(d.get("vulkan_driver"), dict) and d["vulkan_driver"].get("offer"):
+                self._driver(app, d, lambda: offer(d))
+            else:
+                offer(d)
+
+        def offer(d):
             for u in as_list(d.get("core_unsupported")):
                 self.log.append(("fmt", "cores.needs_app", {"name": u.get("name"), "version": u.get("version")}, "warn"))
             for u in as_list(d.get("core_no_driver")):
                 self.log.append(("fmt", "cores.no_vulkan", {"name": u.get("name")}, "muted"))
+            why = (d.get("vulkan_driver") or {}).get("why")
+            if why in ("arch", "kernel", "gpu", "glibc", "libs", "space", "failed_before"):
+                self.log.append(("fmt", "cores.vkdrv_no." + why, {}, "muted"))
             ups = as_list(d.get("core_updates"))
             if not ups:
                 self.run_install(app)

@@ -48,7 +48,7 @@ ordinary one. A display is looked for without a surface, then the frontend's, th
 (`PixelTether/opengl-*.txt`), it is the frontend's context, and with none the processor. The phone app's PS1 is not changed. On a PC the pictures and the
 game's memory are the same either way: 16 N64 games, 900 frames, and 5 PS1 games, 1500. Not measured on a console.
 
-The app offers the Vulkan cores only where a driver works. A console gets the first it can use: `n64vk`, `n64gl`; `psxvk`, `psxgl`.
+The app offers the Vulkan cores only where a driver works, and the OpenGL cores everywhere (from 0.10.25). With both, Vulkan goes first where the app picks a default.
 The cores these replace, `n64` (Mupen64Plus-Next) and `psx` (PCSX-ReARMed), are retired: the app removes them once one of these is installed.
 
 ## Link play and GPUs

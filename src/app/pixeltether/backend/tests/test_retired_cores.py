@@ -12,6 +12,7 @@ from test_core_updates import APP, SNES_META, Fake, UpdBase, app_release, core_r
 import corecatalog
 import cores
 import updater
+import vulkan
 
 PSX = dict(SNES_META, name="PCSX-ReARMed", label="PixelTether Link (PCSX-ReARMed)", stock="pcsx_rearmed_libretro.so", systems=["psx"],
            playlists={"psx": "Sony - PlayStation.lpl"}, es_ext={"psx": ".chd"}, muos_folders={"psx": ["Sony PlayStation", "PSX"]})
@@ -100,6 +101,32 @@ class Knulli(Retire, FwBase):
 
 class Muos(Retire, FwBase):
     kind = "muos"
+
+    def test_vulkan_and_opengl_are_both_listed_and_updated(self):
+        lst = "core/Sony/Sony PlayStation.json"
+        self.write("opt/muos/share/info/manifest/" + lst, json.dumps({"libretro": {
+            "default": "pcsx rearmed", "pcsx rearmed": {"name": "PCSX ReARMed", "core": "pcsx_rearmed_libretro.so"}}}))
+        metas = {"psxvk": dict(PSXGL, name="PS1 Vulkan", label="PixelTether Link (PS1 Vulkan)", title="SwanStation Vulkan PixelTether",
+                               requires="vulkan"), "psxgl": dict(PSXGL, title="SwanStation OpenGL PixelTether")}
+        with mock.patch.object(vulkan, "detect", lambda *a: {"driver": True, "gpu": "Mali"}), \
+                mock.patch.object(vulkan, "cached", lambda *a: {"driver": True, "gpu": "Mali"}), \
+                mock.patch.object(updater, "_frontend_arch", lambda adir: self.arch):
+            self.get("psxvk", "1.5.0", metas["psxvk"])
+            self.install()                                  # the console as 0.10.24 left it: Vulkan alone
+            self.assertNotIn("psxgl", self.installed())
+            for ver in ("1.6.0", "1.6.1"):
+                for cid in ("psxgl", "psxvk"):
+                    self.get(cid, ver, metas[cid])
+                res = self.install()
+                self.assertLessEqual({"psxgl", "psxvk"}, self.installed())
+                self.assertLessEqual({"psxgl", "psxvk"}, set(res.get("installed", []) + res.get("updated", [])))
+            lr = json.loads(self.read("run/muos/storage/info/manifest/" + lst))["libretro"]
+            self.assertEqual({v["core"]: v["name"] for v in lr.values() if isinstance(v, dict) and "psx" in v["core"] and "pixeltether" in v["core"]},
+                             {"%s_pixeltether_libretro.so" % c: m["title"] for c, m in metas.items()})
+            self.assertEqual((lr["default"], lr["pcsx rearmed"]["core"]), ("pcsx rearmed", "pcsx_rearmed_libretro.so"))
+            self.assertEqual(cores.SYSTEM_CORE["psx"], "psxvk")
+            self.assertEqual(self.run_cmd("uninstall")[0], 0)
+            self.assertEqual(self.traces(), [])
 
     def test_kept_while_muos_opens_games_with_it(self):
         cfg = "opt/muos/share/info/content/Sony PlayStation/core.cfg"

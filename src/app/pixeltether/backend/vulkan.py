@@ -27,18 +27,31 @@ def cached(app_dir):
         return None
 
 
+def probe_path(app_dir, arch):
+    return os.environ.get("PIXELTETHER_VK_PROBE") or os.path.join(app_dir, "bin", arch or "unknown", "ptvk_probe")
+
+
+def probe(app_dir, arch, driver_dir, log=None):
+    """(driver, what it is) of the first driver that draws right, or None. driver_dir: a folder with the app's own one
+    (vkdriver.py), tried last."""
+    try:
+        r = subprocess.run([probe_path(app_dir, arch)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=TIMEOUT,
+                           universal_newlines=True, errors="replace", env=dict(os.environ, PTVK_DRIVER_DIR=driver_dir))
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if log:
+        for line in (r.stdout or "").splitlines()[:20]:
+            log("vulkan: " + line[:300])
+    m = CHOSEN_RE.search(r.stdout or "") if r.returncode == 0 else None
+    return (m.group(1), m.group(2).strip()) if m else None
+
+
 def detect(app_dir, arch):
     """Ask now. A probe that is not there, does not run or finds nothing: no driver."""
-    exe = os.environ.get("PIXELTETHER_VK_PROBE") or os.path.join(app_dir, "bin", arch or "unknown", "ptvk_probe")
     out = {"arch": arch, "driver": False, "gpu": None}
-    try:
-        r = subprocess.run([exe], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=TIMEOUT,
-                           universal_newlines=True, errors="replace")
-        m = CHOSEN_RE.search(r.stdout or "") if r.returncode == 0 else None
-        if m:
-            out.update(driver=True, gpu=m.group(2).strip())
-    except (OSError, subprocess.SubprocessError):
-        pass
+    got = probe(app_dir, arch, os.path.join(os.path.dirname(_state(app_dir)), "vkdriver"))
+    if got:
+        out.update(driver=True, gpu=got[1])
     p = _state(app_dir)
     try:
         os.makedirs(os.path.dirname(p), exist_ok=True)

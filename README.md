@@ -65,6 +65,9 @@ More details: [Cable usage](#cable-usage) · [KNOWN-ISSUES](docs/KNOWN-ISSUES.md
 
 <a id="whats-new"></a>
 ### What's new
+- **Console app v0.10.25 — Vulkan and OpenGL side by side.** Consoles with a Vulkan driver now get both N64 and PS1 cores, and both are updated.
+  Choose one by game or folder; Vulkan stays the default. Consoles without a Vulkan driver are offered one if they can use it
+  ([which ones](docs/VULKAN-DRIVER.md)); it is kept only if it draws right. *PC-tested.*
 - **Console app v0.10.24 and N64 / PS1 cores 1.6.0 — OpenGL works like Vulkan.** The OpenGL cores draw in a context of their own, so a game no
   longer waits for each picture. A modified Super Mario 64 no longer freezes after its intro, and Mario Kart 64 no longer drops the link at the start. The
   cores have clear names in the consoles' lists. *PC-tested; the speed on a console is not measured yet.*
@@ -96,7 +99,7 @@ It has these parts:
 
 | Part | What it does |
 |---|---|
-| **PixelTether app** (PortMaster / muOS, v0.10.24) | A simple menu (English or Spanish) that connects consoles (or joins a phone room), shows latency and signal, manages Wi-Fi, installs and updates link cores, and checks RetroArch settings. |
+| **PixelTether app** (PortMaster / muOS, v0.10.25) | A simple menu (English or Spanish) that connects consoles (or joins a phone room), shows latency and signal, manages Wi-Fi, installs and updates link cores, and checks RetroArch settings. |
 | **gpSP PixelTether core** (GBA, 2.3.14) | *Two local GBAs* link mode (cable or Wireless Adapter): each console runs **both** GBAs (yours, plus a hidden copy of your friend's) in perfect sync, with the fast recompiler (DRC) on. Also joins 2–4 player GBA **phone rooms** (gpSP 2.x). |
 | **Gambatte PixelTether core** (GB/GBC, 1.4.1) | *Direct Link Auto*: the classic serial link plus GBC infrared over an authenticated connection. |
 | **NES / SNES / Neo Geo link cores** (1.5.0) | Installed through *Check for update*: 2-player lockstep link wrapping the stock FCEUmm, Snes9x or FBNeo core (keeps the guest's own `.srm` save untouched during the link). |
@@ -815,6 +818,9 @@ Más detalles: [Uso del cable](#uso-del-cable) · [KNOWN-ISSUES](docs/KNOWN-ISSU
 
 <a id="novedades"></a>
 ### Novedades
+- **App de consola v0.10.25 — Vulkan y OpenGL a la vez.** Las consolas con driver Vulkan reciben ahora los dos cores de N64 y de PS1, y los dos se
+  actualizan. Elige uno por juego o carpeta; Vulkan sigue siendo el predeterminado. A las consolas sin driver Vulkan se les ofrece uno
+  si pueden usarlo ([cuáles](docs/VULKAN-DRIVER.md)); solo se queda si dibuja bien. *Probado en PC.*
 - **App de consola v0.10.24 y cores de N64 / PS1 1.6.0 — OpenGL funciona como Vulkan.** Los cores OpenGL dibujan en un contexto propio, así que el juego
   ya no espera a cada imagen. Un Super Mario 64 modificado ya no se congela tras la introducción, y Mario Kart 64 ya no corta el enlace al empezar. Los
   cores tienen nombres claros en las listas de las consolas. *Probado en PC; la velocidad en una consola aún no está medida.*
@@ -851,7 +857,7 @@ Tiene estas partes:
 
 | Parte | Qué hace |
 |---|---|
-| **App PixelTether** (PortMaster / muOS, v0.10.24) | Un menú sencillo (inglés o español) que conecta consolas (o se une a una sala del celular), muestra latencia y señal, gestiona el Wi-Fi, instala y actualiza los cores de enlace y revisa los ajustes de RetroArch. |
+| **App PixelTether** (PortMaster / muOS, v0.10.25) | Un menú sencillo (inglés o español) que conecta consolas (o se une a una sala del celular), muestra latencia y señal, gestiona el Wi-Fi, instala y actualiza los cores de enlace y revisa los ajustes de RetroArch. |
 | **Core gpSP PixelTether** (GBA, 2.3.14) | Modo *Two local GBAs* (cable o Wireless Adapter): cada consola ejecuta **las dos** GBA (la tuya y una copia oculta de la de tu amigo) perfectamente sincronizadas, con el recompilador rápido (DRC) activo. También se une a **salas del celular** de 2 a 4 jugadores en GBA (gpSP 2.x). |
 | **Core Gambatte PixelTether** (GB/GBC, 1.4.1) | *Direct Link Auto*: el enlace serie clásico más el infrarrojo de GBC sobre una conexión autenticada. |
 | **Cores de enlace NES / SNES / Neo Geo** (1.5.0) | Se instalan desde *Buscar actualización*: enlace lockstep de 2 jugadores sobre el core original FCEUmm, Snes9x o FBNeo (mantiene intacto el `.srm` propio del invitado durante el enlace). |

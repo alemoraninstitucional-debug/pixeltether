@@ -126,11 +126,24 @@ class VulkanCores(UpdBase):
     ALL = BOTH + (("n64gl", "1.0.0", N64GL, ("aarch64",)),)
 
     def test_three_n64_cores(self):
-        self.assertEqual(self.offered(self.check(*self.ALL)), ["n64vk"])
+        self.assertEqual(self.offered(self.check(*self.ALL)), ["n64gl", "n64vk"])       # both: the player picks
         self.probe("CHOSEN none", 1)
         info = self.check(*self.ALL)
         self.assertEqual((self.offered(info), [u["core"] for u in info["core_no_driver"]]), (["n64gl"], ["n64vk"]))
         self.assertEqual(self.offered(self.check(self.BOTH[0], self.ALL[2])), ["n64gl"])
+
+    def test_who_has_vulkan_is_offered_opengl_and_keeps_vulkan_first(self):
+        gl, vk = (("psxgl", "1.6.0", dict(PSXVK, name="PS1 OpenGL", requires=None, instead_of="psx"), ("aarch64",)),
+                  ("psxvk", "1.6.0", dict(PSXVK, instead_of="psx"), ("aarch64",)))
+        info = self.check(vk)
+        updater.apply(self.f, info)
+        info = self.check(gl, vk)
+        self.assertEqual(self.offered(info), ["psxgl"])
+        updater.apply(self.f, info)
+        self.assertEqual(self.offered(self.check(gl, vk)), [])
+        self.addCleanup(cores.load_catalog, self.app + "-none")
+        cores.load_catalog(self.app)
+        self.assertEqual((cores.SYSTEM_CORE["psx"], {"psxgl", "psxvk"} <= set(cores.CORES)), ("psxvk", True))
 
     def test_who_has_the_ordinary_one_keeps_getting_it(self):
         info = self.check(self.BOTH[0])

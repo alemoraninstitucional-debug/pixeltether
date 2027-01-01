@@ -13,8 +13,8 @@ Manifest fields of a core release (kind "core"), all checked by validate_core():
   systems [...], playlists {system: "*.lpl"}, es_ext {system: ".ext"}, muos_folders {system: [folder names]},
   files {arch: {"so": {sha256, size}, "info": {sha256, size}, "stock" (optional): {sha256, size}}}.
   requires (optional): what the console must have, "vulkan" = a Vulkan driver (backend/vulkan.py); instead_of
-  (optional): the id of the ordinary core of the same system. Of the cores of one system the first of these that the
-  console can use is its core: with a requirement and instead_of, with instead_of alone, the ordinary one.
+  (optional): the id of the ordinary core of the same system. Vulkan and OpenGL are installed side by side; of the cores
+  of one system the first of these that the console can use is its default: with a requirement and instead_of, with instead_of alone, the ordinary one.
 Unknown systems are dropped (ignored), not fatal. Capabilities: what the app must provide. Every capability
 this app supports is self-contained in the core (it uses the existing link session / status files, as gpSP
 and Gambatte do); anything else is refused with "requires a newer PixelTether".
@@ -181,7 +181,7 @@ def spec_of(man):
             "stock_so": man.get("stock_so"),
             "files": {a: {k: dict(f) for k, f in v.items()} for a, v in (man.get("files") or {}).items()},
             "label": man["label"], "title": man.get("title") or man["label"], "name": man["name"], "capability": man["capability"],
-            "version": man["version"], "builtin": False}
+            "requires": man.get("requires"), "version": man["version"], "builtin": False}
 
 
 def parse_retired(lst):

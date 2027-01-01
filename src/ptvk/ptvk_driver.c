@@ -1,7 +1,8 @@
 /* ptvk: finds the Vulkan driver of whatever console or phone this runs on. GPL-2.0-or-later.
  *
  * The order: PTVK_DRIVER (a driver or an ICD .json), the system's own driver, ARM's libmali by itself (many
- * RK3326 systems have it with no loader), and malisx2 as SP Kit installs it.
+ * RK3326 systems have it with no loader), any other driver registered on the
+ * system, malisx2 as SP Kit installs it, and malisx2 as the PixelTether app does.
  * None is trusted by its name: a driver may be there and not work with the kernel, crash or hang. Each one draws a
  * textured triangle in a process of its own, with a time limit, and the picture is read back and checked. */
 #define _GNU_SOURCE
@@ -211,6 +212,68 @@ static int candidate(const char *dir, struct ptvk_driver *d, void (*log)(const c
 	return try_driver(dir, d, log);
 }
 
+/* "library_path" of a driver's .json, a path relative to it made whole. */
+static int json_library(const char *json, char *lib, size_t n)
+{
+	char t[4096], *p, *q;
+	FILE *f = fopen(json, "r");
+	size_t k = f ? fread(t, 1, sizeof t - 1, f) : 0;
+	if (f)
+		fclose(f);
+	t[k] = 0;
+	if (!(p = strstr(t, "\"library_path\"")) || !(p = strchr(p + 14, ':')) || !(p = strchr(p, '"')) || !(q = strchr(++p, '"')) || q == p)
+		return 0;
+	*q = 0;
+	if (*p == '/' || !strchr(p, '/'))
+		snprintf(lib, n, "%s", p);
+	else
+		snprintf(lib, n, "%.*s/%s", (int)(strrchr(json, '/') - json), json, p);
+	return 1;
+}
+
+/* What is installed beyond the usual: every driver registered on this system, one by one (a loader stops at one that
+ * crashes, and some systems have no loader), and whatever version of malisx2 SP Kit has. At most MORE of them: each may
+ * take its PROBE_MS. */
+#define MORE 4
+static int other_drivers(const char *dir, struct ptvk_driver *d, void (*log)(const char *))
+{
+	static const char *const where[] = { "/etc/vulkan/icd.d/*.json", "/usr/share/vulkan/icd.d/*.json",
+		"/usr/local/share/vulkan/icd.d/*.json", "/usr/local/etc/vulkan/icd.d/*.json",
+#if BITS == 64
+		KIT "/lib/libvulkan_*.so" };
+	const char *kit_gbm = KIT "/lib/libgbm.so.1";
+#else
+		KIT "/lib32/libvulkan_*.so" };
+	const char *kit_gbm = KIT "/lib32/libgbm.so.1";
+#endif
+	char lib[512], seen[MORE][512];
+	unsigned i, s, n = 0;
+	size_t k;
+	for (i = 0; i < sizeof where / sizeof *where; i++) {
+		glob_t g;
+		if (glob(where[i], 0, NULL, &g))
+			continue;
+		for (k = g.gl_pathc; k-- > 0 && n < MORE;) {	/* the newest version first */
+			const char *at = g.gl_pathv[k];
+			if (strstr(at, ".json")) {
+				if (!json_library(at, lib, sizeof lib))
+					continue;
+			} else
+				snprintf(lib, sizeof lib, "%s", at);
+			for (s = 0; s < n && strcmp(seen[s], lib); s++) ;
+			if (s < n || strstr(lib, "libmali") || (lib[0] == '/' && !there(lib)))
+				continue;	/* libmali was tried before */
+			snprintf(seen[n++], sizeof seen[0], "%s", lib);
+			if (candidate(dir, d, log, lib, "", kit_gbm, 1, 0)) {
+				globfree(&g);
+				return 1;
+			}
+		}
+		globfree(&g);
+	}
+	return 0;
+}
+
 int ptvk_find_driver(const char *dir, struct ptvk_driver *d, void (*log)(const char *))
 {
 	static const char *const loaders[] = { "libvulkan.so.1", "libvulkan.so" };
@@ -276,15 +339,34 @@ int ptvk_find_driver(const char *dir, struct ptvk_driver *d, void (*log)(const c
 		}
 		globfree(&g);
 	}
-#if BITS == 64
-	snprintf(f, sizeof f, KIT "/lib/libvulkan_malisx2-0.8.1.so");
-	snprintf(pre, sizeof pre, KIT "/lib/libgbm.so.1");
-#else
-	snprintf(f, sizeof f, KIT "/lib32/libvulkan_malisx2-0.8.1.so");
-	snprintf(pre, sizeof pre, KIT "/lib32/libgbm.so.1");
-#endif
-	if (there(f) && candidate(dir, d, log, f, "", pre, 1, 0))
+	if (other_drivers(dir, d, log))
 		return 1;
+#if BITS == 64
+	{	/* the one the PixelTether app brings (backend/vkdriver.py): in its store, or next to this core */
+		const char *at[3] = { getenv("PTVK_DRIVER_DIR"), NULL, NULL };
+		char own[512] = "", *real = NULL;
+		Dl_info me;
+		void *gbm = dlopen("libgbm.so.1", RTLD_LAZY | RTLD_LOCAL);	/* the system's own, if it has one */
+		if (dladdr((void *)ptvk_find_driver, &me) && me.dli_fname && strchr(me.dli_fname, '/')) {
+			snprintf(own, sizeof own, "%s", me.dli_fname);
+			at[1] = own;
+			if ((at[2] = real = realpath(own, NULL)))
+				*strrchr(real, '/') = 0;
+			*strrchr(own, '/') = 0;
+		}
+		for (i = 0; i < 3; i++) {
+			if (!at[i] || !*at[i] || (i == 2 && !strcmp(own, real)))
+				continue;
+			snprintf(f, sizeof f, "%s/malisx2_pixeltether_driver.so", at[i]);
+			snprintf(pre, sizeof pre, "%s/gbm_pixeltether_driver.so", at[i]);
+			if (there(f) && candidate(dir, d, log, f, "", gbm ? NULL : pre, 1, 0)) {
+				free(real);
+				return 1;
+			}
+		}
+		free(real);
+	}
+#endif
 	memset(d, 0, sizeof *d);
 	return 0;
 }

@@ -51,6 +51,7 @@ import zipfile
 
 import corecatalog
 import coreversion
+import vkdriver
 import vulkan
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -448,6 +449,9 @@ def check(fetcher=None, timeout=TIMEOUT):
     no_driver = []
     ups, unsupported = core_updates(data, cur, adir, no_driver, quick=timeout < TIMEOUT)
     out["core_no_driver"] = no_driver
+    if no_driver and timeout >= TIMEOUT:            # Vulkan cores that only lack a driver: can this console use ours?
+        out["vulkan_driver"] = vkdriver.check(adir, _frontend_arch(adir))
+        _log("check: Vulkan driver of ours: %s" % json.dumps(out["vulkan_driver"], sort_keys=True))
     for u in ups:
         c = out["cores"].setdefault(u["core"], {})
         c["latest"], c["name"], c["new"] = u["version"], u["name"], u["new"]
@@ -480,7 +484,8 @@ def _frontend_arch(adir):
 
 def _drop_by_console(best, adir, bundled, no_driver, quick):
     """What this console cannot use goes out of ``best``: cores without a build for its frontend, Vulkan cores without a
-    driver, and of the cores of one system all but the first (corecatalog.choice). None is taken from who has it."""
+    driver, and the ordinary core where another takes its place. With a driver both the Vulkan and the OpenGL core are
+    offered (the player picks by game; Vulkan goes first, corecatalog.choice). None is taken from who has it."""
     if not any(u["_manifest"]["requires"] or u["_manifest"]["instead_of"] or len(u["_manifest"]["files"]) == 1 for u in best.values()):
         return
     arch = _frontend_arch(adir)
@@ -489,7 +494,7 @@ def _drop_by_console(best, adir, bundled, no_driver, quick):
             _log("check: %s has no %s build: not offered" % (name, arch))
             del best[name]
     if not any(u["_manifest"]["requires"] for u in best.values()):
-        return _drop_replaced(best, bundled, False)
+        return _drop_replaced(best, bundled)
     vk = (vulkan.cached(adir) if quick else None) or vulkan.detect(adir, arch)
     _log("check: Vulkan driver: %s" % (vk["gpu"] or "yes" if vk["driver"] else "none"))
     for name in sorted(best):
@@ -500,15 +505,13 @@ def _drop_by_console(best, adir, bundled, no_driver, quick):
             if name not in bundled:
                 no_driver.append({"core": name, "name": man["name"], "instead_of": man["instead_of"]})
                 del best[name]
-    _drop_replaced(best, bundled, vk["driver"])
+    _drop_replaced(best, bundled)
 
 
-def _drop_replaced(best, bundled, driver):
-    for name in sorted(best, key=lambda n: corecatalog.choice(best[n]["_manifest"], driver)):
-        of = best[name]["_manifest"]["instead_of"] if name in best else None
-        for other in sorted(best) if of else ():
-            if other != name and other not in bundled and of in (other, best[other]["_manifest"]["instead_of"]):
-                del best[other]
+def _drop_replaced(best, bundled):
+    for of in {u["_manifest"]["instead_of"] for u in best.values()}:
+        if of in best and of not in bundled:
+            del best[of]
 
 
 def core_updates(releases, app_version, adir, no_driver=None, quick=False):
@@ -1123,8 +1126,11 @@ def main(argv):
             out = apply()
         elif sub == "cores":
             out = apply_cores(check())
+        elif sub == "vulkan-driver":
+            adir = app_dir()
+            out = vkdriver.install(adir, _frontend_arch(adir), fetch, ACCEPT_BIN, _log)
         else:
-            return {"error": "msg.bad_args", "detail": "usage: update check|apply|cores"}, 2
+            return {"error": "msg.bad_args", "detail": "usage: update check|apply|cores|vulkan-driver"}, 2
     except UpdateError as e:
         _log("%s: %s %s" % (sub, e.key, e.detail))
         return {"error": e.key, "detail": e.detail}, 1

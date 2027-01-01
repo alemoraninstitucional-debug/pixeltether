@@ -34,10 +34,11 @@ except ImportError:  # run as a script
     import firmware
     import retroarch
 try:
-    from . import corecatalog, coreversion, vulkan
+    from . import corecatalog, coreversion, vkdriver, vulkan
 except ImportError:
     import corecatalog
     import coreversion
+    import vkdriver
     import vulkan
 
 PACKAGE_VERSION = "0.8"
@@ -1256,6 +1257,12 @@ def cmd_install(ctx, name=None, update=False):
                 exc.errno, "msg.core_install_failed")
             raise CoreError(k2, str(exc))
         raise
+    if any(CORES[k].get("requires") for k in keys):
+        try:                            # the driver the app brought, if it did (vkdriver.py): next to the cores that use it
+            if vkdriver.place(ctx.app_dir, t["cores_real"]):
+                ctx.log("cores install: the Vulkan driver %s is next to the cores" % vkdriver.NAME)
+        except OSError as e:
+            ctx.log("cores install: the Vulkan driver could not be copied: %s" % e)
     try:                                # one core + one info per core: older copies of ours go (never fatal)
         td = tidy(ctx)
     except Exception as e:
@@ -1483,6 +1490,12 @@ def cmd_uninstall(ctx, name=None):
         else:
             os.unlink(real)
             removed.append(e["path"])
+    if not any(CORES.get(e["core"], {}).get("requires") for e in rest):        # nobody left to use it
+        for d in sorted({os.path.dirname(ctx.full(e["path"])) for e in man["entries"]}):
+            try:
+                removed += vkdriver.unplace(d)
+            except OSError as e:
+                ctx.log("uninstall: the Vulkan driver stays in %s: %s" % (d, e))
     man["entries"] = rest
     man["history"].append({"at": int(time.time()), "action": "uninstall", "cores": keys})
     _save_json(ctx.manifest_path, man)
