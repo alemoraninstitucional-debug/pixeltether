@@ -221,14 +221,14 @@
   "n64vk": {
    "assets": [
     {
-     "name": "PixelTether-n64vk-v1.5.0-core.zip",
-     "sha256": "09932d1bae16d1a1ca6385ba41884e4ecd0b732db1bf78dfc2f707ef86cb4a5a",
-     "size": 2592603
+     "name": "PixelTether-n64vk-v1.6.0-core.zip",
+     "sha256": "13a57b7a512c5706a6879daa809ee18021489c4fc84a425994e174f537a3770c",
+     "size": 2592538
     }
    ],
    "date": "2027-01-01",
    "manifest": {
-    "asset": "PixelTether-n64vk-v1.5.0-core.zip",
+    "asset": "PixelTether-n64vk-v1.6.0-core.zip",
     "capability": "link-serial",
     "core": "n64vk",
     "es_ext": {
@@ -237,15 +237,15 @@
     "files": {
      "aarch64": {
       "info": {
-       "sha256": "783dd2dc6f73fcf0bd8a630282d81e21355bf6de17d98ac962cc1af7a93b6452",
-       "size": 619
+       "sha256": "2987bad6c3d19819d483c73bde48dc79d1bbad098bccf5d00f71bcc6a24bfe97",
+       "size": 621
       },
       "so": {
-       "sha256": "57dcc8c88b5b2b4c9ee2f05fe985b988cdbf302e76191da25ecbb6ee17ac3019",
+       "sha256": "88b1bd6d9ae3e10191db9f69bd59b5d49f9887b88c9ced801473b4ebb6881b7d",
        "size": 144544
       },
       "stock": {
-       "sha256": "19e7735b6e7e27247507c828ffa33a04f1458c17164fc8a5b1129cb3a72a555a",
+       "sha256": "d48e8d4c1a149c1480d2b88a330915426a8a77893f42eb8e9b23d7ad6bf74eaa",
        "size": 5894488
       }
      }
@@ -254,7 +254,7 @@
     "instead_of": "n64",
     "kind": "core",
     "label": "PixelTether Link (N64 Vulkan)",
-    "min_app": "0.10.22",
+    "min_app": "0.10.24",
     "muos_folders": {
      "n64": [
       "Nintendo N64",
@@ -274,11 +274,12 @@
     "systems": [
      "n64"
     ],
-    "version": "1.5.0"
+    "title": "Parallel N64 Vulkan PixelTether",
+    "version": "1.6.0"
    },
    "prerelease": true,
-   "release": "https://github.com/alemoraninstitucional-debug/pixeltether/releases/tag/n64vk-v1.5.0",
-   "version": "1.5.0"
+   "release": "https://github.com/alemoraninstitucional-debug/pixeltether/releases/tag/n64vk-v1.6.0",
+   "version": "1.6.0"
   },
   "neogeo": {
    "assets": [
