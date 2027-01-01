@@ -8,7 +8,7 @@ and optional NES / SNES / Neo Geo / N64 / PS1 link cores) for playing linked gam
 - Status: v0.10.27 pre-release, being tested on real consoles (RG353V dArkOS, RG34XX-SP muOS,
   Miyoo Flip Knulli, RG35XX-H muOS). Known issues:
   https://github.com/alemoraninstitucional-debug/pixeltether/blob/main/docs/KNOWN-ISSUES.md
-- Cores have their own releases (gpSP 2.3.14, Gambatte 1.4.1, NES/SNES/Neo Geo 1.5.0, N64 and PS1 1.6.4 on Vulkan, 1.6.3 on OpenGL);
+- Cores have their own releases (gpSP 2.3.14, Gambatte 1.4.1, NES/SNES/Neo Geo 1.5.0, N64 and PS1 1.6.4 on Vulkan, N64 1.6.4 and PS1 1.6.3 on OpenGL);
   Settings & status > Check for update downloads and installs only what changed (keeps conf/ and
   logs, previous app version in .bak/ without its cores).
 - Core names & saves: installed as their own files (Cores menu), gpSP and Gambatte call themselves

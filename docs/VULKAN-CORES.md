@@ -1,7 +1,7 @@
 # Vulkan cores: N64 and PS1, and both on OpenGL
 
 Source of two emulators that draw with Vulkan, for consoles that have a Vulkan driver, and with OpenGL ES for those that have none.
-First released on 2026-12-31; 1.5.0 is the version where PS1 links; the newest are 1.6.4 on Vulkan and 1.6.3 on OpenGL. All four have been run on one
+First released on 2026-12-31; 1.5.0 is the version where PS1 links; the newest are 1.6.4, and 1.6.3 for PS1 on OpenGL. All four have been run on one
 console (RG34XX-SP: H700, Mali-G31), not linked: with 1.6.3 its owner reports much better emulation and no input lag, without figures. None has run on an RK3326. Where nothing else is said, what is below was checked on a PC, on software Vulkan drivers, and on ARM under QEMU.
 
 | Core | Emulator | Link play |

@@ -1,11 +1,16 @@
 # Changelog
 
+## n64gl-v1.6.4 — 2027-01-01 (tested on PC, not run on a console)
+
+On GPUs without OpenGL ES 3.2 and buffer storage (Mesa's Panfrost: ES 3.1) objects with fog could be black: the vertex colour array was off where the combiner does not use it, but fog reads its alpha.
+Ten games draw the same as 1.6.3 on ES 3.2, and the same on 3.1 as on 3.2 (Diddy Kong Racing did not). Both linked consoles need 1.6.4 on such GPUs.
+
 ## android-v0.4.28 — 2027-01-01 (tested on PC and on an Android emulator, not on a real phone)
 
 N64 plays on the phone, alone or as a player of its own room. N64 and PS1 draw with the GPU: Vulkan and OpenGL ES cores inside, with Settings > Graphics (Automatic / Vulkan / OpenGL).
 Automatic runs ptvk_probe once per app and system version. A start with Vulkan that ends the app is remembered, and the next one uses OpenGL.
 N64: on-screen stick and C buttons, gamepad sticks, .zip games, the direct memory window on Android 11+. N64 and PS1 pictures fill the space, filtered.
-Shared with the consoles, not released there yet: GLideN64 without buffer storage or OpenGL ES 3.2 left the vertex colour array off where the combiner does not use it, but fog reads its alpha: black objects.
+Shared with the consoles (n64gl-v1.6.4): GLideN64 without buffer storage or OpenGL ES 3.2 left the vertex colour array off where the combiner does not use it, but fog reads its alpha: black objects.
 vk_device.c asks for extended dynamic state 3 and fragment shader interlock only where the driver lists them.
 
 ## v0.10.27 — 2027-01-01 (tested on PC, not run on a console)
