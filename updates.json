@@ -509,14 +509,14 @@
   "psxvk": {
    "assets": [
     {
-     "name": "PixelTether-psxvk-v1.6.1-core.zip",
-     "sha256": "358f43f360473fdcb6802d11fb939b031a3df03d4ad04d17c0a037f49ef6c028",
-     "size": 3043751
+     "name": "PixelTether-psxvk-v1.6.3-core.zip",
+     "sha256": "45ab50aa873cd6e9ac3e2b3324679060723928465036b9650a77c3e9f011df3c",
+     "size": 3058474
     }
    ],
    "date": "2027-01-01",
    "manifest": {
-    "asset": "PixelTether-psxvk-v1.6.1-core.zip",
+    "asset": "PixelTether-psxvk-v1.6.3-core.zip",
     "capability": "link-serial",
     "core": "psxvk",
     "es_ext": {
@@ -525,30 +525,30 @@
     "files": {
      "aarch64": {
       "info": {
-       "sha256": "3bea2e9a458c91aa4b747a3e9abe649d9be6f94e6456bd2ed4f64cc660d60581",
+       "sha256": "3865b40eb41a4f4e9c4d3b7cb6b611205694038bc5012c7bb0735accc20347e7",
        "size": 773
       },
       "so": {
-       "sha256": "77caa50c53098619c806c4579acf390befb166a1cc49f785b1a7951e69a80211",
+       "sha256": "1eb62512e0df882faeeec5c5603ba013416b18279efae78699f7fcd1d5a70cf2",
        "size": 144864
       },
       "stock": {
-       "sha256": "e8c103857ee862fee8cc58e40b59b9ec4f975ec1e0822b8a2ca54b720d57c6da",
-       "size": 4063280
+       "sha256": "44d0477268737f2070b900804a0d0e46166352fe69d95f865e6a45872fb4c1e9",
+       "size": 4084672
       }
      },
      "armhf": {
       "info": {
-       "sha256": "3bea2e9a458c91aa4b747a3e9abe649d9be6f94e6456bd2ed4f64cc660d60581",
+       "sha256": "3865b40eb41a4f4e9c4d3b7cb6b611205694038bc5012c7bb0735accc20347e7",
        "size": 773
       },
       "so": {
-       "sha256": "76522d5ed7b4fb95a21a77be8350e036d1b48203119c7eac6fb80c28e3809fbd",
+       "sha256": "6d4d136c1df7c9a2214a983b3d434e97f674e05536b2b78c05c019319935fc75",
        "size": 107464
       },
       "stock": {
-       "sha256": "386ec6f150eb781eee6ec175b620cab187e9a140a13757ead48821f71f310adb",
-       "size": 3800576
+       "sha256": "c5cd6820e01343d832c0746dff14082610110fd7e1a577d1eb2a2a6473d38c1b",
+       "size": 3813368
       }
      }
     },
@@ -578,11 +578,11 @@
      "psx"
     ],
     "title": "SwanStation Vulkan PixelTether",
-    "version": "1.6.1"
+    "version": "1.6.3"
    },
    "prerelease": true,
-   "release": "https://github.com/alemoraninstitucional-debug/pixeltether/releases/tag/psxvk-v1.6.1",
-   "version": "1.6.1"
+   "release": "https://github.com/alemoraninstitucional-debug/pixeltether/releases/tag/psxvk-v1.6.3",
+   "version": "1.6.3"
   },
   "snes": {
    "assets": [
