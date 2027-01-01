@@ -406,7 +406,7 @@
     <string name="sys_psx_short">PS1</string>
     <string name="sys_n64_short">N64</string>
     <string name="sys_n64_sub">Experimental</string>
-    <string name="n64_no_local">The phone cannot play N64 yet: it will only host the room (up to 4 consoles of the same kind).</string>
+    <string name="n64_no_local">The phone cannot play N64 yet: it will only host the room (up to 4 consoles of the same kind). All of them need the same N64 core; N64 Vulkan and N64 OpenGL also link with each other in Fast, in most games.</string>
     <string name="sys_neo_need_core">Install core in Play solo</string>
     <string name="cap_badge">%1$dP</string>
     <string name="name_edit_hint">EDIT</string>

@@ -1,6 +1,23 @@
 # Changelog
 
-## Unreleased — source only (tested on PC and on ARM under QEMU; the first builds were run on an RG34XX-SP, the last changes not yet)
+## android-v0.4.26 — 2026-12-31 (built and unit-tested on PC, not run on a phone)
+
+The N64 room says which N64 cores link with each other. Everything inside (cores, Melee, room server) is as in 0.4.25; the N64 Vulkan and OpenGL cores
+pass the phone room tests with that server as it is.
+
+## n64vk-v1.4.2 — 2026-12-31 (N64 Vulkan; run on an RG34XX-SP, not on an RK3326)
+
+First release: see v0.10.22.
+
+## n64gl-v1.4.2 — 2026-12-31 (N64 OpenGL ES; tested on PC only)
+
+First release: the emulator of n64vk for consoles without a Vulkan driver. See v0.10.22.
+
+## psxvk-v1.0.1 — 2026-12-31 (PS1 Vulkan, solo; tested on PC only)
+
+First release: see v0.10.22.
+
+## v0.10.22 — 2026-12-31 (N64 Vulkan run on an RG34XX-SP; the last fixes, N64 OpenGL and PS1 Vulkan tested on PC only)
 
 Two Vulkan cores: N64 (n64vk: parallel-n64 with GLideN64 on Vulkan, solo and link) and PS1 (psxvk: SwanStation). src/ptvk finds
 a driver in a separate process, draws on the frontend's device or on its own, and steps down by itself when a driver fails twice in
@@ -29,6 +46,9 @@ Heavy games (measured on PC and in a simulator, not on a console yet): a draw se
 the heaviest; the values of a draw are no longer read back from memory the GPU shares, which Mali does not cache; malisx2 from 0.7.1 on is told each draw's index
 range instead of reading it back, and every other driver is used as before. Texture and palette loads, screen fills and system register moves cost the processor
 less. Same pictures to the pixel in 11 games on Vulkan and 7 on OpenGL. Battle for Naboo and Rogue Squadron draw through GLideN64 and no longer depend on the clock.
+Seventh console test, at 1416 MHz in Fastest: Conker 96 to 97 % with its slow starts counted, Mario Kart 64, Majora's Mask and Perfect Dark 98 %, Kirby 64 99 %. Fixed after it: Kirby 64's
+map of a level was black in Fast and Fastest (it still is while linked); pieces of ground and sky missing, black, in Kirby 64 and Banjo-Tooie, where a driver drops what is cut
+right on the edge of the picture (seen with the PC's driver). Pictures copied into the N64's memory no longer read what they overwrite. 0.10.21 was a test build, not released.
 
 ## v0.10.20 — 2026-12-30 (tested on PC, not run on a console)
 

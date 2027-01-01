@@ -7934,10 +7934,10 @@ index 27e5c68..499df88 100644
  extern "C"
  #endif
 diff --git a/mupen64plus-video-gliden64/src/RdramWrite.c b/mupen64plus-video-gliden64/src/RdramWrite.c
-index d0b3090..29d1785 100644
+index d0b3090..7e48f5e 100644
 --- a/mupen64plus-video-gliden64/src/RdramWrite.c
 +++ b/mupen64plus-video-gliden64/src/RdramWrite.c
-@@ -1,126 +1,195 @@
+@@ -1,126 +1,203 @@
 -#include <math.h>
 -
 -#include <retro_inline.h>
@@ -8113,6 +8113,14 @@ index d0b3090..29d1785 100644
 +#include <arm_neon.h>
 +#define HAVE_NEON_WRITE 1
 +
++/* What is there is only read when a pixel is to stay: a row of plain writes need not be fetched from memory first */
++static INLINE void write_but(u16 *_dst, uint16x8_t _v, uint16x8_t _skip)
++{
++	if (__builtin_expect(vmaxvq_u16(_skip) != 0, 0))
++		_v = vbslq_u16(vrev32q_u16(_skip), vld1q_u16(_dst), _v);
++	vst1q_u16(_dst, _v);
++}
++
 +static INLINE uint32x4_t z_to_n64_x4(float32x4_t _z)
 +{
 +	/* gli_depth_to_n64: 18 bits, then as many leading ones as an exponent of 3 and the 11 bits after them. The
@@ -8132,7 +8140,7 @@ index d0b3090..29d1785 100644
 +	const float32x4_t a = vld1q_f32(_src), b = vld1q_f32(_src + 4), t = vdupq_n_f32(2.0f);
 +	const uint16x8_t skip = vcombine_u16(vmovn_u32(vceqq_f32(a, t)), vmovn_u32(vceqq_f32(b, t)));
 +	const uint16x8_t v = vcombine_u16(vmovn_u32(z_to_n64_x4(a)), vmovn_u32(z_to_n64_x4(b)));
-+	vst1q_u16(_dst, vbslq_u16(vrev32q_u16(skip), vld1q_u16(_dst), vrev32q_u16(v)));
++	write_but(_dst, vrev32q_u16(v), skip);
 +}
 +
 +static INLINE void write_rgba16_x8(const u32 *_src, u16 *_dst)
@@ -8143,7 +8151,7 @@ index d0b3090..29d1785 100644
 +	v = vsriq_n_u16(v, vshll_n_u8(p.val[1], 8), 5);
 +	v = vsriq_n_u16(v, vshll_n_u8(p.val[2], 8), 10);
 +	v = vbslq_u16(vdupq_n_u16(1), vmovl_u8(vtst_u8(p.val[3], p.val[3])), v);
-+	vst1q_u16(_dst, vbslq_u16(vrev32q_u16(vreinterpretq_u16_s16(vmovl_s8(vreinterpret_s8_u8(skip)))), vld1q_u16(_dst), vrev32q_u16(v)));
++	write_but(_dst, vrev32q_u16(v), vreinterpretq_u16_s16(vmovl_s8(vreinterpret_s8_u8(skip))));
 +}
 +#endif
 +
@@ -8256,7 +8264,7 @@ index d0b3090..29d1785 100644
  void gli_rdram_write_rgba16_dithered(const u32 *_src, const gli_rdram_write *_w, int _magicSquare)
  {
  	const u8 *pattern = dither_patterns[_magicSquare != 0];
-@@ -134,21 +203,32 @@ void gli_rdram_write_rgba16_dithered(const u32 *_src, const gli_rdram_write *_w,
+@@ -134,21 +211,32 @@ void gli_rdram_write_rgba16_dithered(const u32 *_src, const gli_rdram_write *_w,
  #undef TO_DITHERED
  }
  
@@ -8307,6 +8315,25 @@ index d0b3090..29d1785 100644
 +				dst[(x + y * VI.width) ^ 1] = 0xFFFF;
 +	}
 +}
+diff --git a/mupen64plus-video-gliden64/src/TriangleClip.c b/mupen64plus-video-gliden64/src/TriangleClip.c
+index d120870..5f717cc 100644
+--- a/mupen64plus-video-gliden64/src/TriangleClip.c
++++ b/mupen64plus-video-gliden64/src/TriangleClip.c
+@@ -10,9 +10,13 @@
+ /* x to t: every attribute of a vertex is a float ahead of modify */
+ #define NUM_FLOATS (offsetof(SPVertex, modify) / sizeof(f32))
+ 
++/* PixelTether: a ratio of 1 cuts a hair inside the picture's edge, not right on it: corners that lie on the
++ * GPU's own clip plane are in or out by a rounding, and a driver (llvmpipe's Vulkan) then drops the whole
++ * piece, black wedges in Kirby 64's ground and sky. It is a fiftieth of a pixel at most, and pixels are
++ * looked at in their middle: nothing seen is lost, and the GPU has nothing left to cut. */
+ static f32 guard_ratio(void)
+ {
+-	return gSP.clipRatio > 1 ? (f32)gSP.clipRatio : 1.0f;
++	return gSP.clipRatio > 1 ? (f32)gSP.clipRatio : 0.9999f;
+ }
+ 
+ u32 gli_tri_clip_vertex_outside(const SPVertex *_v)
 diff --git a/mupen64plus-video-gliden64/src/VIUpdate.c b/mupen64plus-video-gliden64/src/VIUpdate.c
 index 6f20355..000ab87 100644
 --- a/mupen64plus-video-gliden64/src/VIUpdate.c

@@ -42,7 +42,7 @@ static void say(const char *f, ...)
 
 /* ---- the real core */
 struct kv { const char *key, *value; };
-#define PTVK_VERSION "1.0.0"
+#define PTVK_VERSION "1.0.1"
 #if defined(PTVK_SYS_PSX)	/* installed as it is; the N64 one has the link core in front (src/ptlock), which says its own */
 __attribute__((used)) const char ptvk_core_id[] = "PixelTether-core psxvk " PTVK_VERSION;
 #endif
@@ -119,9 +119,9 @@ static const char needs_copies[][3] = { "BK", "B7", "DO", "FU", "PD" };
 /* and those that get pictures into RDRAM whatever the options (Mario Kart 64's screen, Paper Mario's) */
 static const char always_copies[][3] = { "KT", "MQ" };
 /* Seen without them, only while not linked, so that consoles with other GPUs still can be: Bomberman 64's pictures in a frame are black, Rayman 2
- * and Donald Duck wipe from one scene to the next with a plain colour, and Castlevania's menus have black boxes. Only the copy of
- * the colours does it, 6 to 12 % more work for the processor */
-static const char looks_better[][3] = { "BM", "Y2", "DQ", "DU", "D3" };
+ * and Donald Duck wipe from one scene to the next with a plain colour, Castlevania's menus have black boxes and Kirby 64's map of a
+ * level is black. Only the copy of the colours does it, 6 to 12 % more work for the processor */
+static const char looks_better[][3] = { "BM", "Y2", "DQ", "DU", "D3", "K4" };
 /* How long the N64 takes to draw a list, for the game (GLideN64's PluginAPI.c), in 100000 of COUNT, 2.1 ms: meanwhile another
  * core draws it and the game goes on. Only for the games where that was measured to be worth it (4000 frames) and to change
  * nothing: as many pictures a second (5000 frames), and none that is not there without it, not even with every list read at

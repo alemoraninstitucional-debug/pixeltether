@@ -2,5 +2,3 @@
 *.png binary
 *.gif binary
 *.psf binary
-# one of the files it changes has CRLF line ends: kept byte for byte
-src/ptvk/patches/*.patch -text

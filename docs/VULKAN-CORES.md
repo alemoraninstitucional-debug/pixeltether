@@ -1,7 +1,7 @@
 # Vulkan cores: N64 and PS1, and the N64 one on OpenGL
 
 Source of two emulator cores that draw with Vulkan, for consoles that have a Vulkan driver, and of the N64 one on OpenGL ES for those
-that have none. **Not released yet.** `n64vk` has been run on one
+that have none. Released on 2026-12-31 as `n64vk-v1.4.2`, `n64gl-v1.4.2` and `psxvk-v1.0.1`, for PixelTether 0.10.22 and later. `n64vk` has been run on one
 console (RG34XX-SP: H700, Mali-G31); where nothing else is said, what is below was checked on a PC, on software Vulkan drivers, and on ARM under QEMU.
 
 | Core | Emulator | Link play |

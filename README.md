@@ -94,8 +94,8 @@ It has these parts:
 | **gpSP PixelTether core** (GBA, 2.3.13) | *Two local GBAs* link mode (cable or Wireless Adapter): each console runs **both** GBAs (yours, plus a hidden copy of your friend's) in perfect sync, with the fast recompiler (DRC) on. Also joins 2–4 player GBA **phone rooms** (gpSP 2.x). |
 | **Gambatte PixelTether core** (GB/GBC, 1.3.14) | *Direct Link Auto*: the classic serial link plus GBC infrared over an authenticated connection. |
 | **NES / SNES / Neo Geo link cores** (1.1.0) | Installed through *Check for update*: 2-player lockstep link wrapping the stock FCEUmm, Snes9x or FBNeo core (keeps the guest's own `.srm` save untouched during the link). |
-| **N64 and PS1 Vulkan cores** (source only, not released) | Emulators that draw with Vulkan, for consoles with a Vulkan driver. *PC-tested, not yet run on a console.* See [docs/VULKAN-CORES.md](docs/VULKAN-CORES.md). |
-| **PixelTether Room** (Android, `android-v0.4.19`) | Optional Android 10+ (arm64) app that opens a Wi-Fi Direct room and runs the GBA link server for 2 to 4 players (with the phone optionally playing as Player 1). *PC-tested, not yet confirmed on a phone.* |
+| **N64 Vulkan, N64 OpenGL and PS1 Vulkan cores** | N64 Vulkan is chosen by the app on consoles with a Vulkan driver, N64 OpenGL on the others (64-bit only). *N64 Vulkan was run on an RG34XX-SP; the other two are PC-tested only.* See [docs/VULKAN-CORES.md](docs/VULKAN-CORES.md). |
+| **PixelTether Room** (Android, `android-v0.4.26`) | Optional Android 10+ (arm64) app that opens a Wi-Fi Direct room and runs the GBA link server for 2 to 4 players (with the phone optionally playing as Player 1). *PC-tested, not yet confirmed on a phone.* |
 
 ### Meet Pixelthe
 
@@ -126,19 +126,19 @@ on firmwares such as muOS, ArkOS, dArkOS, ROCKNIX, Knulli, AmberELEC and others 
 silhouettes; device names are only used to describe the shape. PixelTether is not affiliated with any maker.
 
 ### Download
-Get the files from **[Releases](../../releases)** (console app **v0.10.20**):
+Get the files from **[Releases](../../releases)** (console app **v0.10.22**):
 
 | File | For |
 |---|---|
 | `pixeltether.zip` | PortMaster app (most firmwares). Includes gpSP (2.3.13) and Gambatte (1.4.0) cores. |
-| `PixelTether-v0.10.20.muxapp` | muOS app. Includes gpSP (2.3.13) and Gambatte (1.4.0) cores. |
-| `PixelTether-v0.10.20-Source.zip` | source code snapshot |
+| `PixelTether-v0.10.22.muxapp` | muOS app. Includes gpSP (2.3.13) and Gambatte (1.4.0) cores. |
+| `PixelTether-v0.10.22-Source.zip` | source code snapshot |
 
 **Separate core and Android releases** (also in **[Releases](../../releases)**):
 - **Cores** (downloaded and installed by *Cores > Install and update cores*, or by hand from their own releases): gpSP,
   Gambatte, NES, SNES, Neo Geo, N64 and PS1. **[updates.json](updates.json)** lists the newest release of each one, with its
   link and SHA-256; it is what the app reads. A core gets a new release only when it changes.
-- **Phone rooms (Android):** `PixelTether-Room-android-v0.4.19.apk` (release `android-v0.4.19`, Android 10+, arm64,
+- **Phone rooms (Android):** `PixelTether-Room-android-v0.4.26.apk` (release `android-v0.4.26`, Android 10+, arm64,
   release-signed, self-updating).
 
 Checksums are listed in the release notes.
@@ -166,7 +166,7 @@ The app finds the firmware by itself and installs the link cores where that firm
 
 | Firmware | Install the app | Where the link cores go | Status |
 |---|---|---|---|
-| **muOS** | Copy `PixelTether-v0.10.20.muxapp` to the SD card (`ARCHIVE` folder), then *Applications > Archive Manager* and install it. | `/opt/muos/share/core`, plus a muOS core manifest so the core appears in the core list | field report (RG35XX-H) |
+| **muOS** | Copy `PixelTether-v0.10.22.muxapp` to the SD card (`ARCHIVE` folder), then *Applications > Archive Manager* and install it. | `/opt/muos/share/core`, plus a muOS core manifest so the core appears in the core list | field report (RG35XX-H) |
 | **ArkOS** | PortMaster: copy `pixeltether.zip` to `/roms/ports/PortMaster/autoinstall/` (or `/roms2/...` on two-card setups) and open PortMaster; or unzip it into `/roms/ports/`. | `/home/ark/.config/retroarch/cores` (`retroarch32` on 32-bit setups), plus added to EmulationStation's core list (default unchanged; restart EmulationStation to pick `snes_pixeltether`, `nes_pixeltether`, etc.) | untested |
 | **dArkOS** | as ArkOS | as ArkOS (picks the matching `/roms/snes` block when two `snes` systems exist) | field report (RG353V) |
 | **ROCKNIX** | PortMaster: `pixeltether.zip` to `/storage/roms/ports/PortMaster/autoinstall/`, or unzip into `/storage/roms/ports/`. | `/storage/cores` (RetroArch loads them through the `/tmp/cores` overlay) | untested |
@@ -596,12 +596,12 @@ cores lack the extra checks).
 <a id="phone-rooms-android"></a>
 ### Phone rooms (Android)
 
-With **PixelTether Room** (`android-v0.4.19`, Android 10+, arm64), an Android phone opens a Wi-Fi Direct room and runs
+With **PixelTether Room** (`android-v0.4.26`, Android 10+, arm64), an Android phone opens a Wi-Fi Direct room and runs
 the GBA link for **2 to 4 players** — hosting consoles only, or playing itself as **Player 1**. **GBA only for now**
 (GB/GBC, NES, SNES and Neo Geo are planned). *Field-tested with an RG34XXSP (muOS) and an RG353V (dArkOS) in 2- and
 3-player games; other consoles and phones may behave differently.*
 
-- **Install:** download `PixelTether-Room-android-v0.4.19.apk` from **[Releases](../../releases)** and open it (Android
+- **Install:** download `PixelTether-Room-android-v0.4.26.apk` from **[Releases](../../releases)** and open it (Android
   asks once to allow installs). It is release-signed and updates itself (checks `android-v*` releases, verifies SHA-256
   and the signing key, Android confirms).
 - **Open a room:** room name, band (2.4 / 5 GHz), connection quality (Normal / Optimized / Turbo), and whether the
@@ -841,8 +841,8 @@ Tiene estas partes:
 | **Core gpSP PixelTether** (GBA, 2.3.13) | Modo *Two local GBAs* (cable o Wireless Adapter): cada consola ejecuta **las dos** GBA (la tuya y una copia oculta de la de tu amigo) perfectamente sincronizadas, con el recompilador rápido (DRC) activo. También se une a **salas del celular** de 2 a 4 jugadores en GBA (gpSP 2.x). |
 | **Core Gambatte PixelTether** (GB/GBC, 1.3.14) | *Direct Link Auto*: el enlace serie clásico más el infrarrojo de GBC sobre una conexión autenticada. |
 | **Cores de enlace NES / SNES / Neo Geo** (1.1.0) | Se instalan desde *Buscar actualización*: enlace lockstep de 2 jugadores sobre el core original FCEUmm, Snes9x o FBNeo (mantiene intacto el `.srm` propio del invitado durante el enlace). |
-| **Núcleos Vulkan de N64 y PS1** (solo código, sin publicar) | Emuladores que dibujan con Vulkan, para consolas con driver Vulkan. *Probados en PC, aún no en una consola.* Ver [docs/VULKAN-CORES.md](docs/VULKAN-CORES.md) (en inglés). |
-| **PixelTether Room** (Android, `android-v0.4.19`) | App opcional de Android 10+ (arm64) que abre una sala Wi-Fi Direct y corre el servidor de enlace de GBA para 2 a 4 jugadores (con el celular jugando opcionalmente como Jugador 1). *Probado en PC, aún sin confirmar en un celular.* |
+| **Núcleos N64 Vulkan, N64 OpenGL y PS1 Vulkan** | La app elige N64 Vulkan en consolas con driver Vulkan y N64 OpenGL en las demás (solo 64 bits). *N64 Vulkan se probó en una RG34XX-SP; los otros dos, solo en PC.* Ver [docs/VULKAN-CORES.md](docs/VULKAN-CORES.md) (en inglés). |
+| **PixelTether Room** (Android, `android-v0.4.26`) | App opcional de Android 10+ (arm64) que abre una sala Wi-Fi Direct y corre el servidor de enlace de GBA para 2 a 4 jugadores (con el celular jugando opcionalmente como Jugador 1). *Probado en PC, aún sin confirmar en un celular.* |
 
 ### Conoce a Pixelthe
 
@@ -873,19 +873,19 @@ firmwares como muOS, ArkOS, dArkOS, ROCKNIX, Knulli, AmberELEC y otros con PortM
 siluetas genéricas; los nombres de dispositivos solo describen la forma. PixelTether no está afiliado a ningún fabricante.
 
 ### Descarga
-Los archivos están en **[Releases](../../releases)** (app de consola **v0.10.20**):
+Los archivos están en **[Releases](../../releases)** (app de consola **v0.10.22**):
 
 | Archivo | Para |
 |---|---|
 | `pixeltether.zip` | app para PortMaster (la mayoría de firmwares). Incluye gpSP (2.3.13) y Gambatte (1.4.0). |
-| `PixelTether-v0.10.20.muxapp` | app para muOS. Incluye gpSP (2.3.13) y Gambatte (1.4.0). |
-| `PixelTether-v0.10.20-Source.zip` | copia del código fuente |
+| `PixelTether-v0.10.22.muxapp` | app para muOS. Incluye gpSP (2.3.13) y Gambatte (1.4.0). |
+| `PixelTether-v0.10.22-Source.zip` | copia del código fuente |
 
 **Releases aparte de cores y Android** (también en **[Releases](../../releases)**):
 - **Cores** (los descarga e instala *Cores > Instalar y actualizar cores*, o a mano desde sus propias releases): gpSP,
   Gambatte, NES, SNES, Neo Geo, N64 y PS1. **[updates.json](updates.json)** lista la versión más nueva de cada uno, con su
   enlace y su SHA-256; es lo que lee la app. Un core solo tiene release nueva cuando cambia.
-- **Salas del celular (Android):** `PixelTether-Room-android-v0.4.19.apk` (release `android-v0.4.19`, Android 10+, arm64,
+- **Salas del celular (Android):** `PixelTether-Room-android-v0.4.26.apk` (release `android-v0.4.26`, Android 10+, arm64,
   firmada con la llave de publicación y con actualización propia).
 
 Las sumas de verificación están en las notas de la versión.
@@ -914,7 +914,7 @@ La app detecta sola el firmware e instala los cores de enlace donde los carga el
 
 | Firmware | Instalar la app | Dónde van los cores de enlace | Estado |
 |---|---|---|---|
-| **muOS** | Copia `PixelTether-v0.10.20.muxapp` a la SD (carpeta `ARCHIVE`) y después *Aplicaciones > Archive Manager* para instalarlo. | `/opt/muos/share/core`, más un manifiesto de cores de muOS para que el core salga en la lista | informe de campo (RG35XX-H) |
+| **muOS** | Copia `PixelTether-v0.10.22.muxapp` a la SD (carpeta `ARCHIVE`) y después *Aplicaciones > Archive Manager* para instalarlo. | `/opt/muos/share/core`, más un manifiesto de cores de muOS para que el core salga en la lista | informe de campo (RG35XX-H) |
 | **ArkOS** | PortMaster: copia `pixeltether.zip` a `/roms/ports/PortMaster/autoinstall/` (o `/roms2/...` con dos tarjetas) y abre PortMaster; o descomprímelo en `/roms/ports/`. | `/home/ark/.config/retroarch/cores` (`retroarch32` en sistemas de 32 bits), y además se añaden a la lista de cores de EmulationStation (sin cambiar tu core por defecto; reinicia EmulationStation para elegir `snes_pixeltether`, `nes_pixeltether`, etc.) | sin probar |
 | **dArkOS** | como ArkOS | como ArkOS (elige el bloque `/roms/snes` que corresponde cuando hay dos sistemas llamados `snes`) | informe de campo (RG353V) |
 | **ROCKNIX** | PortMaster: `pixeltether.zip` a `/storage/roms/ports/PortMaster/autoinstall/`, o descomprímelo en `/storage/roms/ports/`. | `/storage/cores` (RetroArch los carga por la superposición `/tmp/cores`) | sin probar |
@@ -1361,13 +1361,13 @@ las comprobaciones nuevas).
 <a id="salas-del-celular-android"></a>
 ### Salas del celular (Android)
 
-Con **PixelTether Room** (`android-v0.4.19`, Android 10+, arm64), un celular Android abre una sala Wi-Fi Direct y
+Con **PixelTether Room** (`android-v0.4.26`, Android 10+, arm64), un celular Android abre una sala Wi-Fi Direct y
 corre el enlace de GBA para **2 a 4 jugadores** — solo como servidor de las consolas, o jugando él mismo como
 **Jugador 1**. **Por ahora solo GBA** (GB/GBC, NES, SNES y Neo Geo están planeados). *Probado en el campo con una
 RG34XXSP (muOS) y una RG353V (dArkOS) en partidas de 2 y 3 jugadores; otras consolas y celulares pueden comportarse
 distinto.*
 
-- **Instalar:** descarga `PixelTether-Room-android-v0.4.19.apk` desde **[Releases](../../releases)** y ábrela (Android
+- **Instalar:** descarga `PixelTether-Room-android-v0.4.26.apk` desde **[Releases](../../releases)** y ábrela (Android
   pide una vez permitir instalaciones). Está firmada y se actualiza sola (revisa los releases `android-v*`, verifica el
   SHA-256 y la firma, Android confirma).
 - **Abrir una sala:** nombre de la sala, banda (2.4 / 5 GHz), calidad de conexión (Normal / Optimizada / Turbo), y si

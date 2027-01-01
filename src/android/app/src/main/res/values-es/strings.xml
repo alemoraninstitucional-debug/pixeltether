@@ -406,7 +406,7 @@
     <string name="sys_psx_short">PS1</string>
     <string name="sys_n64_short">N64</string>
     <string name="sys_n64_sub">Experimental</string>
-    <string name="n64_no_local">El celular aún no puede jugar N64: solo será el anfitrión de la sala (hasta 4 consolas del mismo tipo).</string>
+    <string name="n64_no_local">El celular aún no puede jugar N64: solo será el anfitrión de la sala (hasta 4 consolas del mismo tipo). Todas necesitan el mismo core de N64; N64 Vulkan y N64 OpenGL también enlazan entre sí en Fast, en la mayoría de juegos.</string>
     <string name="sys_neo_need_core">Instala el core en Jugar solo</string>
     <string name="cap_badge">%1$dP</string>
     <string name="name_edit_hint">EDITAR</string>

@@ -18,7 +18,7 @@ case $ID in
             H=$V/src/ptlock/ptlock.c; DEF=PTL_VERSION; LOCK=1
             LABEL=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['name'])" "$V/packaging/cores-meta/$ID.json") ;;
   n64vk|n64gl|psxvk)                   # Vulkan emulators (src/ptvk): tools/build_ptvk.sh, and for n64vk and n64gl also build_ptlock.sh
-            H=$V/src/ptvk/ptvk.c; DEF=PTVK_VERSION; LOCK=2; MIN_APP=${MIN_APP:-0.10.21}      # the first app that looks for a driver
+            H=$V/src/ptvk/ptvk.c; DEF=PTVK_VERSION; LOCK=2; MIN_APP=${MIN_APP:-0.10.22}      # the first app that looks for a driver
             [ "$ID" = psxvk ] || { H=$V/src/ptlock/ptlock.c; DEF=PTL_VERSION; }
             LABEL=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['name'])" "$V/packaging/cores-meta/$ID.json") ;;
   *) echo "unknown core $ID (a new core needs its own entry here and a core-meta.json)"; exit 1 ;;
