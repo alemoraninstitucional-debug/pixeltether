@@ -562,6 +562,73 @@
    "release": "https://github.com/alemoraninstitucional-debug/pixeltether/releases/tag/psx-v1.4.0",
    "version": "1.4.0"
   },
+  "psxvk": {
+   "assets": [
+    {
+     "name": "PixelTether-psxvk-v1.0.1-core.zip",
+     "sha256": "08df665825ba728f2136d80a7622a58cf7d3a5b4c5ef7d0301da6039ce6e2b0b",
+     "size": 2894530
+    }
+   ],
+   "date": "2027-01-01",
+   "manifest": {
+    "asset": "PixelTether-psxvk-v1.0.1-core.zip",
+    "capability": "solo",
+    "core": "psxvk",
+    "es_ext": {
+     "psx": ".chd"
+    },
+    "files": {
+     "aarch64": {
+      "info": {
+       "sha256": "8375fd3ee64fb49825890e27bb3e51a99cec4d68b240951c39d798b0d7540a74",
+       "size": 571
+      },
+      "so": {
+       "sha256": "b15adb7ef3d442648ed90dddc0d4a4ba262bd003e5f6eff78d3efa7e78fc92f2",
+       "size": 4050960
+      }
+     },
+     "armhf": {
+      "info": {
+       "sha256": "8375fd3ee64fb49825890e27bb3e51a99cec4d68b240951c39d798b0d7540a74",
+       "size": 571
+      },
+      "so": {
+       "sha256": "ac2b30ca7890dce02c66aca347a98f290bf0f8852a6357f95fe54bc8161a6097",
+       "size": 3788248
+      }
+     }
+    },
+    "info": "psxvk_pixeltether_libretro.info",
+    "kind": "core",
+    "label": "PixelTether (PS1 Vulkan)",
+    "min_app": "0.10.22",
+    "muos_folders": {
+     "psx": [
+      "Sony PlayStation",
+      "Sony - PlayStation",
+      "PSX",
+      "PS1"
+     ]
+    },
+    "name": "PS1 Vulkan",
+    "playlists": {
+     "psx": "Sony - PlayStation.lpl"
+    },
+    "requires": "vulkan",
+    "schema": 1,
+    "so": "psxvk_pixeltether_libretro.so",
+    "stock": "pcsx_rearmed_libretro.so",
+    "systems": [
+     "psx"
+    ],
+    "version": "1.0.1"
+   },
+   "prerelease": true,
+   "release": "https://github.com/alemoraninstitucional-debug/pixeltether/releases/tag/psxvk-v1.0.1",
+   "version": "1.0.1"
+  },
   "snes": {
    "assets": [
     {
