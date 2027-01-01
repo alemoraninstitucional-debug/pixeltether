@@ -1,4 +1,4 @@
-**N64 OpenGL 1.6.3 for PixelTether: pre-release, AI-generated, tested on PC and with a console's software in an emulator; this version has not run on a console yet. / N64 OpenGL 1.6.3 para PixelTether: pre-release, generado con IA, probado en PC y con el software de una consola en un emulador; esta versión aún no se ha probado en una consola.**
+**N64 OpenGL 1.6.3 for PixelTether: pre-release, AI-generated, tested on PC and with a console's software in an emulator and run on an RG34XX-SP (H700, muOS): its owner reports much better emulation and no input lag. No figures yet; not tried on an R36S, nor linked on a console. / N64 OpenGL 1.6.3 para PixelTether: pre-release, generado con IA, probado en PC, con el software de una consola en un emulador y en una RG34XX-SP (H700, muOS): su dueño informa de una emulación mucho mejor y sin input lag. Aún sin cifras; sin probar en una R36S ni en enlace entre consolas.**
 
 ## English
 

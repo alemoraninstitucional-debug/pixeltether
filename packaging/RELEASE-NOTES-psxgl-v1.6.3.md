@@ -1,4 +1,4 @@
-**PS1 OpenGL 1.6.3 for PixelTether: pre-release, AI-generated. A test build with the faster pictures ran better on a RG34XX-SP, by its owner's account (no figures yet); the rest is tested on PC and with a console's software in an emulator. / PS1 OpenGL 1.6.3 para PixelTether: pre-release, generado con IA. Una versión de prueba con las imágenes más rápidas fue mejor en una RG34XX-SP, según su dueño (aún sin cifras); el resto está probado en PC y con el software de una consola en un emulador.**
+**PS1 OpenGL 1.6.3 for PixelTether: pre-release, AI-generated, tested on PC and with a console's software in an emulator and run on an RG34XX-SP (H700, muOS): its owner reports much better emulation and no input lag. No figures yet; not tried on an R36S, nor linked on a console. / PS1 OpenGL 1.6.3 para PixelTether: pre-release, generado con IA, probado en PC, con el software de una consola en un emulador y en una RG34XX-SP (H700, muOS): su dueño informa de una emulación mucho mejor y sin input lag. Aún sin cifras; sin probar en una R36S ni en enlace entre consolas.**
 
 ## English
 

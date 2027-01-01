@@ -1,8 +1,8 @@
 # Vulkan cores: N64 and PS1, and both on OpenGL
 
 Source of two emulators that draw with Vulkan, for consoles that have a Vulkan driver, and with OpenGL ES for those that have none.
-First released on 2026-12-31; 1.5.0 is the version where PS1 links. `n64vk` has been run on one
-console (RG34XX-SP: H700, Mali-G31); where nothing else is said, what is below was checked on a PC, on software Vulkan drivers, and on ARM under QEMU.
+First released on 2026-12-31; 1.5.0 is the version where PS1 links; 1.6.3 is the newest. All four have been run on one
+console (RG34XX-SP: H700, Mali-G31), not linked: with 1.6.3 its owner reports much better emulation and no input lag, without figures. None has run on an RK3326. Where nothing else is said, what is below was checked on a PC, on software Vulkan drivers, and on ARM under QEMU.
 
 | Core | Emulator | Link play |
 |---|---|---|
@@ -30,7 +30,8 @@ console (RG34XX-SP: H700, Mali-G31); where nothing else is said, what is below w
 - **Even Out Slow Frames** (on; `ptvk_ahead.h`). A game's work comes in lumps: one frame with a picture's worth, then short ones. A frontend waits for the screen after
   each, so a late frame was lost for good: Conker ran at 84 % with 14.6 ms of work a frame on average, of the 16.7 there are. While there are slow
   frames, the emulator now runs two or three frames ahead on a thread of its own. Pictures and sound are the same to the bit (16 N64 games, 900 frames, 3 PS1 games,
-  1000). The controls answer 33 to 50 ms later for as long. Off while linked and on the frontend's own device or context. On the PC with a processor made 20 times slower and a 60 Hz
+  1000). The controls answer 33 to 50 ms later for as long. Since 1.6.3 only the core's own work counts as slow: a frontend that waits for its sound or the screen inside the core's calls made
+  every frame look slow, and the core ran ahead, with the controls late, for nothing. Off while linked and on the frontend's own device or context. On the PC with a processor made 20 times slower and a 60 Hz
   display, without and with, speed and new pictures a second: Conker 61 -> 83 %, 14.7 -> 18.6; Legacy of Darkness 74 -> 94, 19.7 -> 21.8; Donkey Kong 64 69 -> 96, 16.3 -> 22.6. Not
   measured on a console yet.
 - **Fill the Height** (on; N64 on a device of our own): the black border a game draws around its picture is left out, so that the picture has the
@@ -46,7 +47,18 @@ console (RG34XX-SP: H700, Mali-G31); where nothing else is said, what is below w
 a game could only go on once the frontend had shown the picture, and nothing could run ahead. The picture is read back without waiting for it, and handed over as an
 ordinary one. A display is looked for without a surface, then the frontend's, the default one and GBM. If none works, or two starts never drew
 (`PixelTether/opengl-*.txt`), it is the frontend's context, and with none the processor. The phone app's PS1 is not changed. On a PC the pictures and the
-game's memory are the same either way: 16 N64 games, 900 frames, and 5 PS1 games, 1500. Not measured on a console.
+game's memory are the same either way: 16 N64 games, 900 frames, and 5 PS1 games, 1500.
+
+**Where the picture is read from (1.6.3).** Mali's driver makes a buffer that was ever bound as an SSBO uncached for the processor. 1.6.1 handed the compute
+shader's own buffer over, and on the RG34XX-SP the frontend took about 45 ms to read a 640x480 picture: a PS1 game ran at about 40 %. Now the GPU copies
+it to a second buffer, `GL_DYNAMIC_DRAW` and never an SSBO, which stays cached. The first pictures are timed: under 250 MB a second the core goes on without the
+compute shader (`PTVK_TEST_MEMORY=50` forces it).
+
+**Faults (1.6.3).** The emulators catch SIGSEGV on purpose (an N64 register, code written over). In RetroArch, SDL may put its own handler over theirs after the
+game is loaded, and that one ends the program. Ours goes back before each frame.
+
+**Detailed log (1.6.3, `ptvk_trace.h`).** With *Write Logs* on: `PixelTether-<core>-debug.txt` next to the game (`<core>`: `n64gl`, `psxgl`, and `n64`, `psx` for Vulkan), with each step of the start, what the GPU's driver says,
+threads that stop and where it crashed. Off, nothing is written. `PTVK_TEST_BUILD=1 tools/build_ptvk.sh` makes a core that always writes it, never for a release.
 
 The app offers the Vulkan cores only where a driver works, and the OpenGL cores everywhere (from 0.10.25). With both, Vulkan goes first where the app picks a default.
 The cores these replace, `n64` (Mupen64Plus-Next) and `psx` (PCSX-ReARMed), are retired: the app removes them once one of these is installed.

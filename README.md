@@ -12,7 +12,7 @@
 
 <p align="center"><b><a href="#english">English</a></b> · <b><a href="#español">Español</a></b></p>
 
-> **Status / Estado: v0.10.13 pre-release, AI-generated, being tested on real consoles and phones (field reports: RG353V dArkOS, RG34XXSP muOS, Miyoo Flip Knulli, RG35XX-H muOS, Android phones as room servers). / pre-release v0.10.13, generado con IA, en pruebas en consolas y celulares reales (informes de campo: RG353V dArkOS, RG34XXSP muOS, Miyoo Flip Knulli, RG35XX-H muOS, celulares Android como servidor de sala).**
+> **Status / Estado: v0.10.26 pre-release, AI-generated, being tested on real consoles and phones (field reports: RG353V dArkOS, RG34XXSP muOS, Miyoo Flip Knulli, RG35XX-H muOS, Android phones as room servers). / pre-release v0.10.26, generado con IA, en pruebas en consolas y celulares reales (informes de campo: RG353V dArkOS, RG34XXSP muOS, Miyoo Flip Knulli, RG35XX-H muOS, celulares Android como servidor de sala).**
 > Builds are also verified on PC, ARM under QEMU, loopback networking and simulated firmware. Features marked *untested* have not run on that console model yet.
 > Las compilaciones también se verifican en PC, ARM bajo QEMU, red local simulada y firmwares simulados. Lo marcado como *sin probar* aún no corrió en ese modelo de consola.
 
@@ -65,6 +65,9 @@ More details: [Cable usage](#cable-usage) · [KNOWN-ISSUES](docs/KNOWN-ISSUES.md
 
 <a id="whats-new"></a>
 ### What's new
+- **N64 and PS1 cores 1.6.3 — faster, and the controls answer at once.** On Mali the OpenGL cores left each picture in memory that is slow to
+  read; now they do not. *Even Out Slow Frames* no longer delays the controls without need, and N64 games no longer close RetroArch at the start.
+  *Run on an RG34XX-SP (muOS): its owner reports much better emulation with all four cores and no input lag. There are no figures yet, and no test on an R36S.*
 - **Console app v0.10.26 — take out what PixelTether installed.** *Cores > Restore original cores* can remove the Vulkan driver, with its Vulkan
   cores, and uninstall every PixelTether core. SP Kit's driver and cores are never touched; games and saves stay. *PC-tested.*
 - **Console app v0.10.25 — Vulkan and OpenGL side by side.** Consoles with a Vulkan driver now get both N64 and PS1 cores, and both are updated.
@@ -72,7 +75,7 @@ More details: [Cable usage](#cable-usage) · [KNOWN-ISSUES](docs/KNOWN-ISSUES.md
   ([which ones](docs/VULKAN-DRIVER.md)); it is kept only if it draws right. *PC-tested.*
 - **Console app v0.10.24 and N64 / PS1 cores 1.6.0 — OpenGL works like Vulkan.** The OpenGL cores draw in a context of their own, so a game no
   longer waits for each picture. A modified Super Mario 64 no longer freezes after its intro, and Mario Kart 64 no longer drops the link at the start. The
-  cores have clear names in the consoles' lists. *PC-tested; the speed on a console is not measured yet.*
+  cores have clear names in the consoles' lists. *PC-tested at the time; see 1.6.3 above for a console.*
 - **Console app v0.10.23 — one PS1 emulator for everybody.** PS1 Vulkan and PS1 OpenGL (SwanStation) link with each other, and the app picks the
   one for your console. The older N64 and PS1 cores are removed once the new ones are installed; their saves are copied.
 - **Alone, everything works; linked, only playing.** States, reset, cheats and fast forward are for when there is no link, in muOS's Pickles too.
@@ -94,8 +97,8 @@ More details: [Cable usage](#cable-usage) · [KNOWN-ISSUES](docs/KNOWN-ISSUES.md
 ### What is PixelTether?
 Remember linking handhelds with a link cable to trade, battle or play co-op? **PixelTether brings
 that back to modern Linux retro handhelds**: two consoles running RetroArch connect by a
-**USB-C ↔ USB-C cable** or by **Wi-Fi** (Wi-Fi rooms, local hotspot or home Wi-Fi) — or 2 to 4 players link in GBA
-through an **Android phone room** — and GB/GBC/GBA (plus NES/SNES/Neo Geo) games play linked together.
+**USB-C ↔ USB-C cable** or by **Wi-Fi** (Wi-Fi rooms, local hotspot or home Wi-Fi) — or 2 to 4 players link
+through an **Android phone room** — and GB/GBC/GBA (plus NES, SNES, Neo Geo, N64 and PS1) games play linked together.
 
 It has these parts:
 
@@ -105,8 +108,8 @@ It has these parts:
 | **gpSP PixelTether core** (GBA, 2.3.14) | *Two local GBAs* link mode (cable or Wireless Adapter): each console runs **both** GBAs (yours, plus a hidden copy of your friend's) in perfect sync, with the fast recompiler (DRC) on. Also joins 2–4 player GBA **phone rooms** (gpSP 2.x). |
 | **Gambatte PixelTether core** (GB/GBC, 1.4.1) | *Direct Link Auto*: the classic serial link plus GBC infrared over an authenticated connection. |
 | **NES / SNES / Neo Geo link cores** (1.5.0) | Installed through *Check for update*: 2-player lockstep link wrapping the stock FCEUmm, Snes9x or FBNeo core (keeps the guest's own `.srm` save untouched during the link). |
-| **N64 and PS1 cores: Vulkan and OpenGL** (1.6.0) | The app chooses Vulkan on consoles with a Vulkan driver and OpenGL on the others. PS1 Vulkan and PS1 OpenGL link with each other; N64 ones too in *Fast*, in most games. N64 is 64-bit only. *N64 Vulkan was run on an RG34XX-SP; the other three are PC-tested only.* See [docs/VULKAN-CORES.md](docs/VULKAN-CORES.md). |
-| **PixelTether Room** (Android, `android-v0.4.27`) | Optional Android 10+ (arm64) app that opens a Wi-Fi Direct room and runs the GBA link server for 2 to 4 players (with the phone optionally playing as Player 1). *PC-tested, not yet confirmed on a phone.* |
+| **N64 and PS1 cores: Vulkan and OpenGL** (1.6.3) | Consoles with a Vulkan driver get both, with Vulkan as the default; the others get OpenGL. PS1 Vulkan and PS1 OpenGL link with each other; N64 ones too in *Fast*, in most games. N64 is 64-bit only. *All four were run on an RG34XX-SP, one console alone; linked play is PC-tested only.* See [docs/VULKAN-CORES.md](docs/VULKAN-CORES.md). |
+| **PixelTether Room** (Android, `android-v0.4.27`) | Optional Android 10+ (arm64) app that opens a Wi-Fi Direct room and runs the link server for 2 to 4 players (with the phone optionally playing as Player 1). *GBA rooms are field-tested; the other systems are PC-tested only.* |
 
 ### Meet Pixelthe
 
@@ -133,17 +136,17 @@ app's own code ([`ui/buddy.py`](src/app/pixeltether/ui/buddy.py)) through
 Vertical dual-stick (R36S type) · Clamshell (Miyoo Flip type) · Horizontal (RG35XXH type) · Vertical compact
 (RG35XX Plus / RG34XX type). The targets are ARM64 and ARM32 Linux handhelds with RetroArch and glibc ≥ 2.28,
 on firmwares such as muOS, ArkOS, dArkOS, ROCKNIX, Knulli, AmberELEC and others with PortMaster.
-**Only three consoles are being tested so far** (see the field reports below and [KNOWN-ISSUES](docs/KNOWN-ISSUES.md)). The drawings are generic
+**Only four consoles have been tested so far** (RG353V, RG34XX-SP, Miyoo Flip and RG35XX-H; see the field reports below and [KNOWN-ISSUES](docs/KNOWN-ISSUES.md)). The drawings are generic
 silhouettes; device names are only used to describe the shape. PixelTether is not affiliated with any maker.
 
 ### Download
-Get the files from **[Releases](../../releases)** (console app **v0.10.22**):
+Get the files from **[Releases](../../releases)** (console app **v0.10.26**):
 
 | File | For |
 |---|---|
-| `pixeltether.zip` | PortMaster app (most firmwares). Includes gpSP (2.3.13) and Gambatte (1.4.0) cores. |
-| `PixelTether-v0.10.22.muxapp` | muOS app. Includes gpSP (2.3.13) and Gambatte (1.4.0) cores. |
-| `PixelTether-v0.10.22-Source.zip` | source code snapshot |
+| `pixeltether.zip` | PortMaster app (most firmwares). Includes gpSP (2.3.14) and Gambatte (1.4.1) cores. |
+| `PixelTether-v0.10.26.muxapp` | muOS app. Includes gpSP (2.3.14) and Gambatte (1.4.1) cores. |
+| `PixelTether-v0.10.26-Source.zip` | source code snapshot |
 
 **Separate core and Android releases** (also in **[Releases](../../releases)**):
 - **Cores** (downloaded and installed by *Cores > Install and update cores*, or by hand from their own releases): gpSP,
@@ -161,11 +164,10 @@ console jumps happily above the update prompt (A = update, B = later). An app up
 the same `pixeltether.zip` (PortMaster) or `.muxapp` (muOS) as this page, checks it (size, SHA-256 from GitHub
 when GitHub gives one, zip integrity, layout and version), keeps your settings and logs, keeps the previous
 version in a `.bak` folder inside the app folder (without its cores, so no firmware ever finds a second
-copy there), and restarts the app. A core-only update downloads only the changed core zips (e.g. gpSP 2.2.0, Gambatte
-1.3.0, or the NES / SNES / Neo Geo link cores 1.1.0) and installs them without restarting the app. If anything fails, the
+copy there), and restarts the app. A core-only update downloads only the changed core zips (for example only PS1) and installs them without restarting the app. If anything fails, the
 installed version is left as it was. Console packages are not signed, so the check proves the file arrived intact
 from this project's GitHub releases, not who built it (the Android APK is release-signed). Versions are numbered
-`0.8.x`, `0.9.0`, `0.9.1`... and every release stays available.
+`0.9.0`, `0.10.26`... and every release stays available.
 
 No games, BIOS images or RetroArch are included. Use your own legally obtained games.
 
@@ -177,7 +179,7 @@ The app finds the firmware by itself and installs the link cores where that firm
 
 | Firmware | Install the app | Where the link cores go | Status |
 |---|---|---|---|
-| **muOS** | Copy `PixelTether-v0.10.22.muxapp` to the SD card (`ARCHIVE` folder), then *Applications > Archive Manager* and install it. | `/opt/muos/share/core`, plus a muOS core manifest so the core appears in the core list | field report (RG35XX-H) |
+| **muOS** | Copy `PixelTether-v0.10.26.muxapp` to the SD card (`ARCHIVE` folder), then *Applications > Archive Manager* and install it. | `/opt/muos/share/core`, plus a muOS core manifest so the core appears in the core list | field report (RG35XX-H, RG34XX-SP) |
 | **ArkOS** | PortMaster: copy `pixeltether.zip` to `/roms/ports/PortMaster/autoinstall/` (or `/roms2/...` on two-card setups) and open PortMaster; or unzip it into `/roms/ports/`. | `/home/ark/.config/retroarch/cores` (`retroarch32` on 32-bit setups), plus added to EmulationStation's core list (default unchanged; restart EmulationStation to pick `snes_pixeltether`, `nes_pixeltether`, etc.) | untested |
 | **dArkOS** | as ArkOS | as ArkOS (picks the matching `/roms/snes` block when two `snes` systems exist) | field report (RG353V) |
 | **ROCKNIX** | PortMaster: `pixeltether.zip` to `/storage/roms/ports/PortMaster/autoinstall/`, or unzip into `/storage/roms/ports/`. | `/storage/cores` (RetroArch loads them through the `/tmp/cores` overlay) | untested |
@@ -190,7 +192,7 @@ After installing the cores, pick them in RetroArch (*Load Core* or *Set Core Ass
 restart EmulationStation and pick `snes_pixeltether`, `nes_pixeltether`, `neogeo_pixeltether`, etc. in the system or
 game core options (if a firmware update rewrites `es_systems.cfg`, *Repair cores* adds the entries back).
 
-**Core names & saves (gpSP 2.2.0 / Gambatte 1.3.0):** when installed as their own file, the cores call themselves
+**Core names & saves:** when installed as their own file, the cores call themselves
 **gpSP PixelTether** and **Gambatte PixelTether**, so RetroArch keeps their core options, overrides and per-core
 save/state folders separate from the stock cores. With RetroArch's *sort saves by core* enabled, if the new folder has
 no save for a game but the old stock-named folder (`gpSP` / `Gambatte`) does, the core **copies** it automatically
@@ -268,7 +270,7 @@ then open SP Kit to add the overlays.**
 <img align="right" src="docs/screenshots/en_install_cores.png" width="280" alt="Install cores">
 
 Open **PixelTether** → **Cores**. The app copies the gpSP and Gambatte PixelTether cores
-next to RetroArch's cores (installed as their own files, gpSP 2.2.0 and Gambatte 1.3.0 call themselves **gpSP
+next to RetroArch's cores (installed as their own files, they call themselves **gpSP
 PixelTether** and **Gambatte PixelTether**, with separate options and per-core save folders; existing saves in the old
 stock-named folder are copied, never moved or overwritten). On **ArkOS / dArkOS**, installing a link core also adds it
 to EmulationStation's core list (default unchanged; restart EmulationStation to select `snes_pixeltether`, etc.).
@@ -280,11 +282,11 @@ Every install, update and app start also removes **leftover copies of older Pixe
 updater's `.bak`), so no duplicate PixelTether cores remain. Only files proven to be ours are
 removed (our file names plus the PixelTether marker inside); stock and foreign cores are never touched, and every
 removal is logged in `cores.log`. *Diagnostics* shows **Cores installed: N** and lists any duplicate it finds.
-Each core also has **its own version** (*"Cores: gpSP 2.2.0 OK / Gambatte 1.3.0 OK"* in *Settings & status*).
-*Check for update* finds new core versions too — including **gpSP 2.2.0**, **Gambatte 1.3.0**, and the **NES / SNES /
-Neo Geo link cores 1.1.0** — and downloads **only the changed cores** with the same checks as app updates; a modified or
+Each core also has **its own version** (*"Cores: gpSP 2.3.14 OK / Gambatte 1.4.1 OK"* in *Settings & status*).
+*Check for update* finds new versions of every core too (gpSP, Gambatte, NES, SNES, Neo Geo, N64 and PS1)
+and downloads **only the changed cores** with the same checks as app updates; a modified or
 corrupt core (or a missing EmulationStation entry on ArkOS / dArkOS) is fixed with **Repair cores**. Core releases are
-separate GitHub pre-releases (`gpsp-v2.x.y`, `gambatte-v1.x.y`, `nes-v1.x.y`, `snes-v1.x.y`, `neogeo-v1.x.y`).
+separate GitHub pre-releases (`gpsp-v…`, `gambatte-v…`, `nes-v…`, `snes-v…`, `neogeo-v…`, `n64vk-v…`, `n64gl-v…`, `psxvk-v…`, `psxgl-v…`).
 <br clear="right">
 
 **3. Connect the two consoles** (same method on both):
@@ -488,7 +490,7 @@ connection, lower = less input delay. Default: 2 (Balanced).
 
 ### How to use the link cores
 
-> Honest note: this flow follows the current code of the cores and has **not been tested on real hardware**. The
+> Honest note: this flow follows the current code of the cores; **not every step has been tested on real hardware**. The
 > menus below are our own illustrations, drawn in PixelTether's pixel style (not real screenshots).
 
 **First connect the consoles** with PixelTether (**Wi-Fi**, **Cable** or **AP & LAN**), or use muOS Device Link.
@@ -520,10 +522,9 @@ Then start the game in RetroArch with the PixelTether core on **both** consoles.
 7. To cancel while waiting, change **Start Link Connection** again (*Link cancelled*). Switching **Link Cable Mode** away
    from *Two local GBAs*, resetting or loading a state also cancels the wait, and the game resumes at once.
 
-**Shortcut: R2 (all PixelTether cores).** In every PixelTether core (gpSP for GBA, Gambatte for GB/GBC, and the
+**Shortcut: R2 (R3 on N64 and PS1).** On N64 and PS1, where L2 and R2 are buttons of the game, the link button is **R3**. In the others (gpSP for GBA, Gambatte for GB/GBC, and the
 NES / SNES / Neo Geo link cores; gpSP/Gambatte 1.2.0+, link cores 1.1.0+), **R2** is the link button (*Link: start /
-cancel / end* in RetroArch's controls list). N64 games use L2 as the Z trigger on these handhelds, so R2 is the one
-link button that can be the same in every present and future core.
+cancel / end* in RetroArch's controls list). All that is said of R2 below goes for R3 on N64 and PS1.
 - **R2 while not linked** does steps 2-3 for you: it sets *Two local GBAs* (gpSP) or *Direct Link Auto* (Gambatte) if
   needed, starts the link connection and the game pauses while it waits (*Waiting for the other console... R2 =
   cancel.*). Press R2 on the other console too.
@@ -566,12 +567,16 @@ Optional: **Cable Link Input Buffer** (0-3 or *Automatic*, default 2). Lower is 
 5. **GBC Infrared (Gambatte 1.1.0+):** under *Game Link* options you can enable **Infrared (GBC)** alongside or instead
    of **Link Cable (PixelTether)** over the same connection.
 
-**Other link cores (NES / SNES / Neo Geo 1.1.0, installed via *Check for update*):** *PixelTether Link (FCEUmm)*,
+**Other link cores (NES / SNES / Neo Geo, installed via *Check for update*):** *PixelTether Link (FCEUmm)*,
 *PixelTether Link (Snes9x)* and *PixelTether Link (FBNeo)* wrap the stock core in 2-player lockstep (host = Player 1,
 guest = Player 2, same ROM required; Neo Geo requires your own `neogeo.zip`, never shipped). Use **R2** to start, cancel
 or end the link and hold **L2** for fast forward when not linked; the guest's own `.srm` save stays frozen and untouched
 during the link. *Evidence: NES/SNES tested on PC (and NES under arm64 QEMU) with homebrew ROMs; Neo Geo tested on PC
 with a stand-in core only (untested with FBNeo or real Neo Geo games).*
+
+**N64 and PS1 (Vulkan or OpenGL, 1.6.3):** they play alone or linked: the same game on both consoles, 2 players, up to 4 with a phone room. Press
+**R3** on both. PS1 Vulkan and PS1 OpenGL link with each other. N64 needs 64-bit consoles, and the same GPU and driver on both unless both use *Fast*
+([which games need it anyway](docs/VULKAN-CORES.md#link-play-and-gpus)). L2 is a button of the game there, not fast forward. *Linked play is tested on PC and under QEMU only.*
 
 **GBA Wireless Adapter (gpSP 1.1.0+):** set *Link Cable Mode* to **Two local GBAs (Wireless Adapter)** on both consoles
 to link two GBAs via the Wireless Adapter over the same deterministic twin session (*PC and arm64 QEMU tested with
@@ -599,8 +604,8 @@ homebrew test ROMs; commercial games untested*).
 | The other console is running a different game: &lt;name&gt; | Both cores are v0.8.1+ (Gambatte 1.0.0+) and the two games' SHA-256 differ. The link stays up. |
 
 **Session rules.** While a link is starting or active, **fast-forward is off and RetroArch's own fast-forward hotkey
-is blocked** (it comes back when the link ends); **pause, save/load states, cheats and reset end the session** on both
-consoles first, then run (like opening the RetroArch menu). Update both consoles: older cores (up to gpSP/Gambatte
+is blocked** (it comes back when the link ends). **Save and load states, reset, cheats, rewind and slow motion are off while linked**;
+with no link everything works. Opening the menu or pausing ends the session on both consoles. Update both consoles: older cores (up to gpSP/Gambatte
 1.1.x and link cores 1.0.x) still use L2. Mixed versions still link; only the button differs per console (and v0.8.0
 cores lack the extra checks).
 
@@ -608,9 +613,9 @@ cores lack the extra checks).
 ### Phone rooms (Android)
 
 With **PixelTether Room** (`android-v0.4.27`, Android 10+, arm64), an Android phone opens a Wi-Fi Direct room and runs
-the GBA link for **2 to 4 players** — hosting consoles only, or playing itself as **Player 1**. **GBA only for now**
-(GB/GBC, NES, SNES and Neo Geo are planned). *Field-tested with an RG34XXSP (muOS) and an RG353V (dArkOS) in 2- and
-3-player games; other consoles and phones may behave differently.*
+the link for **2 to 4 players** (2 in some systems) — hosting consoles only, or playing itself as **Player 1**. Rooms for **GBA, GB/GBC,
+NES, SNES, Neo Geo, PS1 and N64** (in N64 the phone only hosts). *GBA rooms field-tested with an RG34XXSP (muOS) and an RG353V (dArkOS) in 2- and
+3-player games; other consoles and phones may behave differently. The other systems' rooms are PC-tested only.*
 
 - **Install:** download `PixelTether-Room-android-v0.4.27.apk` from **[Releases](../../releases)** and open it (Android
   asks once to allow installs). It is release-signed and updates itself (checks `android-v*` releases, verifies SHA-256
@@ -634,7 +639,7 @@ the GBA link for **2 to 4 players** — hosting consoles only, or playing itself
   these are hidden and the speed is back to normal.
 - **Diagnostics:** *Settings > Share room log* sends the log as a file; *Share recording* sends the last link recording
   (and the one of a game with many resyncs).
-- **Trusted cores only:** the phone runs official gpSP builds (0.4.19 bundles 2.3.13 and every earlier 2.x so older
+- **Trusted cores only:** the phone runs official gpSP builds (0.4.27 bundles 2.3.14 and earlier 2.x builds, so older
   consoles still join); *Update official cores* fetches newer ones from core releases.
 - **Battery:** a foreground service keeps the room alive; on the first room the app offers to turn off battery
   optimisation (with tips for Xiaomi, Samsung, Huawei).
@@ -683,12 +688,12 @@ Wi-Fi**:
 ### When does the link disconnect?
 | Situation | What happens |
 |---|---|
-| **Opening the RetroArch quick menu / main menu** on either console | After 400 ms the link ends on **both** consoles; both games keep running single-player. (Intentional: the menu hotkey is never blocked — it is *the* way to leave the link.) |
-| **Save state / load state** | Work normally with no link; during a link, the link ends on both first, then the state is saved / loaded. |
+| **Opening the RetroArch quick menu / main menu** on either console | After 400 ms (about 1.5 s in muOS's Pickles) the link ends on **both** consoles; both games keep running single-player. (Intentional: the menu hotkey is never blocked — it is *the* way to leave the link.) |
+| **Save state / load state** | Work normally with no link; off while linked. |
 | **Fast-forward (L2 or RetroArch hotkey)** | Off and blocked while a link is starting or active; comes back when the link ends. |
-| **Rewind, slow motion, frame advance** | Link ends on both, then the function runs. |
-| **Cheats** (apply or reset) | Link ends on both, then the cheats apply. |
-| **Reset** | Link ends on both, then the game resets. |
+| **Rewind, slow motion, frame advance** | Off while linked. |
+| **Cheats** (apply or reset) | Off while linked. |
+| **Reset** | Off while linked. |
 | **The other console goes silent for 3 s** (out of range, cable pulled, powered off, crashed) | Link ends: *"Cable Link disconnected. Normal controls restored."* |
 | **Missing inputs for 2.5 s** while the other console is still connected (e.g. it paused) | Link ends on both. |
 | **The two copies of a game diverge** (state check fails) | Link ends on both instead of continuing out of sync. |
@@ -721,8 +726,12 @@ Logs* in the core options of both consoles and make it happen again. The link co
   `info.txt`. Comparing the folders of the two consoles with `python3 tools/pt_divdiff.py <folder 1> <folder 2>` shows
   which part of the GBA state differs. Each new divergence replaces the previous dump.
 - If the ROM folder is read-only, nothing is written there: the log stays in `/tmp/pixeltether/` and the divergence
-  dump goes to the RetroArch save folder (`pixeltether-divergence`). PixelTether never writes anything else in the ROM
+  dump goes to the RetroArch save folder (`pixeltether-divergence`). Apart from the N64 and PS1 reports below, PixelTether writes nothing else in the ROM
   folder and never modifies your games.
+
+**N64 and PS1 (1.6.3):** *Write Logs* also writes `PixelTether-<core>-debug.txt` next to the game (each step of the start, errors of the GPU, where it
+crashed), and *Write Speed Report* writes `PixelTether-<core>-report.txt` there: what each frame waited for (`<core>` is `n64gl` or `psxgl`; with Vulkan, `n64` or `psx`). Play a couple of minutes, leave from the
+menu, and send both. Reports from an R36S or another RK3326 console are the ones we miss most.
 
 Please attach `core-gpsp.log` / `core-gambatte.log` from **both** consoles (and the `divergence` folder, if any) to a
 compatibility report. They contain file names and checksums of your game and BIOS, never their contents.
@@ -731,7 +740,8 @@ compatibility report. They contain file names and checksums of your game and BIO
 - **Starting point:** the open-source libretro cores [gpSP](https://github.com/libretro/gpsp) and
   [Gambatte](https://github.com/libretro/gambatte-libretro) (GPL-2.0). The modified sources are in
   [`src/gpsp`](src/gpsp) and [`src/gambatte`](src/gambatte). `patches/` holds the changes as a patch series on top of
-  the upstream snapshot, but only up to v0.7: the v0.8 / v0.8.1 changes are in `src/` only (not yet split into patches).
+  the upstream snapshot, but only up to v0.7: later changes are in `src/` only (not yet split into patches). The N64 and PS1
+  cores are [parallel-n64](https://github.com/libretro/parallel-n64) and [SwanStation](https://github.com/libretro/swanstation) with the patches in [`src/ptvk/patches`](src/ptvk/patches).
 - **gpSP link:** a second, hidden copy of the core is loaded with `dlmopen` in its own linker namespace,
   wired to the visible one by a deterministic in-process serial link. Over the network only inputs and
   periodic state hashes are exchanged (UDP with TCP fallback), with an input buffer to hide latency.
@@ -820,6 +830,9 @@ Más detalles: [Uso del cable](#uso-del-cable) · [KNOWN-ISSUES](docs/KNOWN-ISSU
 
 <a id="novedades"></a>
 ### Novedades
+- **Cores de N64 y PS1 1.6.3 — más rápidos, y los controles responden al momento.** En Mali, los cores OpenGL dejaban cada imagen en una memoria lenta
+  de leer; ya no. *Even Out Slow Frames* ya no retrasa los controles sin necesidad, y los juegos de N64 ya no cierran RetroArch al empezar.
+  *Probados en una RG34XX-SP (muOS): su dueño informa de una emulación mucho mejor con los cuatro cores y sin input lag. Aún no hay cifras ni prueba en una R36S.*
 - **App de consola v0.10.26 — quita lo que instaló PixelTether.** En *Cores > Restaurar cores originales* puedes quitar el driver Vulkan, junto con
   sus cores Vulkan, y desinstalar todos los cores de PixelTether. Lo de SP Kit nunca se toca; los juegos y las partidas se quedan. *Probado en PC.*
 - **App de consola v0.10.25 — Vulkan y OpenGL a la vez.** Las consolas con driver Vulkan reciben ahora los dos cores de N64 y de PS1, y los dos se
@@ -827,7 +840,7 @@ Más detalles: [Uso del cable](#uso-del-cable) · [KNOWN-ISSUES](docs/KNOWN-ISSU
   si pueden usarlo ([cuáles](docs/VULKAN-DRIVER.md)); solo se queda si dibuja bien. *Probado en PC.*
 - **App de consola v0.10.24 y cores de N64 / PS1 1.6.0 — OpenGL funciona como Vulkan.** Los cores OpenGL dibujan en un contexto propio, así que el juego
   ya no espera a cada imagen. Un Super Mario 64 modificado ya no se congela tras la introducción, y Mario Kart 64 ya no corta el enlace al empezar. Los
-  cores tienen nombres claros en las listas de las consolas. *Probado en PC; la velocidad en una consola aún no está medida.*
+  cores tienen nombres claros en las listas de las consolas. *Entonces solo se había probado en PC; lo de la consola está arriba, en la 1.6.3.*
 - **App de consola v0.10.23 — un solo emulador de PS1 para todos.** PS1 Vulkan y PS1 OpenGL (SwanStation) enlazan entre sí, y la app elige el de tu
   consola. Los cores viejos de N64 y PS1 se quitan cuando los nuevos están instalados; sus partidas se copian.
 - **Solo, funciona todo; en enlace, solo jugar.** Estados, reinicio, trucos y avance rápido son para cuando no hay enlace, también en Pickles de muOS.
@@ -854,8 +867,8 @@ Más detalles: [Uso del cable](#uso-del-cable) · [KNOWN-ISSUES](docs/KNOWN-ISSU
 ¿Recuerdas conectar portátiles con un cable link para intercambiar, combatir o jugar en cooperativo?
 **PixelTether trae eso a las portátiles retro con Linux**: dos consolas con RetroArch se conectan con un
 **cable USB-C ↔ USB-C** o por **Wi-Fi** (salas Wi-Fi, punto de acceso local o la Wi-Fi de casa) — o de 2 a 4
-jugadores se enlazan en GBA mediante una **sala del celular Android** — y los juegos de GB/GBC/GBA (más
-NES/SNES/Neo Geo) funcionan enlazados.
+jugadores se enlazan mediante una **sala del celular Android** — y los juegos de GB/GBC/GBA (más
+NES, SNES, Neo Geo, N64 y PS1) funcionan enlazados.
 
 Tiene estas partes:
 
@@ -865,8 +878,8 @@ Tiene estas partes:
 | **Core gpSP PixelTether** (GBA, 2.3.14) | Modo *Two local GBAs* (cable o Wireless Adapter): cada consola ejecuta **las dos** GBA (la tuya y una copia oculta de la de tu amigo) perfectamente sincronizadas, con el recompilador rápido (DRC) activo. También se une a **salas del celular** de 2 a 4 jugadores en GBA (gpSP 2.x). |
 | **Core Gambatte PixelTether** (GB/GBC, 1.4.1) | *Direct Link Auto*: el enlace serie clásico más el infrarrojo de GBC sobre una conexión autenticada. |
 | **Cores de enlace NES / SNES / Neo Geo** (1.5.0) | Se instalan desde *Buscar actualización*: enlace lockstep de 2 jugadores sobre el core original FCEUmm, Snes9x o FBNeo (mantiene intacto el `.srm` propio del invitado durante el enlace). |
-| **Cores de N64 y PS1: Vulkan y OpenGL** (1.6.0) | La app elige Vulkan en consolas con driver Vulkan y OpenGL en las demás. PS1 Vulkan y PS1 OpenGL enlazan entre sí; los de N64 también en *Fast*, en la mayoría de juegos. N64 es solo de 64 bits. *N64 Vulkan se probó en una RG34XX-SP; los otros tres, solo en PC.* Ver [docs/VULKAN-CORES.md](docs/VULKAN-CORES.md) (en inglés). |
-| **PixelTether Room** (Android, `android-v0.4.27`) | App opcional de Android 10+ (arm64) que abre una sala Wi-Fi Direct y corre el servidor de enlace de GBA para 2 a 4 jugadores (con el celular jugando opcionalmente como Jugador 1). *Probado en PC, aún sin confirmar en un celular.* |
+| **Cores de N64 y PS1: Vulkan y OpenGL** (1.6.3) | Las consolas con driver Vulkan reciben los dos, con Vulkan como predeterminado; las demás, OpenGL. PS1 Vulkan y PS1 OpenGL enlazan entre sí; los de N64 también en *Fast*, en la mayoría de juegos. N64 es solo de 64 bits. *Los cuatro se probaron en una RG34XX-SP, sin enlace; el juego en enlace, solo en PC.* Ver [docs/VULKAN-CORES.md](docs/VULKAN-CORES.md) (en inglés). |
+| **PixelTether Room** (Android, `android-v0.4.27`) | App opcional de Android 10+ (arm64) que abre una sala Wi-Fi Direct y corre el servidor de enlace para 2 a 4 jugadores (con el celular jugando opcionalmente como Jugador 1). *Las salas de GBA se probaron en el campo; los demás sistemas, solo en PC.* |
 
 ### Conoce a Pixelthe
 
@@ -893,17 +906,17 @@ de Pixelthe de este README los hace el propio código de la app ([`ui/buddy.py`]
 Vertical con dos sticks (tipo R36S) · Concha (tipo Miyoo Flip) · Horizontal (tipo RG35XXH) · Vertical compacta
 (tipo RG35XX Plus / RG34XX). El objetivo son portátiles Linux ARM64 y ARM32 con RetroArch y glibc ≥ 2.28, con
 firmwares como muOS, ArkOS, dArkOS, ROCKNIX, Knulli, AmberELEC y otros con PortMaster.
-**Por ahora solo se están probando tres consolas** (ver los informes de campo abajo y [KNOWN-ISSUES](docs/KNOWN-ISSUES.md)). Los dibujos son
+**Hasta ahora solo se han probado cuatro consolas** (RG353V, RG34XX-SP, Miyoo Flip y RG35XX-H; ver los informes de campo abajo y [KNOWN-ISSUES](docs/KNOWN-ISSUES.md)). Los dibujos son
 siluetas genéricas; los nombres de dispositivos solo describen la forma. PixelTether no está afiliado a ningún fabricante.
 
 ### Descarga
-Los archivos están en **[Releases](../../releases)** (app de consola **v0.10.22**):
+Los archivos están en **[Releases](../../releases)** (app de consola **v0.10.26**):
 
 | Archivo | Para |
 |---|---|
-| `pixeltether.zip` | app para PortMaster (la mayoría de firmwares). Incluye gpSP (2.3.13) y Gambatte (1.4.0). |
-| `PixelTether-v0.10.22.muxapp` | app para muOS. Incluye gpSP (2.3.13) y Gambatte (1.4.0). |
-| `PixelTether-v0.10.22-Source.zip` | copia del código fuente |
+| `pixeltether.zip` | app para PortMaster (la mayoría de firmwares). Incluye gpSP (2.3.14) y Gambatte (1.4.1). |
+| `PixelTether-v0.10.26.muxapp` | app para muOS. Incluye gpSP (2.3.14) y Gambatte (1.4.1). |
+| `PixelTether-v0.10.26-Source.zip` | copia del código fuente |
 
 **Releases aparte de cores y Android** (también en **[Releases](../../releases)**):
 - **Cores** (los descarga e instala *Cores > Instalar y actualizar cores*, o a mano desde sus propias releases): gpSP,
@@ -922,11 +935,10 @@ tarde). Una actualización de la app descarga el mismo `pixeltether.zip` (PortMa
 lo comprueba (tamaño, SHA-256 de GitHub cuando GitHub lo da, integridad del zip, estructura y versión), conserva tus
 ajustes y registros, guarda la versión anterior en una carpeta `.bak` dentro de la carpeta de la app (sin sus cores,
 para que ningún firmware encuentre ahí una segunda copia) y reinicia la app. Una actualización solo de cores descarga
-únicamente los zip de los cores que cambiaron (por ejemplo gpSP 2.2.0, Gambatte 1.3.0 o los cores de enlace NES / SNES /
-Neo Geo 1.1.0) y los instala sin reiniciar la app. Si algo falla, la versión instalada queda como estaba. Los paquetes
+únicamente los zip de los cores que cambiaron (por ejemplo, solo PS1) y los instala sin reiniciar la app. Si algo falla, la versión instalada queda como estaba. Los paquetes
 de consola no están firmados: la comprobación garantiza que llegaron enteros desde las versiones de GitHub de este
-proyecto, no quién los compiló (la APK de Android sí está firmada). Las versiones se numeran `0.8.x`, `0.9.0`,
-`0.9.1`... y todas siguen disponibles.
+proyecto, no quién los compiló (la APK de Android sí está firmada). Las versiones se numeran `0.9.0`,
+`0.10.26`... y todas siguen disponibles.
 
 No incluye juegos, BIOS ni RetroArch. Usa tus propios juegos obtenidos legalmente.
 
@@ -938,7 +950,7 @@ La app detecta sola el firmware e instala los cores de enlace donde los carga el
 
 | Firmware | Instalar la app | Dónde van los cores de enlace | Estado |
 |---|---|---|---|
-| **muOS** | Copia `PixelTether-v0.10.22.muxapp` a la SD (carpeta `ARCHIVE`) y después *Aplicaciones > Archive Manager* para instalarlo. | `/opt/muos/share/core`, más un manifiesto de cores de muOS para que el core salga en la lista | informe de campo (RG35XX-H) |
+| **muOS** | Copia `PixelTether-v0.10.26.muxapp` a la SD (carpeta `ARCHIVE`) y después *Aplicaciones > Archive Manager* para instalarlo. | `/opt/muos/share/core`, más un manifiesto de cores de muOS para que el core salga en la lista | informe de campo (RG35XX-H) |
 | **ArkOS** | PortMaster: copia `pixeltether.zip` a `/roms/ports/PortMaster/autoinstall/` (o `/roms2/...` con dos tarjetas) y abre PortMaster; o descomprímelo en `/roms/ports/`. | `/home/ark/.config/retroarch/cores` (`retroarch32` en sistemas de 32 bits), y además se añaden a la lista de cores de EmulationStation (sin cambiar tu core por defecto; reinicia EmulationStation para elegir `snes_pixeltether`, `nes_pixeltether`, etc.) | sin probar |
 | **dArkOS** | como ArkOS | como ArkOS (elige el bloque `/roms/snes` que corresponde cuando hay dos sistemas llamados `snes`) | informe de campo (RG353V) |
 | **ROCKNIX** | PortMaster: `pixeltether.zip` a `/storage/roms/ports/PortMaster/autoinstall/`, o descomprímelo en `/storage/roms/ports/`. | `/storage/cores` (RetroArch los carga por la superposición `/tmp/cores`) | sin probar |
@@ -952,7 +964,7 @@ reinicia EmulationStation y elige `snes_pixeltether`, `nes_pixeltether`, `neogeo
 core del sistema o del juego (si una actualización del firmware reescribe `es_systems.cfg`, *Reparar cores* vuelve a
 añadir las entradas).
 
-**Nombres de cores y saves (gpSP 2.2.0 / Gambatte 1.3.0):** instalados como archivo propio, los cores se llaman
+**Nombres de cores y saves:** instalados como archivo propio, los cores se llaman
 **gpSP PixelTether** y **Gambatte PixelTether**, así RetroArch mantiene sus opciones, ajustes y carpetas de saves y
 estados aparte de los cores originales. Con *ordenar saves por núcleo* activado en RetroArch, si la carpeta nueva no
 tiene el save del juego pero la vieja con el nombre original (`gpSP` / `Gambatte`) sí, el core lo **copia** solo
@@ -1032,7 +1044,7 @@ y después abre SP Kit para poner los overlays.**
 <img align="right" src="docs/screenshots/es_install_cores.png" width="280" alt="Instalar cores">
 
 Abre **PixelTether** → **Cores**. La app copia los cores gpSP y Gambatte PixelTether junto
-a los cores de RetroArch (instalados como archivos propios, gpSP 2.2.0 y Gambatte 1.3.0 se llaman **gpSP PixelTether** y
+a los cores de RetroArch (instalados como archivos propios, se llaman **gpSP PixelTether** y
 **Gambatte PixelTether**, con opciones y carpetas de saves por core aparte; los saves de la carpeta antigua con el nombre
 original se copian, nunca se mueven ni sobrescriben). En **ArkOS / dArkOS**, instalar un core de enlace lo añade además a
 la lista de cores de EmulationStation (sin cambiar tu core por defecto; reinicia EmulationStation para elegir
@@ -1046,12 +1058,12 @@ interrumpida, copias de cores en el `.bak` del actualizador), así que no quedan
 se borran archivos que se demuestra que son nuestros (nuestros nombres de archivo y la marca
 PixelTether dentro); los cores del sistema y los ajenos nunca se tocan, y cada borrado queda en `cores.log`.
 *Diagnóstico* muestra **Cores instalados: N** y lista cualquier duplicado que encuentre.
-Cada core tiene además **su propia versión** (*"Cores: gpSP 2.2.0 OK / Gambatte 1.3.0 OK"* en *Configuración y
-estado*). *Buscar actualización* encuentra también versiones nuevas de los cores — incluidos **gpSP 2.2.0**, **Gambatte
-1.3.0** y los **cores de enlace de NES / SNES / Neo Geo 1.1.0** — y descarga **solo los cores que cambiaron** con las
+Cada core tiene además **su propia versión** (*"Cores: gpSP 2.3.14 OK / Gambatte 1.4.1 OK"* en *Configuración y
+estado*). *Buscar actualización* encuentra también versiones nuevas de todos los cores (gpSP, Gambatte,
+NES, SNES, Neo Geo, N64 y PS1) y descarga **solo los cores que cambiaron** con las
 mismas comprobaciones que las actualizaciones de la app; un core modificado o dañado (o una entrada perdida de
 EmulationStation en ArkOS / dArkOS) se arregla con **Reparar cores**. Los releases de cores son pre-releases aparte en
-GitHub (`gpsp-v2.x.y`, `gambatte-v1.x.y`, `nes-v1.x.y`, `snes-v1.x.y`, `neogeo-v1.x.y`).
+GitHub (`gpsp-v…`, `gambatte-v…`, `nes-v…`, `snes-v…`, `neogeo-v…`, `n64vk-v…`, `n64gl-v…`, `psxvk-v…`, `psxgl-v…`).
 <br clear="right">
 
 **3. Conecta las dos consolas** (el mismo método en las dos):
@@ -1260,7 +1272,7 @@ mala conexión; más bajo = menos retardo. Por defecto: 2 (Equilibrado).
 
 ### Cómo usar los cores de enlace
 
-> Nota honesta: este flujo sigue el código actual de los cores y **no se ha probado en consolas reales**. Los menús de
+> Nota honesta: este flujo sigue el código actual de los cores; **no todos los pasos se han probado en consolas reales**. Los menús de
 > abajo son ilustraciones propias, dibujadas con el estilo pixelado de PixelTether (no son capturas reales).
 
 **Primero conecta las consolas** con PixelTether (**Wi-Fi**, **Cable** o **AP y LAN**), o usa muOS Device Link.
@@ -1294,11 +1306,10 @@ Después inicia el juego en RetroArch con el core de PixelTether en **ambas** co
    Mode** a otro valor distinto de *Two local GBAs*, reiniciar o cargar un estado también cancela la espera, y el juego
    continúa al instante.
 
-**Atajo: R2 (todos los cores de PixelTether).** En todos los cores de PixelTether (gpSP para GBA, Gambatte para
+**Atajo: R2 (R3 en N64 y PS1).** En N64 y PS1, donde L2 y R2 son botones del juego, el botón del enlace es **R3**. En los demás (gpSP para GBA, Gambatte para
 GB/GBC y los cores de enlace de NES / SNES / Neo Geo; gpSP/Gambatte 1.2.0+, cores de enlace 1.1.0+), **R2** es el botón
-del enlace (*Link: start / cancel / end* en la lista de controles de RetroArch). Los juegos de N64 usan L2 como gatillo
-Z en estas portátiles, así que R2 es el único botón de enlace que puede ser el mismo en todos los cores actuales y
-futuros.
+del enlace (*Link: start / cancel / end* en la lista de controles de RetroArch). Todo lo que se dice abajo de R2 vale
+para R3 en N64 y PS1.
 - **R2 sin enlace** hace por ti los pasos 2-3: pone *Two local GBAs* (gpSP) o *Direct Link Auto* (Gambatte) si hace
   falta, inicia la conexión y el juego se pausa mientras espera (*Esperando a la otra consola... R2 = cancelar.*).
   Pulsa R2 también en ella.
@@ -1342,13 +1353,17 @@ Opcional: **Cable Link Input Buffer** (0-3 o *Automatic*, por defecto 2). Menos 
 5. **Infrarrojo GBC (Gambatte 1.1.0+):** en las opciones *Game Link* puedes activar **Infrarrojo (GBC)** junto con
    **Cable de enlace (PixelTether)** o en su lugar, usando la misma conexión.
 
-**Otros cores de enlace (NES / SNES / Neo Geo 1.1.0, instalados con *Buscar actualización*):** *PixelTether Link
+**Otros cores de enlace (NES / SNES / Neo Geo, instalados con *Buscar actualización*):** *PixelTether Link
 (FCEUmm)*, *PixelTether Link (Snes9x)* y *PixelTether Link (FBNeo)* envuelven el core original en lockstep para 2
 jugadores (anfitrión = Jugador 1, invitado = Jugador 2, misma ROM requerida; Neo Geo requiere tu propio `neogeo.zip`,
 nunca incluido). Usa **R2** para iniciar, cancelar o terminar el enlace y mantén **L2** para avance rápido sin enlace;
 el archivo `.srm` del invitado permanece congelado e intacto durante el enlace. *Evidencia: NES/SNES probados en PC (y
 NES en arm64 bajo QEMU) con ROMs homebrew; Neo Geo probado en PC solo con un core sustituto (sin probar con FBNeo ni con
 juegos reales de Neo Geo).*
+
+**N64 y PS1 (Vulkan u OpenGL, 1.6.3):** se juegan solos o en enlace: el mismo juego en las dos consolas, 2 jugadores, hasta 4 con una sala del celular.
+Pulsa **R3** en las dos. PS1 Vulkan y PS1 OpenGL enlazan entre sí. N64 necesita consolas de 64 bits, y la misma GPU y driver en las dos salvo que ambas usen
+*Fast* ([qué juegos lo necesitan igualmente](docs/VULKAN-CORES.md#link-play-and-gpus)). Ahí L2 es un botón del juego, no avance rápido. *El enlace solo se ha probado en PC y bajo QEMU.*
 
 **Wireless Adapter de GBA (gpSP 1.1.0+):** pon *Link Cable Mode* en **Two local GBAs (Wireless Adapter)** en ambas
 consolas para enlazar dos GBA por Wireless Adapter sobre la misma sesión determinista (*probado en PC y arm64 bajo QEMU
@@ -1376,9 +1391,9 @@ con ROMs de prueba homebrew; juegos comerciales sin probar*).
 | La otra consola está ejecutando otro juego: &lt;nombre&gt; | Los dos cores son v0.8.1+ (Gambatte 1.0.0+) y el SHA-256 de los dos juegos es distinto. El enlace sigue. |
 
 **Reglas de la sesión.** Mientras el enlace se está iniciando o está activo, **el avance rápido queda apagado y el
-atajo propio de avance rápido de RetroArch queda bloqueado** (vuelve al terminar el enlace); **pausa, guardados/cargas
-de estado, trucos y reset terminan la sesión** primero en las dos consolas y luego se ejecutan (como abrir el menú de
-RetroArch). Actualiza las dos consolas: los cores anteriores (hasta gpSP/Gambatte 1.1.x y cores de enlace 1.0.x) siguen
+atajo propio de avance rápido de RetroArch queda bloqueado** (vuelve al terminar el enlace). **Guardar y cargar estados, reinicio, trucos, rebobinado y cámara
+lenta están apagados durante el enlace**; sin enlace funciona todo. Abrir el menú o pausar termina la sesión en las dos
+consolas. Actualiza las dos consolas: los cores anteriores (hasta gpSP/Gambatte 1.1.x y cores de enlace 1.0.x) siguen
 usando L2. Las versiones mezcladas siguen enlazando; solo cambia el botón en cada consola (y los cores v0.8.0 no tienen
 las comprobaciones nuevas).
 
@@ -1386,10 +1401,10 @@ las comprobaciones nuevas).
 ### Salas del celular (Android)
 
 Con **PixelTether Room** (`android-v0.4.27`, Android 10+, arm64), un celular Android abre una sala Wi-Fi Direct y
-corre el enlace de GBA para **2 a 4 jugadores** — solo como servidor de las consolas, o jugando él mismo como
-**Jugador 1**. **Por ahora solo GBA** (GB/GBC, NES, SNES y Neo Geo están planeados). *Probado en el campo con una
+corre el enlace para **2 a 4 jugadores** (2 en algunos sistemas) — solo como servidor de las consolas, o jugando él mismo como
+**Jugador 1**. Hay salas de **GBA, GB/GBC, NES, SNES, Neo Geo, PS1 y N64** (en N64 el celular solo aloja). *Las de GBA se probaron en el campo con una
 RG34XXSP (muOS) y una RG353V (dArkOS) en partidas de 2 y 3 jugadores; otras consolas y celulares pueden comportarse
-distinto.*
+distinto. Las salas de los demás sistemas, solo en PC.*
 
 - **Instalar:** descarga `PixelTether-Room-android-v0.4.27.apk` desde **[Releases](../../releases)** y ábrela (Android
   pide una vez permitir instalaciones). Está firmada y se actualiza sola (revisa los releases `android-v*`, verifica el
@@ -1416,8 +1431,8 @@ distinto.*
   vuelve a haber una consola en la partida se ocultan y la velocidad vuelve a la normal.
 - **Diagnóstico:** *Ajustes > Compartir registro de la sala* envía el registro como archivo; *Compartir grabación*
   envía la última grabación del enlace (y la de una partida con muchas resincronizaciones).
-- **Solo cores confiables:** el celular ejecuta compilaciones oficiales de gpSP (la 0.4.19 incluye la 2.3.13 y todas
-  las 2.x anteriores, así las consolas con versiones viejas también entran); *Actualizar cores oficiales* trae las
+- **Solo cores confiables:** el celular ejecuta compilaciones oficiales de gpSP (la 0.4.27 incluye la 2.3.14 y versiones
+  2.x anteriores, así las consolas con versiones viejas también entran); *Actualizar cores oficiales* trae las
   nuevas desde los releases de cores.
 - **Batería:** un servicio en primer plano mantiene viva la sala; en la primera sala la app ofrece quitar la
   optimización de batería (con consejos para Xiaomi, Samsung, Huawei).
@@ -1467,12 +1482,12 @@ mejor **solo mientras estás en Wi-Fi**:
 ### ¿Cuándo se desconecta el enlace?
 | Situación | Qué pasa |
 |---|---|
-| **Abrir el Quick Menu / menú de RetroArch** en cualquiera de las dos | A los 400 ms el enlace termina en **las dos** consolas; ambos juegos siguen en un jugador. (Intencional: el atajo del menú nunca se bloquea; es *la* forma de salir del enlace.) |
-| **Guardar / cargar estado** | Funcionan con normalidad sin enlace; durante un enlace, primero termina en las dos y luego se guarda / carga el estado. |
+| **Abrir el Quick Menu / menú de RetroArch** en cualquiera de las dos | A los 400 ms (1,5 s en Pickles de muOS) el enlace termina en **las dos** consolas; ambos juegos siguen en un jugador. (Intencional: el atajo del menú nunca se bloquea; es *la* forma de salir del enlace.) |
+| **Guardar / cargar estado** | Funcionan con normalidad sin enlace; apagados durante el enlace. |
 | **Avance rápido (L2 o atajo de RetroArch)** | Apagado y bloqueado mientras el enlace se inicia o está activo; vuelve al terminar el enlace. |
-| **Rebobinar, cámara lenta, avance por frame** | El enlace termina en las dos y luego se ejecuta la función. |
-| **Trucos** (aplicar o quitar) | El enlace termina en las dos y luego se aplican. |
-| **Reset** | El enlace termina en las dos y luego se reinicia el juego. |
+| **Rebobinar, cámara lenta, avance por frame** | Apagados durante el enlace. |
+| **Trucos** (aplicar o quitar) | Apagados durante el enlace. |
+| **Reset** | Apagado durante el enlace. |
 | **La otra consola deja de responder 3 s** (fuera de alcance, cable desconectado, apagada, colgada) | Termina el enlace: *"Cable Link desconectado. Funciones normales restauradas."* |
 | **Faltan entradas durante 2,5 s** con la otra consola aún conectada (p. ej. se pausó) | Termina el enlace en las dos. |
 | **Las dos copias del juego divergen** (falla la comprobación de estado) | Termina el enlace en las dos en vez de seguir desincronizado. |
@@ -1507,8 +1522,12 @@ Los registros vienen **desactivados** (desde gpSP 2.3.14, Gambatte 1.4.1 y los c
   más `info.txt`. Comparar las carpetas de las dos consolas con `python3 tools/pt_divdiff.py <carpeta 1> <carpeta 2>`
   muestra qué parte del estado de la GBA difiere. Cada divergencia nueva sustituye al volcado anterior.
 - Si la carpeta de ROMs es de solo lectura, no se escribe nada en ella: el registro queda en `/tmp/pixeltether/` y el
-  volcado va a la carpeta de guardado de RetroArch (`pixeltether-divergence`). PixelTether nunca escribe nada más en la
+  volcado va a la carpeta de guardado de RetroArch (`pixeltether-divergence`). Aparte de los informes de N64 y PS1 (abajo), PixelTether no escribe nada más en la
   carpeta de ROMs y nunca modifica tus juegos.
+
+**N64 y PS1 (1.6.3):** *Write Logs* escribe además `PixelTether-<core>-debug.txt` junto al juego (cada paso del arranque, errores de la GPU, dónde se
+cerró), y *Write Speed Report* escribe ahí `PixelTether-<core>-report.txt`: qué esperó cada fotograma (`<core>` es `n64gl` o `psxgl`; con Vulkan, `n64` o `psx`). Juega un par de minutos, sal desde el menú y envía
+los dos. Los informes que más faltan son los de una R36S u otra consola RK3326.
 
 Adjunta `core-gpsp.log` / `core-gambatte.log` de **las dos** consolas (y la carpeta `divergence`, si existe) a un informe
 de compatibilidad. Contienen nombres de archivo y sumas de control de tu juego y BIOS, nunca su contenido.
@@ -1517,7 +1536,8 @@ de compatibilidad. Contienen nombres de archivo y sumas de control de tu juego y
 - **Punto de partida:** los cores libretro de código abierto [gpSP](https://github.com/libretro/gpsp) y
   [Gambatte](https://github.com/libretro/gambatte-libretro) (GPL-2.0). El código modificado está en
   [`src/gpsp`](src/gpsp) y [`src/gambatte`](src/gambatte). `patches/` guarda los cambios como serie de parches sobre la
-  copia original, pero solo hasta la v0.7: los cambios de v0.8 / v0.8.1 están solo en `src/` (aún sin separar en parches).
+  copia original, pero solo hasta la v0.7: los cambios posteriores están solo en `src/` (aún sin separar en parches). Los
+  cores de N64 y PS1 son [parallel-n64](https://github.com/libretro/parallel-n64) y [SwanStation](https://github.com/libretro/swanstation) con los parches de [`src/ptvk/patches`](src/ptvk/patches).
 - **Enlace gpSP:** una segunda copia oculta del core se carga con `dlmopen` en su propio espacio de enlazado y se une
   a la visible con un enlace serie determinista dentro del proceso. Por la red solo viajan las entradas y hashes
   periódicos del estado (UDP con respaldo TCP), con un búfer de entrada que oculta la latencia. Entre sesiones la copia

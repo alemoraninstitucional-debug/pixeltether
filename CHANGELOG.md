@@ -1,20 +1,20 @@
 # Changelog
 
-## psxgl-v1.6.3 — 2027-01-01 (1.6.2 was a test build, never published. Its owner reports better speed on a RG34XX-SP; no figures. Rest: PC and, under QEMU, muOS's own Pickles and RetroArch)
+## psxgl-v1.6.3 — 2027-01-01 (1.6.2 was a test build, never published. Tested on PC and, under QEMU, with muOS's own Pickles and RetroArch; then run on an RG34XX-SP: its owner reports much better emulation, no input lag, no figures)
 
 Mali's driver makes a buffer bound as SSBO uncached for the CPU, for good (kbase flags 0x280f): the frontend took ~45 ms to read a 640x480 picture. The shader writes one buffer and the GPU copies it to another, GL_DYNAMIC_DRAW and never an SSBO (0x300f).
 The first pictures' reading is timed: below 250 MB/s the core goes on without the compute shader. Test: PTVK_TEST_MEMORY=50.
 ptvk_ahead.h: time inside the frontend's sound and picture callbacks is not our work; it kept games 2-3 frames ahead for nothing. ptvk_trace.h: a detailed log with Write Logs on.
 
-## n64gl-v1.6.3 — 2027-01-01 (tested on PC and, under QEMU, with muOS's own Pickles and RetroArch; not run on a console)
+## n64gl-v1.6.3 — 2027-01-01 (tested on PC and, under QEMU, with muOS's own Pickles and RetroArch; then run on an RG34XX-SP, as psxgl-v1.6.3)
 
 The same as psxgl-v1.6.3. And SDL in RetroArch put its SIGSEGV handler over the dynarec's after the game was loaded, and ended the program at the first N64 register access: ours goes back before each frame (1.6.0 and 1.6.1 had it too).
 
-## psxvk-v1.6.3 — 2027-01-01 (tested on PC; not run on a console)
+## psxvk-v1.6.3 — 2027-01-01 (tested on PC; then run on an RG34XX-SP, as psxgl-v1.6.3)
 
 Frames ahead, the log and the fault handlers as in psxgl-v1.6.3; link core: the copy of the last picture no longer goes past its end when its left edge was cut. Emulation unchanged.
 
-## n64vk-v1.6.3 — 2027-01-01 (tested on PC; not run on a console)
+## n64vk-v1.6.3 — 2027-01-01 (tested on PC; then run on an RG34XX-SP, as psxgl-v1.6.3)
 
 As psxvk-v1.6.3, and the SIGSEGV handler put back in RetroArch as in n64gl-v1.6.3. Emulation unchanged.
 

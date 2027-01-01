@@ -1,27 +1,33 @@
-# PixelTether v0.8.2 — Known issues
+# PixelTether — Known issues
+
+Up to date with the console app v0.10.26, the N64 / PS1 cores 1.6.3 and PixelTether Room 0.4.27 (2027-01-01).
 
 Evidence labels used in this repository: **local** (x86_64 PC), **QEMU** (ARM user-mode emulation),
 **loopback** (two consoles simulated on one machine with real sockets), **fake firmware tree**, **physical**
-(a real console). v0.8.2 is a pre-release: field reports from three consoles (RG353V / dArkOS,
-Miyoo Flip / Knulli, RG35XX-H / muOS) are coming in (all with v0.8.0), but no item below is confirmed fixed on a
-physical console unless it says so. Nothing new in v0.8.1 or v0.8.2 has run on a physical console yet.
+(a real console). Every version is a pre-release. There are field reports from four consoles (RG353V / dArkOS,
+RG34XX-SP / muOS, Miyoo Flip / Knulli, RG35XX-H / muOS), but no item below is confirmed fixed on a physical console unless it says so.
 
-## N64 and PS1 on OpenGL (1.6.0)
+## N64 and PS1, Vulkan and OpenGL (1.6.3)
 
-- The cores draw in an OpenGL context of their own since 1.6.0. Tested on a PC; the speed on a console (RK3326, H700) is not measured. If a console shows
+- **physical**, RG34XX-SP (H700, Mali-G31, muOS): the owner played with all four cores 1.6.3 and reports much better emulation and no input lag. No
+  figures. Not tried on an R36S or any other RK3326 console, nor linked on a console.
+- OpenGL 1.6.0 could crash the frontend and 1.6.1 was slow on Mali (a PS1 game at about 40 % speed on that console): update to 1.6.3.
+- N64 1.6.0 and 1.6.1 could close RetroArch when a game started (seen with OpenGL, under QEMU with muOS's own RetroArch); fixed in 1.6.3.
+- A test build's log never appeared on that console's card, and why is not known. 1.6.3 saves it more safely (*Write Logs*), not confirmed on a console.
+- The OpenGL cores draw in a context of their own since 1.6.0. If a console shows
   nothing, start the game three times: the core then goes back to the frontend's context. *Write Speed Report* in the core options says which one it used.
 - N64 1.6.0 does not link with 1.5.0 or earlier: update both consoles.
 
-## Linked play, cores of 2026-12-31 (gpSP 2.3.14, Gambatte 1.4.1, the others 1.5.0)
+## Linked play (gpSP 2.3.14, Gambatte 1.4.1, NES / SNES / Neo Geo 1.5.0, N64 / PS1 1.5.0 or later)
 - While linked, states, reset, cheats, rewind, fast forward and slow motion are off. muOS's Pickles gives up save states for good after one refusal, so a
   state saved there while linked holds your own game as it was before the link, and loading one does nothing.
 - Pickles: its menu or pause for more than 1.5 s ends the link. Run-ahead may stay off after a link until the game is opened again.
 - N64 and PS1: R3 is the link button, and L2 is a button of the game, not fast forward.
-- PS1 links only between PS1 Vulkan, PS1 OpenGL and the phone app 0.4.27 or later. Its speed on RK3326 and H700 is unknown.
+- PS1 links only between PS1 Vulkan, PS1 OpenGL and the phone app 0.4.27 or later. Its speed while linked on RK3326 and H700 is unknown.
 - Kirby 64's level map is black while linked in Fast and Fastest.
 
 ## Hardware coverage
-- Being tested on RG353V (dArkOS), Miyoo Flip (Knulli) and RG35XX-H (muOS). Every other device is untested.
+- Being tested on RG353V (dArkOS), RG34XX-SP (muOS), Miyoo Flip (Knulli) and RG35XX-H (muOS). Every other device is untested.
   CPU load of four GBAs with the recompiler, battery use and temperature are unknown.
 - RetroArch behaviour (menu pause, on-screen messages, throttle-state reporting) follows the libretro API and
   RetroArch source; it has not been observed systematically on a device.
