@@ -16,6 +16,7 @@
 #include <string.h>
 #include <sys/wait.h>
 #include <errno.h>
+#include <signal.h>
 #include <glob.h>
 #include <stddef.h>
 #include <sys/stat.h>
@@ -30,9 +31,15 @@
 
 #define SLOTS 4
 
+static void (*say_too)(const char *f, va_list a);	/* ptvk_trace.h */
 static void say(const char *f, ...)
 {
 	va_list a;
+	if (say_too) {
+		va_start(a, f);
+		say_too(f, a);
+		va_end(a);
+	}
 	va_start(a, f);
 	fputs("[ptvk] ", stderr);
 	vfprintf(stderr, f, a);
@@ -49,7 +56,7 @@ static void say(const char *f, ...)
 #define PTVK_OWN
 #endif
 struct kv { const char *key, *value; };
-#define PTVK_VERSION "1.2.0"
+#define PTVK_VERSION "1.6.3"
 #if defined(PTVK_SYS_N64)
 #define WHAT "N64"
 #ifdef PTVK_GL
@@ -214,9 +221,11 @@ static retro_input_state_t fe_input;
 #define env ask_env
 
 FWV(retro_init, (void), ())
+static void trace_closed(void);
 RETRO_API void retro_deinit(void)
 {
 	ahead_end();
+	trace_closed();	/* (a game that did not load) */
 	((void (*)(void))sym("retro_deinit"))();
 }
 FWD(unsigned, retro_api_version, (void), (), return RETRO_API_VERSION)
@@ -317,7 +326,7 @@ static struct {
 	unsigned n;		/* frames in this stretch */
 	unsigned pics;		/* of them, with a new picture: the game's own frames */
 	unsigned w, h;		/* of the last one */
-	double start, run, worst, gpu, copy, shown;	/* ms */
+	double start, run, worst, gpu, copy, shown, sound;	/* ms */
 	unsigned long total, t_pics;
 	double fps;		/* full speed */
 	double t_run, t_gpu, t_copy, t_shown, t_real;
@@ -328,6 +337,7 @@ static double now_ms(void)
 	clock_gettime(CLOCK_MONOTONIC, &t);
 	return t.tv_sec * 1e3 + t.tv_nsec / 1e6;
 }
+static void sound_waited(double ms) { if (M.on) M.sound += ms; }
 #define TIMED(into, what) do { double t_ = M.on ? now_ms() : 0; what; if (M.on) (into) += now_ms() - t_; } while (0)
 
 static PFN_vkGetInstanceProcAddr timed_gipa(PFN_vkGetInstanceProcAddr f);
@@ -1014,8 +1024,12 @@ static const void *fill(const void *data, unsigned *w, unsigned *h, size_t pitch
 }
 #endif
 
+static bool tracing(void);
+static void trace_shown(const void *data, unsigned w, unsigned h, size_t pitch);
 static void show(const void *data, unsigned w, unsigned h, size_t pitch)
 {
+	if (tracing())
+		trace_shown(data, w, h, pitch);
 #if defined(PTVK_SYS_N64) && defined(PTVK_OWN)
 	if (F.on && mode != FRONTEND) {
 		if (data) {
@@ -1640,6 +1654,7 @@ static void meter_stretch(void)
 	double real = now_ms() - M.start;
 	if (M.n && M.f) {
 		meter_line("", M.n, M.pics, real, M.run, M.gpu, M.copy, M.shown);
+		fprintf(M.f, " | of it waiting for the sound %.2f", M.sound / M.n);
 		fprintf(M.f, " | slowest %.1f ms | %u ahead | %ux%u | %ld MHz, GPU %ld of %ld MHz, RAM %ld MHz, %ld C", M.worst, A.most, M.w, M.h,
 			number_in("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq") / 1000, gpu_mhz("cur_freq"), gpu_mhz("max_freq"), ram_mhz(),
 			number_in("/sys/class/thermal/thermal_zone0/temp") / 1000);
@@ -1651,7 +1666,7 @@ static void meter_stretch(void)
 		M.t_run += M.run; M.t_gpu += M.gpu; M.t_copy += M.copy; M.t_shown += M.shown; M.t_real += real;
 	}
 	M.n = M.pics = 0;
-	M.run = M.worst = M.gpu = M.copy = M.shown = 0;
+	M.run = M.worst = M.gpu = M.copy = M.shown = M.sound = 0;
 	M.start = now_ms();
 }
 /* Next to the game, where it is easy to find; in the system folder when the game is not a file of its own there (unpacked by the
@@ -1677,6 +1692,47 @@ static void word_in(const char *path, char *w, size_t n)
 	if (f)
 		fclose(f);
 }
+#include "ptvk_trace.h"
+static bool tracing(void) { return T.on; }
+static void trace_shown(const void *data, unsigned w, unsigned h, size_t pitch) { trace_picture(data, w, h, pitch); }
+#ifdef PTVK_OWN_GL
+static void KHRONOS_APIENTRY trace_gl_says(GLenum from, GLenum type, GLuint id, GLenum how, GLsizei n, const GLchar *t, const void *x)
+{
+	(void)x; (void)n;
+	if (how != 0x826B /* GL_DEBUG_SEVERITY_NOTIFICATION_KHR */ && T.errors++ < 60)
+		trace("GPU driver: %s (%x %x %u)", t, from, type, id);
+}
+static void trace_gl(void)	/* with the context current */
+{
+	static const GLenum names[] = { GL_VENDOR, GL_RENDERER, GL_VERSION, GL_SHADING_LANGUAGE_VERSION, GL_EXTENSIONS };
+	void (KHRONOS_APIENTRY *call)(void (KHRONOS_APIENTRY *)(GLenum, GLenum, GLuint, GLenum, GLsizei, const GLchar *, const void *), const void *);
+	unsigned i;
+	for (i = 0; i < sizeof names / sizeof *names; i++) {
+		const char *t = (const char *)gl.glGetString(names[i]);
+		size_t n = t ? strlen(t) : 0, at;
+		for (at = 0; at < n; at += 800)
+			trace("GL %.800s", t + at);
+	}
+	trace("EGL %s", gl.eglQueryString(GX.dpy, EGL_VERSION));
+	if (has_word((const char *)gl.glGetString(GL_EXTENSIONS), "GL_KHR_debug") && (call = (__typeof__(call))gl_proc("glDebugMessageCallbackKHR")))
+		call(trace_gl_says, NULL);
+}
+static void trace_gl_error(void)
+{
+	GLenum e;
+	static GLenum (KHRONOS_APIENTRY *reset)(void);
+	if (GX.ctx == EGL_NO_CONTEXT || V.lost || T.errors > 60)
+		return;
+	while ((e = gl.glGetError()) != GL_NO_ERROR && T.errors++ < 60)
+		trace("GL error %#x after frame %u", e, T.frames);
+	if (!reset)
+		reset = (__typeof__(reset))gl_proc("glGetGraphicsResetStatusEXT");
+	if (reset && (e = reset())) {
+		T.errors++;
+		trace("the GPU was reset (%#x) at frame %u", e, T.frames);
+	}
+}
+#endif
 static void meter_begin(const struct retro_game_info *g)
 {
 	static const char *const how[] = { "?", "our own device", "the frontend's device, no copies", "the processor" };
@@ -1836,6 +1892,37 @@ static void meter_end(void)
 	fclose(M.f);
 	memset(&M, 0, sizeof M);
 }
+/* The emulators catch faults on purpose (an N64 register, code that was written over). A frontend's SDL may put its own handler over
+ * theirs after the game is loaded, and that one ends the program: RetroArch with an N64 game. Ours goes back before each frame. */
+static struct sigaction fault_ours[2];
+static bool fault_have[2];
+static const int fault_sig[2] = { SIGSEGV, SIGBUS };
+static bool same_handler(const struct sigaction *a, const struct sigaction *b) { return a->sa_sigaction == b->sa_sigaction; }
+static void faults_note(void)	/* after the emulator ran */
+{
+	struct sigaction a;
+	Dl_info i, me;
+	int k;
+	for (k = 0; k < 2; k++)
+		if (!sigaction(fault_sig[k], NULL, &a) && a.sa_flags & SA_SIGINFO && a.sa_sigaction && !(fault_have[k] && same_handler(&a, &fault_ours[k])) &&
+		    dladdr((void *)a.sa_sigaction, &i) && dladdr((void *)faults_note, &me) && i.dli_fbase == me.dli_fbase) {
+			fault_ours[k] = a;
+			fault_have[k] = true;
+		}
+}
+static void faults_back(void)	/* before it runs */
+{
+	static bool told;
+	struct sigaction a;
+	int k;
+	for (k = 0; k < 2; k++)
+		if (fault_have[k] && !sigaction(fault_sig[k], NULL, &a) && !same_handler(&a, &fault_ours[k])) {
+			sigaction(fault_sig[k], &fault_ours[k], NULL);
+			if (!told)
+				say("the frontend had taken signal %d: taken back", fault_sig[k]);
+			told = true;
+		}
+}
 static double test_heavy;	/* tests: as on a device so many times slower, in real time */
 static void core_run(void)
 {
@@ -1843,8 +1930,10 @@ static void core_run(void)
 	struct timespec a, b;
 	if (!f && !(f = (void (*)(void))sym("retro_run")))
 		return;
+	faults_back();
 	if (!(test_heavy > 0)) {
 		f();
+		faults_note();
 		return;
 	}
 	clock_gettime(CLOCK_THREAD_CPUTIME_ID, &a);
@@ -1898,8 +1987,20 @@ static void one_frame_in(void)
 
 static void one_frame(void)
 {
+	double t = T.on ? now_ms() : 0;
+	if (T.on)
+		T.step = "entering the GPU's context";
 	gl_enter();
+	if (T.on)
+		T.step = "a frame of the game";
 	one_frame_in();
+	if (T.on) {
+#ifdef PTVK_OWN_GL
+		trace_gl_error();
+#endif
+		trace_frame(now_ms() - t);
+		T.step = "between frames (the frontend)";
+	}
 	gl_leave();
 }
 
@@ -1953,7 +2054,7 @@ static void prepare(void)
 #if defined(PTVK_SYS_N64)
 	tell_link();
 #endif
-	W.on = getenv("PTVK_METER") || option_is(KEY_METER, "enabled");
+	W.on = T.on || getenv("PTVK_METER") || option_is(KEY_METER, "enabled");
 	W.who = pthread_self();
 	if (mode != FRONTEND)
 		tell_format();
@@ -1965,7 +2066,11 @@ RETRO_API bool retro_load_game(const struct retro_game_info *g)
 	pt_no_copies = 0;
 	read_cartridge(g);
 #endif
+	trace_begin(g);
+	say_too = T.on ? trace_v : NULL;
+	STEP("choosing how to draw");
 	prepare();
+	STEP("the emulator loads the game");
 #ifdef PTVK_GL
 	if (!f)
 		return false;
@@ -1982,6 +2087,8 @@ RETRO_API bool retro_load_game(const struct retro_game_info *g)
 	if (!f || !begin(f(g)))
 		return false;
 #endif
+	STEP("the game is loaded");
+	faults_note();
 	meter_begin(g);
 #if defined(PTVK_SYS_N64)
 	pace_begin();
@@ -2001,7 +2108,10 @@ RETRO_API bool retro_load_game_special(unsigned t, const struct retro_game_info 
 RETRO_API void retro_unload_game(void)
 {
 	void (*f)(void) = (void (*)(void))sym("retro_unload_game");
+	STEP("closing the game");
 	ahead_end();
+	faults_back();	/* (the emulator takes its own away) */
+	fault_have[0] = fault_have[1] = false;
 	meter_end();
 	if (B.drawn)
 		plan_worked();
@@ -2018,4 +2128,7 @@ RETRO_API void retro_unload_game(void)
 	neg = NULL;
 	if (f)
 		f();
+	say_too = NULL;
+	trace_end();
 }
+static void trace_closed(void) { say_too = NULL; trace_end(); }

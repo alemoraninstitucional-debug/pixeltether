@@ -48,6 +48,7 @@ static struct {
 	bool ran;
 	unsigned n, slow, calm;
 	unsigned long total, evened;	/* for the report */
+	double waited;		/* ms the frontend kept us in a frame: its sound is full, or the screen is not ready */
 	unsigned force;		/* tests: always so many */
 } A = { .lock = PTHREAD_MUTEX_INITIALIZER, .cond = PTHREAD_COND_INITIALIZER, .held = -1 };
 
@@ -67,6 +68,7 @@ static void gl_release(void);
 #define gl_release()
 #endif
 static double now_ms(void);
+static void sound_waited(double ms);
 
 static bool on_thread(void) { return A.runs && pthread_equal(pthread_self(), A.thread); }
 
@@ -77,8 +79,11 @@ static void out_video(const void *data, unsigned w, unsigned h, size_t pitch)
 	unsigned i, k;
 	size_t size;
 	if (!on_thread()) {
+		double t;
 		gl_out();
+		t = now_ms();
 		video(data, w, h, pitch);
+		A.waited += now_ms() - t;
 		gl_in();
 		return;
 	}
@@ -117,8 +122,14 @@ static void out_video(const void *data, unsigned w, unsigned h, size_t pitch)
 static size_t out_batch(const int16_t *d, size_t n)
 {
 	struct ahead_frame *f = &A.f[A.made % AHEAD_FRAMES];
-	if (!on_thread())
-		return fe_batch ? fe_batch(d, n) : n;
+	if (!on_thread()) {
+		double t = now_ms();
+		if (fe_batch)
+			n = fe_batch(d, n);
+		A.waited += t = now_ms() - t;
+		sound_waited(t);
+		return n;
+	}
 	if (f->n + n > f->room) {
 		size_t room = (f->n + n) * 2;
 		int16_t *p = realloc(f->sound, room * 2 * sizeof *p);
@@ -429,10 +440,13 @@ static void ahead_run(double field)
 			A.taken++;
 			return;
 		}
+		A.waited = 0;
 		t = now_ms();
 		run_here();
+		/* Our own work. A frontend that waits for its sound or the screen inside our calls makes each frame last a whole
+		 * field: that is not slow, and going ahead for it only made the controls late. (The rest is the frontend's part.) */
 		if (!A.straight)
-			ahead_count(now_ms() - t > field * .93);	/* (the frontend's part) */
+			ahead_count(now_ms() - t - A.waited > field * .8);
 		return;
 	}
 	if (fe_poll)

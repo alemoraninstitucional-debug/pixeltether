@@ -30,7 +30,7 @@
 	X(glGetUniformLocation) X(glUniform1i) X(glUniform2i) X(glGenVertexArrays) X(glDeleteVertexArrays) X(glBindVertexArray) X(glBindSampler) \
 	X(glDrawArrays) X(glViewport) X(glDisable) X(glColorMask) X(glClear) X(glClearColor) X(glInvalidateFramebuffer)
 /* (OpenGL ES 3.1) */
-#define CFN(X) X(glDispatchCompute) X(glMemoryBarrier) X(glBindBufferBase) X(glGetIntegerv) X(glProgramBinary) X(glGetProgramBinary) X(glUniform4i) X(glUniform4iv)
+#define CFN(X) X(glDispatchCompute) X(glMemoryBarrier) X(glBindBufferBase) X(glCopyBufferSubData) X(glGetIntegerv) X(glProgramBinary) X(glGetProgramBinary) X(glUniform4i) X(glUniform4iv)
 static struct {
 #define X(n) __typeof__(&n) n;
 	EFN(X) GFN(X) CFN(X)
@@ -56,6 +56,11 @@ static struct {
 	GLint flip;
 	bool compute;
 	GLint view, active;	/* (uniforms) */
+	GLuint mid;		/* where the shader writes */
+	size_t mid_size;
+	unsigned checked;	/* pictures timed (gl_memory_check) */
+	double rate;
+	bool slow_memory;	/* no compute shader for this driver */
 	struct { GLuint tex; int32_t view[4], active[4]; } from;	/* this picture is there, not in `tex` */
 	unsigned w, h, want_w, want_h;
 	struct pic p[GL_PICS];
@@ -314,7 +319,7 @@ static GLuint gl_compute(void)
 	const char *test = getenv("PTVK_TEST_COMPUTE");
 	GLint blocks = 0;
 	GLuint p;
-	if (GX.version < 31 || (test && *test == '0'))
+	if (GX.version < 31 || GX.slow_memory || (test && *test == '0'))
 		return 0;
 #define X(n) if (!(gl.n = (__typeof__(gl.n))gl_proc(#n))) return 0;
 	CFN(X)
@@ -456,7 +461,7 @@ static bool gl_take(struct pic *s, unsigned w, unsigned h)
 		if (GX.compute) {
 			gl.glGenBuffers(1, &s->buf);
 			gl.glBindBuffer(GL_PIXEL_PACK_BUFFER, s->buf);
-			gl.glBufferData(GL_PIXEL_PACK_BUFFER, (GLsizeiptr)w * (h + 1) * 4, NULL, GL_DYNAMIC_READ);	/* (one row more: a frontend may copy whole rows of a picture whose left edge is cut) */
+			gl.glBufferData(GL_PIXEL_PACK_BUFFER, (GLsizeiptr)w * (h + 1) * 4, NULL, GL_DYNAMIC_DRAW);	/* (see GX.mid; one row more: a frontend may copy whole rows of a picture whose left edge is cut) */
 			gl.glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
 			s->w = w;
 			s->h = h;
@@ -490,10 +495,26 @@ static bool gl_take(struct pic *s, unsigned w, unsigned h)
 		gl.glActiveTexture(GL_TEXTURE0);
 		gl.glBindTexture(GL_TEXTURE_2D, GX.from.tex ? GX.from.tex : GX.tex);
 		gl.glBindSampler(0, 0);
-		gl.glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, s->buf);
+		/* Mali's driver moves every buffer a shader writes to memory the processor does not cache: the frontend took 45 ms to
+		   read one picture. So the shader writes GX.mid, and the GPU copies it to a buffer no shader sees. Of all the usages
+		   only GL_DYNAMIC_DRAW gives that one cached memory. */
+		if (GX.mid_size < (size_t)w * h * 4) {
+			if (!GX.mid)
+				gl.glGenBuffers(1, &GX.mid);
+			GX.mid_size = (size_t)w * h * 4;
+			gl.glBindBuffer(GL_COPY_READ_BUFFER, GX.mid);
+			gl.glBufferData(GL_COPY_READ_BUFFER, (GLsizeiptr)GX.mid_size, NULL, GL_DYNAMIC_COPY);
+		}
+		gl.glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, GX.mid);
 		gl.glDispatchCompute((w + 7) / 8, (h + 7) / 8, 1);
 		gl.glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
 		gl.glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, 0);
+		gl.glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+		gl.glBindBuffer(GL_COPY_READ_BUFFER, GX.mid);
+		gl.glBindBuffer(GL_COPY_WRITE_BUFFER, s->buf);
+		gl.glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0, (GLsizeiptr)w * h * 4);
+		gl.glBindBuffer(GL_COPY_READ_BUFFER, 0);
+		gl.glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
 		if (M.on)
 			M.copy += now_ms() - t;
 		goto drawn;
@@ -528,7 +549,51 @@ drawn:
 	s->ph = h;
 	return ok;
 }
+#if defined(PTVK_SYS_PSX)
+extern bool (*pt_gl_picture)(unsigned texture, const int32_t view[4], const int32_t active[4], unsigned width, unsigned height);
+#endif
 static void show(const void *data, unsigned w, unsigned h, size_t pitch);
+/* A driver that gives us slow memory all the same: the first pictures are timed, and it gets the other way (see GX.slow_memory). */
+static void gl_memory_check(struct pic *s)
+{
+	const size_t n = (size_t)s->pw * s->ph * 4 < 262144 ? (size_t)s->pw * s->ph * 4 / 8 : 262144 / 8;
+	const volatile uint64_t *m = (const volatile uint64_t *)s->map;
+	const char *test = getenv("PTVK_TEST_MEMORY");
+	double t, rate;
+	size_t i;
+	if (!GX.compute || !m || GX.checked >= 4 || n < 1024)
+		return;
+	t = now_ms();
+	for (i = 0; i + 8 <= n; i += 8)
+		(void)(m[i] + m[i + 1] + m[i + 2] + m[i + 3] + m[i + 4] + m[i + 5] + m[i + 6] + m[i + 7]);
+	t = now_ms() - t;
+	rate = (double)n * 8 / 1048.576 / (t > 1e-4 ? t : 1e-4);	/* MB a second; cached memory of an RK3326 gives over 1000 */
+	if (test)
+		rate = atof(test);
+	if (rate > GX.rate)
+		GX.rate = rate;
+	if (++GX.checked < 4)
+		return;
+	say("pictures are read at %.0f MB a second", GX.rate);
+	GX.slow_memory = GX.rate < 250;
+}
+/* before a picture is taken. (The buffers stay until the context ends: the frontend may look at the last one again.) */
+static void gl_other_way(void)
+{
+	if (!GX.slow_memory || !GX.compute)
+		return;
+	memset(GX.p, 0, sizeof GX.p);
+	GX.cur = 0;
+	GX.mid = 0;
+	GX.mid_size = 0;
+	GX.program = gl_program();
+	if (!GX.program)
+		V.lost = true;
+#if defined(PTVK_SYS_PSX)
+	pt_gl_picture = NULL;
+#endif
+	say("that is too slow: pictures are read without a compute shader");
+}
 static void gl_give(struct pic *s)
 {
 	unsigned i;
@@ -552,6 +617,7 @@ static void gl_give(struct pic *s)
 	}
 	if (M.on)
 		M.copy += now_ms() - t;
+	gl_memory_check(s);
 	show(GX.compute ? s->map : V.lost ? NULL : s->mem, s->pw, s->ph, (size_t)s->pw * 4);
 	if (s->map)		/* the one before: until now the frontend could look at it again */
 		for (i = 0; i < GL_PICS; i++)
@@ -561,9 +627,11 @@ static void gl_give(struct pic *s)
 /* (the same order as Vulkan's: see refresh) */
 static void gl_refresh(const void *data, unsigned w, unsigned h)
 {
-	struct pic *s = &GX.p[GX.cur], *old = NULL;
+	struct pic *s, *old = NULL;
 	bool frame = false;
 	unsigned i;
+	gl_other_way();
+	s = &GX.p[GX.cur];
 	for (i = 0; i < GL_PICS; i++)
 		if (GX.p[i].frame)
 			old = &GX.p[i];
@@ -582,10 +650,12 @@ static void gl_refresh(const void *data, unsigned w, unsigned h)
 }
 
 #if defined(PTVK_SYS_PSX)
-extern bool (*pt_gl_picture)(unsigned texture, const int32_t view[4], const int32_t active[4], unsigned width, unsigned height);
 static void refresh(const void *data, unsigned w, unsigned h, size_t pitch);
 static bool gl_picture(unsigned texture, const int32_t view[4], const int32_t active[4], unsigned w, unsigned h)
 {
+	gl_other_way();
+	if (!GX.compute)
+		return false;
 	GX.from.tex = texture;
 	memcpy(GX.from.view, view, sizeof GX.from.view);
 	memcpy(GX.from.active, active, sizeof GX.from.active);
@@ -594,8 +664,12 @@ static bool gl_picture(unsigned texture, const int32_t view[4], const int32_t ac
 	return true;
 }
 #endif
+static void trace_gl(void);
+static bool tracing(void);
 static bool gl_begin(void)	/* with the context current: what we draw with, then the emulator's own */
 {
+	if (tracing())
+		trace_gl();
 	gl.glGenVertexArrays(1, &GX.vao);
 	GX.program = gl_program();
 	if (!GX.program || !gl_target()) {
@@ -625,7 +699,8 @@ static void gl_again(void)
 	}
 	say("the context was lost (%#x): another one", (unsigned)why);
 	memset(GX.p, 0, sizeof GX.p);
-	GX.fbo = GX.tex = GX.depth = GX.program = GX.vao = 0;
+	GX.fbo = GX.tex = GX.depth = GX.program = GX.vao = GX.mid = 0;
+	GX.mid_size = 0;
 	GX.w = GX.h = GX.cur = 0;
 	GX.ctx = EGL_NO_CONTEXT;
 	GX.surface = EGL_NO_SURFACE;
@@ -714,7 +789,11 @@ static void gl_stop(void (*unload)(void))
 	GX.ctx = EGL_NO_CONTEXT;
 	GX.surface = EGL_NO_SURFACE;
 	memset(GX.p, 0, sizeof GX.p);
-	GX.fbo = GX.tex = GX.depth = GX.program = GX.vao = 0;
+	GX.fbo = GX.tex = GX.depth = GX.program = GX.vao = GX.mid = 0;
+	GX.mid_size = 0;
+	GX.checked = 0;
+	GX.rate = 0;
+	GX.slow_memory = false;
 	GX.w = GX.h = GX.want_w = GX.want_h = GX.cur = GX.in = 0;
 #if defined(PTVK_SYS_PSX)
 	pt_gl_picture = NULL;
