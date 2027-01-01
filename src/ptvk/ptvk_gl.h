@@ -1,0 +1,549 @@
+/* OpenGL ES on a context of our own. Part of ptvk.c (PTVK_GL).
+ *
+ * In the frontend's context the emulator can only be on the frontend's thread, each picture is waited for before the next
+ * frame begins, and there are frontends without OpenGL. On ours it is as with Vulkan: the GPU draws one picture while the
+ * emulator makes the next, frames may be made ahead, and any frontend gets an ordinary XRGB8888 picture.
+ *
+ * The emulator draws into `fbo` as it would into the frontend's. A last pass turns the picture over and into the
+ * frontend's order of colours, and glReadPixels leaves it in a buffer that is looked at once its fence says so.
+ * Our context is current only while the emulator runs: every call of the frontend's finds its own (gl_out, gl_in). */
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
+#include <GLES3/gl3.h>
+#include <fcntl.h>
+#include <sys/ioctl.h>
+
+#define GL_PICS 3	/* on screen, on its way, being drawn */
+#define EFN(X) X(eglGetProcAddress) X(eglGetDisplay) X(eglInitialize) X(eglBindAPI) X(eglQueryAPI) X(eglChooseConfig) X(eglCreateContext) \
+	X(eglDestroyContext) X(eglCreatePbufferSurface) X(eglDestroySurface) X(eglMakeCurrent) X(eglGetCurrentDisplay) \
+	X(eglGetCurrentContext) X(eglGetCurrentSurface) X(eglQueryString) X(eglGetError)
+#define GFN(X) X(glGetString) X(glGetError) X(glGenFramebuffers) X(glDeleteFramebuffers) X(glBindFramebuffer) X(glFramebufferTexture2D) \
+	X(glFramebufferRenderbuffer) X(glCheckFramebufferStatus) X(glGenTextures) X(glDeleteTextures) X(glBindTexture) X(glActiveTexture) \
+	X(glTexParameteri) X(glTexStorage2D) X(glGenRenderbuffers) X(glDeleteRenderbuffers) X(glBindRenderbuffer) X(glRenderbufferStorage) \
+	X(glGenBuffers) X(glDeleteBuffers) X(glBindBuffer) X(glBufferData) X(glMapBufferRange) X(glUnmapBuffer) X(glFenceSync) X(glDeleteSync) \
+	X(glClientWaitSync) X(glFlush) X(glReadPixels) X(glPixelStorei) X(glCreateShader) X(glShaderSource) X(glCompileShader) \
+	X(glCreateProgram) X(glAttachShader) X(glLinkProgram) X(glGetProgramiv) X(glDeleteShader) X(glDeleteProgram) X(glUseProgram) \
+	X(glGetUniformLocation) X(glUniform1i) X(glGenVertexArrays) X(glDeleteVertexArrays) X(glBindVertexArray) X(glBindSampler) \
+	X(glDrawArrays) X(glViewport) X(glDisable) X(glColorMask) X(glClear) X(glClearColor) X(glInvalidateFramebuffer)
+static struct {
+#define X(n) __typeof__(&n) n;
+	EFN(X) GFN(X)
+#undef X
+} gl;
+struct pic {
+	GLuint tex, fbo, buf;
+	GLsync fence;
+	void *map;
+	unsigned w, h;		/* what there is room for */
+	unsigned pw, ph;	/* what is in it */
+	bool frame;
+	double done_at;
+};
+static struct {
+	void *egl, *es;
+	EGLDisplay dpy;
+	EGLConfig config;
+	EGLContext ctx;
+	EGLSurface surface;	/* where it cannot do without */
+	unsigned version;	/* 30, 31, 32 */
+	GLuint fbo, tex, depth, program, vao;
+	GLint flip;
+	unsigned w, h, want_w, want_h;
+	struct pic p[GL_PICS];
+	unsigned cur;
+	unsigned in;		/* times entered */
+	struct { EGLenum api; EGLDisplay dpy; EGLContext ctx; EGLSurface draw, read; } was;	/* the frontend's */
+	unsigned lose;
+	int gbm_fd;
+} GX = { .gbm_fd = -1 };
+
+static void *gl_proc(const char *n)
+{
+	void *p = dlsym(getenv("PTVK_TEST_PRELOAD") ? RTLD_DEFAULT : GX.es ? GX.es : GX.egl, n);	/* (tests put a function of theirs in front) */
+	return p ? p : gl.eglGetProcAddress ? (void *)gl.eglGetProcAddress(n) : NULL;
+}
+static bool gl_libraries(void)
+{
+	if (!GX.egl && !(GX.egl = dlopen("libEGL.so.1", RTLD_NOW | RTLD_GLOBAL)) && !(GX.egl = dlopen("libEGL.so", RTLD_NOW | RTLD_GLOBAL)))
+		return false;
+	if (!GX.es && !(GX.es = dlopen("libGLESv2.so.2", RTLD_NOW | RTLD_GLOBAL)))
+		GX.es = dlopen("libGLESv2.so", RTLD_NOW | RTLD_GLOBAL);
+#define X(n) if (!(gl.n = (__typeof__(gl.n))dlsym(GX.egl, #n))) { say("no " #n); return false; }
+	EFN(X)
+#undef X
+	return true;
+}
+static bool has_word(const char *list, const char *w)
+{
+	size_t n = strlen(w);
+	for (; list && (list = strstr(list, w)); list += n)
+		if (list[n] == ' ' || !list[n])
+			return true;
+	return false;
+}
+static bool gl_current(bool ours)
+{
+	if (!ours)
+		return gl.eglMakeCurrent(GX.dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+	gl.eglBindAPI(EGL_OPENGL_ES_API);
+	return gl.eglMakeCurrent(GX.dpy, GX.surface, GX.surface, GX.ctx);
+}
+static void gl_note(void)
+{
+	GX.was.api = gl.eglQueryAPI();
+	GX.was.dpy = gl.eglGetCurrentDisplay();
+	GX.was.ctx = gl.eglGetCurrentContext();
+	GX.was.draw = gl.eglGetCurrentSurface(EGL_DRAW);
+	GX.was.read = gl.eglGetCurrentSurface(EGL_READ);
+}
+static void gl_back(void)
+{
+	if (GX.was.ctx != EGL_NO_CONTEXT) {
+		gl.eglBindAPI(GX.was.api);
+		gl.eglMakeCurrent(GX.was.dpy, GX.was.draw, GX.was.read, GX.was.ctx);
+	} else {
+		gl_current(false);
+		gl.eglBindAPI(GX.was.api);
+	}
+}
+/* a context on this display; the one that is current is left as it was */
+static bool gl_context_on(EGLDisplay d, const char *what)
+{
+	static const EGLint sizes[2] = { EGL_PBUFFER_BIT, 0 };
+	static const EGLint one[] = { EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE };
+	EGLint major, minor, n;
+	int k, v;
+	bool ok = false;
+	if (d == EGL_NO_DISPLAY || !gl.eglInitialize(d, &major, &minor))
+		return false;
+	GX.dpy = d;
+	gl_note();
+	gl.eglBindAPI(EGL_OPENGL_ES_API);
+	bool no_surface = has_word(gl.eglQueryString(d, EGL_EXTENSIONS), "EGL_KHR_surfaceless_context");
+	for (k = no_surface ? 1 : 0; k >= 0 && !ok; k--) {
+		const EGLint ca[] = { EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT_KHR, EGL_SURFACE_TYPE, sizes[k], EGL_RED_SIZE, 8,
+			EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_NONE };
+		if (!gl.eglChooseConfig(d, ca, &GX.config, 1, &n) || n < 1)
+			continue;
+		GX.surface = k ? EGL_NO_SURFACE : gl.eglCreatePbufferSurface(d, GX.config, one);
+		if (!k && GX.surface == EGL_NO_SURFACE)
+			continue;
+		for (v = 2; v >= 0 && !ok; v--) {
+			const EGLint va[] = { EGL_CONTEXT_MAJOR_VERSION_KHR, 3, EGL_CONTEXT_MINOR_VERSION_KHR, v, EGL_NONE };
+			const EGLint plain[] = { EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE };
+			GX.ctx = gl.eglCreateContext(d, GX.config, EGL_NO_CONTEXT, v ? va : plain);
+			if (GX.ctx == EGL_NO_CONTEXT)
+				continue;
+			if ((ok = gl_current(true))) {
+				const char *s;
+				int have = v;
+#define X(n) if (!(gl.n = (__typeof__(gl.n))gl_proc(#n))) { say("no " #n); ok = false; }
+				GFN(X)
+#undef X
+				s = ok ? (const char *)gl.glGetString(GL_VERSION) : NULL;
+				if (!s || sscanf(s, "OpenGL ES 3.%d", &have) != 1)
+					ok = ok && s;
+				GX.version = 30 + have;
+				if (ok && (s = (const char *)gl.glGetString(GL_RENDERER)))
+					snprintf(driver.gpu, sizeof driver.gpu, "%s", s);
+				gl_back();
+			}
+			if (!ok) {
+				gl.eglDestroyContext(d, GX.ctx);
+				GX.ctx = EGL_NO_CONTEXT;
+			}
+		}
+		if (!ok && GX.surface != EGL_NO_SURFACE) {
+			gl.eglDestroySurface(d, GX.surface);
+			GX.surface = EGL_NO_SURFACE;
+		}
+	}
+	gl.eglBindAPI(GX.was.api);
+	if (ok)
+		say("%s, OpenGL ES 3.%u, a context of our own (%s%s)", driver.gpu, GX.version % 10, what, GX.surface == EGL_NO_SURFACE ? "" : ", pbuffer");
+	return ok;
+}
+static EGLDisplay gl_gbm(const char *node, PFNEGLGETPLATFORMDISPLAYEXTPROC get)
+{
+	static void *(*create)(int);
+	static void *dev;
+	void *lib;
+	if (!create && (lib = dlopen("libgbm.so.1", RTLD_NOW | RTLD_GLOBAL)))
+		create = (void *(*)(int))dlsym(lib, "gbm_create_device");
+	if (!create || dev || GX.gbm_fd >= 0)	/* kept for good, as its display is */
+		return dev ? get(EGL_PLATFORM_GBM_KHR, dev, NULL) : EGL_NO_DISPLAY;
+	if ((GX.gbm_fd = open(node, O_RDWR | O_CLOEXEC)) < 0)
+		return EGL_NO_DISPLAY;
+	ioctl(GX.gbm_fd, _IO('d', 0x1f), 0);	/* DROP_MASTER: the screen is the frontend's */
+	if (!(dev = create(GX.gbm_fd))) {
+		close(GX.gbm_fd);
+		GX.gbm_fd = -1;
+		return EGL_NO_DISPLAY;
+	}
+	return get(EGL_PLATFORM_GBM_KHR, dev, NULL);
+}
+static bool gl_open(void)
+{
+	const char *client;
+	PFNEGLGETPLATFORMDISPLAYEXTPROC get;
+	EGLDisplay d;
+	if (GX.ctx != EGL_NO_CONTEXT)
+		return true;
+	if (!gl_libraries())
+		return false;
+	client = gl.eglQueryString(EGL_NO_DISPLAY, EGL_EXTENSIONS);
+	get = (PFNEGLGETPLATFORMDISPLAYEXTPROC)gl.eglGetProcAddress("eglGetPlatformDisplayEXT");
+	/* one that nobody else has, then the frontend's, then whatever there is */
+	if (get && has_word(client, "EGL_MESA_platform_surfaceless") &&
+	    gl_context_on(get(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL), "surfaceless"))
+		return true;
+	if ((d = gl.eglGetCurrentDisplay()) != EGL_NO_DISPLAY && gl_context_on(d, "the frontend's display"))
+		return true;
+	if (gl_context_on(gl.eglGetDisplay(EGL_DEFAULT_DISPLAY), "default display"))
+		return true;
+	return get && (gl_context_on(gl_gbm("/dev/dri/renderD128", get), "gbm") || gl_context_on(gl_gbm("/dev/dri/card0", get), "gbm"));
+}
+
+static GLuint gl_program(void)
+{
+	static const char *const src[2] = {
+		"#version 300 es\nvoid main() { vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)); gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }\n",
+		"#version 300 es\nprecision highp float;\nprecision highp int;\nuniform highp sampler2D s;\nuniform int top;\nout vec4 c;\n"
+		"void main() { c = vec4(texelFetch(s, ivec2(int(gl_FragCoord.x), top - int(gl_FragCoord.y)), 0).bgr, 1.0); }\n" };
+	GLuint p = gl.glCreateProgram();
+	GLint ok = 0;
+	int i;
+	for (i = 0; i < 2; i++) {
+		GLuint s = gl.glCreateShader(i ? GL_FRAGMENT_SHADER : GL_VERTEX_SHADER);
+		gl.glShaderSource(s, 1, &src[i], NULL);
+		gl.glCompileShader(s);
+		gl.glAttachShader(p, s);
+		gl.glDeleteShader(s);
+	}
+	gl.glLinkProgram(p);
+	gl.glGetProgramiv(p, GL_LINK_STATUS, &ok);
+	if (!ok) {
+		gl.glDeleteProgram(p);
+		return 0;
+	}
+	gl.glUseProgram(p);
+	gl.glUniform1i(gl.glGetUniformLocation(p, "s"), 0);
+	GX.flip = gl.glGetUniformLocation(p, "top");
+	gl.glUseProgram(0);
+	return p;
+}
+static GLuint gl_texture(unsigned w, unsigned h)
+{
+	GLuint t;
+	gl.glActiveTexture(GL_TEXTURE0);
+	gl.glGenTextures(1, &t);
+	gl.glBindTexture(GL_TEXTURE_2D, t);
+	gl.glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, (GLsizei)w, (GLsizei)h);
+	gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	gl.glBindTexture(GL_TEXTURE_2D, 0);
+	return t;
+}
+/* what the emulator draws into, as large as it has said that it may need */
+static bool gl_target(void)
+{
+	if (GX.fbo && GX.w >= GX.want_w && GX.h >= GX.want_h)
+		return true;
+	if (GX.want_w > GX.w) GX.w = GX.want_w;
+	if (GX.want_h > GX.h) GX.h = GX.want_h;
+	if (!GX.fbo)
+		gl.glGenFramebuffers(1, &GX.fbo);
+	if (GX.tex) gl.glDeleteTextures(1, &GX.tex);
+	if (GX.depth) gl.glDeleteRenderbuffers(1, &GX.depth);
+	GX.depth = 0;
+	GX.tex = gl_texture(GX.w, GX.h);
+	gl.glBindFramebuffer(GL_FRAMEBUFFER, GX.fbo);
+	gl.glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, GX.tex, 0);
+	if (hw.depth) {
+		gl.glGenRenderbuffers(1, &GX.depth);
+		gl.glBindRenderbuffer(GL_RENDERBUFFER, GX.depth);
+		gl.glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, (GLsizei)GX.w, (GLsizei)GX.h);
+		gl.glBindRenderbuffer(GL_RENDERBUFFER, 0);
+		gl.glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, GX.depth);
+	}
+	return gl.glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+}
+/* the emulator asks for it at each picture; what is bound stays bound but when it has to grow */
+static uintptr_t gl_framebuffer(void)
+{
+	gl_target();
+	return GX.fbo;
+}
+static void gl_sizes(const struct retro_game_geometry *g)
+{
+	unsigned w = g->max_width > g->base_width ? g->max_width : g->base_width, h = g->max_height > g->base_height ? g->max_height : g->base_height;
+	if (w > GX.want_w) GX.want_w = w;
+	if (h > GX.want_h) GX.want_h = h;
+}
+static void gl_wait(struct pic *s)
+{
+	double from = now_ms();
+	GLenum r = GL_ALREADY_SIGNALED;
+	if (!s->fence)
+		return;
+	while ((r = gl.glClientWaitSync(s->fence, GL_SYNC_FLUSH_COMMANDS_BIT, 100000000ull)) == GL_TIMEOUT_EXPIRED && now_ms() - from < 5000)
+		;
+	while (now_ms() < s->done_at)
+		usleep(200);
+	if (M.on)
+		M.gpu += now_ms() - from;
+	gl.glDeleteSync(s->fence);
+	s->fence = NULL;
+	if ((r == GL_TIMEOUT_EXPIRED || r == GL_WAIT_FAILED) && !V.lost) {
+		V.lost = true;
+		tell(WHAT ": the GPU stopped answering. Save if you can and start the game again");
+	}
+}
+static bool gl_ready(struct pic *s)
+{
+	return !s->fence || (gl.glClientWaitSync(s->fence, 0, 0) != GL_TIMEOUT_EXPIRED && now_ms() >= s->done_at);
+}
+static void gl_unmap(struct pic *s)
+{
+	if (!s->map)
+		return;
+	gl.glBindBuffer(GL_PIXEL_PACK_BUFFER, s->buf);
+	gl.glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
+	gl.glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+	s->map = NULL;
+}
+static void gl_free(struct pic *s)
+{
+	gl_unmap(s);
+	if (s->fence) gl.glDeleteSync(s->fence);
+	if (s->fbo) gl.glDeleteFramebuffers(1, &s->fbo);
+	if (s->tex) gl.glDeleteTextures(1, &s->tex);
+	if (s->buf) gl.glDeleteBuffers(1, &s->buf);
+	memset(s, 0, sizeof *s);
+}
+/* the picture is turned over, and on its way to memory */
+static bool gl_take(struct pic *s, unsigned w, unsigned h)
+{
+	static const GLenum color = GL_COLOR_ATTACHMENT0, rest = GL_DEPTH_STENCIL_ATTACHMENT;
+	double t;
+	bool ok;
+	gl_wait(s);
+	gl_unmap(s);
+	if (V.lost)
+		return false;
+	gl.glBindVertexArray(0);
+	if (s->w != w || s->h != h) {
+		gl_free(s);
+		s->tex = gl_texture(w, h);
+		gl.glGenFramebuffers(1, &s->fbo);
+		gl.glBindFramebuffer(GL_FRAMEBUFFER, s->fbo);
+		gl.glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s->tex, 0);
+		gl.glGenBuffers(1, &s->buf);
+		gl.glBindBuffer(GL_PIXEL_PACK_BUFFER, s->buf);
+		gl.glBufferData(GL_PIXEL_PACK_BUFFER, (GLsizeiptr)w * h * 4, NULL, GL_STREAM_READ);
+		s->w = w;
+		s->h = h;
+	}
+	if (GX.depth) {		/* nobody reads it again: a tile GPU need not write it to memory */
+		gl.glBindFramebuffer(GL_FRAMEBUFFER, GX.fbo);
+		gl.glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &rest);
+	}
+	gl.glBindFramebuffer(GL_FRAMEBUFFER, s->fbo);
+	gl.glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &color);	/* all of it is drawn: what it had need not be read */
+	gl.glDisable(GL_SCISSOR_TEST);
+	gl.glDisable(GL_BLEND);
+	gl.glDisable(GL_CULL_FACE);
+	gl.glDisable(GL_DEPTH_TEST);
+	gl.glDisable(GL_STENCIL_TEST);
+	gl.glDisable(GL_DITHER);
+	gl.glDisable(GL_RASTERIZER_DISCARD);
+	gl.glColorMask(1, 1, 1, 1);
+	gl.glViewport(0, 0, (GLsizei)w, (GLsizei)h);
+	gl.glUseProgram(GX.program);
+	gl.glUniform1i(GX.flip, (GLint)h - 1);
+	gl.glBindVertexArray(GX.vao);
+	gl.glActiveTexture(GL_TEXTURE0);
+	gl.glBindTexture(GL_TEXTURE_2D, GX.tex);
+	gl.glBindSampler(0, 0);
+	gl.glDrawArrays(GL_TRIANGLES, 0, 3);
+	gl.glBindBuffer(GL_PIXEL_PACK_BUFFER, s->buf);
+	gl.glPixelStorei(GL_PACK_ALIGNMENT, 4);
+	gl.glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+	gl.glPixelStorei(GL_PACK_SKIP_ROWS, 0);
+	gl.glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
+	t = M.on ? now_ms() : 0;
+	gl.glReadPixels(0, 0, (GLsizei)w, (GLsizei)h, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+	if (M.on)	/* a driver that waits for the GPU here is seen in the report */
+		M.copy += now_ms() - t;
+	s->fence = gl.glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+	gl.glFlush();
+	ok = s->fence != NULL;
+	gl.glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+	gl.glBindTexture(GL_TEXTURE_2D, 0);
+	gl.glBindVertexArray(0);
+	gl.glUseProgram(0);
+	gl.glBindFramebuffer(GL_FRAMEBUFFER, GX.fbo);
+	s->pw = w;
+	s->ph = h;
+	return ok;
+}
+static void show(const void *data, unsigned w, unsigned h, size_t pitch);
+static void gl_give(struct pic *s)
+{
+	unsigned i;
+	double t;
+	s->frame = false;
+	gl_wait(s);
+	t = M.on ? now_ms() : 0;
+	if (!V.lost) {
+		gl.glBindBuffer(GL_PIXEL_PACK_BUFFER, s->buf);
+		s->map = gl.glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, (GLsizeiptr)s->pw * s->ph * 4, GL_MAP_READ_BIT);
+		gl.glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+	}
+	if (M.on)
+		M.copy += now_ms() - t;
+	show(s->map, s->pw, s->ph, (size_t)s->pw * 4);
+	if (s->map)		/* the one before: until now the frontend could look at it again */
+		for (i = 0; i < GL_PICS; i++)
+			if (&GX.p[i] != s)
+				gl_unmap(&GX.p[i]);
+}
+/* (the same order as Vulkan's: see refresh) */
+static void gl_refresh(const void *data, unsigned w, unsigned h)
+{
+	struct pic *s = &GX.p[GX.cur], *old = NULL;
+	bool frame = false;
+	unsigned i;
+	for (i = 0; i < GL_PICS; i++)
+		if (GX.p[i].frame)
+			old = &GX.p[i];
+	if (data && w && h && !V.lost && w <= GX.w && h <= GX.h && (frame = gl_take(s, w, h))) {
+		s->frame = true;
+		GX.cur = (GX.cur + 1) % GL_PICS;
+		if (V.gpu_ms > 0) {
+			double t = now_ms();
+			s->done_at = V.gpu_free = (t > V.gpu_free ? t : V.gpu_free) + V.gpu_ms;
+		}
+	}
+	if (old && (frame || V.lost || gl_ready(old)))
+		gl_give(old);
+	else
+		show(NULL, w, h, 0);
+}
+
+static bool gl_begin(void)	/* with the context current: what we draw with, then the emulator's own */
+{
+	gl.glGenVertexArrays(1, &GX.vao);
+	GX.program = gl_program();
+	if (!GX.program || !gl_target()) {
+		say("our own context cannot draw");
+		return false;
+	}
+	gl.glClearColor(0, 0, 0, 1);
+	gl.glClear(GL_COLOR_BUFFER_BIT);
+	V.ready = true;
+	if (hw.context_reset)
+		hw.context_reset();
+	return true;
+}
+/* A frontend that starts its screen anew may end the display, and our context with it: another one, and the emulator
+ * starts drawing afresh, as it does in a frontend's own context */
+static void gl_again(void)
+{
+	say("the context was lost (%#x): another one", (unsigned)gl.eglGetError());
+	memset(GX.p, 0, sizeof GX.p);
+	GX.fbo = GX.tex = GX.depth = GX.program = GX.vao = 0;
+	GX.w = GX.h = GX.cur = 0;
+	GX.ctx = EGL_NO_CONTEXT;
+	GX.surface = EGL_NO_SURFACE;
+	V.ready = false;
+	if (!gl_open() || !gl_current(true)) {
+		V.lost = true;
+		GX.ctx = EGL_NO_CONTEXT;
+		return;
+	}
+	if (hw.context_destroy)		/* (what it deletes is not there: nothing happens) */
+		hw.context_destroy();
+	if (!gl_begin())
+		V.lost = true;
+}
+static void gl_enter(void)
+{
+	if (GX.ctx == EGL_NO_CONTEXT || GX.in++)
+		return;
+	if (on_thread() && gl.eglGetCurrentContext() == GX.ctx)	/* kept (gl_release) */
+		return;
+	gl_note();
+	if (GX.lose && !--GX.lose) {	/* tests: what the end of its display leaves */
+		gl.eglDestroyContext(GX.dpy, GX.ctx);
+		GX.ctx = (EGLContext)1;
+	}
+	if (!gl_current(true))
+		gl_again();
+}
+static void gl_leave(void)
+{
+	if (!GX.in || --GX.in || on_thread())
+		return;
+	gl_back();
+}
+/* around what the frontend is called for */
+static void gl_out(void)
+{
+	if (GX.in && !on_thread())
+		gl_back();
+}
+static void gl_in(void)
+{
+	if (GX.in && !on_thread() && GX.ctx != EGL_NO_CONTEXT) {
+		gl_note();
+		if (!gl_current(true))
+			gl_again();
+	}
+}
+/* the thread that goes ahead keeps the context from frame to frame, and lets go when somebody else may need it */
+static void gl_release(void)
+{
+	if (GX.ctx != EGL_NO_CONTEXT)
+		gl_current(false);
+}
+static bool gl_start(void)
+{
+	struct retro_system_av_info av;
+	bool ok;
+	memset(&av, 0, sizeof av);
+	((void (*)(struct retro_system_av_info *))sym("retro_get_system_av_info"))(&av);
+	gl_sizes(&av.geometry);
+	V.gpu_ms = getenv("PTVK_TEST_GPU") ? atof(getenv("PTVK_TEST_GPU")) : 0;
+	GX.lose = getenv("PTVK_TEST_LOSE") ? (unsigned)atoi(getenv("PTVK_TEST_LOSE")) : 0;
+	gl_enter();
+	ok = GX.ctx != EGL_NO_CONTEXT && !V.lost && gl_begin();
+	gl_leave();
+	return ok;
+}
+/* @unload: the emulator's own end, which still deletes things of its own */
+static void gl_stop(void (*unload)(void))
+{
+	unsigned i;
+	gl_enter();
+	if (V.ready && hw.context_destroy)
+		hw.context_destroy();
+	if (unload)
+		unload();
+	if (GX.ctx != EGL_NO_CONTEXT) {
+		for (i = 0; i < GL_PICS && V.ready; i++)
+			gl_free(&GX.p[i]);
+		gl_leave();
+		gl.eglDestroyContext(GX.dpy, GX.ctx);	/* and all that is left in it */
+		if (GX.surface != EGL_NO_SURFACE)
+			gl.eglDestroySurface(GX.dpy, GX.surface);
+	}
+	GX.ctx = EGL_NO_CONTEXT;
+	GX.surface = EGL_NO_SURFACE;
+	memset(GX.p, 0, sizeof GX.p);
+	GX.fbo = GX.tex = GX.depth = GX.program = GX.vao = 0;
+	GX.w = GX.h = GX.want_w = GX.want_h = GX.cur = GX.in = 0;
+	memset(&V, 0, sizeof V);
+}

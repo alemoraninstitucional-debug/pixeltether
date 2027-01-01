@@ -6,6 +6,12 @@ Evidence labels used in this repository: **local** (x86_64 PC), **QEMU** (ARM us
 Miyoo Flip / Knulli, RG35XX-H / muOS) are coming in (all with v0.8.0), but no item below is confirmed fixed on a
 physical console unless it says so. Nothing new in v0.8.1 or v0.8.2 has run on a physical console yet.
 
+## N64 and PS1 on OpenGL (1.6.0)
+
+- The cores draw in an OpenGL context of their own since 1.6.0. Tested on a PC; the speed on a console (RK3326, H700) is not measured. If a console shows
+  nothing, start the game three times: the core then goes back to the frontend's context. *Write Speed Report* in the core options says which one it used.
+- N64 1.6.0 does not link with 1.5.0 or earlier: update both consoles.
+
 ## Linked play, cores of 2026-12-31 (gpSP 2.3.14, Gambatte 1.4.1, the others 1.5.0)
 - While linked, states, reset, cheats, rewind, fast forward and slow motion are off. muOS's Pickles gives up save states for good after one refusal, so a
   state saved there while linked holds your own game as it was before the link, and loading one does nothing.

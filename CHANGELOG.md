@@ -1,5 +1,29 @@
 # Changelog
 
+## v0.10.24 — 2027-01-01 (tested on PC and under QEMU, not run on a console)
+
+A core's manifest may have a "title": the name shown in the frontend's lists. The label stays as the key of muOS's entry, so choices by folder are kept.
+
+## n64gl-v1.6.0 — 2027-01-01 (tested on PC and under QEMU, not run on a console)
+
+ptvk_gl.h: an EGL context of our own, pictures read back with a fence and shown when done, run ahead on a thread (ptvk_ahead.h), a lost context made again,
+the frontend's context put back around each call to it. Falls back to the frontend's context, then to the processor. 16 games, 900 frames: same pictures and RAM as in the frontend's context.
+N64 fixes: see n64vk-v1.6.0.
+
+## n64vk-v1.6.0 — 2027-01-01 (tested on PC and under QEMU, not run on a console)
+
+PI: a cartridge the database does not know gets the odd addresses it asks for (a Super Mario 64 hack froze after the intro).
+Saved states have the way of the SI transfer under way, in unused bits of SI_STATUS: without it a link begun during one drifted apart (Mario Kart 64, 1 in 3; then none in 17).
+The link identity says so ("/t2"): 1.6.0 does not link with earlier versions, and says why.
+
+## psxgl-v1.6.0 — 2027-01-01 (tested on PC and under QEMU, not run on a console)
+
+The same context of our own as n64gl. 5 games, 1500 frames: same pictures and RAM.
+
+## psxvk-v1.6.0 — 2027-01-01 (tested on PC and under QEMU, not run on a console)
+
+Name in the lists of cores. Nothing else changes.
+
 ## v0.10.23 — 2026-12-31 (tested on PC and under QEMU, not run on a console)
 
 PS1 converges on SwanStation: psxvk and psxgl (new) are link cores over one emulator object that draws with Vulkan, OpenGL ES or the

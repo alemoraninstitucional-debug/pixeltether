@@ -57,7 +57,7 @@ one() {	# id define source-folder linker extra-make
     ${P}nm -g --defined-only ../$id.o | sed -n 's/.* \(retro_[a-z_]*\)\$/\1/p' | grep -E '^retro_(init|deinit|api_version|get_system_info|get_system_av_info|set_audio_sample|set_audio_sample_batch|set_input_poll|set_input_state|set_controller_port_device|reset|run|serialize_size|serialize|unserialize|cheat_reset|cheat_set|get_region|get_memory_data|get_memory_size|set_environment|set_video_refresh|load_game|load_game_special|unload_game)\$' | sed 's/.*/& core_&/' > ../$id.syms
     ${P}objcopy --redefine-syms=../$id.syms ../$id.o
     $gl
-    cd $r/src/ptvk; ${P}gcc $F -O3 -Wall -std=gnu11 -fPIC -fvisibility=hidden -Iinclude -D$def -DPTVK_PROBE_FILE='\"$w/ptvk_probe\"' -c ptvk.c -o $w/work/$id-ptvk.o
+    cd $r/src/ptvk; ${P}gcc $F -O3 -Wall -std=gnu11 -fPIC -fvisibility=hidden -Iinclude -idirafter $w/work/gl -D$def -DPTVK_PROBE_FILE='\"$w/ptvk_probe\"' -c ptvk.c -o $w/work/$id-ptvk.o
     ${P}gcc $F -O2 -Wall -std=gnu11 -fPIC -fvisibility=hidden -Iinclude -DPTVK_PROBE_FILE='\"$w/ptvk_probe\"' -c ptvk_driver.c -o $w/work/$id-driver.o
     ${P}$ld $F ${pg:+$([ $PGO != gen ] || echo -fprofile-generate)} -shared -s -static-libgcc -static-libstdc++ -Wl,--no-undefined -Wl,--version-script=ptvk.T -o $w/$so $w/work/$id-ptvk.o $w/work/$id-driver.o $w/work/$id.o $([ $id != n64gl ] || echo -L$w/work -lGLESv2) -lpthread -ldl -lrt -lm" || { echo "BUILD FAILED ($arch $id: link)"; return 1; }
   echo "BUILD OK ($arch $id) $(stat -c %s $out/$so) bytes, $(objdump -T $out/$so 2>/dev/null | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1)"

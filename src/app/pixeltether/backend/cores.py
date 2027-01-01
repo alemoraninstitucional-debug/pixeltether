@@ -2237,15 +2237,19 @@ def _muos_key(spec):
 
 def _muos_put(lr, spec, src_ent):
     """Put our entry under _muos_key in ``lr``; an older entry of ours under another key (the label) is moved.
+    Under its key already, only the name shown may change: the key is what the player's folders point at.
     Returns True when ``lr`` changed."""
-    want, f = _muos_key(spec), spec["file"]
+    want, f, title = _muos_key(spec), spec["file"], spec.get("title") or spec["label"]
     mine = [kk for kk, v in lr.items() if isinstance(v, dict) and v.get("core") == f]
     if mine == [want]:
-        return False
+        if lr[want].get("name") == title:
+            return False
+        lr[want]["name"] = title
+        return True
     ent = copy.deepcopy(lr[mine[0]] if mine else src_ent)
     for kk in mine:
         del lr[kk]
-    ent["name"], ent["core"] = spec["label"], f
+    ent["name"], ent["core"] = title, f
     ent.pop("extra", None)
     lr[want] = ent
     return True

@@ -70,7 +70,7 @@
 #include "pth_crypto.h"
 #include "pth_proto.h"
 
-#define PTL_VERSION "1.5.0"
+#define PTL_VERSION "1.6.0"
 #define PTL_PORT 56400
 #define PTL_DELAY 2
 #define PTL_HASH_EVERY 120
@@ -1094,6 +1094,7 @@ static void n64_snapshot_ident(void)
   pt_li_logf("N64 emulation settings %s: %s", sys_drc, all);
 }
 #ifdef PTL_SYS_N64VK
+#define N64_STATE "/t2"   /* what a saved state has in it: since 1.6.0, the way of the SI transfer under way */
 /* the cycles an instruction this game runs with here: the emulator says it once it runs (its option, the player's list of
  * games or its catalog), and two consoles with different ones are not the same N64; and the GPU, when what it draws gets
  * into the game's memory ("any" when it does not) */
@@ -1102,7 +1103,7 @@ static void n64_speed_ident(void)
   const char *q = getenv("PTVK_N64_STEP"), *gpu = getenv("PTVK_N64_GPU");
   char *at = strstr(sys_drc, "/x");
   size_t n = at ? (size_t)(at - sys_drc) : strlen(sys_drc);
-  snprintf(sys_drc + n, sizeof(sys_drc) - n, "/x%.7s/g%.6s", q ? q : "?", gpu ? gpu : "?");
+  snprintf(sys_drc + n, sizeof(sys_drc) - n, "/x%.7s/g%.6s" N64_STATE, q ? q : "?", gpu ? gpu : "?");
 }
 #endif
 #endif
@@ -1162,7 +1163,12 @@ static int ident_check(const char *peer)
   if (!ident_line(peer, "sys", v, sizeof(v)) || strcmp(v, PTL_LINK_SYS)) return M_DIFF_SYSTEM;
   if (!ident_line(peer, "core", v, sizeof(v)) || strcmp(v, S.ident)) return M_DIFF_CORE;
 #ifdef PTL_HAS_DRC
-  if (!ident_line(peer, "drc", v, sizeof(v)) || strcmp(v, sys_drc)) return M_DIFF_DRC;
+  if (!ident_line(peer, "drc", v, sizeof(v)) || strcmp(v, sys_drc)) {
+#ifdef PTL_SYS_N64VK
+    if (strlen(v) < strlen(N64_STATE) || strcmp(v + strlen(v) - strlen(N64_STATE), N64_STATE)) return M_DIFF_CORE;   /* 1.5.0 and before */
+#endif
+    return M_DIFF_DRC;
+  }
 #endif
   if (!ident_line(peer, "rom", v, sizeof(v)) || strcmp(v, rom_sha)) return M_DIFF_GAME;
   if (!ident_line(peer, "bios", v, sizeof(v)) || strcmp(v, bios_sha)) return M_DIFF_BIOS;

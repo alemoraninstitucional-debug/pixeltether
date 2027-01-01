@@ -19,7 +19,7 @@ case $ID in
             LABEL=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['name'])" "$V/packaging/cores-meta/$ID.json") ;;
   n64vk|n64gl|psxvk|psxgl)             # the same, over the emulators of src/ptvk: tools/build_ptvk.sh, then tools/build_ptlock.sh
             H=$V/src/ptlock/ptlock.c; DEF=PTL_VERSION; LOCK=2
-            case $ID in n64*) MIN_APP=${MIN_APP:-0.10.22} ;; *) MIN_APP=${MIN_APP:-0.10.23} ;; esac      # looks for a driver / retires psx
+            MIN_APP=${MIN_APP:-0.10.24}      # the names in the consoles' lists ("title")
             LABEL=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['name'])" "$V/packaging/cores-meta/$ID.json") ;;
   *) echo "unknown core $ID (a new core needs its own entry here and a core-meta.json)"; exit 1 ;;
 esac

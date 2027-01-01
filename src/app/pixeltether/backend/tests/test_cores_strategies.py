@@ -557,3 +557,17 @@ class MuosOldLabelKeyMigration(unittest.TestCase):
         self.assertEqual(lr["pixeltether link gpsp"]["core"], "gpsp_pixeltether_libretro.so")
         self.assertEqual(lr["pixeltether link gpsp"]["governor"], "performance")
         self.assertFalse(_muos_put(lr, CORES["gpsp"], lr["gpsp"]), "second run: nothing to change")
+
+    def test_new_title_keeps_the_key(self):
+        from cores import _muos_put, _muos_key
+        spec = {"file": "psxvk_pixeltether_libretro.so", "label": "PixelTether Link (PS1 Vulkan)",
+                "title": "SwanStation Vulkan PixelTether"}
+        stock = {"name": "PCSX", "core": "pcsx_rearmed_libretro.so"}
+        lr = {"pcsx": stock, "pixeltether link ps1 vulkan": {"name": spec["label"], "core": spec["file"], "governor": "x"}}
+        self.assertTrue(_muos_put(lr, spec, stock))
+        self.assertEqual(lr, {"pcsx": {"name": "PCSX", "core": "pcsx_rearmed_libretro.so"},
+                              _muos_key(spec): {"name": spec["title"], "core": spec["file"], "governor": "x"}})
+        self.assertFalse(_muos_put(lr, spec, stock))
+        del lr[_muos_key(spec)]
+        self.assertTrue(_muos_put(lr, spec, stock))
+        self.assertEqual(lr["pixeltether link ps1 vulkan"]["name"], spec["title"])

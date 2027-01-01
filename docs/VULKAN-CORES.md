@@ -30,7 +30,7 @@ console (RG34XX-SP: H700, Mali-G31); where nothing else is said, what is below w
 - **Even Out Slow Frames** (on; `ptvk_ahead.h`). A game's work comes in lumps: one frame with a picture's worth, then short ones. A frontend waits for the screen after
   each, so a late frame was lost for good: Conker ran at 84 % with 14.6 ms of work a frame on average, of the 16.7 there are. While there are slow
   frames, the emulator now runs two or three frames ahead on a thread of its own. Pictures and sound are the same to the bit (16 N64 games, 900 frames, 3 PS1 games,
-  1000). The controls answer 33 to 50 ms later for as long. Off while linked, on the frontend's own device and on OpenGL. On the PC with a processor made 20 times slower and a 60 Hz
+  1000). The controls answer 33 to 50 ms later for as long. Off while linked and on the frontend's own device or context. On the PC with a processor made 20 times slower and a 60 Hz
   display, without and with, speed and new pictures a second: Conker 61 -> 83 %, 14.7 -> 18.6; Legacy of Darkness 74 -> 94, 19.7 -> 21.8; Donkey Kong 64 69 -> 96, 16.3 -> 22.6. Not
   measured on a console yet.
 - **Fill the Height** (on; N64 on a device of our own): the black border a game draws around its picture is left out, so that the picture has the
@@ -42,8 +42,11 @@ console (RG34XX-SP: H700, Mali-G31); where nothing else is said, what is below w
 - **Keep Full Speed** (N64): when the device falls behind, the game is told that its graphics chip takes longer, so it draws fewer pictures
   instead of running in slow motion. It is taken away by itself where it does not help. Off while linked.
 
-`n64gl` has the same options, report and speed control. It draws in the frontend's own OpenGL context, and with the processor where the
-frontend has none.
+`n64gl` and `psxgl` have the same options, report and speed control. Since 1.6.0 they draw in an OpenGL ES context of their own (`ptvk_gl.h`): in the frontend's,
+a game could only go on once the frontend had shown the picture, and nothing could run ahead. The picture is read back without waiting for it, and handed over as an
+ordinary one. A display is looked for without a surface, then the frontend's, the default one and GBM. If none works, or two starts never drew
+(`PixelTether/opengl-*.txt`), it is the frontend's context, and with none the processor. The phone app's PS1 is not changed. On a PC the pictures and the
+game's memory are the same either way: 16 N64 games, 900 frames, and 5 PS1 games, 1500. Not measured on a console.
 
 The app offers the Vulkan cores only where a driver works. A console gets the first it can use: `n64vk`, `n64gl`; `psxvk`, `psxgl`.
 The cores these replace, `n64` (Mupen64Plus-Next) and `psx` (PCSX-ReARMed), are retired: the app removes them once one of these is installed.
@@ -82,6 +85,9 @@ the script, first: it copies them from there and applies `src/ptvk/patches`. ARM
 - N64: the recompiler does not compare a block again that nothing can have changed since; Conker 3 % fewer instructions.
 - N64: a step of our own for Worms Armageddon and Mission: Impossible (1.75): 9 and 8 % more new pictures a second, and no holes in the sound. Lower
   steps gave Mission: Impossible more pictures and 129 of those.
+- N64: modified games the database does not know get the odd cartridge addresses they ask for. A Spanish Super Mario 64 froze after its intro without.
+- N64: a saved state has the way of the SI transfer under way (`SI_STATUS`, bits 29 to 31). Without it a link that began during one drifted apart: Mario Kart 64,
+  one time in three. States of earlier versions still load; linked consoles all need 1.6.0.
 - PS1: `cpu_idle.c` skips loops that only wait. It goes round once by itself, works out how each register and word changes, checks that by induction with the
   changes as symbols, and goes on to the last time round before the next event. Loops that read hardware or move a pointer are left alone. A picture that
   nothing was written to since is not made again (`update_display` in gpu.c). Simulated Cortex-A35-like cores: 21 to 74% fewer cycles of the main thread, without the graphics driver, in 5 games.

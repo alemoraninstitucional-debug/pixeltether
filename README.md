@@ -65,6 +65,9 @@ More details: [Cable usage](#cable-usage) · [KNOWN-ISSUES](docs/KNOWN-ISSUES.md
 
 <a id="whats-new"></a>
 ### What's new
+- **Console app v0.10.24 and N64 / PS1 cores 1.6.0 — OpenGL works like Vulkan.** The OpenGL cores draw in a context of their own, so a game no
+  longer waits for each picture. A modified Super Mario 64 no longer freezes after its intro, and Mario Kart 64 no longer drops the link at the start. The
+  cores have clear names in the consoles' lists. *PC-tested; the speed on a console is not measured yet.*
 - **Console app v0.10.23 — one PS1 emulator for everybody.** PS1 Vulkan and PS1 OpenGL (SwanStation) link with each other, and the app picks the
   one for your console. The older N64 and PS1 cores are removed once the new ones are installed; their saves are copied.
 - **Alone, everything works; linked, only playing.** States, reset, cheats and fast forward are for when there is no link, in muOS's Pickles too.
@@ -93,11 +96,11 @@ It has these parts:
 
 | Part | What it does |
 |---|---|
-| **PixelTether app** (PortMaster / muOS, v0.10.23) | A simple menu (English or Spanish) that connects consoles (or joins a phone room), shows latency and signal, manages Wi-Fi, installs and updates link cores, and checks RetroArch settings. |
+| **PixelTether app** (PortMaster / muOS, v0.10.24) | A simple menu (English or Spanish) that connects consoles (or joins a phone room), shows latency and signal, manages Wi-Fi, installs and updates link cores, and checks RetroArch settings. |
 | **gpSP PixelTether core** (GBA, 2.3.14) | *Two local GBAs* link mode (cable or Wireless Adapter): each console runs **both** GBAs (yours, plus a hidden copy of your friend's) in perfect sync, with the fast recompiler (DRC) on. Also joins 2–4 player GBA **phone rooms** (gpSP 2.x). |
 | **Gambatte PixelTether core** (GB/GBC, 1.4.1) | *Direct Link Auto*: the classic serial link plus GBC infrared over an authenticated connection. |
 | **NES / SNES / Neo Geo link cores** (1.5.0) | Installed through *Check for update*: 2-player lockstep link wrapping the stock FCEUmm, Snes9x or FBNeo core (keeps the guest's own `.srm` save untouched during the link). |
-| **N64 and PS1 cores: Vulkan and OpenGL** (1.5.0) | The app chooses Vulkan on consoles with a Vulkan driver and OpenGL on the others. PS1 Vulkan and PS1 OpenGL link with each other; N64 ones too in *Fast*, in most games. N64 is 64-bit only. *N64 Vulkan was run on an RG34XX-SP; the other three are PC-tested only.* See [docs/VULKAN-CORES.md](docs/VULKAN-CORES.md). |
+| **N64 and PS1 cores: Vulkan and OpenGL** (1.6.0) | The app chooses Vulkan on consoles with a Vulkan driver and OpenGL on the others. PS1 Vulkan and PS1 OpenGL link with each other; N64 ones too in *Fast*, in most games. N64 is 64-bit only. *N64 Vulkan was run on an RG34XX-SP; the other three are PC-tested only.* See [docs/VULKAN-CORES.md](docs/VULKAN-CORES.md). |
 | **PixelTether Room** (Android, `android-v0.4.27`) | Optional Android 10+ (arm64) app that opens a Wi-Fi Direct room and runs the GBA link server for 2 to 4 players (with the phone optionally playing as Player 1). *PC-tested, not yet confirmed on a phone.* |
 
 ### Meet Pixelthe
@@ -812,6 +815,9 @@ Más detalles: [Uso del cable](#uso-del-cable) · [KNOWN-ISSUES](docs/KNOWN-ISSU
 
 <a id="novedades"></a>
 ### Novedades
+- **App de consola v0.10.24 y cores de N64 / PS1 1.6.0 — OpenGL funciona como Vulkan.** Los cores OpenGL dibujan en un contexto propio, así que el juego
+  ya no espera a cada imagen. Un Super Mario 64 modificado ya no se congela tras la introducción, y Mario Kart 64 ya no corta el enlace al empezar. Los
+  cores tienen nombres claros en las listas de las consolas. *Probado en PC; la velocidad en una consola aún no está medida.*
 - **App de consola v0.10.23 — un solo emulador de PS1 para todos.** PS1 Vulkan y PS1 OpenGL (SwanStation) enlazan entre sí, y la app elige el de tu
   consola. Los cores viejos de N64 y PS1 se quitan cuando los nuevos están instalados; sus partidas se copian.
 - **Solo, funciona todo; en enlace, solo jugar.** Estados, reinicio, trucos y avance rápido son para cuando no hay enlace, también en Pickles de muOS.
@@ -845,11 +851,11 @@ Tiene estas partes:
 
 | Parte | Qué hace |
 |---|---|
-| **App PixelTether** (PortMaster / muOS, v0.10.23) | Un menú sencillo (inglés o español) que conecta consolas (o se une a una sala del celular), muestra latencia y señal, gestiona el Wi-Fi, instala y actualiza los cores de enlace y revisa los ajustes de RetroArch. |
+| **App PixelTether** (PortMaster / muOS, v0.10.24) | Un menú sencillo (inglés o español) que conecta consolas (o se une a una sala del celular), muestra latencia y señal, gestiona el Wi-Fi, instala y actualiza los cores de enlace y revisa los ajustes de RetroArch. |
 | **Core gpSP PixelTether** (GBA, 2.3.14) | Modo *Two local GBAs* (cable o Wireless Adapter): cada consola ejecuta **las dos** GBA (la tuya y una copia oculta de la de tu amigo) perfectamente sincronizadas, con el recompilador rápido (DRC) activo. También se une a **salas del celular** de 2 a 4 jugadores en GBA (gpSP 2.x). |
 | **Core Gambatte PixelTether** (GB/GBC, 1.4.1) | *Direct Link Auto*: el enlace serie clásico más el infrarrojo de GBC sobre una conexión autenticada. |
 | **Cores de enlace NES / SNES / Neo Geo** (1.5.0) | Se instalan desde *Buscar actualización*: enlace lockstep de 2 jugadores sobre el core original FCEUmm, Snes9x o FBNeo (mantiene intacto el `.srm` propio del invitado durante el enlace). |
-| **Cores de N64 y PS1: Vulkan y OpenGL** (1.5.0) | La app elige Vulkan en consolas con driver Vulkan y OpenGL en las demás. PS1 Vulkan y PS1 OpenGL enlazan entre sí; los de N64 también en *Fast*, en la mayoría de juegos. N64 es solo de 64 bits. *N64 Vulkan se probó en una RG34XX-SP; los otros tres, solo en PC.* Ver [docs/VULKAN-CORES.md](docs/VULKAN-CORES.md) (en inglés). |
+| **Cores de N64 y PS1: Vulkan y OpenGL** (1.6.0) | La app elige Vulkan en consolas con driver Vulkan y OpenGL en las demás. PS1 Vulkan y PS1 OpenGL enlazan entre sí; los de N64 también en *Fast*, en la mayoría de juegos. N64 es solo de 64 bits. *N64 Vulkan se probó en una RG34XX-SP; los otros tres, solo en PC.* Ver [docs/VULKAN-CORES.md](docs/VULKAN-CORES.md) (en inglés). |
 | **PixelTether Room** (Android, `android-v0.4.27`) | App opcional de Android 10+ (arm64) que abre una sala Wi-Fi Direct y corre el servidor de enlace de GBA para 2 a 4 jugadores (con el celular jugando opcionalmente como Jugador 1). *Probado en PC, aún sin confirmar en un celular.* |
 
 ### Conoce a Pixelthe

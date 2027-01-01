@@ -134,6 +134,8 @@ def validate_core(m, raw_len=0):
         out["stock_so"] = None
     out["name"] = _str(m, "name", NAME_TEXT_RE) if "name" in m else cid
     out["label"] = _str(m, "label", NAME_TEXT_RE) if "label" in m else "PixelTether Link (%s)" % out["name"]
+    # what the frontend's list shows; the label stays as it is: muOS's choices by folder are kept by it
+    out["title"] = _str(m, "title", NAME_TEXT_RE) if "title" in m else out["label"]
     if m.get("stock") is not None:
         _need(isinstance(m["stock"], str) and re.match(r"^[a-z0-9][a-z0-9_-]{0,47}_libretro\.so$", m["stock"])
               and "pixeltether" not in m["stock"], "bad stock")
@@ -178,7 +180,7 @@ def spec_of(man):
             "short": "%s_pixeltether" % man["core"], "stock": man.get("stock"),
             "stock_so": man.get("stock_so"),
             "files": {a: {k: dict(f) for k, f in v.items()} for a, v in (man.get("files") or {}).items()},
-            "label": man["label"], "name": man["name"], "capability": man["capability"],
+            "label": man["label"], "title": man.get("title") or man["label"], "name": man["name"], "capability": man["capability"],
             "version": man["version"], "builtin": False}
 
 

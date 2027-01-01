@@ -4,8 +4,8 @@
  *   - the frontend has Vulkan and would use that same driver: the core draws on the frontend's device, no copies;
  *   - it has not: the core draws on a device of its own, and the frontend gets an ordinary XRGB8888 picture;
  *   - there is no driver: the core draws with the processor, and the player is told. It always starts.
- * With PTVK_GL the same file makes the N64 core for consoles without such a driver: the same emulator on OpenGL ES, in the
- * frontend's context; the options, the report and the speed control are the same ones.
+ * With PTVK_GL the same file makes the cores for consoles without such a driver: the same emulators on OpenGL ES, in a context
+ * of our own (ptvk_gl.h), else in the frontend's, else with the processor; all the rest is the same.
  * PTVK_DRIVER=file|none and PTVK_PRESENT=own|frontend decide by hand; `ptvk_probe` says what it finds. */
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -41,8 +41,15 @@ static void say(const char *f, ...)
 }
 
 /* ---- the real core */
+/* Android gives cores no OpenGL: there it is the processor (the app's own) */
+#if defined(PTVK_GL) && !defined(__ANDROID__)
+#define PTVK_OWN_GL
+#endif
+#if !defined(PTVK_GL) || defined(PTVK_OWN_GL)
+#define PTVK_OWN
+#endif
 struct kv { const char *key, *value; };
-#define PTVK_VERSION "1.1.0"
+#define PTVK_VERSION "1.2.0"
 #if defined(PTVK_SYS_N64)
 #define WHAT "N64"
 #ifdef PTVK_GL
@@ -92,7 +99,7 @@ static const struct own { const char *key, *desc, *info; struct retro_core_optio
 	  "draws fewer pictures instead of running in slow motion. Does nothing at full speed, nor while linked.",
 	  { { "enabled", "On" }, { "disabled", "Off" }, { 0 } }, "enabled" },
 #endif
-#ifndef PTVK_GL
+#ifdef PTVK_OWN
 	{ KEY_AHEAD, "PixelTether: Even Out Slow Frames", "While there are frames that take too long, the game runs two or three frames ahead of the "
 	  "screen, on another core of the processor: the short ones make up for the long ones. The controls answer that much later (33 to 50 ms) "
 	  "for as long. Not while linked.", { { "enabled", "On" }, { "disabled", "Off" }, { 0 } }, "enabled" },
@@ -275,10 +282,19 @@ RETRO_API void retro_set_input_state(retro_input_state_t c)
 }
 #undef FWD
 #undef FWV
+/* (they may draw, or read what is drawn) */
+#ifdef PTVK_OWN_GL
+static void gl_enter(void);
+static void gl_leave(void);
+#else
+#define gl_enter()
+#define gl_leave()
+#endif
 #define FWD(ret, name, params, args, none, first) \
-	RETRO_API ret name params { static ret (*f) params; first; if (!f) f = (ret (*) params)sym(#name); if (!f) none; return f args; }
+	RETRO_API ret name params { static ret (*f) params; ret r; first; if (!f) f = (ret (*) params)sym(#name); if (!f) none; \
+		gl_enter(); r = f args; gl_leave(); return r; }
 #define FWV(name, params, args, first) \
-	RETRO_API void name params { static void (*f) params; first; if (!f) f = (void (*) params)sym(#name); if (f) f args; }
+	RETRO_API void name params { static void (*f) params; first; if (!f) f = (void (*) params)sym(#name); if (f) { gl_enter(); f args; gl_leave(); } }
 FWV(retro_set_controller_port_device, (unsigned p, unsigned d), (p, d), park())
 FWV(retro_reset, (void), (), park_and_forget())
 FWD(size_t, retro_serialize_size, (void), (), return 0, park())
@@ -472,6 +488,10 @@ static enum { UNDECIDED, OWN, FRONTEND, PLAIN } mode;	/* in the order they are t
 static struct ptvk_driver driver;
 #ifdef PTVK_GL
 static bool gl_refused;	/* the frontend has no OpenGL */
+#ifdef PTVK_OWN_GL
+static bool gl_open(void);
+static void gl_stop(void (*unload)(void));
+#endif
 #endif
 static void say_line(const char *t) { say("%s", t); }
 static void tell(const char *t)
@@ -502,12 +522,19 @@ static bool our_file(char *path, size_t n, const char *name)
  * own device, the frontend's where it can be used, the processor. That last one is slow, so after a few starts Vulkan gets another chance.
  * Another driver or version of this starts afresh. */
 #define ENOUGH 60	/* pictures */
+#ifdef PTVK_GL
+#define PLAN_FILE "opengl-" SHORT ".txt"
+#define API_NAME "OpenGL"
+#else
+#define PLAN_FILE "vulkan-" SHORT ".txt"
+#define API_NAME "Vulkan"
+#endif
 static struct { int from, fails, plain; unsigned drawn; bool armed; } B;
 static void plan_write(void)
 {
 	char path[1024], tmp[1032];
 	FILE *f;
-	if (!our_file(path, sizeof path, "vulkan-" SHORT ".txt"))
+	if (!our_file(path, sizeof path, PLAN_FILE))
 		return;
 	sprintf(tmp, "%s.new", path);
 	if (!(f = fopen(tmp, "w")))
@@ -522,7 +549,7 @@ static void plan_read(void)
 {
 	char path[1024], had[1024] = "", key[1024];
 	FILE *f;
-	if (!our_file(path, sizeof path, "vulkan-" SHORT ".txt") || !(f = fopen(path, "r")))
+	if (!our_file(path, sizeof path, PLAN_FILE) || !(f = fopen(path, "r")))
 		return;
 	snprintf(key, sizeof key, "%s own-first %s %s\n", PTVK_VERSION, driver.lib, driver.gpu);
 	if (!fgets(had, sizeof had, f) || strcmp(had, key) || fscanf(f, "%d %d %d", &B.from, &B.fails, &B.plain) != 3)
@@ -533,7 +560,9 @@ static bool can_share;	/* the frontend has a Vulkan device on this driver */
 static void plan_begin(void)
 {
 #ifdef PTVK_GL
-	return;		/* the frontend is drawing with this very driver already */
+	if (mode != OWN)	/* the frontend is drawing with this very driver already */
+		return;
+	can_share = true;
 #endif
 	if (mode == PLAIN || getenv("PTVK_PRESENT"))
 		return;
@@ -550,9 +579,13 @@ static void plan_begin(void)
 	}
 	if (B.from > (int)mode)
 		mode = B.from >= PLAIN || !can_share ? PLAIN : FRONTEND;
+#ifdef PTVK_OWN_GL
+	if (mode != OWN)	/* the emulator is not to end up in ours */
+		gl_stop(NULL);
+#endif
 	say("this start: %s", mode == PLAIN ? "the processor" : mode == OWN ? "our own device" : "the frontend's device");
 	if (mode == PLAIN)
-		tell(WHAT ": Vulkan did not start here, drawing with the processor (slow). Choose the ordinary " WHAT " core");
+		tell(WHAT ": " API_NAME " did not start here, drawing with the processor (slow). Choose the ordinary " WHAT " core");
 	else {
 		B.fails++;
 		B.armed = true;
@@ -617,6 +650,12 @@ static void decide(void)
 	bool shares;
 	if (mode != UNDECIDED)
 		return;
+#ifdef PTVK_OWN_GL
+	if (!gl_refused && !(p && !strcmp(p, "frontend")) && !(getenv("PTVK_DRIVER") && !strcmp(getenv("PTVK_DRIVER"), "none")) && gl_open()) {
+		mode = OWN;
+		return;
+	}
+#endif
 #ifdef PTVK_GL
 	mode = gl_refused || (getenv("PTVK_DRIVER") && !strcmp(getenv("PTVK_DRIVER"), "none")) ? PLAIN : FRONTEND;
 	snprintf(driver.gpu, sizeof driver.gpu, "OpenGL");
@@ -899,7 +938,7 @@ static enum retro_pixel_format core_format = RETRO_PIXEL_FORMAT_0RGB1555;
 static uint32_t *out;
 static size_t out_size;
 
-#if defined(PTVK_SYS_N64) && !defined(PTVK_GL)
+#if defined(PTVK_SYS_N64) && defined(PTVK_OWN)
 /* The black bands at a picture's edges, in 240ths of its height and 320ths of its width: top, bottom, left, right. What a game
  * has drawn in once is never cut again, and neither is more than what games were seen to leave (48 of them), so that a film's black
  * bars stay. A picture is looked at before it is shown: nothing drawn is ever missing. The shape stays 4:3, as declared: the
@@ -971,7 +1010,7 @@ static const void *fill(const void *data, unsigned *w, unsigned *h, size_t pitch
 
 static void show(const void *data, unsigned w, unsigned h, size_t pitch)
 {
-#if defined(PTVK_SYS_N64) && !defined(PTVK_GL)
+#if defined(PTVK_SYS_N64) && defined(PTVK_OWN)
 	if (F.on && mode != FRONTEND) {
 		if (data) {
 			data = fill(data, &w, &h, pitch);
@@ -1064,6 +1103,9 @@ static void deliver(struct slot *s)
 	show(o, s->w, s->h, (size_t)s->w * 4);
 }
 
+#ifdef PTVK_OWN_GL
+#include "ptvk_gl.h"
+#endif
 static void refresh(const void *data, unsigned w, unsigned h, size_t pitch)
 {
 	struct slot *s = &V.s[V.cur], *old = NULL;
@@ -1108,6 +1150,10 @@ static void refresh(const void *data, unsigned w, unsigned h, size_t pitch)
 		show(NULL, w, h, 0);
 		return;
 	}
+#ifdef PTVK_OWN_GL
+	gl_refresh(data, w, h);
+	return;
+#endif
 	for (i = 0; i < SLOTS; i++)
 		if (V.s[i].frame)
 			old = &V.s[i];
@@ -1370,7 +1416,10 @@ static bool environment(unsigned cmd, void *data)
 	case RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER:
 		decide();
 #ifdef PTVK_GL
-		break;
+		if (mode != OWN)
+			break;
+		*(unsigned *)data = RETRO_HW_CONTEXT_OPENGLES_VERSION;
+		return true;
 #endif
 		if (mode == PLAIN)
 			break;
@@ -1382,6 +1431,19 @@ static bool environment(unsigned cmd, void *data)
 		decide();
 		if (mode == PLAIN || c->context_type == RETRO_HW_CONTEXT_VULKAN)
 			return false;
+#ifdef PTVK_OWN_GL
+		if (mode == OWN) {
+			unsigned want = c->context_type == RETRO_HW_CONTEXT_OPENGLES_VERSION ? c->version_major * 10 + c->version_minor :
+				c->context_type == RETRO_HW_CONTEXT_OPENGLES3 ? 30 : c->context_type == RETRO_HW_CONTEXT_OPENGLES2 ? 20 : 99;
+			if (want > GX.version)
+				return false;
+			c->get_current_framebuffer = gl_framebuffer;
+			c->get_proc_address = (retro_hw_get_proc_address_t)gl_proc;
+			hw = *c;
+			V.wanted = true;
+			return true;
+		}
+#endif
 		core_reset = c->context_reset;
 		c->context_reset = context_is_there;
 		if (env(cmd, data)) {
@@ -1433,6 +1495,14 @@ static bool environment(unsigned cmd, void *data)
 			return false;
 		*(const struct retro_hw_render_interface_vulkan **)data = &iface;
 		return true;
+#ifdef PTVK_OWN_GL
+	case RETRO_ENVIRONMENT_SET_GEOMETRY:
+		gl_sizes(data);
+		break;
+	case RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO:
+		gl_sizes(&((const struct retro_system_av_info *)data)->geometry);
+		break;
+#endif
 	case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT:
 		if (mode == FRONTEND)
 			break;
@@ -1778,7 +1848,7 @@ static void core_run(void)
 }
 /* One frame of the emulator, on whatever thread it is (ptvk_ahead.h) */
 static double M_field = 1e3 / 60;	/* ms from one frame to the next */
-static void one_frame(void)
+static void one_frame_in(void)
 {
 	double t;
 #if defined(PTVK_SYS_N64)
@@ -1820,6 +1890,13 @@ static void one_frame(void)
 	}
 }
 
+static void one_frame(void)
+{
+	gl_enter();
+	one_frame_in();
+	gl_leave();
+}
+
 RETRO_API void retro_run(void)
 {
 	ahead_run(M_field);
@@ -1831,7 +1908,7 @@ static void smooth_begin(void)
 	retro_get_system_av_info(&av);
 	M_field = av.timing.fps > 1 ? 1e3 / av.timing.fps : 1e3 / 60;
 	test_heavy = getenv("PTVK_TEST_HEAVY") ? atof(getenv("PTVK_TEST_HEAVY")) : 0;
-#if defined(PTVK_SYS_N64) && !defined(PTVK_GL)
+#if defined(PTVK_SYS_N64) && defined(PTVK_OWN)
 	fill_begin();
 #endif
 	ahead_begin(mode == OWN && V.ready && !option_is(KEY_AHEAD, "disabled"));
@@ -1847,6 +1924,12 @@ static bool begin(bool loaded)
 	}
 	if (!loaded || !V.wanted || V.ready)
 		return loaded;
+#ifdef PTVK_OWN_GL
+	if (gl_start())
+		return true;
+	gl_stop(stop);
+	return false;
+#endif
 	if (vk_start())
 		return true;
 	vk_stop();
@@ -1880,7 +1963,7 @@ RETRO_API bool retro_load_game(const struct retro_game_info *g)
 #ifdef PTVK_GL
 	if (!f)
 		return false;
-	if (!f(g)) {
+	if (!begin(f(g))) {
 		if (!gl_refused || mode == PLAIN)
 			return false;
 		tell(WHAT ": the frontend has no OpenGL, drawing with the processor (slow)");
@@ -1917,7 +2000,13 @@ RETRO_API void retro_unload_game(void)
 	if (B.drawn)
 		plan_worked();
 	B.drawn = 0;
+#ifdef PTVK_OWN_GL
+	gl_stop(f);
+	f = NULL;
+	mode = UNDECIDED;	/* the next game opens another context */
+#else
 	vk_stop();
+#endif
 	V.wanted = false;
 	hw = (struct retro_hw_render_callback){ 0 };
 	neg = NULL;

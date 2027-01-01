@@ -20,5 +20,6 @@
  "stock": "mupen64plus_next_libretro.so",
  "systems": [
   "n64"
- ]
+ ],
+ "title": "Parallel N64 Vulkan PixelTether"
 }

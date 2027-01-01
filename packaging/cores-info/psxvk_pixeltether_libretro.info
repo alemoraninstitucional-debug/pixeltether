@@ -1,4 +1,4 @@
-display_name = "PixelTether Link (PS1 Vulkan)"
+display_name = "SwanStation Vulkan PixelTether"
 authors = "PixelTether project; the authors of SwanStation / DuckStation"
 supported_extensions = "cue|bin|img|iso|chd|pbp|m3u|exe"
 corename = "PixelTether Link (PS1 Vulkan)"

@@ -1,4 +1,4 @@
-display_name = "PixelTether Link (N64 Vulkan)"
+display_name = "Parallel N64 Vulkan PixelTether"
 authors = "PixelTether project; the authors of parallel-n64, Mupen64Plus and GLideN64"
 supported_extensions = "n64|z64|v64|zip"
 corename = "PixelTether Link (N64 Vulkan)"

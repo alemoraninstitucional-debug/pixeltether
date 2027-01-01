@@ -21,5 +21,6 @@
  "stock": "pcsx_rearmed_libretro.so",
  "systems": [
   "psx"
- ]
+ ],
+ "title": "SwanStation Vulkan PixelTether"
 }

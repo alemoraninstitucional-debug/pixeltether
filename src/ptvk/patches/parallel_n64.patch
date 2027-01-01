@@ -324,14 +324,6 @@ index 3b81649..b22b6a0 100644
      {
          CORE_NAME "-allow-large-roms",
          "Allow Large ROMs",
-diff --git a/lrhost-system/parallel-n64/shaders/GLideN64.GLES.cache b/lrhost-system/parallel-n64/shaders/GLideN64.GLES.cache
-new file mode 100644
-index 0000000..2594126
-Binary files /dev/null and b/lrhost-system/parallel-n64/shaders/GLideN64.GLES.cache differ
-diff --git a/lrhost-system/parallel-n64/shaders/GLideN64.Vulkan.cache b/lrhost-system/parallel-n64/shaders/GLideN64.Vulkan.cache
-new file mode 100644
-index 0000000..43df8e8
-Binary files /dev/null and b/lrhost-system/parallel-n64/shaders/GLideN64.Vulkan.cache differ
 diff --git a/mupen64plus-core/src/asm_defines/asm_defines.c b/mupen64plus-core/src/asm_defines/asm_defines.c
 index 31ec2f8..35a6a53 100644
 --- a/mupen64plus-core/src/asm_defines/asm_defines.c
@@ -5084,6 +5076,31 @@ index 52c13a4..c1bf1ec 100644
  /* Jump to the given address. This works for all r4300 emulator, but is slower.
   * Use this for common code which can be executed from any r4300 emulator. */
  void generic_jump_to(struct r4300_core* r4300, unsigned int address);
+diff --git a/mupen64plus-core/src/device/rcp/pi/pi_controller.c b/mupen64plus-core/src/device/rcp/pi/pi_controller.c
+index 19e69fe..9c0d615 100644
+--- a/mupen64plus-core/src/device/rcp/pi/pi_controller.c
++++ b/mupen64plus-core/src/device/rcp/pi/pi_controller.c
+@@ -66,6 +66,11 @@ static uint32_t pi_dram_span(const struct pi_controller* pi,
+     return length;
+ }
+ 
++/* PixelTether: the bus has no odd addresses, the PI drops that bit. Modified games (translations) that were only
++ * ever tried on emulators ask for some, and crash without it (Super Mario 64 in Spanish: a level's ground one byte
++ * off). Set by main/rom.c for a cartridge nobody knows; the known ones get what the console does. */
++int pt_odd_cart_address = 0;
++
+ int g_dma_bus_timing = 0;
+ void (*pi_dma_rdram_write_hook)(uint32_t dram_addr, uint32_t length) = NULL;
+ 
+@@ -228,7 +233,7 @@ static void dma_pi_write(struct pi_controller* pi)
+     if (!validate_pi_request(pi))
+         return;
+ 
+-    cart_addr = pi->regs[PI_CART_ADDR_REG] & ~UINT32_C(1);
++    cart_addr = pi->regs[PI_CART_ADDR_REG] & ~(pt_odd_cart_address ? UINT32_C(0) : UINT32_C(1));
+     dram_addr = pi->regs[PI_DRAM_ADDR_REG] & 0xfffffe;
+     length    = (pi->regs[PI_WR_LEN_REG] & UINT32_C(0x00ffffff)) + 1;
+     dram      = (uint8_t*)pi->ri->rdram->dram;
 diff --git a/mupen64plus-core/src/device/rcp/rdp/rdp_core.c b/mupen64plus-core/src/device/rcp/rdp/rdp_core.c
 index 6489b64..0436754 100644
 --- a/mupen64plus-core/src/device/rcp/rdp/rdp_core.c
@@ -5381,8 +5398,43 @@ index c880580..44e21da 100644
  
      if (count_per_op_denom_pot > 20)
          count_per_op_denom_pot = 20;
+diff --git a/mupen64plus-core/src/main/rom.c b/mupen64plus-core/src/main/rom.c
+index c106278..0a70d89 100644
+--- a/mupen64plus-core/src/main/rom.c
++++ b/mupen64plus-core/src/main/rom.c
+@@ -21,6 +21,8 @@
+  * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
+ 
+ #include <ctype.h>
++
++extern int pt_odd_cart_address;	/* device/rcp/pi/pi_controller.c */
+ #include <stddef.h>
+ #include <stdint.h>
+ #include <stdio.h>
+@@ -210,11 +212,13 @@ m64p_error open_rom(const unsigned char* romimage, unsigned int size)
+         ROM_SETTINGS.sidmaduration = entry->sidmaduration;
+         ROM_SETTINGS.aidmamodifier = entry->aidmamodifier;
+         ROM_PARAMS.cheats = entry->cheats;
++        pt_odd_cart_address = 0;
+     }
+     else
+     {
+         strcpy(ROM_SETTINGS.goodname, ROM_PARAMS.headername);
+         strcat(ROM_SETTINGS.goodname, " (unknown rom)");
++        pt_odd_cart_address = 1;
+         ROM_SETTINGS.status = 0;
+         ROM_SETTINGS.players = 4;
+         ROM_SETTINGS.rumble = 1;
+@@ -319,6 +323,7 @@ m64p_error open_disk(uint8_t* image, size_t size)
+         ROM_SETTINGS.sidmaduration = entry->sidmaduration;
+         ROM_SETTINGS.aidmamodifier = entry->aidmamodifier;
+         ROM_PARAMS.cheats = entry->cheats;
++        pt_odd_cart_address = 0;
+     }
+     else
+     {
 diff --git a/mupen64plus-core/src/main/savestates.c b/mupen64plus-core/src/main/savestates.c
-index 707cfc7..a7bf944 100644
+index 707cfc7..975f24c 100644
 --- a/mupen64plus-core/src/main/savestates.c
 +++ b/mupen64plus-core/src/main/savestates.c
 @@ -151,8 +151,10 @@ static void savestates_load_rdp(const struct rdp_saved_state *rdp, const unsigne
@@ -5396,7 +5448,20 @@ index 707cfc7..a7bf944 100644
  #ifdef HAVE_PARALLEL
     parallel_state_finish();
  #endif
-@@ -451,6 +453,7 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
+@@ -384,6 +386,12 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
+    g_dev.si.regs[SI_PIF_ADDR_RD64B_REG] = GETDATA(curr, uint32_t);
+    g_dev.si.regs[SI_PIF_ADDR_WR64B_REG] = GETDATA(curr, uint32_t);
+    g_dev.si.regs[SI_STATUS_REG]         = GETDATA(curr, uint32_t);
++   /* PixelTether: which way the SI transfer under way goes was not in the state: loaded in another session, or on the
++    * other console of a link, the pads the game had asked for never came (Mario Kart 64: the two drifted apart, one
++    * time in three). It goes in two bits the register has no use for, the top one saying that they are there */
++   if (g_dev.si.regs[SI_STATUS_REG] & UINT32_C(0x80000000))
++      g_dev.si.dma_dir = (g_dev.si.regs[SI_STATUS_REG] >> 29) & 3;
++   g_dev.si.regs[SI_STATUS_REG] &= UINT32_C(0x1fffffff);
+ 
+    g_dev.vi.regs[VI_STATUS_REG] = GETDATA(curr, uint32_t);
+    g_dev.vi.regs[VI_ORIGIN_REG] = GETDATA(curr, uint32_t) & UINT32_C(0xffffff);
+@@ -451,6 +459,7 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
      * parked interrupt: the game's in-flight frame never retires and it
      * softlocks immediately on load (Blast Corps' logo cadence parks a
      * DP interrupt during most of every frame). */
@@ -5404,6 +5469,16 @@ index 707cfc7..a7bf944 100644
     g_dev.dp.do_on_unfreeze = GETDATA(curr, uint8_t);
     g_dev.dp.dpc_regs[DPC_CLOCK_REG] = GETDATA(curr, uint32_t);
     g_dev.dp.dpc_regs[DPC_BUFBUSY_REG] = GETDATA(curr, uint32_t);
+@@ -956,7 +965,8 @@ int savestates_save_m64p(unsigned char *data, size_t size)
+    PUTDATA(curr, uint32_t, g_dev.si.regs[SI_DRAM_ADDR_REG]);
+    PUTDATA(curr, uint32_t, g_dev.si.regs[SI_PIF_ADDR_RD64B_REG]);
+    PUTDATA(curr, uint32_t, g_dev.si.regs[SI_PIF_ADDR_WR64B_REG]);
+-   PUTDATA(curr, uint32_t, g_dev.si.regs[SI_STATUS_REG]);
++   PUTDATA(curr, uint32_t, (g_dev.si.regs[SI_STATUS_REG] & UINT32_C(0x1fffffff)) | UINT32_C(0x80000000) |
++         ((uint32_t)(g_dev.si.dma_dir & 3) << 29));
+ 
+    PUTDATA(curr, uint32_t, g_dev.vi.regs[VI_STATUS_REG]);
+    PUTDATA(curr, uint32_t, g_dev.vi.regs[VI_ORIGIN_REG]);
 diff --git a/mupen64plus-rsp-hle/src/alist.c b/mupen64plus-rsp-hle/src/alist.c
 index c9456d3..34bb7b6 100644
 --- a/mupen64plus-rsp-hle/src/alist.c
@@ -7512,22 +7587,276 @@ index 2a5cfd2..c5b6212 100644
  
  /* @p scaled to unit length by its first three lanes */
 diff --git a/mupen64plus-video-gliden64/src/PluginAPI.c b/mupen64plus-video-gliden64/src/PluginAPI.c
-index 3d1d70f..66a29d8 100644
+index 3d1d70f..12305c1 100644
 --- a/mupen64plus-video-gliden64/src/PluginAPI.c
 +++ b/mupen64plus-video-gliden64/src/PluginAPI.c
-@@ -1,5 +1,8 @@
- #include <stdlib.h>
- #include <string.h>
+@@ -1,225 +1,436 @@
+-#include <stdlib.h>
+-#include <string.h>
+-#include <compat/strl.h>
+-#include <libretro.h>
+-#include "../../libretro/system_folder.h"
+-
+-#include "PluginAPI.h"
+-#include "mupenplus/GLideN64_mupenplus.h"
+-#include "N64.h"
+-#include "GLideN64.h"
+-#include "GBI.h"
+-#include "RSP.h"
+-#include "RDP.h"
+-#include "VI.h"
+-#include "gDP.h"
+-#include "Config.h"
+-#include "FrameBufferInfo.h"
+-#include "TextureFilterHandler.h"
+-#include "gli_framebuffer.h"
+-
+-extern retro_environment_t environ_cb;
+-extern uint32_t core_cp0_count(void);
+-
+-
+-void (*renderCallback)(int) = NULL;
+-
+-/* The renderer is running. A device with no memory for it leaves the
+- * game running with nothing drawn, its lists answered, until the
+- * frontend's next device opens it again. */
+-static bool l_bRomOpen;
+-
+-/* a list's end, as the game waits for it */
+-static void list_done(void)
+-{
+-	*REG.MI_INTR |= MI_INTR_DP;
+-	CheckInterrupts();
+-}
+-
+-/* ---- paths ---- */
+-
+-/* <system>/parallel-n64, UTF-8 with forward slashes, no trailing slash */
+-static void _getRetroArchDir(char * _strPath, size_t _size)
+-{
+-	char * p;
+-	size_t len;
+-	const char * systemDir = NULL;
+-	if (!environ_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &systemDir) || !systemDir || !*systemDir)
+-		systemDir = ".";
+-	len = strlcpy(_strPath, systemDir, _size);
+-	if (len > 0 && len < _size && _strPath[len - 1] != '/' && _strPath[len - 1] != '\\')
+-		strlcat(_strPath, "/", _size);
+-	strlcat(_strPath, PARALLEL_N64_SYSTEM_FOLDER, _size);
+-	for (p = _strPath; *p != 0; ++p)
+-		if (*p == '\\')
+-			*p = '/';
+-}
+-
+-void gli_api_user_data_path(char * _strPath, size_t _size)
+-{
+-	_getRetroArchDir(_strPath, _size);
+-}
+-
+-void gli_api_user_cache_path(char * _strPath, size_t _size)
+-{
+-	_getRetroArchDir(_strPath, _size);
+-}
+-
+-/* ---- the plugin ---- */
+-
+-EXPORT int CALL gliden64InitiateGFX(GFX_INFO _gfxInfo)
+-{
+-	HEADER = _gfxInfo.HEADER;
+-	DMEM = _gfxInfo.DMEM;
+-	IMEM = _gfxInfo.IMEM;
+-	RDRAM = _gfxInfo.RDRAM;
+-
+-	REG.MI_INTR = _gfxInfo.MI_INTR_REG;
+-	REG.DPC_END = _gfxInfo.DPC_END_REG;
+-	REG.DPC_CURRENT = _gfxInfo.DPC_CURRENT_REG;
+-	REG.DPC_STATUS = _gfxInfo.DPC_STATUS_REG;
+-	REG.DPC_CLOCK = _gfxInfo.DPC_CLOCK_REG;
+-	REG.DPC_BUFBUSY = _gfxInfo.DPC_BUFBUSY_REG;
+-	REG.DPC_PIPEBUSY = _gfxInfo.DPC_PIPEBUSY_REG;
+-	REG.DPC_TMEM = _gfxInfo.DPC_TMEM_REG;
+-
+-	REG.VI_STATUS = _gfxInfo.VI_STATUS_REG;
+-	REG.VI_ORIGIN = _gfxInfo.VI_ORIGIN_REG;
+-	REG.VI_WIDTH = _gfxInfo.VI_WIDTH_REG;
+-	REG.VI_INTR = _gfxInfo.VI_INTR_REG;
+-	REG.VI_V_CURRENT_LINE = _gfxInfo.VI_V_CURRENT_LINE_REG;
+-	REG.VI_TIMING = _gfxInfo.VI_TIMING_REG;
+-	REG.VI_V_SYNC = _gfxInfo.VI_V_SYNC_REG;
+-	REG.VI_H_SYNC = _gfxInfo.VI_H_SYNC_REG;
+-	REG.VI_LEAP = _gfxInfo.VI_LEAP_REG;
+-	REG.VI_H_START = _gfxInfo.VI_H_START_REG;
+-	REG.VI_V_START = _gfxInfo.VI_V_START_REG;
+-	REG.VI_V_BURST = _gfxInfo.VI_V_BURST_REG;
+-	REG.VI_X_SCALE = _gfxInfo.VI_X_SCALE_REG;
+-	REG.VI_Y_SCALE = _gfxInfo.VI_Y_SCALE_REG;
+-
+-	CheckInterrupts = _gfxInfo.CheckInterrupts;
+-
+-	REG.SP_STATUS = _gfxInfo.DPC_STATUS_REG;
+-
+-	return 1;
+-}
+-
+-EXPORT void CALL gliden64ProcessDList(void)
+-{
+-	if (!l_bRomOpen) {
+-		list_done();
+-		return;
+-	}
+-	gli_RSP_ProcessDList();
+-}
+-
+-EXPORT void CALL gliden64ProcessRDPList(void)
+-{
+-	if (!l_bRomOpen) {
+-		*REG.DPC_CURRENT = *REG.DPC_END;
+-		list_done();
+-		return;
+-	}
+-	gli_RDP_ProcessRDPList();
+-}
+-
+-EXPORT void CALL gliden64RomClosed(void)
+-{
+-	if (!l_bRomOpen)
+-		return;
+-
+-	l_bRomOpen = false;
+-
+-	gli_TFH_dumpcache();
+-	gli_window_stop();
+-	gli_GBI_destroy();
+-	gli_RSP_StereoDestroy();
+-}
+-
+-EXPORT int CALL gliden64RomOpen(void)
+-{
+-	RDRAMSize = 8 * 1024 * 1024 - 1;
+-	if (l_bRomOpen)
+-		return 1;
+-
+-	gli_RSP_Init();
+-	gli_GBI_init();
+-	Config_LoadConfig();
+-	if (!gli_window_start()) {
+-		gli_GBI_destroy();
+-		gli_RSP_StereoDestroy();
+-		return 1;
+-	}
+-	l_bRomOpen = true;
+-	return 1;
+-}
+-
+-EXPORT void CALL gliden64ShowCFB(void)
+-{
+-	if (l_bRomOpen)
+-		gDP.changed |= CHANGED_CPU_FB_WRITE;
+-}
+-
+-EXPORT void CALL gliden64UpdateScreen(void)
+-{
+-	if (l_bRomOpen)
+-		gli_VI_UpdateScreen();
+-}
+-
+-unsigned gli_core_count(void)
+-{
+-	return core_cp0_count();
+-}
+-
+-/* A state was loaded. Nothing is drawn or waited for here: the frontend's
+- * own context may be the current one. */
+-void gliden64_state_loaded(void)
+-{
+-	if (l_bRomOpen)
+-		gli_fb_state_loaded();
+-}
+-
+-EXPORT void CALL gliden64ViStatusChanged(void)
+-{
+-}
+-
+-EXPORT void CALL gliden64ViWidthChanged(void)
+-{
+-}
+-
+-EXPORT void CALL gliden64FBWrite(unsigned int addr, unsigned int size)
+-{
+-	if (l_bRomOpen)
+-		gli_fbinfo_write(addr, size);
+-}
+-
+-EXPORT void CALL gliden64FBRead(unsigned int addr)
+-{
+-	if (l_bRomOpen)
+-		gli_fbinfo_read(addr);
+-}
+-
+-EXPORT void CALL gliden64FBGetFrameBufferInfo(void *pinfo)
+-{
+-	if (l_bRomOpen)
+-		gli_fbinfo_get_info(pinfo);
+-}
+-
+-EXPORT void CALL gliden64DestroyGfxContext(void)
+-{
+-	if (l_bRomOpen)
+-		gli_window_destroy_gfx_context();
+-}
+-
+-EXPORT void CALL gliden64ReinitGfxContext(void)
+-{
+-	if (l_bRomOpen)
+-		gli_window_reinit_gfx_context();
+-}
+-
+-EXPORT void CALL gliden64SetRenderingCallback(void (*callback)(int))
+-{
+-	renderCallback = callback;
+-}
+-
++#include <stdlib.h>
++#include <string.h>
 +#include <fenv.h>
 +#include <pthread.h>
 +#include <semaphore.h>
- #include <compat/strl.h>
- #include <libretro.h>
- #include "../../libretro/system_folder.h"
-@@ -36,6 +39,187 @@ static void list_done(void)
- 	CheckInterrupts();
- }
- 
++#include <compat/strl.h>
++#include <libretro.h>
++#include "../../libretro/system_folder.h"
++
++#include "PluginAPI.h"
++#include "mupenplus/GLideN64_mupenplus.h"
++#include "N64.h"
++#include "GLideN64.h"
++#include "GBI.h"
++#include "RSP.h"
++#include "RDP.h"
++#include "VI.h"
++#include "gDP.h"
++#include "Config.h"
++#include "FrameBufferInfo.h"
++#include "TextureFilterHandler.h"
++#include "gli_framebuffer.h"
++
++extern retro_environment_t environ_cb;
++extern uint32_t core_cp0_count(void);
++
++
++void (*renderCallback)(int) = NULL;
++
++/* The renderer is running. A device with no memory for it leaves the
++ * game running with nothing drawn, its lists answered, until the
++ * frontend's next device opens it again. */
++static bool l_bRomOpen;
++
++/* a list's end, as the game waits for it */
++static void list_done(void)
++{
++	*REG.MI_INTR |= MI_INTR_DP;
++	CheckInterrupts();
++}
++
 +/* PixelTether: from here on nothing the GPU draws goes back to the N64's memory. Set while two consoles are linked, for a game
 + * that only looks better with it: two kinds of GPU do not draw the same to the bit */
 +int pt_no_copies;
@@ -7709,20 +8038,83 @@ index 3d1d70f..66a29d8 100644
 +	list_wait();
 +}
 +
- /* ---- paths ---- */
- 
- /* <system>/parallel-n64, UTF-8 with forward slashes, no trailing slash */
-@@ -107,15 +291,29 @@ EXPORT int CALL gliden64InitiateGFX(GFX_INFO _gfxInfo)
- 
- EXPORT void CALL gliden64ProcessDList(void)
- {
++/* ---- paths ---- */
++
++/* <system>/parallel-n64, UTF-8 with forward slashes, no trailing slash */
++static void _getRetroArchDir(char * _strPath, size_t _size)
++{
++	char * p;
++	size_t len;
++	const char * systemDir = NULL;
++	if (!environ_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &systemDir) || !systemDir || !*systemDir)
++		systemDir = ".";
++	len = strlcpy(_strPath, systemDir, _size);
++	if (len > 0 && len < _size && _strPath[len - 1] != '/' && _strPath[len - 1] != '\\')
++		strlcat(_strPath, "/", _size);
++	strlcat(_strPath, PARALLEL_N64_SYSTEM_FOLDER, _size);
++	for (p = _strPath; *p != 0; ++p)
++		if (*p == '\\')
++			*p = '/';
++}
++
++void gli_api_user_data_path(char * _strPath, size_t _size)
++{
++	_getRetroArchDir(_strPath, _size);
++}
++
++void gli_api_user_cache_path(char * _strPath, size_t _size)
++{
++	_getRetroArchDir(_strPath, _size);
++}
++
++/* ---- the plugin ---- */
++
++EXPORT int CALL gliden64InitiateGFX(GFX_INFO _gfxInfo)
++{
++	HEADER = _gfxInfo.HEADER;
++	DMEM = _gfxInfo.DMEM;
++	IMEM = _gfxInfo.IMEM;
++	RDRAM = _gfxInfo.RDRAM;
++
++	REG.MI_INTR = _gfxInfo.MI_INTR_REG;
++	REG.DPC_END = _gfxInfo.DPC_END_REG;
++	REG.DPC_CURRENT = _gfxInfo.DPC_CURRENT_REG;
++	REG.DPC_STATUS = _gfxInfo.DPC_STATUS_REG;
++	REG.DPC_CLOCK = _gfxInfo.DPC_CLOCK_REG;
++	REG.DPC_BUFBUSY = _gfxInfo.DPC_BUFBUSY_REG;
++	REG.DPC_PIPEBUSY = _gfxInfo.DPC_PIPEBUSY_REG;
++	REG.DPC_TMEM = _gfxInfo.DPC_TMEM_REG;
++
++	REG.VI_STATUS = _gfxInfo.VI_STATUS_REG;
++	REG.VI_ORIGIN = _gfxInfo.VI_ORIGIN_REG;
++	REG.VI_WIDTH = _gfxInfo.VI_WIDTH_REG;
++	REG.VI_INTR = _gfxInfo.VI_INTR_REG;
++	REG.VI_V_CURRENT_LINE = _gfxInfo.VI_V_CURRENT_LINE_REG;
++	REG.VI_TIMING = _gfxInfo.VI_TIMING_REG;
++	REG.VI_V_SYNC = _gfxInfo.VI_V_SYNC_REG;
++	REG.VI_H_SYNC = _gfxInfo.VI_H_SYNC_REG;
++	REG.VI_LEAP = _gfxInfo.VI_LEAP_REG;
++	REG.VI_H_START = _gfxInfo.VI_H_START_REG;
++	REG.VI_V_START = _gfxInfo.VI_V_START_REG;
++	REG.VI_V_BURST = _gfxInfo.VI_V_BURST_REG;
++	REG.VI_X_SCALE = _gfxInfo.VI_X_SCALE_REG;
++	REG.VI_Y_SCALE = _gfxInfo.VI_Y_SCALE_REG;
++
++	CheckInterrupts = _gfxInfo.CheckInterrupts;
++
++	REG.SP_STATUS = _gfxInfo.DPC_STATUS_REG;
++
++	return 1;
++}
++
++EXPORT void CALL gliden64ProcessDList(void)
++{
 +	pt_list_finish();
 +	without_copies();
- 	if (!l_bRomOpen) {
- 		list_done();
- 		return;
- 	}
--	gli_RSP_ProcessDList();
++	if (!l_bRomOpen) {
++		list_done();
++		return;
++	}
 +	if (!list_begin())
 +		gli_RSP_ProcessDList();
 +}
@@ -7735,99 +8127,131 @@ index 3d1d70f..66a29d8 100644
 +	pt_list_finish();
 +	without_copies();
 +	return gli_RSP_F5List(resume != 0, grows != 0);
- }
- 
- EXPORT void CALL gliden64ProcessRDPList(void)
- {
++}
++
++EXPORT void CALL gliden64ProcessRDPList(void)
++{
 +	list_wait();
- 	if (!l_bRomOpen) {
- 		*REG.DPC_CURRENT = *REG.DPC_END;
- 		list_done();
-@@ -126,6 +324,7 @@ EXPORT void CALL gliden64ProcessRDPList(void)
- 
- EXPORT void CALL gliden64RomClosed(void)
- {
++	if (!l_bRomOpen) {
++		*REG.DPC_CURRENT = *REG.DPC_END;
++		list_done();
++		return;
++	}
++	gli_RDP_ProcessRDPList();
++}
++
++EXPORT void CALL gliden64RomClosed(void)
++{
 +	list_close();
- 	if (!l_bRomOpen)
- 		return;
- 
-@@ -139,6 +338,7 @@ EXPORT void CALL gliden64RomClosed(void)
- 
- EXPORT int CALL gliden64RomOpen(void)
- {
++	if (!l_bRomOpen)
++		return;
++
++	l_bRomOpen = false;
++
++	gli_TFH_dumpcache();
++	gli_window_stop();
++	gli_GBI_destroy();
++	gli_RSP_StereoDestroy();
++}
++
++EXPORT int CALL gliden64RomOpen(void)
++{
 +	list_wait();
- 	RDRAMSize = 8 * 1024 * 1024 - 1;
- 	if (l_bRomOpen)
- 		return 1;
-@@ -157,25 +357,31 @@ EXPORT int CALL gliden64RomOpen(void)
- 
- EXPORT void CALL gliden64ShowCFB(void)
- {
++	RDRAMSize = 8 * 1024 * 1024 - 1;
++	if (l_bRomOpen)
++		return 1;
++
++	gli_RSP_Init();
++	gli_GBI_init();
++	Config_LoadConfig();
++	if (!gli_window_start()) {
++		gli_GBI_destroy();
++		gli_RSP_StereoDestroy();
++		return 1;
++	}
++	l_bRomOpen = true;
++	return 1;
++}
++
++EXPORT void CALL gliden64ShowCFB(void)
++{
 +	list_wait();
- 	if (l_bRomOpen)
- 		gDP.changed |= CHANGED_CPU_FB_WRITE;
- }
- 
- EXPORT void CALL gliden64UpdateScreen(void)
- {
++	if (l_bRomOpen)
++		gDP.changed |= CHANGED_CPU_FB_WRITE;
++}
++
++EXPORT void CALL gliden64UpdateScreen(void)
++{
 +	list_wait();
 +	without_copies();
- 	if (l_bRomOpen)
- 		gli_VI_UpdateScreen();
- }
- 
- unsigned gli_core_count(void)
- {
--	return core_cp0_count();
++	if (l_bRomOpen)
++		gli_VI_UpdateScreen();
++}
++
++unsigned gli_core_count(void)
++{
 +	return L.shadowed ? L.count : core_cp0_count();
- }
- 
- /* A state was loaded. Nothing is drawn or waited for here: the frontend's
-  * own context may be the current one. */
- void gliden64_state_loaded(void)
- {
++}
++
++/* A state was loaded. Nothing is drawn or waited for here: the frontend's
++ * own context may be the current one. */
++void gliden64_state_loaded(void)
++{
 +	list_wait();
 +	without_copies();
 +	gli_RSP_F5Forget();
- 	if (l_bRomOpen)
- 		gli_fb_state_loaded();
- }
-@@ -190,30 +396,35 @@ EXPORT void CALL gliden64ViWidthChanged(void)
- 
- EXPORT void CALL gliden64FBWrite(unsigned int addr, unsigned int size)
- {
++	if (l_bRomOpen)
++		gli_fb_state_loaded();
++}
++
++EXPORT void CALL gliden64ViStatusChanged(void)
++{
++}
++
++EXPORT void CALL gliden64ViWidthChanged(void)
++{
++}
++
++EXPORT void CALL gliden64FBWrite(unsigned int addr, unsigned int size)
++{
 +	list_wait();
- 	if (l_bRomOpen)
- 		gli_fbinfo_write(addr, size);
- }
- 
- EXPORT void CALL gliden64FBRead(unsigned int addr)
- {
++	if (l_bRomOpen)
++		gli_fbinfo_write(addr, size);
++}
++
++EXPORT void CALL gliden64FBRead(unsigned int addr)
++{
 +	list_wait();
- 	if (l_bRomOpen)
- 		gli_fbinfo_read(addr);
- }
- 
- EXPORT void CALL gliden64FBGetFrameBufferInfo(void *pinfo)
- {
++	if (l_bRomOpen)
++		gli_fbinfo_read(addr);
++}
++
++EXPORT void CALL gliden64FBGetFrameBufferInfo(void *pinfo)
++{
 +	list_wait();
- 	if (l_bRomOpen)
- 		gli_fbinfo_get_info(pinfo);
- }
- 
- EXPORT void CALL gliden64DestroyGfxContext(void)
- {
++	if (l_bRomOpen)
++		gli_fbinfo_get_info(pinfo);
++}
++
++EXPORT void CALL gliden64DestroyGfxContext(void)
++{
 +	list_wait();
- 	if (l_bRomOpen)
- 		gli_window_destroy_gfx_context();
- }
- 
- EXPORT void CALL gliden64ReinitGfxContext(void)
- {
++	if (l_bRomOpen)
++		gli_window_destroy_gfx_context();
++}
++
++EXPORT void CALL gliden64ReinitGfxContext(void)
++{
 +	list_wait();
- 	if (l_bRomOpen)
- 		gli_window_reinit_gfx_context();
- }
++	if (l_bRomOpen)
++		gli_window_reinit_gfx_context();
++}
++
++EXPORT void CALL gliden64SetRenderingCallback(void (*callback)(int))
++{
++	renderCallback = callback;
++}
++
 diff --git a/mupen64plus-video-gliden64/src/RSP.c b/mupen64plus-video-gliden64/src/RSP.c
 index f31533f..6ed9ef7 100644
 --- a/mupen64plus-video-gliden64/src/RSP.c
@@ -8439,6 +8863,251 @@ index 1434f00..3487031 100644
  void gli_drawer_blit_or_copy(const gli_blit_copy_params *_p);
  /* Draws copy @_p of texture @_tex, with @_filter, into the frame buffer
   * bound to draw, with the texrect copy program */
+diff --git a/mupen64plus-video-gliden64/src/gli_framebuffer.h b/mupen64plus-video-gliden64/src/gli_framebuffer.h
+index 3a9085a..a5f9b97 100644
+--- a/mupen64plus-video-gliden64/src/gli_framebuffer.h
++++ b/mupen64plus-video-gliden64/src/gli_framebuffer.h
+@@ -1,120 +1,120 @@
+-#ifndef GLI_FRAMEBUFFER_H
+-#define GLI_FRAMEBUFFER_H
+-
+-#include <stddef.h>
+-#include <boolean.h>
+-#include "Types.h"
+-#include "PluginAPI.h"
+-
+-#ifdef __cplusplus
+-extern "C" {
+-#endif
+-
+-struct FrameBuffer;
+-struct DepthBuffer;
+-
+-/* a special shader, opaque here */
+-struct gli_cprog;
+-
+-/* The buffer lists, for C command handlers */
+-void gli_fb_set_color_image(u32 _address, u32 _format, u32 _size, u32 _width);
+-void gli_fb_fill_rdram(s32 _ulx, s32 _uly, s32 _lrx, s32 _lry);
+-void gli_fb_set_changed(f32 _maxY);
+-void gli_fb_stereo_sync(void);
+-void gli_fb_full_sync(bool _lle);
+-bool gli_fb_check_texture(u32 _address, u32 _width, u32 _bytes);
+-void gli_depth_set_image(u32 _address);
+-/* @_pDepthBuffer let go: no buffer keeps it or has it attached */
+-void gli_fb_clear_depth_buffer(struct DepthBuffer *_pDepthBuffer);
+-/* @_pDepthBuffer attached to frame buffer @_fbo, or to the resolve of one */
+-void gli_fb_depth_attached(u32 _fbo, struct DepthBuffer *_pDepthBuffer, bool _resolve);
+-void gli_fb_attach_depth_buffer(void);
+-void gli_fb_set_is_depth(struct FrameBuffer *_pBuffer);
+-void gli_depth_set_cleared(bool _cleared);
+-struct FrameBuffer *gli_fb_find(u32 _address);
+-struct FrameBuffer *gli_fb_current(void);
+-/* what is drawn goes into this buffer: the current one, or, without frame
+- * buffer emulation, the one there is */
+-struct FrameBuffer *gli_fb_drawn(void);
+-void gli_fb_set_current(struct FrameBuffer *_pBuffer);
+-/* a buffer's plain state, NULL for none */
+-struct gli_fb *gli_fb_of(struct FrameBuffer *_pBuffer);
+-/* the current buffer as C reads it, NULL for none; whether it has a depth
+- * buffer; whether a buffer starts at @_address */
+-const struct gli_fb *gli_fb_current_info(void);
+-bool gli_fb_current_has_depth(void);
+-bool gli_fb_is_at(u32 _address);
+-bool gli_fb_is_cpu(const struct FrameBuffer *_pBuffer);
+-void gli_fb_remove(u32 _address);
+-/* the buffer copied from while it is drawn to; NULL for none */
+-void gli_fb_set_copy_buffer(struct FrameBuffer *_pBuffer);
+-/* a buffer other than the current one to borrow, for a blit */
+-struct FrameBuffer *gli_fb_find_tmp(u32 _address);
+-u32 gli_fb_start_address(const struct FrameBuffer *_pBuffer);
+-bool gli_fb_has_texture(const struct FrameBuffer *_pBuffer);
+-/* copies the color image into *_ppLeftEye, made or remade to fit */
+-bool gli_fb_stereo_copy(struct FrameBuffer *_pBuffer, struct FrameBuffer **_ppLeftEye);
+-void gli_fb_stereo_delete(struct FrameBuffer *_pBuffer);
+-void gli_fb_delete(struct FrameBuffer *_pBuffer);
+-/* a buffer the size of _pMainBuffer for the post-processors to draw into */
+-struct FrameBuffer *gli_fb_pp_create(const struct FrameBuffer *_pMainBuffer);
+-/* the scales from N64 to screen coordinates of @_pBuffer */
+-void gli_fb_coords_scales(const struct FrameBuffer *_pBuffer, f32 *_x, f32 *_y);
+-void gli_fb_pp_draw(struct FrameBuffer *_pBuffer, struct FrameBuffer *_pResult, struct gli_cprog *_pShader);
+-void gli_fb_make_current(u32 _address);
+-void gli_fb_bind_draw(const struct FrameBuffer *_pBuffer);
+-void gli_fb_set_current_draw_buffer(void);
+-bool gli_fb_copy_depth(u32 _address);
+-u32 gli_fb_width(const struct FrameBuffer *_pBuffer);
+-bool gli_fb_is_valid_scanout(struct FrameBuffer *_pBuffer);
+-bool gli_fb_rendered_uncopied(const struct FrameBuffer *_pBuffer);
+-void gli_fb_copy_rdram(struct FrameBuffer *_pBuffer);
+-/* resolves a multisampled buffer's texture */
+-void gli_fb_resolve(struct FrameBuffer *_pBuffer);
+-bool gli_fb_depth_width_differs(u32 _address, u32 _width);
+-void gli_fb_vi_resized(u32 _widthPrev, u32 _width);
+-void gli_fb_save_cpu_buffer(u32 _address, u32 _size, u32 _width);
+-void gli_fb_copy_from_rdram(u32 _address, bool _useAlpha);
+-void gli_fb_render(void);
+-void gli_fb_clear_changed(void);
+-bool gli_FBInfo_supported(void);
+-/* the frame buffer list and the copies to and from RDRAM made and dropped */
+-void gli_fb_emulation_init(void);
+-void gli_fb_emulation_destroy(void);
+-/* a vertical interrupt: what the GPU has finished of the copies to RDRAM */
+-void gli_fb_poll_copies(void);
+-/* a state was loaded, and RDRAM with it */
+-void gli_fb_state_loaded(void);
+-void gli_fb_add_address(u32 _address, u32 _size);
+-bool gli_fb_is_depth(const struct FrameBuffer *_pBuffer);
+-void gli_fb_copy_depth_chunk(u32 _address);
+-void gli_fb_copy_chunk(u32 _address);
+-void gli_fb_copy_to_rdram(u32 _address, bool _sync);
+-void gli_fb_fill_info(void *_pinfo, u32 _size);
+-bool gli_depth_current(u32 *_address, u32 *_width);
+-/* false when the renderer could not start */
+-bool gli_window_start(void);
+-void gli_window_stop(void);
+-void gli_window_set_size(u32 _width, u32 _height);
+-void gli_window_destroy_gfx_context(void);
+-void gli_window_reinit_gfx_context(void);
+-bool gli_window_resize(void);
+-void gli_window_update_scale(void);
+-bool gli_window_is_adjust_screen(void);
+-f32 gli_window_adjust_scale(void);
+-u32 gli_window_swap_count(void);
+-u32 gli_window_width(void);
+-s32 gli_gfx_max_texture_size(void);
+-void gli_gfx_touch_error(void);
+-void gli_gfx_clear_color(void);
+-void gli_gfx_set_no_near_clip(bool _noNearClip);
+-/* the clamp mode: 0 clipping, 1 no near plane clipping, 2 no clipping;
+- * whether polygon offset fill is on */
+-u32 gli_gfx_clamp_mode(void);
+-bool gli_gfx_polygon_offset_fill(void);
+-
+-#ifdef __cplusplus
+-}
+-#endif
+-
+-#endif
++#ifndef GLI_FRAMEBUFFER_H
++#define GLI_FRAMEBUFFER_H
++
++#include <stddef.h>
++#include <boolean.h>
++#include "Types.h"
++#include "PluginAPI.h"
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++struct FrameBuffer;
++struct DepthBuffer;
++
++/* a special shader, opaque here */
++struct gli_cprog;
++
++/* The buffer lists, for C command handlers */
++void gli_fb_set_color_image(u32 _address, u32 _format, u32 _size, u32 _width);
++void gli_fb_fill_rdram(s32 _ulx, s32 _uly, s32 _lrx, s32 _lry);
++void gli_fb_set_changed(f32 _maxY);
++void gli_fb_stereo_sync(void);
++void gli_fb_full_sync(bool _lle);
++bool gli_fb_check_texture(u32 _address, u32 _width, u32 _bytes);
++void gli_depth_set_image(u32 _address);
++/* @_pDepthBuffer let go: no buffer keeps it or has it attached */
++void gli_fb_clear_depth_buffer(struct DepthBuffer *_pDepthBuffer);
++/* @_pDepthBuffer attached to frame buffer @_fbo, or to the resolve of one */
++void gli_fb_depth_attached(u32 _fbo, struct DepthBuffer *_pDepthBuffer, bool _resolve);
++void gli_fb_attach_depth_buffer(void);
++void gli_fb_set_is_depth(struct FrameBuffer *_pBuffer);
++void gli_depth_set_cleared(bool _cleared);
++struct FrameBuffer *gli_fb_find(u32 _address);
++struct FrameBuffer *gli_fb_current(void);
++/* what is drawn goes into this buffer: the current one, or, without frame
++ * buffer emulation, the one there is */
++struct FrameBuffer *gli_fb_drawn(void);
++void gli_fb_set_current(struct FrameBuffer *_pBuffer);
++/* a buffer's plain state, NULL for none */
++struct gli_fb *gli_fb_of(struct FrameBuffer *_pBuffer);
++/* the current buffer as C reads it, NULL for none; whether it has a depth
++ * buffer; whether a buffer starts at @_address */
++const struct gli_fb *gli_fb_current_info(void);
++bool gli_fb_current_has_depth(void);
++bool gli_fb_is_at(u32 _address);
++bool gli_fb_is_cpu(const struct FrameBuffer *_pBuffer);
++void gli_fb_remove(u32 _address);
++/* the buffer copied from while it is drawn to; NULL for none */
++void gli_fb_set_copy_buffer(struct FrameBuffer *_pBuffer);
++/* a buffer other than the current one to borrow, for a blit */
++struct FrameBuffer *gli_fb_find_tmp(u32 _address);
++u32 gli_fb_start_address(const struct FrameBuffer *_pBuffer);
++bool gli_fb_has_texture(const struct FrameBuffer *_pBuffer);
++/* copies the color image into *_ppLeftEye, made or remade to fit */
++bool gli_fb_stereo_copy(struct FrameBuffer *_pBuffer, struct FrameBuffer **_ppLeftEye);
++void gli_fb_stereo_delete(struct FrameBuffer *_pBuffer);
++void gli_fb_delete(struct FrameBuffer *_pBuffer);
++/* a buffer the size of _pMainBuffer for the post-processors to draw into */
++struct FrameBuffer *gli_fb_pp_create(const struct FrameBuffer *_pMainBuffer);
++/* the scales from N64 to screen coordinates of @_pBuffer */
++void gli_fb_coords_scales(const struct FrameBuffer *_pBuffer, f32 *_x, f32 *_y);
++void gli_fb_pp_draw(struct FrameBuffer *_pBuffer, struct FrameBuffer *_pResult, struct gli_cprog *_pShader);
++void gli_fb_make_current(u32 _address);
++void gli_fb_bind_draw(const struct FrameBuffer *_pBuffer);
++void gli_fb_set_current_draw_buffer(void);
++bool gli_fb_copy_depth(u32 _address);
++u32 gli_fb_width(const struct FrameBuffer *_pBuffer);
++bool gli_fb_is_valid_scanout(struct FrameBuffer *_pBuffer);
++bool gli_fb_rendered_uncopied(const struct FrameBuffer *_pBuffer);
++void gli_fb_copy_rdram(struct FrameBuffer *_pBuffer);
++/* resolves a multisampled buffer's texture */
++void gli_fb_resolve(struct FrameBuffer *_pBuffer);
++bool gli_fb_depth_width_differs(u32 _address, u32 _width);
++void gli_fb_vi_resized(u32 _widthPrev, u32 _width);
++void gli_fb_save_cpu_buffer(u32 _address, u32 _size, u32 _width);
++void gli_fb_copy_from_rdram(u32 _address, bool _useAlpha);
++void gli_fb_render(void);
++void gli_fb_clear_changed(void);
++bool gli_FBInfo_supported(void);
++/* the frame buffer list and the copies to and from RDRAM made and dropped */
++void gli_fb_emulation_init(void);
++void gli_fb_emulation_destroy(void);
++/* a vertical interrupt: what the GPU has finished of the copies to RDRAM */
++void gli_fb_poll_copies(void);
++/* a state was loaded, and RDRAM with it */
++void gli_fb_state_loaded(void);
++void gli_fb_add_address(u32 _address, u32 _size);
++bool gli_fb_is_depth(const struct FrameBuffer *_pBuffer);
++void gli_fb_copy_depth_chunk(u32 _address);
++void gli_fb_copy_chunk(u32 _address);
++void gli_fb_copy_to_rdram(u32 _address, bool _sync);
++void gli_fb_fill_info(void *_pinfo, u32 _size);
++bool gli_depth_current(u32 *_address, u32 *_width);
++/* false when the renderer could not start */
++bool gli_window_start(void);
++void gli_window_stop(void);
++void gli_window_set_size(u32 _width, u32 _height);
++void gli_window_destroy_gfx_context(void);
++void gli_window_reinit_gfx_context(void);
++bool gli_window_resize(void);
++void gli_window_update_scale(void);
++bool gli_window_is_adjust_screen(void);
++f32 gli_window_adjust_scale(void);
++u32 gli_window_swap_count(void);
++u32 gli_window_width(void);
++s32 gli_gfx_max_texture_size(void);
++void gli_gfx_touch_error(void);
++void gli_gfx_clear_color(void);
++void gli_gfx_set_no_near_clip(bool _noNearClip);
++/* the clamp mode: 0 clipping, 1 no near plane clipping, 2 no clipping;
++ * whether polygon offset fill is on */
++u32 gli_gfx_clamp_mode(void);
++bool gli_gfx_polygon_offset_fill(void);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif
 diff --git a/mupen64plus-video-gliden64/src/gli_used_vertices.h b/mupen64plus-video-gliden64/src/gli_used_vertices.h
 new file mode 100644
 index 0000000..aed2114
@@ -8492,10 +9161,6 @@ index 0000000..aed2114
 +}
 +
 +#endif
-diff --git a/mupen64plus-video-gliden64/src/lrhost-system/parallel-n64/shaders/GLideN64.GLES.cache b/mupen64plus-video-gliden64/src/lrhost-system/parallel-n64/shaders/GLideN64.GLES.cache
-new file mode 100644
-index 0000000..8873dd2
-Binary files /dev/null and b/mupen64plus-video-gliden64/src/lrhost-system/parallel-n64/shaders/GLideN64.GLES.cache differ
 diff --git a/mupen64plus-video-gliden64/src/mupenplus/Config_mupenplus.c b/mupen64plus-video-gliden64/src/mupenplus/Config_mupenplus.c
 index 95a7f53..3beef3c 100644
 --- a/mupen64plus-video-gliden64/src/mupenplus/Config_mupenplus.c

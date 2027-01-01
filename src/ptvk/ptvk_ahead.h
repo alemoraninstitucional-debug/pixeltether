@@ -23,6 +23,7 @@ struct ahead_frame {
 static struct {
 	bool on;		/* there may be frames ahead, in this game */
 	bool runs, ends, busy, go;
+	bool holds;		/* the thread has the GL context */
 	pthread_t thread;
 	pthread_mutex_t lock;
 	pthread_cond_t cond;
@@ -55,6 +56,16 @@ static retro_audio_sample_batch_t fe_batch;
 static retro_environment_t env;
 static retro_video_refresh_t video;
 static void one_frame(void);
+/* OpenGL: the frontend finds its own context when it is called, and the thread lets go of ours (ptvk_gl.h) */
+#ifdef PTVK_OWN_GL
+static void gl_out(void);
+static void gl_in(void);
+static void gl_release(void);
+#else
+#define gl_out()
+#define gl_in()
+#define gl_release()
+#endif
 static double now_ms(void);
 
 static bool on_thread(void) { return A.runs && pthread_equal(pthread_self(), A.thread); }
@@ -66,7 +77,9 @@ static void out_video(const void *data, unsigned w, unsigned h, size_t pitch)
 	unsigned i, k;
 	size_t size;
 	if (!on_thread()) {
+		gl_out();
 		video(data, w, h, pitch);
+		gl_in();
 		return;
 	}
 	f = &A.f[A.made % AHEAD_FRAMES];
@@ -153,7 +166,13 @@ static bool ask_env(unsigned cmd, void *data)
 			*(bool *)data = true;
 			return true;
 		}
-		r = env(cmd, data);
+		if (cmd == RETRO_ENVIRONMENT_GET_VARIABLE)	/* (many a frame, and nothing to draw) */
+			r = env(cmd, data);
+		else {
+			gl_out();
+			r = env(cmd, data);
+			gl_in();
+		}
 		if (cmd == RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE && r && data) {
 			A.set_rumble = ((struct retro_rumble_interface *)data)->set_rumble_state;
 			((struct retro_rumble_interface *)data)->set_rumble_state = out_rumble;
@@ -195,11 +214,17 @@ static void *ahead_thread(void *x)
 	pthread_mutex_lock(&A.lock);
 	for (;;) {
 		struct ahead_frame *f;
-		while (!A.ends && !(A.go && A.made - A.taken < A.most))
+		while (!A.ends && !(A.go && A.made - A.taken < A.most)) {
+			if (A.holds && !A.go) {
+				gl_release();
+				A.holds = false;
+				pthread_cond_broadcast(&A.cond);
+			}
 			pthread_cond_wait(&A.cond, &A.lock);
+		}
 		if (A.ends)
 			break;
-		A.busy = true;
+		A.busy = A.holds = true;
 		f = &A.f[A.made % AHEAD_FRAMES];
 		f->buf = -1;
 		f->refreshed = false;
@@ -238,7 +263,8 @@ static void park(void)
 		return;
 	pthread_mutex_lock(&A.lock);
 	A.go = false;
-	while (A.busy)
+	pthread_cond_broadcast(&A.cond);
+	while (A.busy || A.holds)
 		ahead_wait();
 	pthread_mutex_unlock(&A.lock);
 }
@@ -305,7 +331,7 @@ static bool ahead_start(void)
 		return true;
 	pthread_attr_init(&a);
 	pthread_attr_setstacksize(&a, 8 << 20);
-	A.go = A.busy = A.asked = false;
+	A.go = A.busy = A.asked = A.holds = false;
 	pthread_mutex_lock(&A.lock);	/* it looks at A.thread only after this */
 	A.runs = !pthread_create(&A.thread, &a, ahead_thread, NULL);
 	pthread_mutex_unlock(&A.lock);
