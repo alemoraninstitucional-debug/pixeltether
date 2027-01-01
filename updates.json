@@ -220,14 +220,14 @@
   "n64vk": {
    "assets": [
     {
-     "name": "PixelTether-n64vk-v1.4.2-core.zip",
-     "sha256": "ede2651d30bbe4cf053ad38dea2d34146e17d254a3e3fc9e137566044172d839",
-     "size": 2590160
+     "name": "PixelTether-n64vk-v1.5.0-core.zip",
+     "sha256": "09932d1bae16d1a1ca6385ba41884e4ecd0b732db1bf78dfc2f707ef86cb4a5a",
+     "size": 2592603
     }
    ],
    "date": "2027-01-01",
    "manifest": {
-    "asset": "PixelTether-n64vk-v1.4.2-core.zip",
+    "asset": "PixelTether-n64vk-v1.5.0-core.zip",
     "capability": "link-serial",
     "core": "n64vk",
     "es_ext": {
@@ -236,16 +236,16 @@
     "files": {
      "aarch64": {
       "info": {
-       "sha256": "6f3b52bfaef2a3b039f8286c048a8e6fe61a9b74958201106a14e1e9137c9970",
+       "sha256": "783dd2dc6f73fcf0bd8a630282d81e21355bf6de17d98ac962cc1af7a93b6452",
        "size": 619
       },
       "so": {
-       "sha256": "0839cc79a9c1acdb6be915d0877e8989306cf5b55669f1f0c36d7d11299b3c9c",
-       "size": 139600
+       "sha256": "57dcc8c88b5b2b4c9ee2f05fe985b988cdbf302e76191da25ecbb6ee17ac3019",
+       "size": 144544
       },
       "stock": {
-       "sha256": "20b8e84291f0e22ac63b8a1bf7141dfa66b5b7887228d0989f6bfff9d9b9fd44",
-       "size": 5890392
+       "sha256": "19e7735b6e7e27247507c828ffa33a04f1458c17164fc8a5b1129cb3a72a555a",
+       "size": 5894488
       }
      }
     },
@@ -273,11 +273,11 @@
     "systems": [
      "n64"
     ],
-    "version": "1.4.2"
+    "version": "1.5.0"
    },
    "prerelease": true,
-   "release": "https://github.com/alemoraninstitucional-debug/pixeltether/releases/tag/n64vk-v1.4.2",
-   "version": "1.4.2"
+   "release": "https://github.com/alemoraninstitucional-debug/pixeltether/releases/tag/n64vk-v1.5.0",
+   "version": "1.5.0"
   },
   "neogeo": {
    "assets": [
