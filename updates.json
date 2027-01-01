@@ -159,14 +159,14 @@
   "n64gl": {
    "assets": [
     {
-     "name": "PixelTether-n64gl-v1.6.3-core.zip",
-     "sha256": "4d7cfe425d8a2024e50c571318b4fc346e8a00d7d0633334d0fd8a1ac7a35bfc",
-     "size": 2594101
+     "name": "PixelTether-n64gl-v1.6.4-core.zip",
+     "sha256": "8a32fe4320321fcd1cd4eb5fcac3f89f77635b759fd66358cc6168c64e8e335d",
+     "size": 2594723
     }
    ],
    "date": "2027-01-01",
    "manifest": {
-    "asset": "PixelTether-n64gl-v1.6.3-core.zip",
+    "asset": "PixelTether-n64gl-v1.6.4-core.zip",
     "capability": "link-serial",
     "core": "n64gl",
     "es_ext": {
@@ -175,15 +175,15 @@
     "files": {
      "aarch64": {
       "info": {
-       "sha256": "0f7b418a6072d04ae4b0b0315939f8e765f3677a0dec690041e34bda4dba4370",
+       "sha256": "76a2023a36674add4ad0cb0dd2f4d13acc42c3ea4313a02ace6bca696a574d13",
        "size": 658
       },
       "so": {
-       "sha256": "0a93ac00ebfece2b24dc0e55e92eae901e60ec7b235397fbd3c40bc27176de2f",
+       "sha256": "405a87556f1671beea379eccf6f6e5cbfac02a5e9b9ce3d27cb2391cb19c45d9",
        "size": 144544
       },
       "stock": {
-       "sha256": "2a599083c3e018b425c77d889433ec3bb34014a21f668f02b2d8075dc64ba5ac",
+       "sha256": "9d987cbb4f60db5ce9a59bccb2702deae3f97a1dce89359af267b65b3acd7b62",
        "size": 5863608
       }
      }
@@ -212,11 +212,11 @@
      "n64"
     ],
     "title": "Parallel N64 OpenGL PixelTether",
-    "version": "1.6.3"
+    "version": "1.6.4"
    },
    "prerelease": true,
-   "release": "https://github.com/alemoraninstitucional-debug/pixeltether/releases/tag/n64gl-v1.6.3",
-   "version": "1.6.3"
+   "release": "https://github.com/alemoraninstitucional-debug/pixeltether/releases/tag/n64gl-v1.6.4",
+   "version": "1.6.4"
   },
   "n64vk": {
    "assets": [
