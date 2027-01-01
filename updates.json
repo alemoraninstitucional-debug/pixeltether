@@ -583,14 +583,14 @@
   "snes": {
    "assets": [
     {
-     "name": "PixelTether-snes-v1.4.0-core.zip",
-     "sha256": "996d14dfeff74c50cef0aea8443ee2fbf20f44a531d7a6c3badc678bef9565ac",
-     "size": 2036572
+     "name": "PixelTether-snes-v1.5.0-core.zip",
+     "sha256": "82a349d1d08f1ce035ba656e3d4e14d533b1e2ede03d66be2aecefe4a35b9b12",
+     "size": 2042184
     }
    ],
-   "date": "2026-12-18",
+   "date": "2027-01-01",
    "manifest": {
-    "asset": "PixelTether-snes-v1.4.0-core.zip",
+    "asset": "PixelTether-snes-v1.5.0-core.zip",
     "capability": "link-serial",
     "core": "snes",
     "es_ext": {
@@ -600,12 +600,12 @@
     "files": {
      "aarch64": {
       "info": {
-       "sha256": "3958128bb3b0662e1ed393ebc98f8cb75f79fe77eaf6e71f0a9c984e4c0afcea",
+       "sha256": "dba9a35c9a4f2459b9db5f06f63936bc5629417d2ff39263f132a9b4849ff740",
        "size": 626
       },
       "so": {
-       "sha256": "b83a0e40c595e4e65453a37f89f4cca5c46271d1d346a3601369ac7091eeb8fe",
-       "size": 130960
+       "sha256": "85515c14b7954f1fadd7b28131204c3fc63e2dc081df60c1ed852f2c61dc8ff9",
+       "size": 135912
       },
       "stock": {
        "sha256": "6e18159c26817b61b796dacb6be607e0655cf9efb9ed190f070089e766d2161a",
@@ -614,12 +614,12 @@
      },
      "armhf": {
       "info": {
-       "sha256": "3958128bb3b0662e1ed393ebc98f8cb75f79fe77eaf6e71f0a9c984e4c0afcea",
+       "sha256": "dba9a35c9a4f2459b9db5f06f63936bc5629417d2ff39263f132a9b4849ff740",
        "size": 626
       },
       "so": {
-       "sha256": "13b202775f807ed08c1440f2420afbc19e1ed9dac9fe718bff332feb3d89fed4",
-       "size": 101688
+       "sha256": "44da6d8414fc23219c6ef17cdc9caad7ee087ee16362c3cefd823670594e2c01",
+       "size": 106728
       },
       "stock": {
        "sha256": "81b8f7bcc2059932321c584f268642569121b3dffa6420c0b41ec2e95756c3d2",
@@ -630,7 +630,7 @@
     "info": "snes_pixeltether_libretro.info",
     "kind": "core",
     "label": "PixelTether Link (Snes9x)",
-    "min_app": "0.10.16",
+    "min_app": "0.10.23",
     "muos_folders": {
      "sfc": [
       "SFC"
@@ -654,11 +654,11 @@
      "snes",
      "sfc"
     ],
-    "version": "1.4.0"
+    "version": "1.5.0"
    },
    "prerelease": true,
-   "release": "https://github.com/alemoraninstitucional-debug/pixeltether/releases/tag/snes-v1.4.0",
-   "version": "1.4.0"
+   "release": "https://github.com/alemoraninstitucional-debug/pixeltether/releases/tag/snes-v1.5.0",
+   "version": "1.5.0"
   }
  },
  "kind": "updates",
