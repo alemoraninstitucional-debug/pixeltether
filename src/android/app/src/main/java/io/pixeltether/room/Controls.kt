@@ -89,9 +89,16 @@ class PadInput(private val ctx: Context) {
     var onHotkey: ((Int) -> Unit)? = null
 
     fun reload() { maps.clear() }
-    fun clear() { held.clear(); axis.clear(); mask = 0 }
+    fun clear() { held.clear(); axis.clear(); mask = 0; leftX = 0f; leftY = 0f; rightX = 0f; rightY = 0f }
 
-    /** PS1: the L2 / R2 triggers are game buttons of their own (bits 12 / 13) instead of copies of L / R */
+    /** N64: the sticks are sticks (and the left one no D-pad) */
+    var sticks = false
+    var leftX = 0f; private set
+    var leftY = 0f; private set
+    var rightX = 0f; private set
+    var rightY = 0f; private set
+
+    /** PS1, N64: the L2 / R2 triggers are game buttons of their own (bits 12 / 13) instead of copies of L / R */
     var triggers = false
         set(v) { field = v; maps.clear() }
 
@@ -126,9 +133,18 @@ class PadInput(private val ctx: Context) {
     }
 
     fun onMotion(e: MotionEvent) {
-        val x = e.getAxisValue(MotionEvent.AXIS_X); val y = e.getAxisValue(MotionEvent.AXIS_Y)
+        var x = e.getAxisValue(MotionEvent.AXIS_X); var y = e.getAxisValue(MotionEvent.AXIS_Y)
         val hx = e.getAxisValue(MotionEvent.AXIS_HAT_X); val hy = e.getAxisValue(MotionEvent.AXIS_HAT_Y)
         var b = 0
+        if (sticks) {
+            leftX = x; leftY = y; x = 0f; y = 0f
+            val useZ = e.device?.let { it.getMotionRange(MotionEvent.AXIS_Z, e.source) != null || it.getMotionRange(MotionEvent.AXIS_RZ, e.source) != null } ?: true
+            rightX = e.getAxisValue(if (useZ) MotionEvent.AXIS_Z else MotionEvent.AXIS_RX)
+            rightY = e.getAxisValue(if (useZ) MotionEvent.AXIS_RZ else MotionEvent.AXIS_RY)
+            // triggers that only are axes
+            if (maxOf(e.getAxisValue(MotionEvent.AXIS_LTRIGGER), e.getAxisValue(MotionEvent.AXIS_BRAKE)) > 0.5f) b = b or (1 shl GamepadMap.L2)
+            if (maxOf(e.getAxisValue(MotionEvent.AXIS_RTRIGGER), e.getAxisValue(MotionEvent.AXIS_GAS)) > 0.5f) b = b or (1 shl GamepadMap.R2)
+        }
         if (hx < -0.5f || x < -0.5f) b = b or (1 shl GamepadMap.LEFT)
         if (hx > 0.5f || x > 0.5f) b = b or (1 shl GamepadMap.RIGHT)
         if (hy < -0.5f || y < -0.5f) b = b or (1 shl GamepadMap.UP)
@@ -534,12 +550,13 @@ object PadLayouts {
     /** All on-screen controls belonging to [sys] in display order. */
     fun specs(sys: Sys): List<PadControlSpec> {
         val out = ArrayList<PadControlSpec>(sys.buttons.size + 3)
+        if (sys.hasStick) out += PadControlSpec("stick", PadControlKind.STICK, -1, "L")
         out += PadControlSpec("dpad", PadControlKind.DPAD, -1, "")
         for (b in sys.buttons) {
             val kind = if (b.slot >= 10) PadControlKind.SHOULDER else PadControlKind.FACE
             out += PadControlSpec(b.id, kind, b.bit, b.label)
         }
-        out += PadControlSpec("select", PadControlKind.META, GamepadMap.SELECT, sys.selectLabel)
+        if (sys != Sys.N64) out += PadControlSpec("select", PadControlKind.META, GamepadMap.SELECT, sys.selectLabel)
         out += PadControlSpec("start", PadControlKind.META, GamepadMap.START, "START")
         return out
     }
@@ -805,6 +822,7 @@ object PadLayouts {
             }
         }
         if (sys == Sys.PSX) psxPositions(landscape, actual, ::put)
+        if (sys == Sys.N64) n64Positions(landscape, actual, ::put)
         val items = ArrayList<PadItem>()
         for (spec in specs(sys)) {
             items += pos[spec.id] ?: PadItem(spec.id, 0.5f, 0.5f, 1.0f)
@@ -831,6 +849,30 @@ object PadLayouts {
             put("l2", 0.18f, 0.55f, 0.80f * k); put("r2", 0.82f, 0.55f, 0.80f * k)
             put("l1", 0.18f, 0.64f, 0.95f * k); put("r1", 0.82f, 0.64f, 0.95f * k)
             put("select", 0.35f, 0.955f, 0.85f * k); put("start", 0.65f, 0.955f, 0.85f * k)
+        }
+    }
+
+    /** N64: the stick under the left thumb with the D-pad below it; A, B and the C diamond on the right; Z and L on the left edge. */
+    private fun n64Positions(landscape: Boolean, preset: PadPreset, put: (String, Float, Float, Float) -> Unit) {
+        val k = if (preset == PadPreset.COMPACT) 0.85f else 1f
+        val flip = preset == PadPreset.LEFT_HANDED
+        fun fx(x: Float) = if (flip) 1f - x else x
+        fun c(x: Float, y: Float, dx: Float, dy: Float, s: Float) {
+            put("cu", fx(x), y - dy, s); put("cd", fx(x), y + dy, s)
+            put("cl", fx(x) - dx, y, s); put("cr", fx(x) + dx, y, s)
+        }
+        if (landscape) {
+            put("stick", fx(0.13f), 0.58f, 0.95f * k); put("dpad", fx(0.26f), 0.86f, 0.55f * k)
+            put("l", fx(0.10f), 0.08f, 0.65f * k); put("z", fx(0.10f), 0.24f, 0.85f * k); put("r", fx(0.90f), 0.09f, 0.80f * k)
+            c(0.86f, 0.36f, 0.055f, 0.115f, 0.52f * k)
+            put("a", fx(0.885f), 0.76f, 0.95f * k); put("b", fx(0.755f), 0.66f, 0.85f * k)
+            put("start", 0.48f, 0.92f, 0.72f * k)
+        } else {
+            put("stick", fx(0.19f), 0.765f, 1.00f * k); put("dpad", fx(0.27f), 0.885f, 0.62f * k)
+            put("l", fx(0.18f), 0.60f, 0.65f * k); put("z", fx(0.18f), 0.645f, 0.90f * k); put("r", fx(0.82f), 0.60f, 0.90f * k)
+            c(0.82f, 0.70f, 0.08f, 0.034f, 0.62f * k)
+            put("a", fx(0.86f), 0.835f, 1.05f * k); put("b", fx(0.67f), 0.80f, 0.90f * k)
+            put("start", 0.50f, 0.955f, 0.85f * k)
         }
     }
 

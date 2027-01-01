@@ -22,6 +22,7 @@ static int mt(uint32_t bits,uint32_t want){for(uint32_t i=0;i<mp.memoryTypeCount
 static int measuring;
 /* Which build of the driver this is, by what the file says of itself (its GNU build id): a newer one may have the same name and
  * the same GPU. 0: it does not say. (ptvk) */
+static int no_clip;
 static uint32_t build;
 static int build_of(struct dl_phdr_info *o,size_t n,void *at){int i,in=0; (void)n;
  for(i=0;i<o->dlpi_phnum;i++){const ElfW(Phdr)*h=&o->dlpi_phdr[i]; if(h->p_type==PT_LOAD&&(uintptr_t)at-o->dlpi_addr-h->p_vaddr<h->p_memsz)in=1;}
@@ -40,6 +41,7 @@ int ptvk_probe(void *gipa, char *out, size_t outn){
  uint32_t n=1; VkPhysicalDevice P; VkResult er=EnumeratePhysicalDevices(I,&n,&P); if(er<0||!n){snprintf(out,outn,"no GPU (%d)",er);return 3;}
  VkPhysicalDeviceProperties pp; GetPhysicalDeviceProperties(P,&pp); GetPhysicalDeviceMemoryProperties(P,&mp);
  snprintf(out,outn,"%s, Vulkan %u.%u, %llu MiB",pp.deviceName,VK_VERSION_MAJOR(pp.apiVersion),VK_VERSION_MINOR(pp.apiVersion),(unsigned long long)mp.memoryHeaps[0].size>>20);
+ {IF(GetPhysicalDeviceFeatures) VkPhysicalDeviceFeatures f; GetPhysicalDeviceFeatures(P,&f); no_clip=!f.depthClamp||!f.shaderClipDistance;}
  if(pp.deviceType==VK_PHYSICAL_DEVICE_TYPE_CPU&&!getenv("PTVK_ALLOW_CPU"))return 5;
  float one=1; VkDeviceQueueCreateInfo qi={VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,0,0,0,1,&one}; VkDeviceCreateInfo dc={VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,0,0,1,&qi}; OK(CreateDevice(P,&dc,0,&D)); dl_iterate_phdr(build_of,(void*)gdp(D,"vkCmdDraw")); if(!build)build=pp.driverVersion;
  DF(GetDeviceQueue) DF(CreateImage) DF(GetImageMemoryRequirements) DF(AllocateMemory) DF(BindImageMemory) DF(CreateImageView) DF(CreateBuffer) DF(GetBufferMemoryRequirements) DF(BindBufferMemory) DF(MapMemory)
@@ -109,7 +111,8 @@ int main(int c,char**v){
   alarm(5);
   snprintf(d.lib,sizeof d.lib,"%s",v[2]); snprintf(d.icd,sizeof d.icd,"%s",v[3]); snprintf(d.pre,sizeof d.pre,"%s",v[4]); d.direct=v[5][0]=='1';
   if(!(g=ptvk_open_driver(&d,0)))return 2;
-  r=ptvk_probe(g,o,sizeof o); printf("%s\nbuild %08x\n",o,build); fflush(stdout); _exit(r);
+  r=ptvk_probe(g,o,sizeof o); if(!r&&no_clip&&getenv("PTVK_ASK_N64"))r=6; /* it draws, but the N64 emulator has to have those (the app on Android) */
+  printf("%s\nbuild %08x\n",o,build); fflush(stdout); _exit(r);
  }
  /* by hand: what this console has */
  ssize_t n=readlink("/proc/self/exe",dir,sizeof dir-1); if(n<0)return 1; dir[n]=0; *strrchr(dir,'/')=0;

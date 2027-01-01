@@ -79,7 +79,7 @@ PS1: what a game reads back from the picture is drawn by SwanStation's software 
 same states on Vulkan, OpenGL and the processor. It costs processor time, not measured on a console yet.
 
 ## Build
-`tools/build_ptvk.sh x86_64|arm64|armhf`, then `tools/build_ptlock.sh <arch>` and `scripts/package_core.sh n64vk|n64gl|psxvk|psxgl`. `android-arm64` makes the phone's PS1. Clone the
+`tools/build_ptvk.sh x86_64|arm64|armhf`, then `tools/build_ptlock.sh <arch>` and `scripts/package_core.sh n64vk|n64gl|psxvk|psxgl`. `android-arm64` makes the phone's four, and the probe. Clone the
 two emulators with their history into `/root/gbl/stock/parallel_n64` and `/root/gbl/stock/swanstation`, each at the commit named in
 the script, first: it copies them from there and applies `src/ptvk/patches`. ARM builds use the Debian 10 chroot of
 `scripts/setup_buster_toolchain.sh` (glibc 2.28).

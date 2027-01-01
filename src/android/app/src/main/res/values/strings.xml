@@ -406,7 +406,15 @@
     <string name="sys_psx_short">PS1</string>
     <string name="sys_n64_short">N64</string>
     <string name="sys_n64_sub">Experimental</string>
-    <string name="n64_no_local">The phone cannot play N64 yet: it will only host the room (up to 4 consoles of the same kind). All of them need the same N64 core; N64 Vulkan and N64 OpenGL also link with each other in Fast, in most games.</string>
+    <string name="n64_room_note">With Play on this phone, this phone is one more player. A linked N64 game needs the same N64 core on every device, or all of them in Fast (core options), which works in most games. Not yet tested between a phone and a console.</string>
+    <string name="settings_gfx">Graphics (N64 and PS1)</string>
+    <string name="gfx_auto">Automatic</string>
+    <string name="gfx_vulkan">Vulkan</string>
+    <string name="gfx_opengl">OpenGL</string>
+    <string name="gfx_note">Applies to the next game you open.</string>
+    <string name="gfx_note_used">This phone uses %1$s for N64 and %2$s for PS1.</string>
+    <string name="gfx_note_none">This phone has no Vulkan: N64 and PS1 use OpenGL.</string>
+    <string name="gfx_failed_notice">The last game closed the app while starting Vulkan, so this one uses OpenGL. You can change it in Settings.</string>
     <string name="sys_neo_need_core">Install core in Play solo</string>
     <string name="cap_badge">%1$dP</string>
     <string name="name_edit_hint">EDIT</string>

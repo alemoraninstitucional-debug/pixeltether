@@ -1116,7 +1116,6 @@ class MainActivity : PadActivity() {
             else -> R.string.q_desc_opt
         })
 
-        val n64Host = sys == Sys.N64                       // the phone cannot play N64 yet: it only hosts that room
         val generic = sys == Sys.GENERIC                   // Game room: optional native-game play on this phone
         localBox.visibility = View.VISIBLE
         playLocal.visibility = View.VISIBLE
@@ -1139,8 +1138,8 @@ class MainActivity : PadActivity() {
         } else {
             val localOn = RoomPrefs.playLocal(this)
             setTogglePill(playLocal, playLocalState, localOn, !busy)
-            pickRom.visibility = if (localOn && !n64Host) View.VISIBLE else View.GONE
-            pickFolder.visibility = if (localOn && !n64Host) View.VISIBLE else View.GONE
+            pickRom.visibility = if (localOn) View.VISIBLE else View.GONE
+            pickFolder.visibility = if (localOn) View.VISIBLE else View.GONE
             saveText.visibility = if (localOn) View.VISIBLE else View.GONE
             setTileActive(pickRom, !busy)
             setTileActive(pickFolder, !busy)
@@ -1151,8 +1150,7 @@ class MainActivity : PadActivity() {
             romText.text = rom.ifEmpty { getString(R.string.rom_none_short) }
             val folder = SaveFolder.label(this)
             folderText.text = folder ?: getString(R.string.folder_none_short)
-            saveText.text = when {
-                n64Host -> getString(R.string.n64_no_local)
+            saveText.text = (if (sys == Sys.N64) getString(R.string.n64_room_note) + "\n" else "") + when {
                 folder != null && rom.isNotEmpty() -> getString(R.string.save_at_folder, SaveFolder.saveName(rom))
                 folder != null -> getString(R.string.save_none_folder)
                 else -> getString(R.string.save_none)

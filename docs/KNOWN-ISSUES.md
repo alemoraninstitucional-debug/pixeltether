@@ -1,6 +1,6 @@
 # PixelTether — Known issues
 
-Up to date with the console app v0.10.27, the N64 / PS1 cores 1.6.4 (Vulkan) and 1.6.3 (OpenGL) and PixelTether Room 0.4.27 (2027-01-01).
+Up to date with the console app v0.10.27, the N64 / PS1 cores 1.6.4 (Vulkan) and 1.6.3 (OpenGL) and PixelTether Room 0.4.28 (2027-01-01).
 
 Evidence labels used in this repository: **local** (x86_64 PC), **QEMU** (ARM user-mode emulation),
 **loopback** (two consoles simulated on one machine with real sockets), **fake firmware tree**, **physical**
@@ -17,6 +17,13 @@ RG34XX-SP / muOS, Miyoo Flip / Knulli, RG35XX-H / muOS), but no item below is co
 - The OpenGL cores draw in a context of their own since 1.6.0. If a console shows
   nothing, start the game three times: the core then goes back to the frontend's context. *Write Speed Report* in the core options says which one it used.
 - N64 1.6.0 does not link with 1.5.0 or earlier: update both consoles.
+
+## N64 and PS1 on the phone (PixelTether Room 0.4.28)
+- **Android emulator only**, whose GPU is the PC's processor: one N64 and one PS1 game started with Vulkan and with OpenGL. No real phone, no speed figures.
+- Linking a phone and a console in N64 is untested. It needs Fast on both, as their GPUs differ.
+- If a phone's driver ends the app while Vulkan starts, the next game uses OpenGL and says so.
+- OpenGL: a GPU without OpenGL ES 3.2 and GL_EXT_buffer_storage drew some N64 objects black (Diddy Kong Racing's palms). Fixed in the phone app; the
+  console core n64gl 1.6.3 still has it on such GPUs.
 
 ## Linked play (gpSP 2.3.14, Gambatte 1.4.1, NES / SNES / Neo Geo 1.5.0, N64 / PS1 1.5.0 or later)
 - While linked, states, reset, cheats, rewind, fast forward and slow motion are off. muOS's Pickles gives up save states for good after one refusal, so a

@@ -17,7 +17,7 @@
 
 #define MAXV 256
 #define MAXOV 256
-#define MAXFRAME_BYTES (1024u * 1024u * 4u)
+#define MAXFRAME_BYTES (4096u * 2160u * 4u)     /* PS1 and N64 drawn larger than they were */
 #define DRC_MAX_SKEW 0.005 /* RetroArch-style +-0.5% dynamic rate control */
 
 struct var { char key[64], desc[128], values[2048], def[64]; };
@@ -83,6 +83,8 @@ struct pt_fe {
   uint32_t pad;               /* atomic */
   uintptr_t ext_pad;          /* atomic: const uint32_t * */
   uint32_t pad_frame;         /* snapshot for current retro_run() */
+  uintptr_t ext_sticks;       /* atomic: const uint64_t * */
+  uint64_t sticks_frame;      /* the same snapshot of the sticks */
   /* run */
   pthread_mutex_t cmu;        /* serializes retro_run / serialize / memory access */
   pthread_t thr; int thr_up; int stop; /* stop is atomic */
@@ -654,6 +656,12 @@ static uint32_t sample_pad(struct pt_fe *f)
   return ext ? __atomic_load_n(ext, __ATOMIC_ACQUIRE) : __atomic_load_n(&f->pad, __ATOMIC_ACQUIRE);
 }
 
+static uint64_t sample_sticks(struct pt_fe *f)
+{
+  const uint64_t *p = (const uint64_t *)__atomic_load_n(&f->ext_sticks, __ATOMIC_ACQUIRE);
+  return p ? __atomic_load_n(p, __ATOMIC_ACQUIRE) : 0;
+}
+
 static void cb_video(const void *d, unsigned w, unsigned h, size_t pitch)
 {
   struct pt_fe *f = G;
@@ -762,10 +770,11 @@ static void audio_add(const int16_t *d, size_t n)
 
 static void cb_sample(int16_t l, int16_t r) { int16_t s[2] = { l, r }; audio_add(s, 1); }
 static size_t cb_batch(const int16_t *d, size_t n) { audio_add(d, n); return n; }
-static void cb_poll(void) { if (G) G->pad_frame = sample_pad(G); }
+static void cb_poll(void) { if (G) { G->pad_frame = sample_pad(G); G->sticks_frame = sample_sticks(G); } }
 static int16_t cb_input(unsigned port, unsigned dev, unsigned idx, unsigned id)
 {
-  (void)idx;
+  if (G && port == 0 && (dev & RETRO_DEVICE_MASK) == RETRO_DEVICE_ANALOG)      /* left x, left y, right x, right y */
+    return idx <= RETRO_DEVICE_INDEX_ANALOG_RIGHT && id <= RETRO_DEVICE_ID_ANALOG_Y ? (int16_t)(uint16_t)(G->sticks_frame >> (idx * 32 + id * 16)) : 0;
   if (!G || port != 0 || (dev & RETRO_DEVICE_MASK) != RETRO_DEVICE_JOYPAD) return 0;
   const uint32_t p = G->pad_frame;
   if (id == RETRO_DEVICE_ID_JOYPAD_MASK) return (int16_t)(p & 0xFFFF);
@@ -942,6 +951,7 @@ int pt_fe_run_frame(struct pt_fe *f)
 {
   pthread_mutex_lock(&f->cmu);
   f->pad_frame = sample_pad(f);
+  f->sticks_frame = sample_sticks(f);
   f->run();
   __atomic_add_fetch(&f->frames, 1, __ATOMIC_RELAXED);
   pthread_mutex_unlock(&f->cmu);
@@ -1110,6 +1120,11 @@ void pt_fe_bind_input(struct pt_fe *f, const uint32_t *atomic_pad)
   if (f) __atomic_store_n(&f->ext_pad, (uintptr_t)atomic_pad, __ATOMIC_RELEASE);
 }
 
+void pt_fe_bind_sticks(struct pt_fe *f, const uint64_t *atomic_sticks)
+{
+  if (f) __atomic_store_n(&f->ext_sticks, (uintptr_t)atomic_sticks, __ATOMIC_RELEASE);
+}
+
 void pt_fe_set_frame_cb(struct pt_fe *f, void (*cb)(void *ctx), void *ctx)
 {
   if (!f) return;
@@ -1134,7 +1149,10 @@ int pt_fe_frame(struct pt_fe *f, void *dst, size_t cap, unsigned *w, unsigned *h
   if (f->vcons_unread) {
     const struct fe_vslot *s = &f->vslot[f->vcons];
     size_t n = (size_t)s->w * s->h * (s->fmt ? 4u : 2u);
-    if (s->buf && s->w && s->h && n <= cap) {
+    if (s->buf && n > cap) {
+      *w = s->w; *h = s->h; *fmt = s->fmt;
+      r = -1;
+    } else if (s->buf && s->w && s->h) {
       memcpy(dst, s->buf, n);
       *w = s->w; *h = s->h; *fmt = s->fmt;
       *aspect = s->aspect1000 ? s->aspect1000 : (unsigned)(1000.0 * s->w / s->h);

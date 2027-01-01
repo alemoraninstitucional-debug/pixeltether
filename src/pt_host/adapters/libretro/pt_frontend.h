@@ -34,11 +34,13 @@ int pt_fe_run_frame(struct pt_fe *f);    /* one frame, synchronous (headless / t
 void pt_fe_set_input(struct pt_fe *f, uint32_t pad);   /* libretro joypad bits B Y Sel Start U D L R A X L R */
 /* bind an external atomic pad word sampled right before each retro_run (lock-free UI input); NULL = internal */
 void pt_fe_bind_input(struct pt_fe *f, const uint32_t *atomic_pad);
+/* the same for the two analog sticks (N64): left x | left y << 16 | right x << 32 | right y << 48, each int16, down / right positive */
+void pt_fe_bind_sticks(struct pt_fe *f, const uint64_t *atomic_sticks);
 /* optional callback invoked immediately when a new video frame is published to the triple buffer */
 void pt_fe_set_frame_cb(struct pt_fe *f, void (*cb)(void *ctx), void *ctx);
 
 /* newest frame not yet returned, copied tightly packed into dst: fmt 0 = RGB565, 1 = RGBA bytes (from XRGB8888).
- * Returns 1 and fills the out values, 0 = nothing new / dst too small. aspect1000 = display aspect * 1000. */
+ * Returns 1 and fills the out values, 0 = nothing new, -1 = dst is too small for it (w, h, fmt say what it takes). aspect1000 = display aspect * 1000. */
 int pt_fe_frame(struct pt_fe *f, void *dst, size_t cap, unsigned *w, unsigned *h, int *fmt, unsigned *aspect1000);
 /* stereo frames copied into dst (interleaved int16); non-blocking */
 size_t pt_fe_audio_read(struct pt_fe *f, int16_t *dst, size_t frames);

@@ -204,6 +204,27 @@
                     </com.google.android.material.card.MaterialCardView>
                 </io.pixeltether.room.TileGrid>
 
+                <TextView
+                    style="@style/PT.SectionLabel"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp"
+                    android:text="@string/settings_gfx" />
+
+                <io.pixeltether.room.TileGrid
+                    android:id="@+id/gfxGroup"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp" />
+
+                <TextView
+                    android:id="@+id/gfxNote"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="@string/gfx_note"
+                    android:textSize="13sp" />
+
                 <io.pixeltether.room.TileGrid
                     android:id="@+id/settingsActions"
                     android:layout_width="match_parent"

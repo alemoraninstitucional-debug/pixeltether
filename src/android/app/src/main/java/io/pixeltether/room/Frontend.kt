@@ -27,8 +27,10 @@ object Frontend {
     @JvmStatic external fun close()
     /** wait-free atomic pad write; sampled right before each retro_run (B Y Select Start U D L R A X L R = 0..11) */
     @JvmStatic external fun setInput(pad: Int)
+    /** the analog sticks, packed by [N64Pad.sticks]; same rules as [setInput] */
+    @JvmStatic external fun setSticks(sticks: Long)
     @JvmStatic external fun setFrameCallbackEnabled(on: Boolean)
-    /** newest not yet returned frame (tight rows): 0 = nothing new, else w | h shl 16 | fmt shl 32 | aspect*1000 shl 40;
+    /** newest not yet returned frame (tight rows): 0 = nothing new, < 0 = it needs a buffer of that many bytes, else w | h shl 16 | fmt shl 32 | aspect*1000 shl 40;
      *  fmt 0 = RGB565, 1 = RGBA bytes */
     @JvmStatic external fun frame(buf: java.nio.ByteBuffer): Long
     @JvmStatic external fun audioRead(dst: ShortArray): Int

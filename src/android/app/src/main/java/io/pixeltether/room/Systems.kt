@@ -25,10 +25,10 @@ enum class Sys(
     NES("nes", R.string.name_nes, listOf("nes", "fds", "unf", "unif"), listOf("libfceumm_libretro.so"), 2, 60.0988),
     SNES("snes", R.string.name_snes, listOf("smc", "sfc", "swc", "fig", "bs", "st"), listOf("libsnes9x_libretro.so"), 2, 60.0988),
     NEOGEO("neogeo", R.string.name_neo, listOf("zip", "neo"), listOf("libfbneo_libretro.so"), 2, 59.1856),
-    // SwanStation (src/ptvk, the emulator of the consoles' PS1 cores; here it draws with the processor) behind the lock core; a disc is one file (.chd / .iso / .pbp / .bin) or a .cue next to its .bin
-    PSX("psx", R.string.name_psx, listOf("cue", "bin", "img", "iso", "chd", "pbp", "m3u", "exe"), listOf("libpsxgl_pixeltether_stock.so"), 2, 59.94),
-    // Mupen64Plus-Next (EXPERIMENTAL, consoles only, arm64 devices with the same GPU-type settings): the phone hosts the room as a
-    // relay-only server (up to 4 players, 6-byte pads) but does not play N64 itself yet (no core bundled), so it is not a Play-screen system
+    // SwanStation (src/ptvk, the emulator of the consoles' PS1 cores, on Vulkan or OpenGL: GfxApi) behind the lock core; a disc is one file (.chd / .iso / .pbp / .bin) or a .cue next to its .bin
+    PSX("psx", R.string.name_psx, listOf("cue", "bin", "img", "iso", "chd", "pbp", "m3u", "exe"), emptyList(), 2, 59.94),
+    // parallel-n64 (src/ptvk, the emulator of the consoles' N64 cores, on Vulkan or OpenGL: GfxApi) behind the lock core; rooms of up to
+    // 4 players with 6-byte pads. A linked game needs every player to have the same core, or all of them in Fast
     N64("n64", R.string.sys_n64, listOf("n64", "z64", "v64", "zip"), emptyList(), 4, 60.0),
     // Open lockstep room ("Game room" / "Sala de juego"): relays controller inputs only (up to 4 players, pad_bytes up to 16,
     // no savestate/resync) for native games such as the Melee port; asks for no ROM and the phone does not play in it
@@ -38,8 +38,14 @@ enum class Sys(
     val isGeneric: Boolean get() = this == GENERIC
     /** true when games cannot upload savestates (no PTH_LS_STATE_REQ, hash mismatch logs/events only) */
     val noResync: Boolean get() = this == GENERIC
-    /** false for N64 and Game room: the phone only hosts that room (not offered on the Play screen / pad editor) */
-    val playsOnPhone: Boolean get() = this != N64 && this != GENERIC
+    /** false for the Game room: the phone only hosts that room (not offered on the Play screen / pad editor) */
+    val playsOnPhone: Boolean get() = this != GENERIC
+    /** drawn by the GPU: there is a Vulkan and an OpenGL core of it, chosen by [GfxApi] */
+    val hasGfxApi: Boolean get() = this == PSX || this == N64
+    /** played with an analog stick; its C buttons are the right one ([N64Pad]) */
+    val hasStick: Boolean get() = this == N64
+    /** L2 / R2 are game buttons, so the link key is R3 (the Link button, or a gamepad's right stick click) */
+    val linkOnR3: Boolean get() = this == PSX || this == N64
 
     /** true for the relay rooms: star lockstep (NES, SNES, Neo Geo, PS1, N64, generic Game room) and the GB/GBC serial relay.
      *  In all of them the phone's server runs no emulator; GBA uses gpSP twins */
@@ -55,10 +61,13 @@ enum class Sys(
         NES -> "libnes_pixeltether_libretro.so"
         SNES -> "libsnes_pixeltether_libretro.so"
         NEOGEO -> "libneogeo_pixeltether_libretro.so"
-        PSX -> "libpsxgl_pixeltether_libretro.so"
-        N64 -> "libn64_pixeltether_libretro.so"      // never bundled: the phone does not play N64
+        PSX, N64 -> "lib${id}${GfxApi.suffix(ctx, this)}_pixeltether_libretro.so"
         GENERIC -> ""                                // host-only: native games run on the players' devices
     }
+
+    /** the cores it loads from the same directory */
+    fun extraLibs(ctx: Context): List<String> =
+        if (hasGfxApi) listOf("lib${id}${GfxApi.suffix(ctx, this)}_pixeltether_stock.so") else extra
 
     /** on-screen buttons (libretro bit, label, slot in the button cluster) */
     val buttons: List<PadBtn> get() = when (this) {
@@ -75,7 +84,11 @@ enum class Sys(
             PadBtn(GamepadMap.Y, "□", 6, "square"), PadBtn(GamepadMap.X, "△", 7, "triangle"),
             PadBtn(GamepadMap.L, "L1", 10, "l1"), PadBtn(GamepadMap.R, "R1", 11, "r1"),
             PadBtn(GamepadMap.L2, "L2", 12, "l2"), PadBtn(GamepadMap.R2, "R2", 13, "r2"))
-        N64 -> emptyList()                            // host-only for now: no on-screen pad
+        // the emulator's own pad: libretro B = A, Y = B, L2 = Z; the C buttons are bits of ours that become the right stick
+        N64 -> listOf(PadBtn(GamepadMap.B, "A", 4, "a"), PadBtn(GamepadMap.Y, "B", 5, "b"),
+            PadBtn(N64Pad.C_UP, "C↑", 6, "cu"), PadBtn(N64Pad.C_DOWN, "C↓", 7, "cd"),
+            PadBtn(N64Pad.C_LEFT, "C←", 8, "cl"), PadBtn(N64Pad.C_RIGHT, "C→", 9, "cr"),
+            PadBtn(GamepadMap.L2, "Z", 10, "z"), PadBtn(GamepadMap.L, "L", 11, "l"), PadBtn(GamepadMap.R, "R", 12, "r"))
         GENERIC -> emptyList()                        // host-only: no on-screen pad
     }
 
@@ -141,18 +154,22 @@ object Cores {
     fun resolve(ctx: Context, s: Sys, reason: (String) -> Unit = {}): String? {
         if (s == Sys.NEOGEO) return resolveNeoGeo(ctx, reason)
         val core = File(dir(ctx), s.coreLib(ctx))
-        val need = listOf(core) + s.extra.map { File(dir(ctx), it) }
+        return if (bundled(ctx, listOf(core) + s.extraLibs(ctx).map { File(dir(ctx), it) }, reason)) core.absolutePath else null
+    }
+
+    /** true when every one of [need] is byte for byte the file this app was built with */
+    fun bundled(ctx: Context, need: List<File>, reason: (String) -> Unit = {}): Boolean {
         val exp = expected(ctx)
         for (f in need) {
-            if (!f.isFile) { reason(f.name); return null }
+            if (!f.isFile) { reason(f.name); return false }
             val want = exp[f.name]
-            if (want == null) { reason(f.name); return null }
+            if (want == null) { reason(f.name); return false }
             val key = "${f.absolutePath}:$want"
             if (synchronized(verified) { key in verified }) continue
-            if (sha(f) != want) { reason(f.name); return null }
+            if (sha(f) != want) { reason(f.name); return false }
             synchronized(verified) { verified += key }
         }
-        return core.absolutePath
+        return true
     }
 
     private fun resolveNeoGeo(ctx: Context, reason: (String) -> Unit): String? {

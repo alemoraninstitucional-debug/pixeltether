@@ -406,7 +406,15 @@
     <string name="sys_psx_short">PS1</string>
     <string name="sys_n64_short">N64</string>
     <string name="sys_n64_sub">Experimental</string>
-    <string name="n64_no_local">El celular aún no puede jugar N64: solo será el anfitrión de la sala (hasta 4 consolas del mismo tipo). Todas necesitan el mismo core de N64; N64 Vulkan y N64 OpenGL también enlazan entre sí en Fast, en la mayoría de juegos.</string>
+    <string name="n64_room_note">Con Jugar en este celular, este celular es un jugador más. Para enlazar N64 todos necesitan el mismo core de N64, o todos en Fast (opciones del core), que sirve en la mayoría de juegos. Aún sin probar entre un celular y una consola.</string>
+    <string name="settings_gfx">Gráficos (N64 y PS1)</string>
+    <string name="gfx_auto">Automático</string>
+    <string name="gfx_vulkan">Vulkan</string>
+    <string name="gfx_opengl">OpenGL</string>
+    <string name="gfx_note">Se aplica al próximo juego que abras.</string>
+    <string name="gfx_note_used">Este celular usa %1$s para N64 y %2$s para PS1.</string>
+    <string name="gfx_note_none">Este celular no tiene Vulkan: N64 y PS1 usan OpenGL.</string>
+    <string name="gfx_failed_notice">El último juego cerró la app al iniciar Vulkan, así que este usa OpenGL. Puedes cambiarlo en Ajustes.</string>
     <string name="sys_neo_need_core">Instala el core en Jugar solo</string>
     <string name="cap_badge">%1$dP</string>
     <string name="name_edit_hint">EDITAR</string>

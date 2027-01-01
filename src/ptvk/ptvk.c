@@ -28,6 +28,9 @@
 #define VK_NO_PROTOTYPES
 #include <libretro_vulkan.h>
 #include "ptvk_driver.h"
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
 
 #define SLOTS 4
 
@@ -40,6 +43,12 @@ static void say(const char *f, ...)
 		say_too(f, a);
 		va_end(a);
 	}
+#ifdef __ANDROID__
+	va_start(a, f);
+	__android_log_vprint(ANDROID_LOG_INFO, "ptvk", f, a);
+	va_end(a);
+	return;
+#endif
 	va_start(a, f);
 	fputs("[ptvk] ", stderr);
 	vfprintf(stderr, f, a);
@@ -48,8 +57,7 @@ static void say(const char *f, ...)
 }
 
 /* ---- the real core */
-/* Android gives cores no OpenGL: there it is the processor (the app's own) */
-#if defined(PTVK_GL) && !defined(__ANDROID__)
+#if defined(PTVK_GL)
 #define PTVK_OWN_GL
 #endif
 #if !defined(PTVK_GL) || defined(PTVK_OWN_GL)
@@ -859,6 +867,14 @@ static bool vk_start(void)
 		RETRO_HW_RENDER_INTERFACE_VULKAN, RETRO_HW_RENDER_INTERFACE_VULKAN_VERSION, &V,
 		V.instance, V.gpu, V.device, (PFN_vkGetDeviceProcAddr)given(V.instance, "vkGetDeviceProcAddr"), given, V.queue, V.family,
 		set_image, sync_index, sync_mask, set_cmds, wait_sync, lockq, unlockq, set_signal };
+#ifdef __ANDROID__
+	/* nobody asked before: an app has one driver, and it says itself which version it is */
+	snprintf(driver.gpu, sizeof driver.gpu, "%s, Vulkan %u.%u,", pp.deviceName, VK_VERSION_MAJOR(pp.apiVersion), VK_VERSION_MINOR(pp.apiVersion));
+	driver.build = pp.driverVersion;
+#if defined(PTVK_SYS_N64)
+	tell_link();
+#endif
+#endif
 	say("%s, Vulkan %u.%u, device by %s", pp.deviceName, VK_VERSION_MAJOR(pp.apiVersion), VK_VERSION_MINOR(pp.apiVersion), ok ? "the core" : "ptvk");
 	V.gpu_ms = getenv("PTVK_TEST_GPU") ? atof(getenv("PTVK_TEST_GPU")) : 0;
 	V.ready = true;
@@ -1628,7 +1644,12 @@ static void counters_open(void)
 		a.type = what[i].type;
 		a.config = what[i].config;
 		a.exclude_kernel = a.exclude_hv = 1;
+#ifdef __ANDROID__	/* an app that calls it may be ended by the system */
+		C.fd[i] = -1;
+		errno = EPERM;
+#else
 		C.fd[i] = (int)syscall(SYS_perf_event_open, &a, 0, -1, -1, 0);
+#endif
 		if (C.fd[i] < 0 && !C.why)
 			C.why = errno;
 		if (C.fd[i] < 0 || read(C.fd[i], &C.last[i], sizeof C.last[i]) != sizeof C.last[i])

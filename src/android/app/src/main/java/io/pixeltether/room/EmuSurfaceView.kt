@@ -126,6 +126,9 @@ class EmuSurfaceView @JvmOverloads constructor(c: Context, a: AttributeSet? = nu
             }
         }
 
+    /** PS1 and N64: the picture takes all the room there is, filtered. Else whole multiples of the system's lines, sharp */
+    @Volatile var smooth = false
+
     private val renderer = EmuRenderer()
 
     init {
@@ -142,7 +145,7 @@ class EmuSurfaceView @JvmOverloads constructor(c: Context, a: AttributeSet? = nu
 
     private inner class EmuRenderer : Renderer {
         private val quad = GlQuad()
-        private val buf: ByteBuffer = ByteBuffer.allocateDirect(1024 * 1024 * 4).order(ByteOrder.nativeOrder())
+        private var buf: ByteBuffer = ByteBuffer.allocateDirect(1024 * 1024 * 4).order(ByteOrder.nativeOrder())
         private var texId = 0
         private var texW = 0
         private var texH = 0
@@ -157,7 +160,7 @@ class EmuSurfaceView @JvmOverloads constructor(c: Context, a: AttributeSet? = nu
 
         override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
             quad.init()
-            texId = quad.createTexture(nearest = true)
+            texId = quad.createTexture(nearest = !smooth)
             texW = 0; texH = 0; texFmt = -1
             GLES20.glClearColor(0f, 0f, 0f, 1f)
         }
@@ -168,8 +171,13 @@ class EmuSurfaceView @JvmOverloads constructor(c: Context, a: AttributeSet? = nu
         }
 
         override fun onDrawFrame(gl: GL10?) {
-            val r = Frontend.frame(buf)
-            if (r != 0L) {
+            var r = Frontend.frame(buf)
+            if (r < 0L && r > -(64L shl 20)) {
+                buf = ByteBuffer.allocateDirect((-r).toInt()).order(ByteOrder.nativeOrder())
+                texW = 0                                        // (the last picture is gone with the old one)
+                r = Frontend.frame(buf)
+            }
+            if (r > 0L) {
                 val w = (r and 0xFFFF).toInt()
                 val h = ((r shr 16) and 0xFFFF).toInt()
                 val fmt = ((r shr 32) and 0xFF).toInt()
@@ -195,7 +203,7 @@ class EmuSurfaceView @JvmOverloads constructor(c: Context, a: AttributeSet? = nu
             // fit display box aspect-correctly, snapping to an integer multiple of source lines when >= 1x
             var dh = min(availH, W / asp)
             var sc = dh / texH
-            if (sc >= 1f) {
+            if (sc >= 1f && !smooth) {
                 sc = floor(sc)
                 dh = texH * sc
             }

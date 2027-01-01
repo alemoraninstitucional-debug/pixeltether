@@ -17,6 +17,7 @@ static pthread_cond_t FE_IDLE = PTHREAD_COND_INITIALIZER;
 
 /* lock-free latest pad written by the UI thread and sampled immediately before each retro_run() */
 static uint32_t ATOMIC_PAD;
+static uint64_t ATOMIC_STICKS;
 
 /* cached JVM + Frontend.onNativeFrame() callback (called on the emu thread when a new video frame lands) */
 static JavaVM *g_vm;
@@ -145,9 +146,11 @@ JNIEXPORT jstring JNICALL Java_io_pixeltether_room_Frontend_open(JNIEnv *e, jcla
   struct pt_fe_cfg cfg = { core, rom, sys, save, key, lang, opts, fe_log };
   err[0] = 0;
   __atomic_store_n(&ATOMIC_PAD, 0u, __ATOMIC_RELEASE);
+  __atomic_store_n(&ATOMIC_STICKS, 0u, __ATOMIC_RELEASE);
   struct pt_fe *f = pt_fe_open(&cfg, err, sizeof(err));
   if (f) {
     pt_fe_bind_input(f, &ATOMIC_PAD);
+    pt_fe_bind_sticks(f, &ATOMIC_STICKS);
     pt_fe_set_frame_cb(f, on_fe_frame, NULL);
     FE = f;
   }
@@ -211,13 +214,18 @@ JNIEXPORT void JNICALL Java_io_pixeltether_room_Frontend_setInput(JNIEnv *e, jcl
   __atomic_store_n(&ATOMIC_PAD, (uint32_t)pad, __ATOMIC_RELEASE);
 }
 
+JNIEXPORT void JNICALL Java_io_pixeltether_room_Frontend_setSticks(JNIEnv *e, jclass c, jlong sticks)
+{
+  __atomic_store_n(&ATOMIC_STICKS, (uint64_t)sticks, __ATOMIC_RELEASE);
+}
+
 JNIEXPORT void JNICALL Java_io_pixeltether_room_Frontend_setFrameCallbackEnabled(JNIEnv *e, jclass c, jboolean on)
 {
   if (on) cache_jni(e, c);
   __atomic_store_n(&g_frame_cb_on, on ? 1 : 0, __ATOMIC_RELEASE);
 }
 
-/* newest frame not yet returned into the direct buffer: 0 = nothing new, else w | h << 16 | fmt << 32 | aspect*1000 << 40 */
+/* newest frame not yet returned into the direct buffer: 0 = nothing new, < 0 = it needs a buffer of that many bytes, else w | h << 16 | fmt << 32 | aspect*1000 << 40 */
 JNIEXPORT jlong JNICALL Java_io_pixeltether_room_Frontend_frame(JNIEnv *e, jclass c, jobject buf)
 {
   void *p = buf ? (*e)->GetDirectBufferAddress(e, buf) : NULL;
@@ -226,8 +234,9 @@ JNIEXPORT jlong JNICALL Java_io_pixeltether_room_Frontend_frame(JNIEnv *e, jclas
   int fmt;
   if (!buf || !p || cap <= 0) return 0;
   struct pt_fe *f = fe_acquire();
-  int got = f && pt_fe_frame(f, p, (size_t)cap, &w, &h, &fmt, &asp);
+  int got = f ? pt_fe_frame(f, p, (size_t)cap, &w, &h, &fmt, &asp) : 0;
   if (f) fe_release();
+  if (got < 0) return -(jlong)((size_t)w * h * (fmt ? 4u : 2u));
   if (!got) return 0;
   return (jlong)w | ((jlong)h << 16) | ((jlong)(fmt & 0xFF) << 32) | ((jlong)(asp & 0xFFFFFF) << 40);
 }

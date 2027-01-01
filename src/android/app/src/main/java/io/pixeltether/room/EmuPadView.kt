@@ -25,6 +25,8 @@ import kotlin.math.roundToInt
  */
 open class EmuPadView @JvmOverloads constructor(c: Context, a: AttributeSet? = null) : View(c, a) {
     var onMask: ((Int) -> Unit)? = null
+    /** the analog stick of a system that has one ([Sys.hasStick]): -1..1, right and down positive */
+    var onStick: ((Float, Float) -> Unit)? = null
     /** Called whenever the 8-byte GameCube pad changes (when [layoutId] is [PadLayouts.LAYOUT_GAMECUBE]). */
     var onGameCubePad: ((ByteArray) -> Unit)? = null
 
@@ -350,7 +352,7 @@ open class EmuPadView @JvmOverloads constructor(c: Context, a: AttributeSet? = n
 
     private fun hitPlay(x: Float, y: Float): Int {
         var m = 0
-        val faceReach = if (sys == Sys.NEOGEO) 1.1f else 1.25f
+        val faceReach = if (sys == Sys.NEOGEO || sys == Sys.N64) 1.1f else 1.25f
         var dpad: RenderedControl? = null
         for (c in controls) {
             when (c.spec.kind) {
@@ -540,7 +542,31 @@ open class EmuPadView @JvmOverloads constructor(c: Context, a: AttributeSet? = n
     }
 
     fun release() {
-        if (isGameCube) releaseGc() else setMask(0)
+        if (isGameCube) releaseGc() else { setMask(0); dropStick() }
+    }
+
+    private fun setStick(x: Float, y: Float) {
+        if (x == stickX && y == stickY) return
+        stickX = x; stickY = y
+        onStick?.invoke(x, y)
+        invalidate()
+    }
+
+    private fun dropStick() { stickPtr = MotionEvent.INVALID_POINTER_ID; setStick(0f, 0f) }
+
+    /** The finger that landed on the stick is its own until it is lifted, wherever it goes. */
+    private fun trackStick(e: MotionEvent) {
+        val ctrl = controlById("stick") ?: return
+        val i = e.actionIndex
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN ->
+                if (stickPtr == MotionEvent.INVALID_POINTER_ID && hypot(e.getX(i) - ctrl.cx, e.getY(i) - ctrl.cy) <= ctrl.radius * 1.2f)
+                    stickPtr = e.getPointerId(i)
+            MotionEvent.ACTION_POINTER_UP -> if (e.getPointerId(i) == stickPtr) dropStick()
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> dropStick()
+        }
+        val at = if (stickPtr == MotionEvent.INVALID_POINTER_ID) -1 else e.findPointerIndex(stickPtr)
+        if (at >= 0) { val (x, y) = updateStickFromPointer(ctrl, e.getX(at), e.getY(at)); setStick(x, y) }
     }
 
     private fun setMask(m: Int) {
@@ -651,10 +677,12 @@ open class EmuPadView @JvmOverloads constructor(c: Context, a: AttributeSet? = n
     override fun onTouchEvent(e: MotionEvent): Boolean {
         if (editMode) return onEditTouch(e)
         if (isGameCube) return onGcTouch(e)
+        if (sys.hasStick) trackStick(e)
         val up = e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL
         var m = 0
         if (!up) for (i in 0 until e.pointerCount) {
             if (e.actionMasked == MotionEvent.ACTION_POINTER_UP && i == e.actionIndex) continue
+            if (sys.hasStick && e.getPointerId(i) == stickPtr) continue
             m = m or hitPlay(e.getX(i), e.getY(i))
         }
         setMask(m)
@@ -770,6 +798,10 @@ open class EmuPadView @JvmOverloads constructor(c: Context, a: AttributeSet? = n
                         "a" -> 0x43D1C0
                         "b" -> 0xFF6B8A
                         else -> 0xFFFFFF
+                    } else if (sys == Sys.N64) when (ctrl.spec.id) {
+                        "a" -> 0x5B8CFF
+                        "b" -> 0x5BD17A
+                        else -> 0xFFCF5A
                     } else 0xFFFFFF
                     fill.color = alphaColor(if (on(ctrl.spec.bit)) 0xCC else 0x5A, rgb)
                     c.drawCircle(ctrl.cx, ctrl.cy, r, fill)

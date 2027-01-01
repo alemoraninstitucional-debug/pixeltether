@@ -4,7 +4,7 @@
 #   n64gl_pixeltether_stock.so   the same parallel-n64 on OpenGL ES 2/3, for consoles without a Vulkan driver   (64-bit only)
 #   psxvk_pixeltether_stock.so   ptvk + SwanStation on Vulkan;  psxgl_pixeltether_stock.so   the same on OpenGL ES
 # Sources: /root/gbl/stock/{parallel_n64,swanstation} at the commits below, with src/ptvk/patches. arm64/armhf: the Debian 10 chroot (glibc 2.28).
-# android-arm64: psxgl alone, for the phone app, which has no OpenGL for cores and lets it draw with the processor (NDK 26.3, API 29).
+# android-arm64: the same four, for the phone app (NDK 26.3, API 29), and the probe, which the app runs from its libraries.
 # PTVK_TEST_BUILD=1: the detailed log (ptvk_trace.h) is always on. Never for a release.
 set -eu
 arch=${1:-x86_64}; V=/root/gbl/v07; ST=/root/gbl/stock; R=/opt/pt-buster
@@ -27,10 +27,11 @@ case $arch in
   arm64)  P=aarch64-linux-gnu-; F="-march=armv8-a+crc -mtune=cortex-a35"; X="platform=unix"; S="CPU_ARCH=aarch64"
           N="ARCH=aarch64 WITH_DYNAREC=aarch64 HAVE_NEON=1 CPUFLAGS='$F -D__NEON_OPT -DARM64 -DDONT_WANT_ARM_OPTIMIZATIONS -idirafter /work/build/$name/work/gl'" ;;
   armhf)  P=arm-linux-gnueabihf-; F="-march=armv7-a -mfpu=neon-vfpv4 -mfloat-abi=hard -mtune=cortex-a35"; X="platform=unix"; S="CPU_ARCH=aarch32"; N= ;;
-  android-arm64) P=/opt/android-sdk/ndk/26.3.11579264/toolchains/llvm/prebuilt/linux-x86_64/bin/; F=; X="platform=unix"; S="CPU_ARCH=aarch64"; N=; run() { bash -c "$1"; }; r=$V
+  android-arm64) P=/opt/android-sdk/ndk/26.3.11579264/toolchains/llvm/prebuilt/linux-x86_64/bin/; F=; X="platform=unix"; S="CPU_ARCH=aarch64"
+    N="ARCH=aarch64 WITH_DYNAREC=aarch64 HAVE_NEON=1 CPUFLAGS='-march=armv8-a+crc -D__NEON_OPT -DARM64 -DDONT_WANT_ARM_OPTIMIZATIONS -idirafter $V/build/$name/work/gl'"; run() { bash -c "$1"; }; r=$V
     mkdir -p "$W/ndk"; for l in pthread rt; do ${P}llvm-ar rc "$W/ndk/lib$l.a"; done      # both are in bionic's libc
     for t in nm objcopy; do ln -sf ${P}llvm-$t "$W/ndk/$t" ; done; ln -sf ${P}ld.lld "$W/ndk/ld"
-    for t in gcc g++; do c=clang; [ $t = gcc ] || c=clang++; printf '#!/bin/sh\nexec %saarch64-linux-android29-%s -Qunused-arguments -Wl,-z,max-page-size=16384 -L%s "$@"\n' $P $c "$W/ndk" > "$W/ndk/$t"; chmod +x "$W/ndk/$t"; done; P=$W/ndk/ ;;
+    for t in gcc g++; do c=clang; [ $t = gcc ] || c=clang++; printf '#!/bin/bash\nexec %saarch64-linux-android29-%s "${@/#-fipa-pta/-Qunused-arguments}" -Qunused-arguments -Wl,-z,max-page-size=16384 -L%s\n' $P $c "$W/ndk" > "$W/ndk/$t"; chmod +x "$W/ndk/$t"; done; P=$W/ndk/ ;;
   *) echo "unknown arch"; exit 2 ;;
 esac
 if [ $arch = arm64 ] || [ $arch = armhf ]; then
@@ -48,7 +49,7 @@ run "cd $r/src/ptvk && ${P}gcc $F -O2 -w -s -std=gnu11 -Iinclude -o $w/ptvk_prob
 one() {	# id define source-folder linker extra-make
   local id=$1 def=$2 src=$3 ld=$4 mk=$5 so gl=:
   # GLES: linked against a stand-in with the real one's name; the library is the console's own, that the frontend draws with
-  [ $id != n64gl ] || gl="${P}nm -u ../$id.o | sed -n 's/.* \\(gl[A-Z][A-Za-z0-9]*\\)\$/void \\1(void){}/p' > ../gles.c; ${P}gcc $F -shared -fPIC -Wl,-soname,libGLESv2.so.2 -o ../libGLESv2.so ../gles.c"
+  [ $id != n64gl ] || [ $arch = android-arm64 ] || gl="${P}nm -u ../$id.o | sed -n 's/.* \\(gl[A-Z][A-Za-z0-9]*\\)\$/void \\1(void){}/p' > ../gles.c; ${P}gcc $F -shared -fPIC -Wl,-soname,libGLESv2.so.2 -o ../libGLESv2.so ../gles.c"
   so=${id}_pixeltether_stock.so
   run "cd $w/work/$src && nice make -j$J $mk $T" > "$W/$src.log" 2>&1 || { echo "BUILD FAILED ($arch $id)"; grep -E "error|undefined" "$W/$src.log" | grep -v "^[a-z0-9-]*g[c+]* -o" | cut -c1-200 | head; return 1; }
   # one object of all the emulator, its retro_* renamed; then ptvk in front, and only ptvk's retro_* seen from outside
@@ -60,11 +61,10 @@ one() {	# id define source-folder linker extra-make
     $gl
     cd $r/src/ptvk; ${P}gcc $F -O3 -Wall -std=gnu11 -fPIC -fvisibility=hidden -Iinclude -idirafter $w/work/gl -D$def ${PTVK_TEST_BUILD:+-DPTVK_TEST_BUILD} -DPTVK_PROBE_FILE='\"$w/ptvk_probe\"' -c ptvk.c -o $w/work/$id-ptvk.o
     ${P}gcc $F -O2 -Wall -std=gnu11 -fPIC -fvisibility=hidden -Iinclude -DPTVK_PROBE_FILE='\"$w/ptvk_probe\"' -c ptvk_driver.c -o $w/work/$id-driver.o
-    ${P}$ld $F ${pg:+$([ $PGO != gen ] || echo -fprofile-generate)} -shared -s -static-libgcc -static-libstdc++ -Wl,--no-undefined -Wl,--version-script=ptvk.T -o $w/$so $w/work/$id-ptvk.o $w/work/$id-driver.o $w/work/$id.o $([ $id != n64gl ] || echo -L$w/work -lGLESv2) -lpthread -ldl -lrt -lm" || { echo "BUILD FAILED ($arch $id: link)"; return 1; }
+    ${P}$ld $F ${pg:+$([ $PGO != gen ] || echo -fprofile-generate)} -shared -s -static-libgcc -static-libstdc++ -Wl,--no-undefined -Wl,--version-script=ptvk.T -o $w/$so $w/work/$id-ptvk.o $w/work/$id-driver.o $w/work/$id.o $([ $id != n64gl ] || { [ $arch = android-arm64 ] && echo -lGLESv3 || echo -L$w/work -lGLESv2; }) $([ $arch != android-arm64 ] || echo -llog) -lpthread -ldl -lrt -lm" || { echo "BUILD FAILED ($arch $id: link)"; return 1; }
   echo "BUILD OK ($arch $id) $(stat -c %s $out/$so) bytes, $(objdump -T $out/$so 2>/dev/null | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1)"
 }
 rc=0
-if [ $arch = android-arm64 ]; then one psxgl "PTVK_SYS_PSX -DPTVK_GL" swanstation gcc "-f Makefile.libretro $X $S"; exit; fi
 if [ $arch != armhf ]; then one n64vk PTVK_SYS_N64 parallel_n64 g++ "$X $N HAVE_PARALLEL=0" & a=$!
   one n64gl "PTVK_SYS_N64 -DPTVK_GL" parallel_n64_gl g++ "$X $N HAVE_PARALLEL=0 FORCE_GLES=1 GL_LIB=-Wl,--unresolved-symbols=ignore-all" & c=$!; fi
 { one psxvk PTVK_SYS_PSX swanstation gcc "-f Makefile.libretro $X $S" && one psxgl "PTVK_SYS_PSX -DPTVK_GL" swanstation gcc "-f Makefile.libretro $X $S"; } & b=$!

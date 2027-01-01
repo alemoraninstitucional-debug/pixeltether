@@ -23,8 +23,8 @@ android {
         applicationId = "io.pixeltether.room"
         minSdk = 29
         targetSdk = 34
-        versionCode = 34
-        versionName = "0.4.27"
+        versionCode = 35
+        versionName = "0.4.28"
         ndk { abiFilters += listOf("arm64-v8a") }
         externalNativeBuild { cmake { arguments += listOf("-DANDROID_STL=none") } }
     }
@@ -64,6 +64,7 @@ android {
             // every core the Play screen loads is verified by sha256 (assets/play_cores.txt): keep the bytes
             keepDebugSymbols += "**/lib*_libretro.so"
             keepDebugSymbols += "**/lib*_stock.so"
+            keepDebugSymbols += "**/libptvk_probe.so"
             // Melee ships inside the APK (tools/build_android.sh checks the packaged bytes against the port build)
             keepDebugSymbols += "**/libmelee.so"
         }

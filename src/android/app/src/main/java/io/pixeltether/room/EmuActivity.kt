@@ -3,6 +3,7 @@ package io.pixeltether.room
 import android.app.Dialog
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Typeface
 import android.hardware.input.InputManager
 import android.media.AudioAttributes
@@ -14,6 +15,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.Process
+import android.view.Gravity
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -95,6 +97,8 @@ class EmuActivity : AppCompatActivity(), InputManager.InputDeviceListener {
                 showOsd(m)
             }
             updateRoomUi()
+            // drawing for about five seconds: the phone's Vulkan can be trusted
+            if (gfxTrial && ++gfxPolls >= 20 && Frontend.measuredFps() > 1.0) gfxWorks()
             if (perfOverlayOn) {
                 val mf = Frontend.measuredFps().let { if (it > 0.1) it else Frontend.fps() }
                 val a = audio
@@ -114,12 +118,14 @@ class EmuActivity : AppCompatActivity(), InputManager.InputDeviceListener {
         sys = Sys.of(intent.getStringExtra(EXTRA_SYS)) ?: run { finish(); return }
         val rom = intent.getStringExtra(EXTRA_ROM) ?: run { finish(); return }
         padInput = PadInput(this)
-        padInput.triggers = sys == Sys.PSX
+        padInput.triggers = sys.linkOnR3
+        padInput.sticks = sys.hasStick
         root = findViewById(R.id.root)
         surface = findViewById(R.id.surface); pad = findViewById(R.id.pad); menuBtn = findViewById(R.id.menuBtn)
         linkBtn = findViewById(R.id.linkBtn); roomStartBtn = findViewById(R.id.roomStartBtn)
         osdText = findViewById(R.id.osdText); perfOverlay = findViewById(R.id.perfOverlay)
         pad.sys = sys
+        surface.smooth = sys.hasGfxApi
         padEditor = PadEditorController(
             activity = this,
             root = root,
@@ -133,10 +139,12 @@ class EmuActivity : AppCompatActivity(), InputManager.InputDeviceListener {
             },
         )
         menuBtn.setOnClickListener { openMenu() }
+        placeMenu(resources.configuration)
         linkBtn.setOnClickListener { triggerLink() }
         roomStartBtn.setOnClickListener { RoomService.send(this, RoomService.ACTION_START) }
         updateRoomUi()
         pad.onMask = { m -> touchMask = m; sendInput() }
+        pad.onStick = { x, y -> touchX = x; touchY = y; sendInput() }
         perfOverlayOn = RoomPrefs.perfOverlay(this)
         perfOverlay.visibility = if (perfOverlayOn) View.VISIBLE else View.GONE
         Focus.watch(window.decorView)
@@ -153,23 +161,33 @@ class EmuActivity : AppCompatActivity(), InputManager.InputDeviceListener {
         folderName?.let { n -> SaveFolder.read(this, n)?.let { b ->
             try { sramFile().writeBytes(b) } catch (_: Exception) {} } }
         // the recompiler needs writable + executable memory: without it the GBA core runs its interpreter
-        val jitOk = if (sys == Sys.GBA || sys == Sys.PSX) NativeHost.jitProbe() else true
+        val jitOk = if (sys == Sys.GBA || sys.hasGfxApi) NativeHost.jitProbe() else true
         val opts = when {
             sys == Sys.GBA && !jitOk -> "gpsp_drc=disabled\n"
             sys == Sys.PSX && !jitOk -> "swanstation_CPU_ExecutionMode=CachedInterpreter\n"      // the interpreter: only links with another interpreter
+            sys == Sys.N64 && !jitOk -> "parallel-n64-cpucore=cached_interpreter\n"
             else -> ""
         }
+        gfxTrial = sys.hasGfxApi && GfxApi.vulkan(this, sys)
+        if (gfxTrial) GfxApi.trying(this)
         val lang = if (Locale.getDefault().language == "es") 3 else 0
         val err = Frontend.open(core, rom, systemDir(this).absolutePath, saveDir(this, sys).absolutePath,
             intent.getStringExtra(EXTRA_KEY) ?: "game", lang, opts)
+        if (err != null) gfxWorks()
         if (err != null) { Toast.makeText(this, getString(R.string.play_open_failed, err), Toast.LENGTH_LONG).show(); finish(); return }
         open = true
+        if (sys.hasGfxApi && GfxApi.takeFailedNotice(this)) showOsd(getString(R.string.gfx_failed_notice), 6000)
         if (sys == Sys.GBA && !jitOk && !RoomPrefs.drcWarned(this)) {
             RoomPrefs.setDrcWarned(this)
             showOsd(getString(R.string.drc_unavailable_notice), 5000)
         }
         menuBtn.requestFocus()
     }
+
+    /** a Vulkan game is starting: if the app ends before [gfxWorks], the next one uses OpenGL (GfxApi) */
+    private var gfxTrial = false
+    private var gfxPolls = 0
+    private fun gfxWorks() { if (gfxTrial) { gfxTrial = false; GfxApi.works(this) } }
 
     private fun setSustainedPerformance(on: Boolean) {
         val pm = getSystemService(PowerManager::class.java)
@@ -258,6 +276,7 @@ class EmuActivity : AppCompatActivity(), InputManager.InputDeviceListener {
             getSystemService(InputManager::class.java).unregisterInputDeviceListener(this)
             padInput.clear(); pad.release(); touchMask = 0; linkPulseMask = 0; r2PadMask = 0; sendInput()
             stopRunning()
+            gfxWorks()
             Frontend.saveSram()                                  // the app may be killed while in the background
             copySramToFolder()
             menuDialog?.dismiss()
@@ -290,9 +309,9 @@ class EmuActivity : AppCompatActivity(), InputManager.InputDeviceListener {
         main.postDelayed(hideOsd, durationMs)
     }
 
-    /** libretro pad bit that toggles link mode: R2 (13), but L2 / R2 are game buttons on a PS1 pad, so R3 (15) there */
-    private val linkBit get() = if (sys == Sys.PSX) GamepadMap.R3 else GamepadMap.R2
-    private val linkKey get() = if (sys == Sys.PSX) KeyEvent.KEYCODE_BUTTON_THUMBR else KeyEvent.KEYCODE_BUTTON_R2
+    /** libretro pad bit that toggles link mode: R2 (13), but L2 / R2 are game buttons on PS1 and N64, so R3 (15) there */
+    private val linkBit get() = if (sys.linkOnR3) GamepadMap.R3 else GamepadMap.R2
+    private val linkKey get() = if (sys.linkOnR3) KeyEvent.KEYCODE_BUTTON_THUMBR else KeyEvent.KEYCODE_BUTTON_R2
 
     /** Pulses libretro JOYPAD_R2 (bit 13; R3 on PS1) so gpSP / Gambatte / ptlock toggle link mode just like on a console. */
     private fun triggerLink() {
@@ -307,10 +326,20 @@ class EmuActivity : AppCompatActivity(), InputManager.InputDeviceListener {
 
     // ---- input (lock-free atomic shared pad sampled immediately before each retro_run)
 
+    private var touchX = 0f
+    private var touchY = 0f
+    private var sentSticks = 0L
+
     private fun sendInput() {
         if (!open) return
-        val m = touchMask or padInput.mask or linkPulseMask or r2PadMask
-        if (m != sentMask) { sentMask = m; Frontend.setInput(m) }
+        val m = touchMask or (if (sys == Sys.N64) N64Pad.fromGamepad(padInput.mask) else padInput.mask) or linkPulseMask or r2PadMask
+        if (sys.hasStick) {
+            val touched = touchX != 0f || touchY != 0f
+            val st = N64Pad.sticks(m, if (touched) touchX else padInput.leftX, if (touched) touchY else padInput.leftY, padInput.rightX, padInput.rightY)
+            if (st != sentSticks) { sentSticks = st; Frontend.setSticks(st) }
+        }
+        val b = m and 0xFFFF
+        if (b != sentMask) { sentMask = b; Frontend.setInput(b) }
     }
 
     private fun isPad(e: KeyEvent) = GamepadMap.isPadSource(e.source) ||
@@ -427,6 +456,18 @@ class EmuActivity : AppCompatActivity(), InputManager.InputDeviceListener {
     }
 
     // ---- menu (does not pause the emulation)
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        placeMenu(newConfig)
+    }
+
+    /** PS1 and N64 on a phone held sideways: R2 / R is in the corner, so the menu goes to the middle */
+    private fun placeMenu(c: Configuration) {
+        if (!sys.hasGfxApi) return
+        val side = if (c.orientation == Configuration.ORIENTATION_LANDSCAPE) Gravity.CENTER_HORIZONTAL else Gravity.END
+        menuBtn.layoutParams = (menuBtn.layoutParams as FrameLayout.LayoutParams).apply { gravity = Gravity.TOP or side }
+    }
 
     private fun openMenu() {
         if (menuDialog?.isShowing == true || padEditor?.isOpen == true || isFinishing || !open) return

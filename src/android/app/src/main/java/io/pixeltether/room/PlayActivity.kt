@@ -62,6 +62,23 @@ class PlayActivity : PadActivity() {
             refs.isNotEmpty() && refs.all { File(list.parentFile, it.substringAfterLast('/')).isFile }
         } catch (_: Exception) { false }
 
+        /** the game inside a .zip: N64 cores take it unpacked. It stays next to the copy, which tells whether it is still the same */
+        private fun unzip(zip: File, exts: List<String>): File? = try {
+            java.util.zip.ZipFile(zip).use { z ->
+                val e = z.entries().asSequence().firstOrNull { !it.isDirectory && it.name.substringAfterLast('.', "").lowercase().let { x -> x != "zip" && x in exts } }
+                if (e == null || e.size !in 1..(128L shl 20)) null else {
+                    val out = File(zip.path.removeSuffix(".zip") + "." + e.name.substringAfterLast('.').lowercase())
+                    if (out.length() != e.size || out.lastModified() < zip.lastModified()) {
+                        val tmp = File(out.path + ".part")
+                        z.getInputStream(e).use { i -> tmp.outputStream().use { o -> i.copyTo(o, 65536) } }
+                        out.delete()
+                        if (!tmp.renameTo(out)) tmp.delete()
+                    }
+                    out.takeIf { it.isFile }
+                }
+            }
+        } catch (_: Exception) { null }
+
         private fun safe(s: String) = s.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80)
 
         /** Validates, caches [u] if needed, verifies the core for [s], and launches [EmuActivity]. */
@@ -81,11 +98,13 @@ class PlayActivity : PadActivity() {
                 Toast.makeText(activity, R.string.play_bios_needed, Toast.LENGTH_LONG).show()
             val dlg = MaterialAlertDialogBuilder(activity).setMessage(R.string.play_loading).setCancelable(false).create().also { it.show() }
             onDialog(dlg)
-            val dst = File(activity.filesDir, "play/${s.id}/roms/${safe(name)}")
+            val dst = File(activity.filesDir, "play/${s.id}/roms/${safe(name.substringBeforeLast('.'))}.$ext")
             val app = activity.applicationContext
             Thread {
                 val core = Cores.resolve(app, s)
-                val ok = if (core != null) (copyTo(app, u, dst) || dst.isFile) else false       // lost permission: the copy made earlier still plays
+                val copied = if (core != null) (copyTo(app, u, dst) || dst.isFile) else false   // lost permission: the copy made earlier still plays
+                val game = if (copied && s == Sys.N64 && ext == "zip") unzip(dst, s.exts) else dst
+                val ok = copied && game != null
                 activity.runOnUiThread {
                     try { dlg.dismiss() } catch (_: Exception) {}
                     onDialog(null)
@@ -97,7 +116,7 @@ class PlayActivity : PadActivity() {
                         Toast.makeText(activity, R.string.play_psx_cue_bin, Toast.LENGTH_LONG).show(); return@runOnUiThread
                     }
                     activity.startActivity(Intent(activity, EmuActivity::class.java).putExtra(EmuActivity.EXTRA_SYS, s.id)
-                        .putExtra(EmuActivity.EXTRA_ROM, dst.absolutePath).putExtra(EmuActivity.EXTRA_KEY, safe(name.substringBeforeLast('.')))
+                        .putExtra(EmuActivity.EXTRA_ROM, game!!.absolutePath).putExtra(EmuActivity.EXTRA_KEY, safe(name.substringBeforeLast('.')))
                         .putExtra(EmuActivity.EXTRA_NAME, name))
                 }
             }.start()
@@ -235,7 +254,7 @@ class PlayActivity : PadActivity() {
         var targetView: View? = null
         var neoView: View? = null
         for (s in Sys.values()) {
-            if (!s.playsOnPhone) continue            // N64: the phone only hosts that room
+            if (!s.playsOnPhone) continue            // the Game room: the phone only hosts it
             if (s == Sys.NEOGEO && !neoReady) {
                 val dl = Tiles.make(this, sysIcon(s), getString(s.nameRes), getString(R.string.play_neo_download)) { downloadNeoGeo() }
                 Tiles.setEnabled(dl, !neoBusy)

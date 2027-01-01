@@ -33,6 +33,39 @@ class SettingsActivity : PadActivity() {
             }
         }
 
+        val gfxGroup = findViewById<TileGrid>(R.id.gfxGroup)
+        val apis = listOf(
+            Triple(GfxApi.AUTO, R.drawable.ic_tile_settings, R.string.gfx_auto),
+            Triple(GfxApi.VULKAN, R.drawable.ic_tile_perf, R.string.gfx_vulkan),
+            Triple(GfxApi.OPENGL, R.drawable.ic_tile_cores, R.string.gfx_opengl)
+        )
+        val apiTiles = ArrayList<MaterialCardView>()
+        val gfxNote = findViewById<android.widget.TextView>(R.id.gfxNote)
+        fun renderApi() {
+            val vk = GfxApi.hasVulkan(this)
+            val cur = GfxApi.setting(this)
+            for ((i, a) in apis.withIndex()) {
+                val label = getString(a.third)
+                Tiles.setTitle(apiTiles[i], if (a.first == cur) "✓ $label" else label)
+                apiTiles[i].isSelected = a.first == cur
+                Tiles.setEnabled(apiTiles[i], a.first != GfxApi.VULKAN || vk)
+            }
+            if (!vk) { gfxNote.setText(R.string.gfx_note_none); return }
+            gfxNote.setText(R.string.gfx_note)
+            Thread {                                         // the first time it tests the phone
+                val (n64, psx) = listOf(Sys.N64, Sys.PSX).map { getString(if (GfxApi.vulkan(applicationContext, it)) R.string.gfx_vulkan else R.string.gfx_opengl) }
+                runOnUiThread {
+                    if (!isDestroyed && GfxApi.setting(this) == cur) gfxNote.text = getString(R.string.gfx_note_used, n64, psx) + " " + getString(R.string.gfx_note)
+                }
+            }.start()
+        }
+        for (a in apis) {
+            val t = Tiles.make(this, a.second, getString(a.third), "") { GfxApi.setSetting(this, a.first); renderApi() }
+            apiTiles += t
+            gfxGroup.addView(t)
+        }
+        renderApi()
+
         findViewById<View>(R.id.configure).setOnClickListener {
             startActivity(Intent(this, ControlsActivity::class.java))
         }
@@ -102,6 +135,7 @@ class SettingsActivity : PadActivity() {
         val padV = (16 * dp).toInt()
         findViewById<View>(R.id.settingsContent).setPadding(sidePad, padV, sidePad, padV)
         Tiles.fitIcons(findViewById(R.id.inputGroup))
+        Tiles.fitIcons(findViewById(R.id.gfxGroup))
         Tiles.fitIcons(findViewById(R.id.settingsActions))
     }
 }

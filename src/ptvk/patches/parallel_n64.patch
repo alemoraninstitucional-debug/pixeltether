@@ -346,23 +346,23 @@ index 688b689..5ab3c21 100644
  
 +unsigned char* g_mem_window = NULL;
 +
-+#if defined(__linux__) && !defined(__ANDROID__) && defined(__aarch64__)
++#if defined(__linux__) && defined(__aarch64__)
 +#include <stdlib.h>
 +#include <unistd.h>
 +#include <sys/mman.h>
-+#include <sys/syscall.h>
++#include <dlfcn.h>
 +#define MEM_WINDOW_SIZE ((size_t)0x100010000)
 +
 +static void init_mem_window(void* mem_base)
 +{
 +    unsigned char* w;
 +    const char* off = getenv("PT_FASTMEM");
-+    int fd;
++    int fd, (*create)(const char*, unsigned);
 +
 +    if ((off != NULL && off[0] == '0') || sysconf(_SC_PAGESIZE) != 4096)
 +        return;
-+    fd = (int)syscall(SYS_memfd_create, "rdram", 1u /* MFD_CLOEXEC */);
-+    if (fd < 0)
++    create = (int (*)(const char*, unsigned))dlsym(NULL /* RTLD_DEFAULT */, "memfd_create"); /* glibc 2.27, Android 11: older ones end an app that calls it */
++    if (create == NULL || (fd = create("rdram", 1u /* MFD_CLOEXEC */)) < 0)
 +        return;
 +    w = (unsigned char*)mmap(NULL, MEM_WINDOW_SIZE, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
 +    if (w != MAP_FAILED) {
@@ -2135,7 +2135,7 @@ index b5f28ad..1f91e5f 100644
  #define HOST_BTREG 19 /* callee-save */
  #define EXCLUDE_REG 29 /* FP */
 +#define WINDOW_REG 28 /* g_mem_window */
-+#if defined(__linux__) && !defined(__ANDROID__) && !defined(RECOMP_DBG)
++#if defined(__linux__) && !defined(RECOMP_DBG)
 +#define MEM_WINDOW 1 /* memory without a look at the map */
 +#endif
  #if defined(__APPLE__)
@@ -9328,3 +9328,42 @@ index cf1a624..d41d162 100644
  void vkr_draw_tris(vkr_renderer *_r, int _t, unsigned _v, unsigned _i) { (void)_r; say("drawtris:%d:%u:%u", _t, _v, _i); }
  void vkr_draw_rects(vkr_renderer *_r, int _t, unsigned _v) { (void)_r; say("drawrects:%d:%u", _t, _v); }
  void vkr_draw_line(vkr_renderer *_r, unsigned _v, float _w) { (void)_r; say("drawline:%u:%g", _v, _w); }
+--- a/mupen64plus-video-gliden64/src/Graphics/VulkanContext/vk_device.c
++++ b/mupen64plus-video-gliden64/src/Graphics/VulkanContext/vk_device.c
+@@ -235,10 +235,16 @@
+    memset(&query, 0, sizeof(query));
+    eds3_have.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT;
+    interlock_have.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_INTERLOCK_FEATURES_EXT;
+-   eds3_have.pNext = &interlock_have;
+    query.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+-   query.pNext = &eds3_have;
+-   if (features2)
++   /* only what the driver knows: some end the program at a structure they do not */
++   if (have_extension(ext, n_ext, VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME))
++      query.pNext = &eds3_have;
++   if (have_extension(ext, n_ext, VK_EXT_FRAGMENT_SHADER_INTERLOCK_EXTENSION_NAME))
++   {
++      interlock_have.pNext = query.pNext;
++      query.pNext = &interlock_have;
++   }
++   if (features2 && query.pNext)
+       features2(gpu, &query);
+ 
+    /* blending and depth clamp as dynamic state take them out of the pipeline
+diff --git a/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/opengl_UnbufferedDrawer.c b/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/opengl_UnbufferedDrawer.c
+--- a/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/opengl_UnbufferedDrawer.c
++++ b/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/opengl_UnbufferedDrawer.c
+@@ -33,10 +33,9 @@
+ 	const SPVertex *v = _params->vertices;
+ 
+ 	attrib(d, GLI_TRI_ATTRIB_POSITION, 4, GL_FLOAT, sizeof(SPVertex), &v->x);
+-	if (combiner->ops->usesShade(combiner))
+-		attrib(d, GLI_TRI_ATTRIB_COLOR, 4, GL_FLOAT, sizeof(SPVertex), _params->flatColors ? &v->flat_r : &v->r);
+-	else
+-		gli_gl_attribs_enable(d->attribs, GLI_TRI_ATTRIB_COLOR, 0);
++	/* always: the blender's fog reads the shade alpha, whatever the
++	 * combiner uses, and an array turned off reads as an alpha of 1 */
++	attrib(d, GLI_TRI_ATTRIB_COLOR, 4, GL_FLOAT, sizeof(SPVertex), _params->flatColors ? &v->flat_r : &v->r);
+ 	if (combiner->ops->usesTexture(combiner))
+ 		attrib(d, GLI_TRI_ATTRIB_TEXCOORD, 2, GL_FLOAT, sizeof(SPVertex), &v->s);
+ 	else
