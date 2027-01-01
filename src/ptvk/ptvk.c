@@ -56,7 +56,7 @@ static void say(const char *f, ...)
 #define PTVK_OWN
 #endif
 struct kv { const char *key, *value; };
-#define PTVK_VERSION "1.6.3"
+#define PTVK_VERSION "1.6.4"
 #if defined(PTVK_SYS_N64)
 #define WHAT "N64"
 #ifdef PTVK_GL
@@ -546,16 +546,25 @@ static bool our_file(char *path, size_t n, const char *name)
 #define PLAN_VERSION PTVK_VERSION
 #endif
 static struct { int from, fails, plain; unsigned drawn; bool armed; } B;
+/* The driver in use. SP Kit can bring a newer one under the same file name, and the failures of the old one are not the new one's */
+#define MALISX2_081 0xebed737bu	/* malisx2 0.8.1, which every console had up to 1.6.3: the same key and link identity as there */
+static const char *driver_key(char *key, size_t n)
+{
+	int k = snprintf(key, n, "%s own-first %s %s", PLAN_VERSION, driver.lib, driver.gpu);
+	if (driver.build && driver.build != MALISX2_081 && k > 0 && (size_t)k < n)
+		snprintf(key + k, n - k, " %08x", driver.build);
+	return key;
+}
 static void plan_write(void)
 {
-	char path[1024], tmp[1032];
+	char path[1024], tmp[1032], key[1024];
 	FILE *f;
 	if (!our_file(path, sizeof path, PLAN_FILE))
 		return;
 	sprintf(tmp, "%s.new", path);
 	if (!(f = fopen(tmp, "w")))
 		return;
-	fprintf(f, "%s own-first %s %s\n%d %d %d\n", PLAN_VERSION, driver.lib, driver.gpu, B.from, B.fails, B.plain);
+	fprintf(f, "%s\n%d %d %d\n", driver_key(key, sizeof key), B.from, B.fails, B.plain);
 	fflush(f);
 	fsync(fileno(f));
 	if (fclose(f) || rename(tmp, path))
@@ -567,8 +576,8 @@ static void plan_read(void)
 	FILE *f;
 	if (!our_file(path, sizeof path, PLAN_FILE) || !(f = fopen(path, "r")))
 		return;
-	snprintf(key, sizeof key, "%s own-first %s %s\n", PLAN_VERSION, driver.lib, driver.gpu);
-	if (!fgets(had, sizeof had, f) || strcmp(had, key) || fscanf(f, "%d %d %d", &B.from, &B.fails, &B.plain) != 3)
+	driver_key(key, sizeof key);
+	if (!fgets(had, sizeof had, f) || (had[strcspn(had, "\n")] = 0, strcmp(had, key)) || fscanf(f, "%d %d %d", &B.from, &B.fails, &B.plain) != 3)
 		B.from = B.fails = B.plain = 0;
 	fclose(f);
 }
@@ -623,12 +632,15 @@ static void tell_link(void)
 		const char *c = driver.gpu, *end = strrchr(c, ',');	/* its last part is the memory */
 		for (; *c && c != end; c++)
 			x = (x ^ (uint8_t)*c) * 16777619u;
+		if (driver.build && driver.build != MALISX2_081)	/* another driver, or another version of it, need not draw the same */
+			x = (x ^ driver.build) * 16777619u;
 		snprintf(id, sizeof id, "%06x", x & 0xffffff);
 #ifdef PTVK_GL
 		id[0] = 'G';	/* the same GPU does not draw the same with the other driver */
 #endif
 	}
 	setenv("PTVK_N64_GPU", id, 1);
+	say("for the link, this GPU and driver are %s (driver build %08x)", id, driver.build);
 }
 #endif
 #ifdef PTVK_GL

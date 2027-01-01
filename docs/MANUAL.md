@@ -1,4 +1,4 @@
-# PixelTether — Manual (console app v0.10.26)
+# PixelTether — Manual (console app v0.10.27)
 
 **Plug & Play & Transfer** · For GB/GBC/GBA, NES, SNES, Neo Geo, N64 and PS1 games · English first, [Español abajo](#español)
 
@@ -17,7 +17,7 @@ Wi-Fi, and so that two consoles can play the same NES, SNES, Neo Geo, N64 or PS1
 **Pixelthe**, greets you on the Connection status screen and warns you about risky cables.
 
 ### 2. Install
-- **muOS**: install `PixelTether-v0.10.26.muxapp` from *Applications > Archive Manager*.
+- **muOS**: install `PixelTether-v0.10.27.muxapp` from *Applications > Archive Manager*.
 - **PortMaster firmwares** (ArkOS, dArkOS, ROCKNIX, Knulli, AmberELEC, UnofficialOS...): copy `pixeltether.zip` into
   PortMaster's `autoinstall` folder, or unzip it into the ports folder. Paths per firmware:
   [README > Install by firmware](../README.md#install-by-firmware).
@@ -99,7 +99,7 @@ enlace. Dos vienen con la app: **gpSP PixelTether** (GBA, *Two local GBAs*) y **
 mascota, **Pixelthe**, te saluda en la pantalla de Estado de la conexión y te avisa de los cables peligrosos.
 
 ### 2. Instalar
-- **muOS**: instala `PixelTether-v0.10.26.muxapp` desde *Aplicaciones > Archive Manager*.
+- **muOS**: instala `PixelTether-v0.10.27.muxapp` desde *Aplicaciones > Archive Manager*.
 - **Firmwares con PortMaster** (ArkOS, dArkOS, ROCKNIX, Knulli, AmberELEC, UnofficialOS...): copia `pixeltether.zip`
   a la carpeta `autoinstall` de PortMaster, o descomprímelo en la carpeta de ports. Rutas por firmware:
   [README > Instalación por firmware](../README.md#instalación-por-firmware).

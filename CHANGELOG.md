@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.10.27 — 2027-01-01 (tested on PC, not run on a console)
+
+Install screen and README: SP Kit 1.1.4 does not need PixelTether first; after adding cores, its "Instalar marcos" again. ptvk_probe also says the driver's build. Documents up to date.
+
+## n64vk-v1.6.4 — 2027-01-01 (tested on PC, not run on a console)
+
+ptvk_probe reads the GNU build id of the library that vkCmdDraw is in (driverVersion if it has none); it goes into what linked N64 consoles compare and into the record of failed starts.
+SP Kit 1.1.4 can change its driver and keep the file's name. malisx2 0.8.1 (build ebed737b) keeps the identity it had, so 1.6.0 to 1.6.3 still link with it; other drivers need 1.6.4 on both.
+
+## psxvk-v1.6.4 — 2027-01-01 (tested on PC, not run on a console)
+
+The record of failed starts tells drivers apart by their build, as in n64vk-v1.6.4. Emulation and link unchanged.
+
 ## psxgl-v1.6.3 — 2027-01-01 (1.6.2 was a test build, never published. Tested on PC and, under QEMU, with muOS's own Pickles and RetroArch; then run on an RG34XX-SP: its owner reports much better emulation, no input lag, no figures)
 
 Mali's driver makes a buffer bound as SSBO uncached for the CPU, for good (kbase flags 0x280f): the frontend took ~45 ms to read a 640x480 picture. The shader writes one buffer and the GPU copies it to another, GL_DYNAMIC_DRAW and never an SSBO (0x300f).

@@ -117,7 +117,7 @@ static int probe_file(char *path, size_t n)
 
 static int try_driver(const char *dir, struct ptvk_driver *d, void (*log)(const char *))
 {
-	char exe[700], out[128] = "", why[64];
+	char exe[700], out[192] = "", why[64];
 	char *const argv[] = { exe, (char *)"--candidate", d->lib, d->icd, d->pre, (char *)(d->direct ? "1" : "0"), NULL };
 	int p[2], st = 0, code;
 	size_t n = 0;
@@ -174,6 +174,10 @@ static int try_driver(const char *dir, struct ptvk_driver *d, void (*log)(const 
 	if (code == 50) {
 		kill(pid, SIGKILL);
 		while (waitpid(pid, &st, 0) < 0 && errno == EINTR) ;
+	}
+	{
+		const char *b = strstr(out, "\nbuild ");
+		d->build = b ? (unsigned)strtoul(b + 7, NULL, 16) : 0;
 	}
 	out[strcspn(out, "\n")] = 0;
 	if (code == 50)

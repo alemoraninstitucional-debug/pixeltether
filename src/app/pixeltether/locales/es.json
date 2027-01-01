@@ -191,7 +191,7 @@
   "cores.not_downloaded": "Sin descargar: {list}. Puedes hacerlo después desde aquí.",
   "cores.online_failed": "No se pudo buscar más cores: {why} Solo se instalan los que ya tiene la app.",
   "cores.download_failed": "No se descargó: {list}. Vuelve a intentarlo desde aquí.",
-  "cores.spkit_order": "Instala primero los cores aquí y después abre SP Kit para poner los overlays.",
+  "cores.spkit_order": "¿Usas SP Kit? Después de añadir cores, ábrelo y pulsa Instalar marcos.",
   "cores.missing_prompt": "Falta un core instalado: {list}. Los juegos asignados a él no se abrirán. ¿Repararlo ahora?",
   "cores.update_desc": "Actualiza los cores instalados a las versiones incluidas en este paquete.",
   "cores.restore_desc": "Devuelve los cores y ajustes predeterminados originales que se guardaron antes de la instalación.",

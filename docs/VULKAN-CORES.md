@@ -1,7 +1,7 @@
 # Vulkan cores: N64 and PS1, and both on OpenGL
 
 Source of two emulators that draw with Vulkan, for consoles that have a Vulkan driver, and with OpenGL ES for those that have none.
-First released on 2026-12-31; 1.5.0 is the version where PS1 links; 1.6.3 is the newest. All four have been run on one
+First released on 2026-12-31; 1.5.0 is the version where PS1 links; the newest are 1.6.4 on Vulkan and 1.6.3 on OpenGL. All four have been run on one
 console (RG34XX-SP: H700, Mali-G31), not linked: with 1.6.3 its owner reports much better emulation and no input lag, without figures. None has run on an RK3326. Where nothing else is said, what is below was checked on a PC, on software Vulkan drivers, and on ARM under QEMU.
 
 | Core | Emulator | Link play |
@@ -68,6 +68,9 @@ GLideN64 copies pictures back to the N64's memory, and two kinds of GPU do not d
 frames and buttons on two drivers, the N64's memory differed in 13 of 16 games with the copies and in 3 without. So the
 GPU and its driver, Vulkan or OpenGL, are part of what both consoles must share, unless both use *Fast*. The games that keep their copies in *Fast*, or
 write pictures to memory anyway, always need the same GPU: Banjo-Kazooie, Banjo-Tooie, Conker, Donkey Kong 64, Mario Kart 64, Paper Mario and Perfect Dark.
+
+On Vulkan the driver is told by its build (1.6.4): the GNU build id of the library that draws, never its file name, which SP Kit keeps when it updates it.
+malisx2 0.8.1 has the identity it had before, so 1.6.0 to 1.6.3 link with 1.6.4 on it; on another driver both consoles need 1.6.4. On OpenGL only the GPU's name is compared.
 
 `n64vk` and `n64gl` in *Fast*, from one saved state and 700 frames on: the same memory to the bit in the other 10 of 16 games tried, and
 a different one in the 6 of that list that were in the test. While linked, those copies land at a fixed moment, not when the GPU is done.

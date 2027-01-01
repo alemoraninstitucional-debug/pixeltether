@@ -191,7 +191,7 @@
   "cores.not_downloaded": "Not downloaded: {list}. You can do it later from here.",
   "cores.online_failed": "Could not look for more cores: {why} Only the ones the app already has are installed.",
   "cores.download_failed": "Not downloaded: {list}. Try again from here.",
-  "cores.spkit_order": "Install the cores here first, then open SP Kit to add the overlays.",
+  "cores.spkit_order": "Do you use SP Kit? After adding cores, open it and press Instalar marcos (Install overlays).",
   "cores.missing_prompt": "An installed core is missing: {list}. Games assigned to it will not open. Repair it now?",
   "cores.update_desc": "Updates the installed cores to the versions included in this package.",
   "cores.restore_desc": "Puts back the original cores and default settings that were saved before the install.",

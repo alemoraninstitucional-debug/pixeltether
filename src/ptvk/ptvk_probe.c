@@ -1,6 +1,8 @@
 /* ptvk_probe, from SP Kit's vkprobe: dibuja un triangulo con textura en 64x64, lo lee y lo comprueba.
  * 0 = el driver sirve; 2 = no carga; 3 = una llamada fallo; 4 = la imagen no es la esperada. MIT. */
+#define _GNU_SOURCE
 #include <dlfcn.h>
+#include <link.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,6 +20,16 @@ static PFN_vkGetInstanceProcAddr gip; static PFN_vkGetDeviceProcAddr gdp; static
 #define OK(x) do{VkResult r_=(x);if(r_){snprintf(out,outn,"%d in %.80s",r_,#x);return 3;}}while(0)
 static int mt(uint32_t bits,uint32_t want){for(uint32_t i=0;i<mp.memoryTypeCount;i++)if((bits>>i&1)&&(mp.memoryTypes[i].propertyFlags&want)==want)return i;return -1;}
 static int measuring;
+/* Which build of the driver this is, by what the file says of itself (its GNU build id): a newer one may have the same name and
+ * the same GPU. 0: it does not say. (ptvk) */
+static uint32_t build;
+static int build_of(struct dl_phdr_info *o,size_t n,void *at){int i,in=0; (void)n;
+ for(i=0;i<o->dlpi_phnum;i++){const ElfW(Phdr)*h=&o->dlpi_phdr[i]; if(h->p_type==PT_LOAD&&(uintptr_t)at-o->dlpi_addr-h->p_vaddr<h->p_memsz)in=1;}
+ for(i=0;in&&i<o->dlpi_phnum;i++){const ElfW(Phdr)*h=&o->dlpi_phdr[i]; const char*p=(const char*)o->dlpi_addr+h->p_vaddr,*e=p+h->p_memsz; if(h->p_type!=PT_NOTE)continue;
+  while(p+12<=e){const uint32_t*w=(const uint32_t*)p; const unsigned char*d=(const unsigned char*)p+12+((w[0]+3)&~3u); if((const char*)d+w[1]>e)break;
+   if(w[2]==3&&w[0]==4&&!memcmp(p+12,"GNU",4)){uint32_t k,x=2166136261u; for(k=0;k<w[1];k++)x=(x^d[k])*16777619u; build=x; return 1;}
+   p=(const char*)d+((w[1]+3)&~3u);}}
+ return in;}
 static double ms_now(void){struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t); return t.tv_sec*1e3+t.tv_nsec/1e6;}
 int ptvk_probe(void *gipa, char *out, size_t outn){
  gip=(PFN_vkGetInstanceProcAddr)gipa;
@@ -29,7 +41,7 @@ int ptvk_probe(void *gipa, char *out, size_t outn){
  VkPhysicalDeviceProperties pp; GetPhysicalDeviceProperties(P,&pp); GetPhysicalDeviceMemoryProperties(P,&mp);
  snprintf(out,outn,"%s, Vulkan %u.%u, %llu MiB",pp.deviceName,VK_VERSION_MAJOR(pp.apiVersion),VK_VERSION_MINOR(pp.apiVersion),(unsigned long long)mp.memoryHeaps[0].size>>20);
  if(pp.deviceType==VK_PHYSICAL_DEVICE_TYPE_CPU&&!getenv("PTVK_ALLOW_CPU"))return 5;
- float one=1; VkDeviceQueueCreateInfo qi={VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,0,0,0,1,&one}; VkDeviceCreateInfo dc={VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,0,0,1,&qi}; OK(CreateDevice(P,&dc,0,&D));
+ float one=1; VkDeviceQueueCreateInfo qi={VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,0,0,0,1,&one}; VkDeviceCreateInfo dc={VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,0,0,1,&qi}; OK(CreateDevice(P,&dc,0,&D)); dl_iterate_phdr(build_of,(void*)gdp(D,"vkCmdDraw")); if(!build)build=pp.driverVersion;
  DF(GetDeviceQueue) DF(CreateImage) DF(GetImageMemoryRequirements) DF(AllocateMemory) DF(BindImageMemory) DF(CreateImageView) DF(CreateBuffer) DF(GetBufferMemoryRequirements) DF(BindBufferMemory) DF(MapMemory)
  DF(CreateRenderPass) DF(CreateFramebuffer) DF(CreateShaderModule) DF(CreateDescriptorSetLayout) DF(CreatePipelineLayout) DF(CreateGraphicsPipelines) DF(CreateDescriptorPool) DF(AllocateDescriptorSets) DF(UpdateDescriptorSets) DF(CreateSampler)
  DF(CreateCommandPool) DF(AllocateCommandBuffers) DF(BeginCommandBuffer) DF(EndCommandBuffer) DF(CmdPipelineBarrier) DF(CmdCopyBufferToImage) DF(CmdCopyImageToBuffer) DF(CmdBeginRenderPass) DF(CmdEndRenderPass) DF(CmdBindPipeline) DF(CmdBindVertexBuffers) DF(CmdBindDescriptorSets) DF(CmdDraw) DF(QueueSubmit) DF(CreateFence) DF(WaitForFences) DF(ResetFences) DF(DeviceWaitIdle) DF(DestroyDevice)
@@ -97,7 +109,7 @@ int main(int c,char**v){
   alarm(5);
   snprintf(d.lib,sizeof d.lib,"%s",v[2]); snprintf(d.icd,sizeof d.icd,"%s",v[3]); snprintf(d.pre,sizeof d.pre,"%s",v[4]); d.direct=v[5][0]=='1';
   if(!(g=ptvk_open_driver(&d,0)))return 2;
-  r=ptvk_probe(g,o,sizeof o); printf("%s\n",o); fflush(stdout); _exit(r);
+  r=ptvk_probe(g,o,sizeof o); printf("%s\nbuild %08x\n",o,build); fflush(stdout); _exit(r);
  }
  /* by hand: what this console has */
  ssize_t n=readlink("/proc/self/exe",dir,sizeof dir-1); if(n<0)return 1; dir[n]=0; *strrchr(dir,'/')=0;

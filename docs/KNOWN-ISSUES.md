@@ -1,6 +1,6 @@
 # PixelTether — Known issues
 
-Up to date with the console app v0.10.26, the N64 / PS1 cores 1.6.3 and PixelTether Room 0.4.27 (2027-01-01).
+Up to date with the console app v0.10.27, the N64 / PS1 cores 1.6.4 (Vulkan) and 1.6.3 (OpenGL) and PixelTether Room 0.4.27 (2027-01-01).
 
 Evidence labels used in this repository: **local** (x86_64 PC), **QEMU** (ARM user-mode emulation),
 **loopback** (two consoles simulated on one machine with real sockets), **fake firmware tree**, **physical**

@@ -51,8 +51,8 @@ class MissingCore(UITestCase):
 
 class SpKitOrder(UITestCase):
     def test_shown_on_muos_only(self):
-        want = {"es": "Instala primero los cores aquí y después abre SP Kit para poner los overlays.",
-                "en": "Install the cores here first, then open SP Kit to add the overlays."}
+        want = {"es": "¿Usas SP Kit? Después de añadir cores, ábrelo y pulsa Instalar marcos.",
+                "en": "Do you use SP Kit? After adding cores, open it and press Instalar marcos (Install overlays)."}
         for fw, shown in (("muos", True), ("darkos", False)):
             for lang, txt in want.items():
                 with self.subTest(fw=fw, lang=lang), mock.patch.dict(os.environ, {"PIXELTETHER_FIRMWARE": fw}):

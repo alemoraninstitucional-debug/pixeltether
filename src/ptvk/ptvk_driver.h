@@ -7,6 +7,7 @@ struct ptvk_driver {
 	char icd[512];		/* the driver a loader must use ("" = the loader's own choice) */
 	char pre[512];		/* library the driver needs loaded before it ("" = none) */
 	char gpu[128];		/* what the probe saw */
+	unsigned build;		/* which build of the driver, whatever the file is called; 0: not known */
 	int direct;		/* lib is the driver itself: no loader in between */
 	int system;		/* the frontend would find the same driver by itself */
 };
