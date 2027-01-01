@@ -1,5 +1,9 @@
 # Changelog
 
+## android-v0.4.29 — 2027-01-01 (tested on PC and, against GitHub, on an Android emulator; not on a real phone)
+
+The app said it was up to date: it read the first 30 releases, and GitHub puts one day's releases in order of name, so 0.4.28 was 32nd. The newest is found by its android-v tag now.
+
 ## n64gl-v1.6.4 — 2027-01-01 (tested on PC, not run on a console)
 
 On GPUs without OpenGL ES 3.2 and buffer storage (Mesa's Panfrost: ES 3.1) objects with fog could be black: the vertex colour array was off where the combiner does not use it, but fog reads its alpha.

@@ -111,7 +111,7 @@ It has these parts:
 | **Gambatte PixelTether core** (GB/GBC, 1.4.1) | *Direct Link Auto*: the classic serial link plus GBC infrared over an authenticated connection. |
 | **NES / SNES / Neo Geo link cores** (1.5.0) | Installed through *Check for update*: 2-player lockstep link wrapping the stock FCEUmm, Snes9x or FBNeo core (keeps the guest's own `.srm` save untouched during the link). |
 | **N64 and PS1 cores: Vulkan (1.6.4) and OpenGL (N64 1.6.4, PS1 1.6.3)** | Consoles with a Vulkan driver get both, with Vulkan as the default; the others get OpenGL. PS1 Vulkan and PS1 OpenGL link with each other; N64 ones too in *Fast*, in most games. N64 is 64-bit only. *All four were run on an RG34XX-SP, one console alone; linked play is PC-tested only.* See [docs/VULKAN-CORES.md](docs/VULKAN-CORES.md). |
-| **PixelTether Room** (Android, `android-v0.4.28`) | Optional Android 10+ (arm64) app that opens a Wi-Fi Direct room and runs the link server for 2 to 4 players (with the phone optionally playing as Player 1). *GBA rooms are field-tested; the other systems are PC-tested only.* |
+| **PixelTether Room** (Android, `android-v0.4.29`) | Optional Android 10+ (arm64) app that opens a Wi-Fi Direct room and runs the link server for 2 to 4 players (with the phone optionally playing as Player 1). *GBA rooms are field-tested; the other systems are PC-tested only.* |
 
 ### Meet Pixelthe
 
@@ -154,7 +154,7 @@ Get the files from **[Releases](../../releases)** (console app **v0.10.27**):
 - **Cores** (downloaded and installed by *Cores > Install and update cores*, or by hand from their own releases): gpSP,
   Gambatte, NES, SNES, Neo Geo, N64 (Vulkan, OpenGL) and PS1 (Vulkan, OpenGL). **[updates.json](updates.json)** lists the newest release of each one, with its
   link and SHA-256; it is what the app reads. A core gets a new release only when it changes.
-- **Phone rooms (Android):** `PixelTether-Room-android-v0.4.28.apk` (release `android-v0.4.28`, Android 10+, arm64,
+- **Phone rooms (Android):** `PixelTether-Room-android-v0.4.29.apk` (release `android-v0.4.29`, Android 10+, arm64,
   release-signed, self-updating).
 
 Checksums are listed in the release notes.
@@ -614,7 +614,7 @@ cores lack the extra checks).
 <a id="phone-rooms-android"></a>
 ### Phone rooms (Android)
 
-With **PixelTether Room** (`android-v0.4.28`, Android 10+, arm64), an Android phone opens a Wi-Fi Direct room and runs
+With **PixelTether Room** (`android-v0.4.29`, Android 10+, arm64), an Android phone opens a Wi-Fi Direct room and runs
 the link for **2 to 4 players** (2 in some systems) — hosting consoles only, or playing itself as **Player 1**. Rooms for **GBA, GB/GBC,
 NES, SNES, Neo Geo, PS1 and N64**. *GBA rooms field-tested with an RG34XXSP (muOS) and an RG353V (dArkOS) in 2- and
 3-player games; other consoles and phones may behave differently. The other systems' rooms are PC-tested only.*
@@ -623,7 +623,7 @@ NES, SNES, Neo Geo, PS1 and N64**. *GBA rooms field-tested with an RG34XXSP (muO
 **Vulkan** and **OpenGL**. *Tested on an Android emulator only, not on a real phone.* N64 has an on-screen stick and C buttons, or use a gamepad.
 Linking N64 between a phone and a console needs *Fast* on both, and is untested.
 
-- **Install:** download `PixelTether-Room-android-v0.4.28.apk` from **[Releases](../../releases)** and open it (Android
+- **Install:** download `PixelTether-Room-android-v0.4.29.apk` from **[Releases](../../releases)** and open it (Android
   asks once to allow installs). It is release-signed and updates itself (checks `android-v*` releases, verifies SHA-256
   and the signing key, Android confirms).
 - **Open a room:** room name, band (2.4 / 5 GHz), connection quality (Normal / Optimized / Turbo), and whether the
@@ -645,7 +645,7 @@ Linking N64 between a phone and a console needs *Fast* on both, and is untested.
   these are hidden and the speed is back to normal.
 - **Diagnostics:** *Settings > Share room log* sends the log as a file; *Share recording* sends the last link recording
   (and the one of a game with many resyncs).
-- **Trusted cores only:** the phone runs official gpSP builds (0.4.28 bundles 2.3.14 and earlier 2.x builds, so older
+- **Trusted cores only:** the phone runs official gpSP builds (0.4.29 bundles 2.3.14 and earlier 2.x builds, so older
   consoles still join); *Update official cores* fetches newer ones from core releases.
 - **Battery:** a foreground service keeps the room alive; on the first room the app offers to turn off battery
   optimisation (with tips for Xiaomi, Samsung, Huawei).
@@ -887,7 +887,7 @@ Tiene estas partes:
 | **Core Gambatte PixelTether** (GB/GBC, 1.4.1) | *Direct Link Auto*: el enlace serie clásico más el infrarrojo de GBC sobre una conexión autenticada. |
 | **Cores de enlace NES / SNES / Neo Geo** (1.5.0) | Se instalan desde *Buscar actualización*: enlace lockstep de 2 jugadores sobre el core original FCEUmm, Snes9x o FBNeo (mantiene intacto el `.srm` propio del invitado durante el enlace). |
 | **Cores de N64 y PS1: Vulkan (1.6.4) y OpenGL (N64 1.6.4, PS1 1.6.3)** | Las consolas con driver Vulkan reciben los dos, con Vulkan como predeterminado; las demás, OpenGL. PS1 Vulkan y PS1 OpenGL enlazan entre sí; los de N64 también en *Fast*, en la mayoría de juegos. N64 es solo de 64 bits. *Los cuatro se probaron en una RG34XX-SP, sin enlace; el juego en enlace, solo en PC.* Ver [docs/VULKAN-CORES.md](docs/VULKAN-CORES.md) (en inglés). |
-| **PixelTether Room** (Android, `android-v0.4.28`) | App opcional de Android 10+ (arm64) que abre una sala Wi-Fi Direct y corre el servidor de enlace para 2 a 4 jugadores (con el celular jugando opcionalmente como Jugador 1). *Las salas de GBA se probaron en el campo; los demás sistemas, solo en PC.* |
+| **PixelTether Room** (Android, `android-v0.4.29`) | App opcional de Android 10+ (arm64) que abre una sala Wi-Fi Direct y corre el servidor de enlace para 2 a 4 jugadores (con el celular jugando opcionalmente como Jugador 1). *Las salas de GBA se probaron en el campo; los demás sistemas, solo en PC.* |
 
 ### Conoce a Pixelthe
 
@@ -930,7 +930,7 @@ Los archivos están en **[Releases](../../releases)** (app de consola **v0.10.27
 - **Cores** (los descarga e instala *Cores > Instalar y actualizar cores*, o a mano desde sus propias releases): gpSP,
   Gambatte, NES, SNES, Neo Geo, N64 (Vulkan, OpenGL) y PS1 (Vulkan, OpenGL). **[updates.json](updates.json)** lista la versión más nueva de cada uno, con su
   enlace y su SHA-256; es lo que lee la app. Un core solo tiene release nueva cuando cambia.
-- **Salas del celular (Android):** `PixelTether-Room-android-v0.4.28.apk` (release `android-v0.4.28`, Android 10+, arm64,
+- **Salas del celular (Android):** `PixelTether-Room-android-v0.4.29.apk` (release `android-v0.4.29`, Android 10+, arm64,
   firmada con la llave de publicación y con actualización propia).
 
 Las sumas de verificación están en las notas de la versión.
@@ -1408,7 +1408,7 @@ las comprobaciones nuevas).
 <a id="salas-del-celular-android"></a>
 ### Salas del celular (Android)
 
-Con **PixelTether Room** (`android-v0.4.28`, Android 10+, arm64), un celular Android abre una sala Wi-Fi Direct y
+Con **PixelTether Room** (`android-v0.4.29`, Android 10+, arm64), un celular Android abre una sala Wi-Fi Direct y
 corre el enlace para **2 a 4 jugadores** (2 en algunos sistemas) — solo como servidor de las consolas, o jugando él mismo como
 **Jugador 1**. Hay salas de **GBA, GB/GBC, NES, SNES, Neo Geo, PS1 y N64**. *Las de GBA se probaron en el campo con una
 RG34XXSP (muOS) y una RG353V (dArkOS) en partidas de 2 y 3 jugadores; otras consolas y celulares pueden comportarse
@@ -1418,7 +1418,7 @@ distinto. Las salas de los demás sistemas, solo en PC.*
 **Vulkan** y **OpenGL**. *Probado solo en un emulador de Android, no en un celular real.* N64 tiene palanca y botones C en pantalla, o usa un mando.
 Enlazar N64 entre un celular y una consola necesita *Fast* en los dos, y no se ha probado.
 
-- **Instalar:** descarga `PixelTether-Room-android-v0.4.28.apk` desde **[Releases](../../releases)** y ábrela (Android
+- **Instalar:** descarga `PixelTether-Room-android-v0.4.29.apk` desde **[Releases](../../releases)** y ábrela (Android
   pide una vez permitir instalaciones). Está firmada y se actualiza sola (revisa los releases `android-v*`, verifica el
   SHA-256 y la firma, Android confirma).
 - **Abrir una sala:** nombre de la sala, banda (2.4 / 5 GHz), calidad de conexión (Normal / Optimizada / Turbo), y si
@@ -1443,7 +1443,7 @@ Enlazar N64 entre un celular y una consola necesita *Fast* en los dos, y no se h
   vuelve a haber una consola en la partida se ocultan y la velocidad vuelve a la normal.
 - **Diagnóstico:** *Ajustes > Compartir registro de la sala* envía el registro como archivo; *Compartir grabación*
   envía la última grabación del enlace (y la de una partida con muchas resincronizaciones).
-- **Solo cores confiables:** el celular ejecuta compilaciones oficiales de gpSP (la 0.4.28 incluye la 2.3.14 y versiones
+- **Solo cores confiables:** el celular ejecuta compilaciones oficiales de gpSP (la 0.4.29 incluye la 2.3.14 y versiones
   2.x anteriores, así las consolas con versiones viejas también entran); *Actualizar cores oficiales* trae las
   nuevas desde los releases de cores.
 - **Batería:** un servicio en primer plano mantiene viva la sala; en la primera sala la app ofrece quitar la

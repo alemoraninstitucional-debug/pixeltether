@@ -1,6 +1,6 @@
 # PixelTether — Known issues
 
-Up to date with the console app v0.10.27, the N64 / PS1 cores 1.6.4 (PS1 OpenGL: 1.6.3) and PixelTether Room 0.4.28 (2027-01-01).
+Up to date with the console app v0.10.27, the N64 / PS1 cores 1.6.4 (PS1 OpenGL: 1.6.3) and PixelTether Room 0.4.29 (2027-01-01).
 
 Evidence labels used in this repository: **local** (x86_64 PC), **QEMU** (ARM user-mode emulation),
 **loopback** (two consoles simulated on one machine with real sockets), **fake firmware tree**, **physical**
@@ -24,6 +24,7 @@ RG34XX-SP / muOS, Miyoo Flip / Knulli, RG35XX-H / muOS), but no item below is co
 - If a phone's driver ends the app while Vulkan starts, the next game uses OpenGL and says so.
 - OpenGL: a GPU without OpenGL ES 3.2 and GL_EXT_buffer_storage drew some N64 objects black (Diddy Kong Racing's palms). Fixed in the phone app and
   in n64gl 1.6.4. On consoles that means Mesa's Panfrost driver (OpenGL ES 3.1), not muOS's Mali driver. Not seen on a console.
+- **The app 0.4.28 and earlier may say it is up to date when it is not**: it reads only the first 30 releases of GitHub's list. Install 0.4.29 by hand once, over the old one.
 
 ## Linked play (gpSP 2.3.14, Gambatte 1.4.1, NES / SNES / Neo Geo 1.5.0, N64 / PS1 1.5.0 or later)
 - While linked, states, reset, cheats, rewind, fast forward and slow motion are off. muOS's Pickles gives up save states for good after one refusal, so a

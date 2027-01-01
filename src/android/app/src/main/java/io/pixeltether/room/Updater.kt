@@ -32,8 +32,11 @@ import javax.net.ssl.HttpsURLConnection
  */
 object Updater {
     private const val REPO = "alemoraninstitucional-debug/pixeltether"
-    private const val RELEASES_URL = "https://api.github.com/repos/$REPO/releases?per_page=30"
     private const val TAG_PREFIX = "android-v"
+    private const val TAGS_URL = "https://api.github.com/repos/$REPO/git/matching-refs/tags/$TAG_PREFIX"
+    private const val RELEASE_URL = "https://api.github.com/repos/$REPO/releases/tags/"
+    private const val MAX_TAGS = 3
+    private val TAG_RE = Regex("\"refs/tags/$TAG_PREFIX([^\"]+)\"")
     private const val USER_AGENT = "PixelTether-Room-updater"
     private const val ACCEPT_GITHUB = "application/vnd.github+json"
     private const val CONNECT_TIMEOUT_MS = 10_000
@@ -145,7 +148,7 @@ object Updater {
         fun onInstallFinished(result: InstallResult)
     }
 
-    private val main = Handler(Looper.getMainLooper())
+    private val main by lazy { Handler(Looper.getMainLooper()) }
     private val checkLock = Any()
     private var checkInFlight = false
     private val checkWaiters = mutableListOf<(CheckResult) -> Unit>()
@@ -229,19 +232,34 @@ object Updater {
         }.start()
     }
 
-    private fun fetchAndParseReleases(): CheckResult {
-        val conn = openHttps(RELEASES_URL, ACCEPT_GITHUB)
-        return try {
-            val code = conn.responseCode
-            if (code != HttpURLConnection.HTTP_OK) {
-                CheckResult.Error("HTTP $code")
-            } else {
-                val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                parseReleases(body, BuildConfig.VERSION_NAME)
+    private fun fetchAndParseReleases(): CheckResult = findUpdate(BuildConfig.VERSION_NAME) { url ->
+        val conn = openHttps(url, ACCEPT_GITHUB)
+        try {
+            when (val code = conn.responseCode) {
+                HttpURLConnection.HTTP_OK -> conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                HttpURLConnection.HTTP_NOT_FOUND -> null
+                else -> throw IOException("HTTP $code")
             }
         } finally {
             conn.disconnect()
         }
+    }
+
+    /**
+     * The newest Android release over [currentVersionName], found by its tag. The list of releases does not do: the cores' are in it
+     * too, and GitHub puts one day's releases in order of name, so on a day with many the phone's was past the 30 asked for.
+     * [get] gives the text of an address, null if there is none.
+     */
+    internal fun findUpdate(currentVersionName: String, get: (String) -> String?): CheckResult {
+        val current = SemVer.parse(currentVersionName) ?: return CheckResult.Error("invalid version")
+        val newer = TAG_RE.findAll(get(TAGS_URL) ?: return CheckResult.Error("HTTP 404"))
+            .mapNotNull { m -> SemVer.parse(m.groupValues[1]) }.filter { it > current }.distinct().sortedDescending().take(MAX_TAGS).toList()
+        for (v in newer) {                                          // a tag may be there before its release, or without an APK
+            val release = get("$RELEASE_URL$TAG_PREFIX${v.raw}") ?: continue
+            val r = parseReleases("[$release]", currentVersionName)
+            if (r !is CheckResult.UpToDate) return r
+        }
+        return CheckResult.UpToDate
     }
 
     internal fun parseReleases(jsonText: String, currentVersionName: String): CheckResult {
