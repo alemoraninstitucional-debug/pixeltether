@@ -25,6 +25,10 @@ be aligned are not tested again, one branch for alignment and mapping, 64-bit wr
 and the jumps of Conker's Bad Fur Day stay linked when it changes its TLB. In a simulation of those caches: Conker 13 % less time, Banjo-Kazooie, Donkey Kong 64
 and Ocarina 3 to 4 %. Same memory and sound in 48 games. The speed report shows what the processor counts (cycles, instructions, fetches from RAM) where the kernel lets it.
 All of it measured on a PC and under QEMU only.
+Heavy games (measured on PC and in a simulator, not on a console yet): a draw sends the GPU only the vertices it uses, a quarter to a half of those sent before in
+the heaviest; the values of a draw are no longer read back from memory the GPU shares, which Mali does not cache; malisx2 from 0.7.1 on is told each draw's index
+range instead of reading it back, and every other driver is used as before. Texture and palette loads, screen fills and system register moves cost the processor
+less. Same pictures to the pixel in 11 games on Vulkan and 7 on OpenGL. Battle for Naboo and Rogue Squadron draw through GLideN64 and no longer depend on the clock.
 
 ## v0.10.20 — 2026-12-30 (tested on PC, not run on a console)
 

@@ -79,6 +79,11 @@ the script, first: it copies them from there and applies `src/ptvk/patches`. ARM
   steps gave Mission: Impossible more pictures and 129 of those.
 - PS1: pipeline cache on disk; a notice when no BIOS is found and the free one built in is used.
 
+Draws on Mali: the ring the GPU reads is written once and never read back (`vkr_values_raw` keeps its own copy). `gli_used_vertices.h` leaves out the vertices a
+draw does not use. On Mali v7 malisx2 reads a draw's indices to find their range; the core asks once, when the device is made, for
+`vkCmdDrawIndexedRangeMALISX2`, then `vkCmdSetIndexRangeMALISX2` (malisx2 0.7.1 and later), and with neither uses `vkCmdDrawIndexed` alone.
+`GLIDEN64_VULKAN_NO_INDEX_RANGE=1` turns both off.
+
 ## Checked
 - 48 N64 games start and run 1500 frames or more on arm64 (QEMU) or the PC.
 - 16 N64 games, 2400 frames each with buttons pressed, and 5 PS1 games: no crash. Conker and others compared by eye with angrylion (exact, by software).
