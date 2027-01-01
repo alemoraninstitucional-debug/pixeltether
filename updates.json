@@ -432,14 +432,14 @@
   "psxgl": {
    "assets": [
     {
-     "name": "PixelTether-psxgl-v1.6.1-core.zip",
-     "sha256": "b0029f24f035b17dd6030eacd244ca8cbe961b6ec4415055dbc7ffa79d7fe56d",
-     "size": 3054410
+     "name": "PixelTether-psxgl-v1.6.3-core.zip",
+     "sha256": "ae0f016836145bd98e45c79f34746d6b90eab0fe050b37bc1e2ea321b904adcf",
+     "size": 3072304
     }
    ],
    "date": "2027-01-01",
    "manifest": {
-    "asset": "PixelTether-psxgl-v1.6.1-core.zip",
+    "asset": "PixelTether-psxgl-v1.6.3-core.zip",
     "capability": "link-serial",
     "core": "psxgl",
     "es_ext": {
@@ -448,30 +448,30 @@
     "files": {
      "aarch64": {
       "info": {
-       "sha256": "b2291d9a9b0a7c423facd443e0200a4443abd218cec08b9773d48410131ca6db",
+       "sha256": "b28dde25b09b72952d5a89943477a834d39e7ed929c81da84ff2598f7c5961f7",
        "size": 810
       },
       "so": {
-       "sha256": "64635eb48dcdd9d014b7114639e3fba93a7019ef93cb223375af7d63b9b28fa7",
+       "sha256": "06e762372d7eef0813c30e32067dcc48799cb7d43d60bc506ffdb4cf9765cee1",
        "size": 144864
       },
       "stock": {
-       "sha256": "6478d952dba4258de696dc5ab5a6e156ac81e1ac02e739ae31b3e4eb1e1de9f3",
-       "size": 4075984
+       "sha256": "ac4ca4068c59c22303364b617bb24451dfe06c1149e7bbb3ec4ee644827f6798",
+       "size": 4097408
       }
      },
      "armhf": {
       "info": {
-       "sha256": "b2291d9a9b0a7c423facd443e0200a4443abd218cec08b9773d48410131ca6db",
+       "sha256": "b28dde25b09b72952d5a89943477a834d39e7ed929c81da84ff2598f7c5961f7",
        "size": 810
       },
       "so": {
-       "sha256": "82e00d0bd458a7bcd4d4bf184b8123b289d74035eaf424bf52158eccf36b6704",
+       "sha256": "5d890fcf79bc5ca05e3f57fda04ceac2ab8c129774a6d8c5946aa6ca34ec8bbb",
        "size": 107464
       },
       "stock": {
-       "sha256": "0dd68a1a0ba3f76f048fd4f5344d0d8b130ec1eac42aed1ff477892aabea8ce8",
-       "size": 3813192
+       "sha256": "4986faa47f7dcbd0655ee83b8cc50cd65fd3065f019a39d7065fa69e961edd0b",
+       "size": 3826008
       }
      }
     },
@@ -500,11 +500,11 @@
      "psx"
     ],
     "title": "SwanStation OpenGL PixelTether",
-    "version": "1.6.1"
+    "version": "1.6.3"
    },
    "prerelease": true,
-   "release": "https://github.com/alemoraninstitucional-debug/pixeltether/releases/tag/psxgl-v1.6.1",
-   "version": "1.6.1"
+   "release": "https://github.com/alemoraninstitucional-debug/pixeltether/releases/tag/psxgl-v1.6.3",
+   "version": "1.6.3"
   },
   "psxvk": {
    "assets": [
