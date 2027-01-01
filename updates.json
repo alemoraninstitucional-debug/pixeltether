@@ -159,14 +159,14 @@
   "n64gl": {
    "assets": [
     {
-     "name": "PixelTether-n64gl-v1.5.0-core.zip",
-     "sha256": "e56394bf710ebcb8ccb261fd8247618207a50d96497755d7af653c55ff469622",
-     "size": 2576134
+     "name": "PixelTether-n64gl-v1.6.0-core.zip",
+     "sha256": "2df82b41faef58bfbd3e276ad005b4de814d51ddcf44fae53b9ea31ed2b8d335",
+     "size": 2581909
     }
    ],
    "date": "2027-01-01",
    "manifest": {
-    "asset": "PixelTether-n64gl-v1.5.0-core.zip",
+    "asset": "PixelTether-n64gl-v1.6.0-core.zip",
     "capability": "link-serial",
     "core": "n64gl",
     "es_ext": {
@@ -175,16 +175,16 @@
     "files": {
      "aarch64": {
       "info": {
-       "sha256": "750163807eb306bf46de74f1a2fbd66c3460db37b818ce6b4a02b9e4cee75765",
-       "size": 656
+       "sha256": "c787c510052aa47f3f0fcebf0e9105dd5f0d44db8ec4ee3d665eecabb4e305bd",
+       "size": 658
       },
       "so": {
-       "sha256": "0d7be02c6194beec54c85f8e30ee11d03aa113b6e74e90bcae9d39acf47f2aae",
+       "sha256": "893cc7509e333792096ac6e79dd29edb0ec55164733a42932e703644733b0217",
        "size": 144544
       },
       "stock": {
-       "sha256": "592b265c010f471dedc4275c25c7c188148ad7bf3407e38157e7b561eab1fd0e",
-       "size": 5825384
+       "sha256": "1a9a0e39e54a2e4a256bbe1f17ca48f77ed98cd811ab6d0c01f8dedbbe56e66d",
+       "size": 5837992
       }
      }
     },
@@ -192,7 +192,7 @@
     "instead_of": "n64",
     "kind": "core",
     "label": "PixelTether Link (N64 OpenGL)",
-    "min_app": "0.10.22",
+    "min_app": "0.10.24",
     "muos_folders": {
      "n64": [
       "Nintendo N64",
@@ -211,11 +211,12 @@
     "systems": [
      "n64"
     ],
-    "version": "1.5.0"
+    "title": "Parallel N64 OpenGL PixelTether",
+    "version": "1.6.0"
    },
    "prerelease": true,
-   "release": "https://github.com/alemoraninstitucional-debug/pixeltether/releases/tag/n64gl-v1.5.0",
-   "version": "1.5.0"
+   "release": "https://github.com/alemoraninstitucional-debug/pixeltether/releases/tag/n64gl-v1.6.0",
+   "version": "1.6.0"
   },
   "n64vk": {
    "assets": [
