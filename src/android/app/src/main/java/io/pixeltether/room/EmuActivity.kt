@@ -153,10 +153,10 @@ class EmuActivity : AppCompatActivity(), InputManager.InputDeviceListener {
         folderName?.let { n -> SaveFolder.read(this, n)?.let { b ->
             try { sramFile().writeBytes(b) } catch (_: Exception) {} } }
         // the recompiler needs writable + executable memory: without it the GBA core runs its interpreter
-        val jitOk = if (sys == Sys.GBA) NativeHost.jitProbe() else true
+        val jitOk = if (sys == Sys.GBA || sys == Sys.PSX) NativeHost.jitProbe() else true
         val opts = when {
             sys == Sys.GBA && !jitOk -> "gpsp_drc=disabled\n"
-            sys == Sys.PSX && !jitOk -> "pcsx_rearmed_drc=disabled\n"      // the interpreter: only links with another interpreter
+            sys == Sys.PSX && !jitOk -> "swanstation_CPU_ExecutionMode=CachedInterpreter\n"      // the interpreter: only links with another interpreter
             else -> ""
         }
         val lang = if (Locale.getDefault().language == "es") 3 else 0

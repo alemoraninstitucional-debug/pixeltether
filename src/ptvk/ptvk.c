@@ -42,10 +42,7 @@ static void say(const char *f, ...)
 
 /* ---- the real core */
 struct kv { const char *key, *value; };
-#define PTVK_VERSION "1.0.1"
-#if defined(PTVK_SYS_PSX)	/* installed as it is; the N64 one has the link core in front (src/ptlock), which says its own */
-__attribute__((used)) const char ptvk_core_id[] = "PixelTether-core psxvk " PTVK_VERSION;
-#endif
+#define PTVK_VERSION "1.1.0"
 #if defined(PTVK_SYS_N64)
 #define WHAT "N64"
 #ifdef PTVK_GL
@@ -64,10 +61,16 @@ static const struct kv vulkan_set[] = { { "parallel-n64-gfxplugin", "gliden64" }
 static const struct kv plain_set[] = { { "parallel-n64-gfxplugin", "angrylion" }, { 0 } };
 #elif defined(PTVK_SYS_PSX)
 #define WHAT "PS1"
+#ifdef PTVK_GL
+#define SHORT "psxgl"
+#define API "OpenGL"
+#else
 #define SHORT "psx"
+#define API "Vulkan"
+#endif
 #define KEY_METER "swanstation_PixelTether_Meter"
 #define KEY_AHEAD "swanstation_PixelTether_Ahead"
-static const struct kv vulkan_set[] = { { "swanstation_GPU_Renderer", "Vulkan" }, { 0 } };
+static const struct kv vulkan_set[] = { { "swanstation_GPU_Renderer", API }, { 0 } };
 static const struct kv plain_set[] = { { "swanstation_GPU_Renderer", "Software" }, { 0 } };
 #else
 #error "PTVK_SYS_N64 or PTVK_SYS_PSX"
@@ -102,6 +105,9 @@ static const struct own { const char *key, *desc, *info; struct retro_core_optio
 	{ KEY_METER, "PixelTether: Write Speed Report", "Writes what each frame waits for (processor, GPU, copies) to PixelTether-" SHORT "-report.txt, next to "
 	  "the game. Close the game and open it again to start.", { { "disabled", "Off" }, { "enabled", "On" }, { 0 } }, "disabled" },
 };
+#if defined(PTVK_SYS_PSX)
+#include "../ptlock/pt_sha256.h"
+#endif
 #define N_OWN (sizeof own_options / sizeof *own_options)
 #if defined(PTVK_SYS_N64)
 #define G "parallel-n64-gliden64-"
@@ -590,7 +596,9 @@ static void context_is_there(void)
 	name = get ? get(0x1F01) : NULL;	/* GL_RENDERER */
 	snprintf(driver.gpu, sizeof driver.gpu, "%s", name ? (const char *)name : "OpenGL");
 	say("%s: %s, OpenGL", WHAT, driver.gpu);
+#if defined(PTVK_SYS_N64)
 	tell_link();
+#endif
 	if (core_reset)
 		core_reset();
 }
@@ -650,8 +658,33 @@ static void decide(void)
 	say("%s: %s, drawn on %s device", WHAT, driver.gpu, mode == OWN ? "our own" : "the frontend's");
 }
 /* the option values that go with that */
+#if defined(PTVK_SYS_PSX)
+static bool is_linked(void)
+{
+	const char *l = getenv("PT_LINKED");
+	return l && *l == '1';
+}
+/* The emulator says which BIOS it has, and the link core compares it */
+extern void (*pt_bios_loaded)(const uint8_t *image, size_t size);
+static void bios_loaded(const uint8_t *image, size_t size)
+{
+	pt_sha256 s;
+	uint8_t d[32];
+	char hex[65];
+	pt_sha256_init(&s);
+	pt_sha256_update(&s, image, size);
+	pt_sha256_final(&s, d);
+	pt_hex(d, 32, hex);
+	setenv("PTVK_PSX_BIOS", hex, 1);
+}
+#endif
 static const char *forced(const char *key)
 {
+#if defined(PTVK_SYS_PSX)
+	/* No two kinds of GPU draw the same to the bit, and games read their pictures back: linked, the processor draws them too, and what is read is its own */
+	if (!strcmp(key, "swanstation_GPU_UseSoftwareRendererForReadbacks") && is_linked())
+		return "true";
+#endif
 	if (!lookup(vulkan_set, key)) {
 #if defined(PTVK_SYS_N64)
 		if (!strcmp(key, "parallel-n64-screensize") && is_fast())
@@ -1323,6 +1356,18 @@ static bool environment(unsigned cmd, void *data)
 		}
 		return env(cmd, &o);
 	}
+#if defined(PTVK_SYS_PSX)
+	case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE: {	/* forced() says something else from now on */
+		static bool was;
+		bool is = is_linked(), ok = env(cmd, data);
+		if (is != was) {
+			was = is;
+			*(bool *)data = true;
+			return true;
+		}
+		return ok;
+	}
+#endif
 	case RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER:
 		decide();
 #ifdef PTVK_GL
@@ -1813,6 +1858,9 @@ static bool begin(bool loaded)
 static void prepare(void)
 {
 	decide();
+#if defined(PTVK_SYS_PSX)
+	pt_bios_loaded = bios_loaded;
+#endif
 	plan_begin();
 #if defined(PTVK_SYS_N64)
 	tell_link();

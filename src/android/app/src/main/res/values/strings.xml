@@ -231,8 +231,8 @@
     <string name="name_psx">PlayStation</string>
     <string name="sys_psx_sub">Same game + BIOS (or none)</string>
     <string name="play_psx_bios">BIOS (optional): %1$s</string>
-    <string name="play_psx_bios_hle">none, built-in HLE</string>
-    <string name="play_psx_bios_remove">Remove the BIOS (use the built-in HLE)</string>
+    <string name="play_psx_bios_hle">none, the free one built in</string>
+    <string name="play_psx_bios_remove">Remove the BIOS (use the free one built in)</string>
     <string name="play_psx_bios_removed">BIOS removed.</string>
     <string name="play_psx_bios_name">Choose a PlayStation BIOS file, for example scph1001.bin or scph5501.bin.</string>
     <string name="play_psx_bios_done">BIOS installed. To play together, both players need the same BIOS (or none).</string>

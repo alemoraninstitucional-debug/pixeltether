@@ -7,6 +7,7 @@ import os
 
 from . import input as inp
 from . import log as ptlog
+from . import paths
 
 log = ptlog.get("screens")
 
@@ -367,18 +368,7 @@ class MainMenu(Screen):
         self.job(app, ["wifi", "driver", "download"], "driver.downloading", cb, 180.0)
 
     def _load_driver(self, app, go):
-        def cb(res):
-            d = res.data if res.ok and isinstance(res.data, dict) else {}
-            st = getattr(app, "wifi_driver", None)
-            if not isinstance(st, dict) and d.get("loaded"):
-                st = app.wifi_driver = {"active": None, "available": {"id": d.get("id"), "downloaded": True}}
-            if isinstance(st, dict):
-                st["active"] = d.get("id") if d.get("loaded") else None
-            if not d.get("loaded") and d.get("reason") == "failed":
-                app.info(app.tr("driver.load_failed"), on_close=go)
-                return
-            go()
-        self.job(app, ["wifi", "driver", "load", str(os.getpid())], "driver.loading", cb, 90.0)
+        app.push(DriverScreen("load", go))
 
 
 class ListMenu(Screen):
@@ -555,6 +545,105 @@ class UpdateScreen(Screen):
 
     def on_back(self, app):
         pass
+
+
+class DriverScreen(Screen):
+    """The Wi-Fi driver is being changed (v0.10.23): a screen of its own with the steps, because for some seconds the
+    console has no Wi-Fi and the menu looked frozen. kind: load (then ``go``), release (the console's own driver back),
+    remove. B goes back to the menu: the change ends by itself behind it, and one that was being loaded is taken out again."""
+    title_key = "driver.title"
+    KINDS = {"load": (["wifi", "driver", "load"], "driver.step_load", 90.0),
+             "release": (["wifi", "driver", "release"], "driver.step_restore", 90.0),
+             "remove": (["wifi", "driver", "remove"], "driver.step_restore", 90.0)}
+    PHASES = {"load": "driver.step_load", "validate": "driver.step_validate", "restore": "driver.step_restore",
+              "own": "driver.step_validate_own"}
+    PROGRESS_EVERY = 0.25
+    DONE_SECONDS = 1.2
+
+    def __init__(self, kind, go=None):
+        Screen.__init__(self)
+        self.kind, self.go = kind, go
+        self.t0 = 0.0
+        self.phase = None
+        self.done_key = self.done_at = None
+        self.left = False
+        self._next_read = 0.0
+
+    def on_enter(self, app):
+        self.t0 = app.now()
+        args, _key, limit = self.KINDS[self.kind]
+        if self.kind == "load":
+            args = args + [str(os.getpid())]
+        app.worker.submit(args, lambda res: self._result(app, res), limit)
+
+    def on_tick(self, app):
+        now = app.now()
+        if self.done_at is not None:
+            if now >= self.done_at:
+                self.done_at = None
+                self._leave(app)
+        elif now >= self._next_read:
+            self._next_read = now + self.PROGRESS_EVERY
+            try:
+                with open(os.path.join(os.path.dirname(paths.status_path()), "driver-progress.json"), "r") as f:
+                    self.phase = json.load(f).get("phase")
+            except (OSError, ValueError, AttributeError):
+                pass
+
+    def _result(self, app, res):
+        d = res.data if res.ok and isinstance(res.data, dict) else {}
+        ptlog_info("wifi driver: %s: %s" % (self.kind, ptlog.clip(d if res.ok else res.error)))
+        if self.left:
+            return
+        if self.kind == "load":
+            st = getattr(app, "wifi_driver", None)
+            if not isinstance(st, dict) and d.get("loaded"):
+                st = app.wifi_driver = {"active": None, "available": {"id": d.get("id"), "downloaded": True}}
+            if isinstance(st, dict):
+                st["active"] = d.get("id") if d.get("loaded") else None
+            if not d.get("loaded") and d.get("reason") == "failed":
+                self._leave(app, "driver.load_failed")
+                return
+        if (d.get("loaded") and not d.get("already") and not d.get("deferred")) or d.get("restored"):
+            self.done_key = "driver.done_load" if d.get("loaded") else "driver.done_restore"
+            self.t0 = app.now()
+            self.done_at = app.now() + self.DONE_SECONDS
+        else:
+            self._leave(app)                # nothing had to change
+
+    def _leave(self, app, message=None):
+        if app.screen is not self:
+            return
+        app.pop()
+        if message:
+            app.info(app.tr(message), on_close=self.go)
+        elif self.go:
+            self.go()
+
+    def label(self, app):
+        phase = "own" if self.phase == "validate" and self.kind != "load" else self.phase
+        return app.tr(self.done_key or self.PHASES.get(phase) or self.KINDS[self.kind][1])
+
+    def scene(self, app):
+        return {"kind": "buddy", "mode": "success" if self.done_key else "working", "t0": self.t0,
+                "progress": 1.0 if self.done_key else -1.0, "label": self.label(app), "tone": "ok" if self.done_key else None,
+                "lines": 12}
+
+    def rows(self, app):
+        return [] if self.done_key else [text(app.tr("driver.wait"), "muted")]
+
+    def allow_lang(self, app):
+        return False
+
+    def on_back(self, app):
+        if self.done_key:
+            self.done_at = None
+            self._leave(app)
+            return
+        self.left = True
+        app.pop()
+        if self.kind == "load":             # runs after the load
+            app.worker.submit(["wifi", "driver", "release"], lambda res: None, 90.0)
 
 
 class CoresMenu(ListMenu):
@@ -1258,7 +1347,11 @@ class TransportScreen(Screen):
             # taken as "still loaded" and the game ran on the original driver): entering again queues a load, and the
             # worker runs it after this release.
             app.wifi_driver["active"] = None
-            app.worker.submit(["wifi", "driver", "release"], lambda res: None, 60.0)
+            from . import update
+            if (app.status or {}).get("state") in update.LIVE:      # the link keeps it: nothing to wait for
+                app.worker.submit(["wifi", "driver", "release"], lambda res: None, 60.0)
+            else:
+                app.push(DriverScreen("release"))
 
     def _give_power(self, app, confirmed=False):
         def go():
@@ -2630,6 +2723,12 @@ class CoresActionScreen(Screen):
             names = [fmt_entry(e) for e in as_list(data.get(key))]
             if names:
                 self.log.append(("kv", label, ", ".join(names)))
+        for e in as_list(data.get("retired_cores")):
+            self.log.append(("fmt", "cores.retired", {"name": e.get("name"), "by": ", ".join(as_list(e.get("by")))}, "ok"))
+        for e in as_list(data.get("retired_kept")):
+            self.log.append(("fmt", "cores.retired_kept" if e.get("folders") else "cores.retired_later",
+                             {"name": e.get("name"), "by": ", ".join(as_list(e.get("by"))),
+                              "folders": ", ".join(as_list(e.get("folders")))}, "warn"))
         # install assigns the default cores itself; each line only when the backend reported its field
         if data.get("default_assigned") is True:
             systems = ", ".join(str(x).upper() for x in as_list(data.get("default_systems")))
@@ -3343,9 +3442,7 @@ class WifiAdvancedScreen(Screen):
                 self._drv_refresh(app)
             self.job(app, ["wifi", "driver", "download"], "driver.downloading", cb, 180.0)
         elif row.id == "wifi-driver-rm":
-            def rcb(res):
-                self._drv_refresh(app)
-            self.job(app, ["wifi", "driver", "remove"], "common.working", rcb, 60.0)
+            app.push(DriverScreen("remove", lambda: self._drv_refresh(app)))
 
 
 class CountryScreen(Screen):

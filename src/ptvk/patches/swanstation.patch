@@ -126,15 +126,40 @@ index 5746834..22ed9fd 100644
     if (GPU_IS_DISPLAY_DISABLED())
     {
 diff --git a/src/core/system.c b/src/core/system.c
-index a3848a5..d0273de 100644
+index a3848a5..13da931 100644
 --- a/src/core/system.c
 +++ b/src/core/system.c
-@@ -614,6 +614,8 @@ static bool boot_content(const system_boot_parameters_t *params, cd_image_t **me
+@@ -48,6 +48,7 @@ typedef struct runahead_state
+ } runahead_state_t;
+ 
+ /* OpenBIOS has to be as long as any other BIOS. */
++void (*pt_bios_loaded)(const uint8_t *image, size_t size); /* set by src/ptvk */
+ typedef char openbios_size_check_t[(OPENBIOS_BYTES == BIOS_SIZE) ? 1 : -1];
+ 
+ /* Shown when the status changes, then once per percent. */
+@@ -614,7 +615,11 @@ static bool boot_content(const system_boot_parameters_t *params, cd_image_t **me
           Log_Writef(s_channel, s_channel, LOGLEVEL_ERROR, "The OpenBIOS that is built in does not decode");
           return false;
        }
 +      host_osd_message(8.0f, "No PlayStation BIOS found: using the free one built in, some games may fail. "
 +            "Put yours (scph5501.bin, scph5502.bin...) in the BIOS folder.");
     }
++   if (pt_bios_loaded)
++      pt_bios_loaded(g_bios, BIOS_SIZE);
     return true;
  }
+ 
+diff --git a/src/libretro/libretro_host_interface.c b/src/libretro/libretro_host_interface.c
+index f1b8a91..ab6c7ab 100644
+--- a/src/libretro/libretro_host_interface.c
++++ b/src/libretro/libretro_host_interface.c
+@@ -730,9 +730,6 @@ static void postpone_changes(const Settings *old)
+    POSTPONE_CHANGE(gpu_renderer, "Renderer switch pending, please restart the core to apply.");
+    POSTPONE_CHANGE(memory_card_types[0],
+          "Changing memory card 1 type will apply on core reload, to prevent save loss.");
+-   POSTPONE_CHANGE(gpu_use_software_renderer_for_readbacks, g_settings.gpu_use_software_renderer_for_readbacks
+-         ? "Enabling of software renderer for readbacks pending. Please restart the core to apply."
+-         : "Disabling of software renderer for readbacks pending. Please restart the core to apply.");
+    POSTPONE_CHANGE(audio_fast_hook, "Changing audio hook will apply on core reload.");
+ }
+ 

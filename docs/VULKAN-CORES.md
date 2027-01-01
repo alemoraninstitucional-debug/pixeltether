@@ -1,14 +1,15 @@
-# Vulkan cores: N64 and PS1, and the N64 one on OpenGL
+# Vulkan cores: N64 and PS1, and both on OpenGL
 
-Source of two emulator cores that draw with Vulkan, for consoles that have a Vulkan driver, and of the N64 one on OpenGL ES for those
-that have none. Released on 2026-12-31 as `n64vk-v1.4.2`, `n64gl-v1.4.2` and `psxvk-v1.0.1`, for PixelTether 0.10.22 and later. `n64vk` has been run on one
+Source of two emulators that draw with Vulkan, for consoles that have a Vulkan driver, and with OpenGL ES for those that have none.
+First released on 2026-12-31; 1.5.0 is the version where PS1 links. `n64vk` has been run on one
 console (RG34XX-SP: H700, Mali-G31); where nothing else is said, what is below was checked on a PC, on software Vulkan drivers, and on ARM under QEMU.
 
 | Core | Emulator | Link play |
 |---|---|---|
 | `n64vk` (arm64) | [parallel-n64](https://github.com/libretro/parallel-n64) with GLideN64's Vulkan renderer, GPL-2.0 | yes, the same core for solo and link |
 | `n64gl` (arm64) | the same emulator and patches, GLideN64's OpenGL ES renderer | yes, also with `n64vk` (below) |
-| `psxvk` (arm64, armhf) | [SwanStation](https://github.com/libretro/swanstation), GPL-3.0 | no: linked PS1 play is the `psx` core |
+| `psxvk` (arm64, armhf) | [SwanStation](https://github.com/libretro/swanstation), GPL-3.0, on Vulkan | yes, the same core for solo and link |
+| `psxgl` (arm64, armhf) | the same emulator on OpenGL ES; also the phone app's, drawing with the processor | yes, also with `psxvk` |
 
 `src/ptvk` (GPL-2.0-or-later) sits in front of the emulator, in the same file:
 
@@ -44,7 +45,8 @@ console (RG34XX-SP: H700, Mali-G31); where nothing else is said, what is below w
 `n64gl` has the same options, report and speed control. It draws in the frontend's own OpenGL context, and with the processor where the
 frontend has none.
 
-The app offers the Vulkan cores only where a driver works. For N64 a console gets the first it can use: `n64vk`, `n64gl`, `n64`.
+The app offers the Vulkan cores only where a driver works. A console gets the first it can use: `n64vk`, `n64gl`; `psxvk`, `psxgl`.
+The cores these replace, `n64` (Mupen64Plus-Next) and `psx` (PCSX-ReARMed), are retired: the app removes them once one of these is installed.
 
 ## Link play and GPUs
 GLideN64 copies pictures back to the N64's memory, and two kinds of GPU do not draw the same to the bit. With the same 700 to 1000
@@ -55,8 +57,11 @@ write pictures to memory anyway, always need the same GPU: Banjo-Kazooie, Banjo-
 `n64vk` and `n64gl` in *Fast*, from one saved state and 700 frames on: the same memory to the bit in the other 10 of 16 games tried, and
 a different one in the 6 of that list that were in the test. While linked, those copies land at a fixed moment, not when the GPU is done.
 
+PS1: what a game reads back from the picture is drawn by SwanStation's software renderer while linked, whatever draws the screen. Five games gave the
+same states on Vulkan, OpenGL and the processor. It costs processor time, not measured on a console yet.
+
 ## Build
-`tools/build_ptvk.sh x86_64|arm64|armhf`, then `tools/build_ptlock.sh <arch>` (N64 link) and `scripts/package_core.sh n64vk|n64gl|psxvk`. Clone the
+`tools/build_ptvk.sh x86_64|arm64|armhf`, then `tools/build_ptlock.sh <arch>` and `scripts/package_core.sh n64vk|n64gl|psxvk|psxgl`. `android-arm64` makes the phone's PS1. Clone the
 two emulators with their history into `/root/gbl/stock/parallel_n64` and `/root/gbl/stock/swanstation`, each at the commit named in
 the script, first: it copies them from there and applies `src/ptvk/patches`. ARM builds use the Debian 10 chroot of
 `scripts/setup_buster_toolchain.sh` (glibc 2.28).

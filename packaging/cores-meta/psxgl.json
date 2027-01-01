@@ -3,7 +3,8 @@
  "es_ext": {
   "psx": ".chd"
  },
- "label": "PixelTether Link (PCSX-ReARMed)",
+ "instead_of": "psx",
+ "label": "PixelTether Link (PS1 OpenGL)",
  "muos_folders": {
   "psx": [
    "Sony PlayStation",
@@ -12,7 +13,7 @@
    "PS1"
   ]
  },
- "name": "PCSX-ReARMed",
+ "name": "PS1 OpenGL",
  "playlists": {
   "psx": "Sony - PlayStation.lpl"
  },

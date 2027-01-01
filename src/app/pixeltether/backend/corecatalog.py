@@ -55,6 +55,10 @@ CAPABILITIES = {"link-serial": "self-contained", "link-ir": "self-contained", "r
 REQUIREMENTS = ("vulkan",)
 KNOWN_CAPABILITIES = tuple(CAPABILITIES) + ("netplay-lockstep",)
 CATALOG_DIR = "catalog"
+# link cores that are no longer made, with the ones that took their place. updates.json may name more ("retired", read at
+# every update check); once one of its successors is installed a retired core is taken out of the console (cores.py).
+RETIRED = {"n64": ("n64vk", "n64gl"), "psx": ("psxvk", "psxgl")}
+RETIRED_FILE = "retired.json"
 # what a core release manifest says about the two built-in cores (packaging/components.py writes it from this)
 BUILTIN_META = {
     "gpsp": {"name": "gpSP", "label": "PixelTether Link (gpSP)", "stock": "gpsp_libretro.so",
@@ -176,6 +180,86 @@ def spec_of(man):
             "files": {a: {k: dict(f) for k, f in v.items()} for a, v in (man.get("files") or {}).items()},
             "label": man["label"], "name": man["name"], "capability": man["capability"],
             "version": man["version"], "builtin": False}
+
+
+def parse_retired(lst):
+    """updates.json's "retired": [{"id": ..., "replaced_by": [ids]}] -> {id: (ids)}. Only PixelTether's own ids (the
+    files are always <id>_pixeltether_*), never the cores the app ships; a bad entry is skipped."""
+    out = {}
+    for e in (lst if isinstance(lst, list) else [])[:32]:
+        cid, by = (e.get("id"), e.get("replaced_by")) if isinstance(e, dict) else (None, None)
+        if not (isinstance(cid, str) and ID_RE.match(cid) and cid not in BUILTIN_IDS and isinstance(by, list)):
+            continue
+        by = tuple(x for x in by[:8] if isinstance(x, str) and ID_RE.match(x) and x != cid)
+        if by:
+            out[cid] = by
+    return {c: by for c, by in out.items() if not any(x in out for x in by)}      # a successor is not retired itself
+
+
+def retired(app_dir):
+    """What this app knows to be retired: its own list and the one of the last update check."""
+    out = dict(RETIRED)
+    try:
+        with open(os.path.join(app_dir, "cores", RETIRED_FILE), "r") as f:
+            out.update(parse_retired(json.load(f)))
+    except (OSError, ValueError):
+        pass
+    return out
+
+
+def save_retired(app_dir, lst):
+    """Keep the list of an update check for the next install (also without internet). Never fails."""
+    got = parse_retired(lst)
+    p = os.path.join(app_dir, "cores", RETIRED_FILE)
+    raw = json.dumps([{"id": c, "replaced_by": list(by)} for c, by in sorted(got.items())], indent=1) + "\n"
+    try:
+        if got and os.path.isdir(os.path.dirname(p)):
+            old = None
+            if os.path.isfile(p):
+                with open(p, "r") as f:
+                    old = f.read()
+            if old != raw:
+                with open(p + ".pt-new", "w") as f:
+                    f.write(raw)
+                os.replace(p + ".pt-new", p)
+    except (OSError, ValueError):
+        pass
+    return got
+
+
+def retired_spec(cid):
+    """The cores.CORES entry of a retired core this app has no files of any more: enough to take it out."""
+    return {"file": "%s_pixeltether_libretro.so" % cid, "info": "%s_pixeltether_libretro.info" % cid, "systems": [],
+            "short": "%s_pixeltether" % cid, "stock": None, "stock_so": "%s_pixeltether_stock.so" % cid, "files": {},
+            "label": "PixelTether Link (%s)" % cid, "name": cid.upper(), "capability": None, "version": None, "builtin": False}
+
+
+def forget(app_dir, cid):
+    """Take the files of a downloaded core out of the app. Returns their names."""
+    if cid in BUILTIN_IDS or not ID_RE.match(cid):
+        return []
+    names = ["%s_pixeltether_%s" % (cid, x) for x in ("libretro.so", "libretro.info", "stock.so")]
+    paths = [os.path.join(catalog_dir(app_dir), cid + ".json")]
+    top = os.path.join(app_dir, "cores")
+    for arch in _variants(app_dir, "."):
+        if ARCH_RE.match(arch):
+            paths += [os.path.join(top, arch, v, n) for v in _variants(app_dir, arch) for n in names]
+    gone = []
+    for p in paths:
+        if os.path.isfile(p) or os.path.islink(p):
+            os.unlink(p)
+            gone.append(os.path.relpath(p, top))
+    cm = os.path.join(top, "components.json")
+    try:
+        with open(cm, "r") as f:
+            d = json.load(f)
+        if d["cores"].pop(cid, None) is not None:
+            with open(cm + ".pt-new", "w") as f:
+                json.dump(d, f, indent=1, sort_keys=True)
+            os.replace(cm + ".pt-new", cm)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return gone
 
 
 def catalog_dir(app_dir):

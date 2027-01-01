@@ -6,6 +6,14 @@ Evidence labels used in this repository: **local** (x86_64 PC), **QEMU** (ARM us
 Miyoo Flip / Knulli, RG35XX-H / muOS) are coming in (all with v0.8.0), but no item below is confirmed fixed on a
 physical console unless it says so. Nothing new in v0.8.1 or v0.8.2 has run on a physical console yet.
 
+## Linked play, cores of 2026-12-31 (gpSP 2.3.14, Gambatte 1.4.1, the others 1.5.0)
+- While linked, states, reset, cheats, rewind, fast forward and slow motion are off. muOS's Pickles gives up save states for good after one refusal, so a
+  state saved there while linked holds your own game as it was before the link, and loading one does nothing.
+- Pickles: its menu or pause for more than 1.5 s ends the link. Run-ahead may stay off after a link until the game is opened again.
+- N64 and PS1: R3 is the link button, and L2 is a button of the game, not fast forward.
+- PS1 links only between PS1 Vulkan, PS1 OpenGL and the phone app 0.4.27 or later. Its speed on RK3326 and H700 is unknown.
+- Kirby 64's level map is black while linked in Fast and Fastest.
+
 ## Hardware coverage
 - Being tested on RG353V (dArkOS), Miyoo Flip (Knulli) and RG35XX-H (muOS). Every other device is untested.
   CPU load of four GBAs with the recompiler, battery use and temperature are unknown.

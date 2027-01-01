@@ -61,6 +61,7 @@
 
 #include "libretro.h"
 #include "pt_sha256.h"
+#include "pt_policy.h"
 #include "pt_wire.h"
 #include "pt_linkinfo.h"
 #include "pt_muos_link.h"
@@ -69,7 +70,7 @@
 #include "pth_crypto.h"
 #include "pth_proto.h"
 
-#define PTL_VERSION "1.4.2"
+#define PTL_VERSION "1.5.0"
 #define PTL_PORT 56400
 #define PTL_DELAY 2
 #define PTL_HASH_EVERY 120
@@ -186,6 +187,7 @@ enum { MODE_PEER = 0, MODE_ROOM = 1 };
 static volatile int st = ST_IDLE;
 static volatile int mode = MODE_PEER;
 static bool is_host;
+static bool ff_muted;               /* a frame fast forward leaves out: no picture, no sound, but the pad as it is */
 static bool av_muted;            /* suppress video/audio/input during the 1-frame options-apply step */
 static uint32_t frame;
 static ptl_pad_t ring_own[PTL_RING], ring_peer[PTL_RING];
@@ -196,6 +198,22 @@ static uint32_t hash_own_f[8], hash_peer_f[8];
 static unsigned hashes_ok;
 static uint8_t *own_snap;               /* guest: its own game before the link */
 static size_t own_snap_len;
+static uint8_t *pre_snap;               /* this console's own game when the link was asked for: what a save state gets while linked */
+static size_t pre_snap_len;
+static double pace_due, pace_fps;
+
+/* cheats the frontend has set: off while linked, and back after it */
+#define PTL_CHEATS 512
+static struct { char *code; bool on; } cheats[PTL_CHEATS];
+static bool cheats_set;
+static void cheats_apply(bool on)
+{
+  if (!S.lib || !cheats_set) return;
+  S.cheat_reset();
+  for (unsigned i = 0; on && i < PTL_CHEATS; i++)
+    if (cheats[i].code) S.cheat_set(i, cheats[i].on, cheats[i].code);
+}
+static void pre_snap_drop(void) { free(pre_snap); pre_snap = NULL; pre_snap_len = 0; }
 /* Save memory as the frontend sees it: a buffer owned by this core, so a pointer the frontend keeps
    (RetroArch's autosave thread reads the pointer it got at load) never shows the host's save memory.
    Mirrors the stock core's save memory, except on the guest during a link, where it stays frozen at the
@@ -204,7 +222,7 @@ static uint8_t *sram_sh;
 static size_t sram_sh_len;
 static bool sram_pull;                  /* the frontend may have written it (.srm load): copy into the stock core */
 static bool r2_prev;
-static bool ff_failed, ff_held;
+static bool ff_failed, ff_held;      /* ff_failed: the frontend has no fast forward to ask for (muOS's Pickles) */
 static long long last_run_ms;
 static pthread_mutex_t runl = PTHREAD_MUTEX_INITIALIZER;
 static long long get_last_run_ms(void)
@@ -268,7 +286,7 @@ enum { M_WAITING = 0, M_WAIT_NOLINK, M_LINKED_P1, M_LINKED_P2, M_CANCELLED, M_EN
        M_NO_BIOS, M_NO_STOCK, M_UNTRUSTED, M_PREPARING, M_NONE,
        /* room-mode & extended messages (appended after M_NONE so existing peer wire IDs stay stable) */
        M_LINKED_P3, M_LINKED_P4, M_ROOM_WAIT, M_ROOM_FULL, M_ROOM_SYSTEM, M_ROOM_STARTED, M_ROOM_DECLINED,
-       M_ROOM_REFUSED, M_ROOM_END, M_DIFF_DRC, M_MSG_COUNT };
+       M_ROOM_REFUSED, M_ROOM_END, M_DIFF_DRC, M_BLOCKED, M_MSG_COUNT };
 
 #ifdef PTL_LINK_R3
 #define PTL_LINK_KEY "R3"
@@ -307,7 +325,7 @@ static const char *msg_text(int id)
     "Cannot link: both consoles need the same emulator core and version.",
     "Cannot link: the other console is running another system or link core.",
 #ifdef PTL_SYS_PSX
-    "Cannot link: the PlayStation BIOS differs between the devices (use the same BIOS file on both, or HLE on both).",
+    "Cannot link: the PlayStation BIOS differs between the devices (use the same BIOS file on both, or none on both).",
 #elif defined(PTL_SYS_N64)
     "Cannot link: the N64 devices do not share the same files.",
 #else
@@ -325,7 +343,8 @@ static const char *msg_text(int id)
     "Cannot join: the host declined the request.",
     "Cannot join: the room refused this console.",
     "Room ended. Normal play restored.",
-    PTL_MSG_DRC_EN };
+    PTL_MSG_DRC_EN,
+    "Not available while linked: save / load state, reset, cheats and speed work again after the link ends." };
   static const char *es[] = {
     "Esperando a la otra consola... pulsa " PTL_LINK_KEY_ES " también en ella. " PTL_LINK_KEY_ES " = cancelar.",
     "Aún no hay enlace: conecta primero las dos consolas en PixelTether. Esperando... " PTL_LINK_KEY_ES " = cancelar.",
@@ -340,7 +359,7 @@ static const char *msg_text(int id)
     "No se puede enlazar: las dos consolas necesitan el mismo core emulador y la misma versión.",
     "No se puede enlazar: la otra consola tiene otro sistema u otro core de enlace.",
 #ifdef PTL_SYS_PSX
-    "No se puede enlazar: la BIOS de PlayStation es distinta entre los dispositivos (usa el mismo archivo de BIOS en ambos, o HLE en ambos).",
+    "No se puede enlazar: la BIOS de PlayStation es distinta entre los dispositivos (usa el mismo archivo de BIOS en ambos, o ninguno en ambos).",
 #elif defined(PTL_SYS_N64)
     "No se puede enlazar: los dispositivos N64 no comparten los mismos archivos.",
 #else
@@ -358,7 +377,8 @@ static const char *msg_text(int id)
     "No se puede entrar: el anfitrión rechazó la solicitud.",
     "No se puede entrar: la sala rechazó esta consola.",
     "Sala terminada. Juego normal restaurado.",
-    PTL_MSG_DRC_ES };
+    PTL_MSG_DRC_ES,
+    "No disponible con el cable: guardar / cargar estado, reinicio, trucos y velocidad vuelven al terminar el enlace." };
   (void)sizeof(char[(sizeof(en) / sizeof(en[0]) == M_MSG_COUNT &&
                      sizeof(es) / sizeof(es[0]) == M_MSG_COUNT) ? 1 : -1]);
   if (id < 0 || id >= M_MSG_COUNT) return "";
@@ -390,6 +410,23 @@ static void ff_set(bool fastforward, bool inhibit)
   struct retro_fastforwarding_override o = { 0.0f, fastforward, true, inhibit };
   if (!fe_env(RETRO_ENVIRONMENT_SET_FASTFORWARDING_OVERRIDE, &o))
     ff_failed = true;
+}
+
+/* Fast forward without the frontend: up to FF_EXTRA frames more, unseen and unheard, before the one that is shown, as many as fit
+ * in the time of one. */
+#define FF_EXTRA 3
+static void ff_skip(void)
+{
+  struct timespec a, b;
+  clock_gettime(CLOCK_MONOTONIC, &a);
+  for (int i = 0; i < FF_EXTRA; i++) {
+    ff_muted = true;
+    S.run();
+    ff_muted = false;
+    clock_gettime(CLOCK_MONOTONIC, &b);
+    double ms = (b.tv_sec - a.tv_sec) * 1e3 + (b.tv_nsec - a.tv_nsec) / 1e6;
+    if (ms * (i + 2) / (i + 1) > 15.0) break;      /* and the one that is shown has to fit too */
+  }
 }
 
 static void log_hook(const char *line)
@@ -508,7 +545,7 @@ static bool stock_env(unsigned cmd, void *data)
 /* ---- callbacks seen by the stock core ---------------------------------- */
 static void stock_video(const void *data, unsigned w, unsigned h, size_t pitch)
 {
-  if (av_muted) return;
+  if (av_muted || ff_muted) return;
   if (data == RETRO_HW_FRAME_BUFFER_VALID) {            /* rendered by the GPU into the frontend's framebuffer: nothing to copy */
     lf_w = w; lf_h = h; lf_pitch = 0; lf_hw = true; lf_have = false;
   } else if (data && pitch * h <= sizeof(last_frame)) {
@@ -519,11 +556,11 @@ static void stock_video(const void *data, unsigned w, unsigned h, size_t pitch)
 }
 static void stock_sample(int16_t l, int16_t r)
 {
-  if (!av_muted && fe_sample) fe_sample(l, r);
+  if (!av_muted && !ff_muted && fe_sample) fe_sample(l, r);
 }
 static size_t stock_batch(const int16_t *data, size_t frames)
 {
-  if (av_muted) return frames;
+  if (av_muted || ff_muted) return frames;
   return fe_batch ? fe_batch(data, frames) : frames;
 }
 static void stock_poll(void) {}
@@ -992,23 +1029,20 @@ static void n64_speed_ident(void)
 #endif
 #endif
 #ifdef PTL_SYS_PSX
-/* PCSX-ReARMed's recompiler differs across the pinned builds: armhf and arm64 (also the Android build) use its
- * ari64 / new_dynarec with a different backend per word size, x86_64 uses lightrec, and pcsx_rearmed_drc=disabled
- * is the portable interpreter. Their cycle counting and self-modifying-code handling can diverge, so only players
- * running the same one link: "<family>/<word size>" goes into the identity, read on the main thread before linking. */
+/* How the processor is emulated: another way, or a recompiler for another word size, does not count the same cycles, so only
+ * consoles with the same one link. Read on the main thread before linking. */
 static void psx_refresh_drc(void)
 {
   char val[64] = "";
-#if defined(__arm__) && !defined(__aarch64__)
-  const char *drc = "ari64/32";
-#elif defined(__aarch64__)
-  const char *drc = "ari64/64";
+  if (!get_frontend_opt("swanstation_CPU_ExecutionMode", val, sizeof(val))) snprintf(val, sizeof(val), "Recompiler");
+#if defined(__aarch64__)
+  const char *cpu = "a64";
+#elif defined(__arm__)
+  const char *cpu = "a32";
 #else
-  const char *drc = "lightrec/64";
+  const char *cpu = "x64";
 #endif
-  if (get_frontend_opt("pcsx_rearmed_drc", val, sizeof(val)) && !strcasecmp(val, "disabled"))
-    drc = "interp";
-  snprintf(sys_drc, sizeof(sys_drc), "%s", drc);
+  snprintf(sys_drc, sizeof(sys_drc), "swan/%.20s/%s", val, strcasecmp(val, "Recompiler") ? "any" : cpu);
 }
 #endif
 
@@ -1323,31 +1357,23 @@ static char *pack_opts(size_t *out_len)
   size_t k = 0;
   o[0] = 0;
 #ifdef PTL_SYS_PSX
-  /* Force deterministic PS1 settings on both host and guest (frameskip off, synchronous CD reads,
-   * single-threaded GPU/SPU, standard 2-byte digital pads; analog DualShock is a follow-up) while
-   * explicitly forwarding the host's region, BIOS/HLE and dynarec options so defaults cannot differ. */
+  /* What the host's frontend answered, without what only changes this device's picture (each keeps its own renderer, size and
+   * filters: they are not the same device), and with what a link needs: no runahead, plain 2-player digital pads. */
+  static const char *const own[] = { "_GPU_Renderer", "_GPU_ResolutionScale", "_GPU_UseThread", "_GPU_UseSoftwareRendererForReadbacks",
+    "_GPU_MSAA", "_GPU_TrueColor", "_GPU_ScaledDithering", "_GPU_TextureFilter", "_GPU_DownsampleMode", "_GPU_ShaderPrecompile",
+    "_Display_", "_Logging_", "_TextureReplacements_", "_PixelTether_", "_Controller_ShowCrosshair", "_BIOS_Path", NULL };
   static struct opt_kv tmp[PTL_MAX_OPTS];   /* static: 160 * 192 bytes, keep it off small console stacks */
   unsigned nt = 0;
-  char reg[64] = "", bios_opt[64] = "", drc_opt[64] = "";
-  bool has_reg = get_frontend_opt("pcsx_rearmed_region", reg, sizeof(reg));
-  bool has_bios = get_frontend_opt("pcsx_rearmed_bios", bios_opt, sizeof(bios_opt));
-  bool has_drc = get_frontend_opt("pcsx_rearmed_drc", drc_opt, sizeof(drc_opt));
   pthread_mutex_lock(&opt_lock);
   for (unsigned i = 0; i < n_seen && nt < PTL_MAX_OPTS; i++) {
-    snprintf(tmp[nt].k, sizeof(tmp[nt].k), "%s", opt_seen[i].k);
-    snprintf(tmp[nt].v, sizeof(tmp[nt].v), "%s", opt_seen[i].v);
-    nt++;
+    unsigned j = 0;
+    while (own[j] && !strstr(opt_seen[i].k, own[j])) j++;
+    if (own[j]) continue;
+    tmp[nt++] = opt_seen[i];
   }
   pthread_mutex_unlock(&opt_lock);
-  opt_set_kv(tmp, &nt, PTL_MAX_OPTS, "pcsx_rearmed_frameskip_type", "disabled");
-  opt_set_kv(tmp, &nt, PTL_MAX_OPTS, "pcsx_rearmed_gpu_thread_rendering", "disabled");
-  opt_set_kv(tmp, &nt, PTL_MAX_OPTS, "pcsx_rearmed_spu_thread", "disabled");
-  opt_set_kv(tmp, &nt, PTL_MAX_OPTS, "pcsx_rearmed_drc_thread", "disabled");   /* ari64 only */
-  opt_set_kv(tmp, &nt, PTL_MAX_OPTS, "pcsx_rearmed_cd_readahead", "0");        /* no background CD thread */
-  opt_set_kv(tmp, &nt, PTL_MAX_OPTS, "pcsx_rearmed_multitap", "disabled");
-  opt_set_kv(tmp, &nt, PTL_MAX_OPTS, "pcsx_rearmed_region", has_reg ? reg : "auto");
-  opt_set_kv(tmp, &nt, PTL_MAX_OPTS, "pcsx_rearmed_bios", has_bios ? bios_opt : "auto");
-  opt_set_kv(tmp, &nt, PTL_MAX_OPTS, "pcsx_rearmed_drc", has_drc ? drc_opt : "enabled");
+  opt_set_kv(tmp, &nt, PTL_MAX_OPTS, "swanstation_Main_RunaheadFrameCount", "0");
+  opt_set_kv(tmp, &nt, PTL_MAX_OPTS, "swanstation_ControllerPorts_MultitapMode", "Disabled");
   for (unsigned i = 0; i < nt; i++) {
     int n = snprintf(o + k, cap - k, "%s=%s\n", tmp[i].k, tmp[i].v);
     if (n < 0 || (size_t)n >= cap - k) break;
@@ -1390,6 +1416,9 @@ static char *pack_opts(size_t *out_len)
  * effect before loading the peer's state. */
 static void run_muted_frame(void)
 {
+#ifdef PTL_SYS_PSX
+  setenv("PT_LINKED", st == ST_IDLE ? "0" : "1", 1);   /* src/ptvk: the processor keeps the video memory, the same whatever the GPU */
+#endif
   av_muted = true;
   S.run();
   av_muted = false;
@@ -1401,7 +1430,7 @@ static void run_muted_frame(void)
 static bool link_unserialize(const void *data, size_t size)
 {
 #ifdef PTL_SYS_N64
-  setenv("PT_LINKED", "1", 1);   /* the Vulkan core: pictures reach the console's memory at the same moment of the game on both */
+  setenv("PT_LINKED", "1", 1);   /* src/ptvk: pictures reach the console's memory at the same moment of the game on both */
   av_muted = true;
   bool ok = S.unserialize(data, size);
   av_muted = false;
@@ -1503,7 +1532,9 @@ static void end_session(int msg, bool notify)
     free(own_snap); own_snap = NULL; own_snap_len = 0;
     sram_mirror();
   }
-#ifdef PTL_SYS_N64
+  pre_snap_drop();
+  if (was != ST_IDLE) cheats_apply(true);
+#if defined(PTL_SYS_N64) || defined(PTL_SYS_PSX)
   setenv("PT_LINKED", "0", 1);
 #endif
 #ifdef PTL_SYS_N64
@@ -1925,7 +1956,7 @@ static void start_wait(void)
   if (bios_missing) { show(M_NO_BIOS, 300); return; }
   if (!game_loaded) return;
 #ifdef PTL_SYS_PSX
-  /* Re-read live pcsx_rearmed_drc / pcsx_rearmed_bios options on the main thread before linking. */
+  /* On the main thread, before linking. */
   psx_refresh_drc();
   find_bios(NULL);
 #endif
@@ -1934,6 +1965,12 @@ static void start_wait(void)
 #endif
   net_stop();
   room_stop();
+  pre_snap_drop();
+  pre_snap_len = S.serialize_size();
+  pre_snap = pre_snap_len ? (uint8_t *)malloc(pre_snap_len) : NULL;
+  if (pre_snap && !S.serialize(pre_snap, pre_snap_len)) pre_snap_drop();
+  cheats_apply(false);
+  { struct retro_system_av_info av; memset(&av, 0, sizeof(av)); S.get_system_av_info(&av); pace_fps = av.timing.fps; pace_due = 0; }
   nquit = 0; end_req = 0; end_notify = false; wait_notice = -1;
   memset(ring_own_f, 0, sizeof(ring_own_f)); memset(ring_peer_f, 0, sizeof(ring_peer_f));
   memset(hash_own_f, 0, sizeof(hash_own_f)); memset(hash_peer_f, 0, sizeof(hash_peer_f));
@@ -2178,13 +2215,26 @@ RETRO_API void retro_set_controller_port_device(unsigned port, unsigned device)
   if (S.lib && st == ST_IDLE) S.set_controller_port_device(port, device);
 }
 
-/* game-altering functions: end the link on both consoles, then run */
-static void end_for_function(void)
+/* Game-altering functions of the frontend: refused while linked; waiting for the other console is not linked, they cancel the wait and run.
+ * A link that is already ending (the menu was opened) ends here. */
+static void show_blocked(void)
 {
-  if (st != ST_IDLE) end_session(M_END_FUNCTION, true);
+  static long long last;
+  long long now = pt_li_now_ms();
+  if (last && now - last < 3000) return;
+  last = now;
+  show(M_BLOCKED, 240);
+}
+static bool blocked(void)
+{
+  if (st == ST_IDLE) return false;
+  if (end_req) { int m = end_req; bool notify = end_notify; end_session(m, notify); return false; }
+  if (st == ST_WAIT) { end_session(M_END_FUNCTION, true); return false; }
+  show_blocked();
+  return true;
 }
 
-RETRO_API void retro_reset(void) { end_for_function(); if (S.lib) { sram_pull_now(); S.reset(); sram_mirror(); } }
+RETRO_API void retro_reset(void) { if (!blocked() && S.lib) { sram_pull_now(); S.reset(); sram_mirror(); } }
 
 static void sha_file(const char *path, char out[65], uint8_t raw[32])
 {
@@ -2317,70 +2367,16 @@ static void psx_game_identity(const char *path, char out[65], uint8_t raw[32])
   if (!psx_hash_file(cur, out, raw)) sha_file(cur, out, raw);
 }
 
-/* BIOS identity: the PS1 BIOS files PCSX-ReARMed would load from the system folder (same name list as its
- * libretro.c), or "hle" when none exists or pcsx_rearmed_bios=HLE. A single file -> its SHA-256; several
- * (auto picks one per region) -> SHA-256 over the sorted "name:sha256" lines, so both players must have
- * the same set. A BIOS picked explicitly by name (pcsx_rearmed_bios=<file>) is hashed alone. */
-static int psx_cmp_str(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
-
+/* BIOS identity: the image the emulator loaded (src/ptvk says which), its own file or the free one built in. Two consoles
+ * with the same BIOS under other names, or with more of them in the folder, are the same. */
 static void find_bios(const char *rom_path)
 {
-  static const char *const names[] = { "scph5500", "scph5501", "scph5502", "psxonpsp660", "scph101", "scph7001",
-                                       "scph1001" };
-  char opt[96] = "";
-  char *lines[16]; unsigned nl_ = 0;
-  char sel[200];
+  const char *h = getenv("PTVK_PSX_BIOS");
   (void)rom_path;
   bios_missing = false;
-  get_frontend_opt("pcsx_rearmed_bios", opt, sizeof(opt));
-  bool hle = !strcasecmp(opt, "HLE");
-  sel[0] = 0;
-  if (!hle && opt[0] && strcasecmp(opt, "auto")) snprintf(sel, sizeof(sel), "%s", opt);
-  DIR *d = hle || !sysdir[0] ? NULL : opendir(sysdir);
-  struct dirent *e;
-  while (d && (e = readdir(d)) && nl_ < 16) {
-    size_t l = strlen(e->d_name);
-    bool known = false;
-    for (unsigned i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
-      size_t nlen = strlen(names[i]);
-      if (l == nlen + 4 && !strncasecmp(e->d_name, names[i], nlen) && !strcasecmp(e->d_name + nlen, ".bin")) known = true;
-    }
-    if (!known || (sel[0] && strcasecmp(sel, e->d_name))) continue;
-    char p[1300], hx[65]; uint8_t rw[32];
-    snprintf(p, sizeof(p), "%s/%s", sysdir, e->d_name);
-    sha_file(p, hx, rw);
-    if (!hx[0]) continue;
-    char *ln = (char *)malloc(200);
-    if (!ln) continue;
-    char low[96]; size_t k;
-    for (k = 0; e->d_name[k] && k < sizeof(low) - 1; k++) low[k] = (char)tolower((unsigned char)e->d_name[k]);
-    low[k] = 0;
-    snprintf(ln, 200, "%s:%s\n", low, hx);
-    lines[nl_++] = ln;
-  }
-  if (d) closedir(d);
-  if (!nl_) {
-    sha_buf("hle", 3, bios_sha, bios_sha_raw);
-    snprintf(bios_sha, sizeof(bios_sha), "hle");
-    pt_li_logf("BIOS: HLE");
-    return;
-  }
-  qsort(lines, nl_, sizeof(lines[0]), psx_cmp_str);
-  if (nl_ == 1) {
-    char *c = strchr(lines[0], ':') + 1;
-    c[strcspn(c, "\n")] = 0;
-    snprintf(bios_sha, sizeof(bios_sha), "%s", c);
-    for (int i = 0; i < 32; i++) { unsigned v; sscanf(c + 2 * i, "%2x", &v); bios_sha_raw[i] = (uint8_t)v; }
-  } else {
-    pt_sha256 s; uint8_t dg[32];
-    pt_sha256_init(&s);
-    for (unsigned i = 0; i < nl_; i++) pt_sha256_update(&s, lines[i], strlen(lines[i]));
-    pt_sha256_final(&s, dg);
-    memcpy(bios_sha_raw, dg, 32);
-    pt_hex(dg, 32, bios_sha);
-  }
-  for (unsigned i = 0; i < nl_; i++) free(lines[i]);
-  pt_li_logf("BIOS: %u file(s), identity %.16s...", nl_, bios_sha);
+  snprintf(bios_sha, sizeof(bios_sha), "%s", h && strlen(h) == 64 ? h : "-");
+  memset(bios_sha_raw, 0, sizeof(bios_sha_raw));
+  for (int i = 0; i < 32 && bios_sha[0] != '-'; i++) { unsigned v = 0; sscanf(bios_sha + 2 * i, "%2x", &v); bios_sha_raw[i] = (uint8_t)v; }
 }
 #else
 static void find_bios(const char *rom_path)
@@ -2492,23 +2488,41 @@ RETRO_API size_t retro_serialize_size(void) { return S.lib ? S.serialize_size() 
 RETRO_API bool retro_serialize(void *data, size_t size)
 {
   if (!S.lib) return false;
+  if (st != ST_IDLE && st != ST_WAIT && blocked()) {
+    /* never the shared game: the one from before the link, and "no" where that is understood */
+    if (!pre_snap || size < pre_snap_len) return false;
+    memcpy(data, pre_snap, pre_snap_len);
+    return pt_refusal_sticks();
+  }
   sram_pull_now();
   return S.serialize(data, size);
 }
+/* tests: the linked game itself */
+RETRO_API bool ptl_state(void *data, size_t size) { return S.lib && S.serialize(data, size); }
 RETRO_API bool retro_unserialize(const void *data, size_t size)
 {
-  end_for_function();
-  if (!S.lib) return false;
+  if (!S.lib || blocked()) return false;
   sram_pull_now();
   bool ok = S.unserialize(data, size);
   sram_mirror();
   return ok;
 }
-RETRO_API void retro_cheat_reset(void) { end_for_function(); if (S.lib) S.cheat_reset(); }
+RETRO_API void retro_cheat_reset(void)
+{
+  for (unsigned i = 0; i < PTL_CHEATS; i++) { free(cheats[i].code); cheats[i].code = NULL; }
+  if (!S.lib) return;
+  if (st == ST_IDLE) S.cheat_reset(); else if (cheats_set) show_blocked();
+}
 RETRO_API void retro_cheat_set(unsigned index, bool enabled, const char *code)
 {
-  end_for_function();
-  if (S.lib) S.cheat_set(index, enabled, code);
+  if (index < PTL_CHEATS) {
+    free(cheats[index].code);
+    cheats[index].code = code ? strdup(code) : NULL;
+    cheats[index].on = enabled;
+    cheats_set = true;
+  }
+  if (!S.lib) return;
+  if (st == ST_IDLE) S.cheat_set(index, enabled, code); else show_blocked();      /* applied when the link ends */
 }
 
 RETRO_API void retro_run(void)
@@ -2564,8 +2578,14 @@ RETRO_API void retro_run(void)
     ff_held = l2;
     ff_set(l2, false);
   }
+  int todo = 1;
+  if (st == ST_RUN) {
+    bool odd;
+    todo = pt_pace(&pace_due, pace_fps, fe_env, &odd);
+    if (odd) show_blocked();
+  }
   if (st != ST_IDLE && mode == MODE_ROOM) {
-    room_step(LOCAL_PAD(pad));
+    do room_step(LOCAL_PAD(pad)); while (--todo > 0 && st == ST_RUN && !end_req);
     if (end_req) { int m = end_req; bool notify = end_notify; end_session(m, notify); }
     set_last_run_ms(pt_li_now_ms());
     sram_mirror();
@@ -2577,11 +2597,12 @@ RETRO_API void retro_run(void)
     if (st != ST_RUN) { dupe_frame(); sram_mirror(); return; }
   }
   if (st == ST_RUN) {
-    run_linked(LOCAL_PAD(pad));
+    do run_linked(LOCAL_PAD(pad)); while (--todo > 0 && !end_req);
     if (end_req) { int m = end_req; bool notify = end_notify; end_session(m, notify); }
     sram_mirror();
     return;
   }
+  if (ff_held && ff_failed) ff_skip();
   S.run();
   sram_mirror();
 }

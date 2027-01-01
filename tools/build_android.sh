@@ -62,10 +62,10 @@ addplay() { # source name
 }
 addplay $CORE libgpsp_pt_${BUILD##*src:}.so
 addplay $V/build/gambatte-android-arm64/gambatte_pixeltether_libretro.so libgambatte_pixeltether_libretro.so
-for sy in nes snes neogeo psx; do addplay $V/build/ptlock-android-arm64/${sy}_pixeltether_libretro.so lib${sy}_pixeltether_libretro.so; done
+for sy in nes snes neogeo psxgl; do addplay $V/build/ptlock-android-arm64/${sy}_pixeltether_libretro.so lib${sy}_pixeltether_libretro.so; done
 addplay $V/build/ptlock-android-arm64/fceumm_libretro.so libfceumm_libretro.so
 addplay $V/build/ptlock-android-arm64/snes9x_libretro.so libsnes9x_libretro.so
-addplay $V/build/ptlock-android-arm64/pcsx_rearmed_libretro.so libpcsx_rearmed_libretro.so
+addplay $V/build/ptvk-android-arm64/psxgl_pixeltether_stock.so libpsxgl_pixeltether_stock.so       # tools/build_ptvk.sh android-arm64
 # Melee (native game, v0.4.25+): libmelee.so ships INSIDE the APK as a normal jniLib (SDL3 and Aurora are linked into it);
 # the app loads it by name from its native library directory, never from writable storage. Source of the file:
 # the Melee port build (melee-pt: bash native/platform/android/build.sh -> dist/android/libmelee.so; on this machine

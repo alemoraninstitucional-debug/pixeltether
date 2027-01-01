@@ -6,7 +6,7 @@
 # plus dist/cores/<id>-v<X.Y.Z>/components.json (the manifest published in the release notes) and SHA256SUMS.
 # The core's version comes from its source (PT_CORE_VERSION / PT_GB_CORE_VERSION), MIN_APP (default: the
 # current app VERSION) is the oldest PixelTether that may install it. Builds nothing: run scripts/build_all.sh.
-# Usage: package_core.sh gpsp|gambatte|nes|snes|neogeo|psx|n64|n64vk|n64gl|psxvk   (n64 = EXPERIMENTAL, aarch64 only: no armhf build exists)
+# Usage: package_core.sh gpsp|gambatte|nes|snes|neogeo|n64vk|n64gl|psxvk|psxgl   (n64*: aarch64 only). psx and n64 are retired (corecatalog.RETIRED).
 # Env: PT_DIST_DIR / PT_STAGE_DIR (output / scratch roots, tests), PT_ANDROID_TWIN (gpsp: twin .so path).
 set -eu
 V=$(cd "$(dirname "$0")/.." && pwd)
@@ -14,12 +14,12 @@ ID=${1:?usage: package_core.sh <core id>}
 case $ID in
   gpsp)     H=$V/src/gpsp/libretro/pt_version.h; DEF=PT_CORE_VERSION; LABEL=gpSP ;;
   gambatte) H=$V/src/gambatte/libgambatte/libretro/pt_directlink.h; DEF=PT_GB_CORE_VERSION; LABEL=Gambatte ;;
-  nes|snes|neogeo|psx|n64)             # lockstep link cores (src/ptlock): build with tools/build_ptlock.sh arm64 / armhf (n64: arm64 only)
+  nes|snes|neogeo)                     # lockstep link cores (src/ptlock): build with tools/build_ptlock.sh arm64 / armhf
             H=$V/src/ptlock/ptlock.c; DEF=PTL_VERSION; LOCK=1
             LABEL=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['name'])" "$V/packaging/cores-meta/$ID.json") ;;
-  n64vk|n64gl|psxvk)                   # Vulkan emulators (src/ptvk): tools/build_ptvk.sh, and for n64vk and n64gl also build_ptlock.sh
-            H=$V/src/ptvk/ptvk.c; DEF=PTVK_VERSION; LOCK=2; MIN_APP=${MIN_APP:-0.10.22}      # the first app that looks for a driver
-            [ "$ID" = psxvk ] || { H=$V/src/ptlock/ptlock.c; DEF=PTL_VERSION; }
+  n64vk|n64gl|psxvk|psxgl)             # the same, over the emulators of src/ptvk: tools/build_ptvk.sh, then tools/build_ptlock.sh
+            H=$V/src/ptlock/ptlock.c; DEF=PTL_VERSION; LOCK=2
+            case $ID in n64*) MIN_APP=${MIN_APP:-0.10.22} ;; *) MIN_APP=${MIN_APP:-0.10.23} ;; esac      # looks for a driver / retires psx
             LABEL=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['name'])" "$V/packaging/cores-meta/$ID.json") ;;
   *) echo "unknown core $ID (a new core needs its own entry here and a core-meta.json)"; exit 1 ;;
 esac
@@ -33,7 +33,7 @@ c=$S/z/PixelTether-$TAG-core
 mkdir -p "$c/aarch64"; [ "${ID#n64}" != "$ID" ] || mkdir -p "$c/armhf"     # N64 lockstep only runs between matching 64-bit devices
 if [ "${LOCK:-0}" = 1 ]; then
   # lockstep cores: release builds from build/ptlock-{arm64,armhf} (buster, glibc 2.28), checked for the version
-  ARCHES="aarch64:arm64 armhf:armhf"; [ "$ID" = n64 ] && ARCHES="aarch64:arm64"
+  ARCHES="aarch64:arm64 armhf:armhf"
   for a in $ARCHES; do
     so=$V/build/ptlock-${a#*:}/${ID}_pixeltether_libretro.so
     python3 "$V/packaging/components.py" check-so "$so" "$ID" "$CV" || { echo "stale or missing $so"; exit 1; }
@@ -43,14 +43,12 @@ if [ "${LOCK:-0}" = 1 ]; then
     [ -f "$st" ] || { echo "missing pinned stock core $st: run tools/build_ptlock_stock.sh ${a#*:}"; exit 1; }
     cp "$st" "$c/${a%%:*}/"
   done
-  case $ID in nes) STK=fceumm ;; snes) STK=snes9x ;; neogeo) STK=fbneo ;; psx) STK=pcsx_rearmed ;; n64) STK=mupen64plus_next ;; esac
+  case $ID in nes) STK=fceumm ;; snes) STK=snes9x ;; neogeo) STK=fbneo ;; esac
   SRCDIR=/root/gbl/stock/$STK
   case $STK in
     fceumm) cp "$SRCDIR/Copying" "$c/FCEUmm-COPYING.txt" ;;
     snes9x) cp "$SRCDIR/LICENSE" "$c/Snes9x-LICENSE.txt" ;;
     fbneo)  cp "$SRCDIR/src/license.txt" "$c/FBNeo-LICENSE.txt" ;;
-    mupen64plus_next) cp "$SRCDIR/LICENSE" "$c/Mupen64Plus-Next-LICENSE.txt" ;;
-    pcsx_rearmed) cp "$SRCDIR/COPYING" "$c/PCSX-ReARMed-COPYING.txt" ;;
   esac
   printf 'Pinned stock emulator: %s_pixeltether_stock.so = %s, built unmodified from %s at commit %s.\n' \
     "$ID" "$STK" "$(git -C $SRCDIR remote get-url origin)" "$(git -C $SRCDIR rev-parse HEAD)" > "$c/STOCK-CORE.txt"
@@ -60,11 +58,10 @@ if [ "${LOCK:-0}" = 1 ]; then
   python3 "$V/packaging/components.py" core "$ID" "$c" "$MIN_APP" "PixelTether-$TAG-core.zip" "$c/components.json"
   rm -f "$c/core-meta.json"
 elif [ "${LOCK:-0}" = 2 ]; then
-  ARCHES="aarch64:arm64 armhf:armhf"; STK=swanstation; [ "$ID" != psxvk ] && { ARCHES="aarch64:arm64"; STK=parallel_n64; }
+  ARCHES="aarch64:arm64 armhf:armhf"; STK=swanstation; case $ID in n64*) ARCHES="aarch64:arm64"; STK=parallel_n64 ;; esac
   SRCDIR=/root/gbl/stock/$STK
   for a in $ARCHES; do
-    B=$V/build/ptvk-${a#*:}; so=$B/${ID}_pixeltether_libretro.so
-    if [ "$ID" != psxvk ]; then so=$V/build/ptlock-${a#*:}/${ID}_pixeltether_libretro.so; cp "$B/${ID}_pixeltether_stock.so" "$c/${a%%:*}/"; fi
+    so=$V/build/ptlock-${a#*:}/${ID}_pixeltether_libretro.so; cp "$V/build/ptvk-${a#*:}/${ID}_pixeltether_stock.so" "$c/${a%%:*}/"
     python3 "$V/packaging/components.py" check-so "$so" "$ID" "$CV" || { echo "stale or missing $so"; exit 1; }
     cp "$so" "$c/${a%%:*}/"
   done

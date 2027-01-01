@@ -32,6 +32,9 @@ class VulkanCores(UpdBase):
             self.addCleanup(p.stop)
         os.environ.pop("PIXELTETHER_CONF_DIR", None)     # another test's, when all run in one process; patch.dict puts it back
         self.arch = "aarch64"
+        p = mock.patch.object(corecatalog, "RETIRED", {})      # who gets which core, with the ordinary one in the catalog
+        p.start()
+        self.addCleanup(p.stop)
         self.probe("driver /usr/lib/libmali.so : works. Mali-G31, Vulkan 1.1, 900 MiB\n"
                    "CHOSEN /usr/lib/libmali.so : Mali-G31, Vulkan 1.1, 900 MiB", 0)
 

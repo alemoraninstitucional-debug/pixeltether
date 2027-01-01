@@ -3,11 +3,12 @@
 arch=${1:-x86_64}; drc=${2:-disabled}; shift 2
 sc=${*:-run menu reconnect nopeer}
 B=~/gbl/v07/build
-T=~/gbl/v07/tmp/duo
+T=~/gbl/v07/tmp/duo/$arch-$drc
 mkdir -p $T
 cd $B/tests
 core=$B/gpsp-$arch/gpsp_libretro.so
 pre=""
+[ $arch = x86_64 ] || export PROC=1     # one process per console: the recompiler faults under qemu with two in one
 [ $arch = arm64 ] && pre="qemu-aarch64 -L ${QEMU_SYSROOT_ARM64:-/opt/pt-buster/usr/aarch64-linux-gnu}"
 [ $arch = armhf ] && pre="qemu-arm -L ${QEMU_SYSROOT_ARMHF:-/opt/pt-buster/usr/arm-linux-gnueabihf}"
 for s in $sc; do

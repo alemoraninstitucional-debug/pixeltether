@@ -7,6 +7,8 @@ call `add` AFTER a release is online, from what GitHub itself says about it; nob
 
   update_catalog.py add <updates.json> <release.json>     release.json: `gh api repos/<repo>/releases/tags/<tag>`
   update_catalog.py show <updates.json>
+Cores that are no longer made (backend/corecatalog.py, RETIRED) leave "cores" and are listed in "retired" with the ones
+that took their place: the app takes them out of the consoles that have a successor. Their releases stay online.
 An older release never replaces a newer one. Exit 0 also when there was nothing to change.
 """
 import json
@@ -15,6 +17,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "src", "app", "pixeltether", "backend"))
+import corecatalog  # noqa: E402
 import coreversion  # noqa: E402
 import updater  # noqa: E402
 
@@ -64,6 +67,14 @@ def add(cat, rel):
     return True
 
 
+def retire(cat):
+    """The list of retired cores; each leaves "cores" as soon as a successor is in it."""
+    for cid, by in sorted(corecatalog.RETIRED.items()):
+        if any(b in cat["cores"] for b in by) and cat["cores"].pop(cid, None):
+            print("%s: retired, replaced by %s" % (cid, ", ".join(b for b in by if b in cat["cores"])))
+    cat["retired"] = [{"id": c, "replaced_by": list(by)} for c, by in sorted(corecatalog.RETIRED.items())]
+
+
 def main(a):
     if len(a) < 2 or a[0] not in ("add", "show"):
         raise SystemExit(__doc__)
@@ -76,6 +87,7 @@ def main(a):
             with open(p, encoding="utf-8") as f:
                 rel = json.load(f)
             print("%s: %s" % (rel.get("tag_name"), "added" if add(cat, rel) else "already there, or older"))
+        retire(cat)
         raw = (json.dumps(cat, indent=1, sort_keys=True) + "\n").encode("utf-8")
         got = updater.parse_catalog(raw)
         if got is None or len(got) != 1 + len(cat["cores"]):

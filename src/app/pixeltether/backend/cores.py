@@ -995,8 +995,9 @@ def check(ctx, keys=None):
     ok, not_installed, missing (recorded, file gone), corrupt (changed since install and no readable version /
     not an ELF), modified (changed since install), outdated (as installed, older than the app's copy),
     differs (as installed, not the app's copy), plus duplicates (older copies, see census). Never writes."""
-    keys = sorted(keys or CORES)
     man = ctx.manifest()
+    old, have = corecatalog.retired(ctx.app_dir), {e["core"] for e in man["entries"]}
+    keys = sorted(keys or (k for k in CORES if k in have or not any(by in CORES for by in old.get(k, ()))))
     cen = census(ctx, keys)
     mounts, boot_dir = ctx.mounts(), boot_core_dir(ctx)
     out = {}
@@ -1099,6 +1100,8 @@ def cmd_install(ctx, name=None, update=False):
     retired = _retire_muos_overrides(ctx)
     keys = [_spec(name)[0]] if name else sorted(CORES)
     man = ctx.manifest()
+    old = corecatalog.retired(ctx.app_dir)
+    keys = [k for k in keys if name or not any(by in CORES for by in old.get(k, ()))]     # the successor goes in, not it
     known = {e["path"]: e for e in man["entries"]}
     if update:
         installed = {e["core"] for e in man["entries"]}
@@ -1215,6 +1218,7 @@ def cmd_install(ctx, name=None, update=False):
             man["registrations"]["boot_overlay"] = {"adapter": "boot_overlay", "cores": sorted(CORES),
                                                     "changes": [rec], "created": int(time.time())}
         prev = {e["core"]: e.get("version") for e in man["entries"] if e["kind"] == "core"}
+        prev_names = {e["core"]: e.get("library_name") for e in man["entries"] if e["kind"] == "core"}
         entries = [e for e in man["entries"] if e["core"] not in changed]
         for key, kind, fn, dest, rel, tmp, want in staged:
             ent = {"core": key, "kind": kind, "path": rel, "sha256": want, "size": os.path.getsize(dest),
@@ -1294,9 +1298,98 @@ def cmd_install(ctx, name=None, update=False):
         res["muos_overrides_retired"] = retired
         res["warnings"].append("msg.muos_overrides_retired")
     res["leftovers_removed"] = td["removed"] + td["bak_removed"]
+    for k in keys:                      # a core whose name changed (psxvk 1.5): the frontend looks for its saves in another folder
+        old, new = prev_names.get(k), probes[k].get("library_name")
+        if old and new and old != new:
+            ctx.log("%s is now called %s: %d saves copied" % (old, new, _copy_saves(ctx, {old}, k, new, k)))
+    res.update(_retire_cores(ctx))
     res.update(_auto_default(ctx, keys))
     res["ask_default"] = False          # decided here: the UI no longer asks
     return res
+
+
+def _retire_cores(ctx):
+    """Cores that are no longer made (corecatalog.retired) leave the console once a successor is installed: files,
+    frontend entries and defaults, as `uninstall` does, and the app's copy. The saves are copied to the successor's
+    folders first. One muOS still opens games with stays, and the user is told for which folders. Never fails the install."""
+    gone, kept = [], []
+    for cid, by in sorted(corecatalog.retired(ctx.app_dir).items()):
+        try:
+            man = ctx.manifest()
+            new = [e for e in man["entries"] if e["kind"] == "core" and e["core"] in by and os.path.isfile(ctx.full(e["path"]))]
+            if not new:
+                continue
+            had = [e for e in man["entries"] if e["core"] == cid]
+            carried = cid in CORES
+            CORES.setdefault(cid, corecatalog.retired_spec(cid))
+            what = {"core": cid, "name": CORES[cid].get("name") or cid,
+                    "by": sorted(CORES[e["core"]].get("name") or e["core"] for e in new if e["core"] in CORES)}
+            used = muos_assignments(ctx, [cid])
+            if used:
+                kept.append(dict(what, folders=used[:6]))
+                ctx.log("retired core %s kept: muOS still opens games with it: %s" % (cid, ", ".join(used)))
+                continue
+            if had:
+                names = {e.get("library_name") for e in had if e.get("library_name")} | {CORES[cid]["label"]}
+                what["saves"] = sum(_copy_saves(ctx, names, cid, e.get("library_name"), e["core"]) for e in new)
+                for s in sorted(s for s, d in man["defaults"].items() if d.get("core") == cid):
+                    cmd_restore(ctx, s)                 # the successor is assigned right after this
+                cmd_uninstall(ctx, cid)
+            if had or carried:
+                corecatalog.forget(ctx.app_dir, cid)
+                gone.append(what)
+                ctx.log("retired core %s removed, replaced by %s" % (cid, ", ".join(what["by"])))
+        except (CoreError, NeedsAuth, OSError) as e:
+            kept.append({"core": cid, "name": cid, "by": list(by), "folders": []})
+            ctx.log("retired core %s kept: %s" % (cid, getattr(e, "detail", None) or getattr(e, "path", None) or e))
+    if gone:
+        ctx.catalog = load_catalog(ctx.app_dir)
+    return dict({"retired_cores": gone} if gone else {}, **({"retired_kept": kept} if kept else {}))
+
+
+PICKLES_SAVES = "/run/muos/storage/pickles/sram"      # <core file name without _libretro.so>/<game folder>/<game>.srm
+
+
+def _copy_saves(ctx, old_names, old_id, new_name, new_id):
+    """Battery saves / memory cards of the games played with an old core, where the frontend keeps them in a folder per
+    core: a copy for the new one (same format). Nothing is moved or overwritten. Returns how many were copied."""
+    pairs = [(ctx.full("%s/%s_pixeltether" % (PICKLES_SAVES, old_id)), ctx.full("%s/%s_pixeltether" % (PICKLES_SAVES, new_id)))]
+    for cfg in _ra_cfg_files(ctx) if new_name else ():
+        try:
+            m = re.search(r'^\s*savefile_directory\s*=\s*"([^"]*)"', _read_text(cfg), re.M)
+        except OSError:
+            continue
+        v = m.group(1).strip() if m else ""
+        if not v or v.lower() == "default" or v[0] in "~:":
+            continue
+        top = ctx.full(v)
+        try:
+            subs = [top] + [os.path.join(top, d) for d in sorted(os.listdir(top))]       # also "sort by content folder"
+        except OSError:
+            continue
+        pairs += [(os.path.join(d, o), os.path.join(d, new_name)) for d in subs for o in sorted(old_names) if o != new_name]
+    n = 0
+    for src, dst in dict.fromkeys(pairs):
+        if not os.path.isdir(src) or os.path.islink(src):
+            continue
+        for base, _dirs, files in os.walk(src):
+            for fn in sorted(files):
+                a, b = os.path.join(base, fn), os.path.join(dst, os.path.relpath(base, src), fn)
+                if not fn.lower().endswith(".srm") or os.path.islink(a) or os.path.lexists(b):
+                    continue
+                tmp = b + ".pt-tmp%d" % os.getpid()
+                try:
+                    os.makedirs(os.path.dirname(b), exist_ok=True)
+                    shutil.copy2(a, tmp)
+                    os.rename(tmp, b)
+                    n += 1
+                except OSError as e:
+                    ctx.log("save %s not copied: %s" % (fn, e))
+                    if os.path.exists(tmp):
+                        os.unlink(tmp)
+    if n:
+        ctx.log("%d save(s) of %s copied for %s" % (n, old_id, new_id))
+    return n
 
 
 def _replaced_in_place(ctx, key):

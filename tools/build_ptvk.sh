@@ -1,9 +1,10 @@
 #!/bin/bash
-# build_ptvk.sh <x86_64|arm64|armhf>: ptvk_probe and the Vulkan emulators with ptvk in front -> build/ptvk-<arch>/
+# build_ptvk.sh <x86_64|arm64|armhf|android-arm64>: ptvk_probe and the Vulkan emulators with ptvk in front -> build/ptvk-<arch>/
 #   n64vk_pixeltether_stock.so   ptvk + parallel-n64 (GLideN64 on Vulkan)   (64-bit only)
 #   n64gl_pixeltether_stock.so   the same parallel-n64 on OpenGL ES 2/3, for consoles without a Vulkan driver   (64-bit only)
-#   psxvk_pixeltether_libretro.so   ptvk + SwanStation (no link core in front: PS1 link play is the psx core)
+#   psxvk_pixeltether_stock.so   ptvk + SwanStation on Vulkan;  psxgl_pixeltether_stock.so   the same on OpenGL ES
 # Sources: /root/gbl/stock/{parallel_n64,swanstation} at the commits below, with src/ptvk/patches. arm64/armhf: the Debian 10 chroot (glibc 2.28).
+# android-arm64: psxgl alone, for the phone app, which has no OpenGL for cores and lets it draw with the processor (NDK 26.3, API 29).
 set -eu
 arch=${1:-x86_64}; V=/root/gbl/v07; ST=/root/gbl/stock; R=/opt/pt-buster
 N64_COMMIT=688e833d1b5c365cb88384363ed7d65c322f2307; PSX_COMMIT=b3ba8349cb284da25ee05404818bfc533711fa47
@@ -25,9 +26,13 @@ case $arch in
   arm64)  P=aarch64-linux-gnu-; F="-march=armv8-a+crc -mtune=cortex-a35"; X="platform=unix"; S="CPU_ARCH=aarch64"
           N="ARCH=aarch64 WITH_DYNAREC=aarch64 HAVE_NEON=1 CPUFLAGS='$F -D__NEON_OPT -DARM64 -DDONT_WANT_ARM_OPTIMIZATIONS -idirafter /work/build/$name/work/gl'" ;;
   armhf)  P=arm-linux-gnueabihf-; F="-march=armv7-a -mfpu=neon-vfpv4 -mfloat-abi=hard -mtune=cortex-a35"; X="platform=unix"; S="CPU_ARCH=aarch32"; N= ;;
+  android-arm64) P=/opt/android-sdk/ndk/26.3.11579264/toolchains/llvm/prebuilt/linux-x86_64/bin/; F=; X="platform=unix"; S="CPU_ARCH=aarch64"; N=; run() { bash -c "$1"; }; r=$V
+    mkdir -p "$W/ndk"; for l in pthread rt; do ${P}llvm-ar rc "$W/ndk/lib$l.a"; done      # both are in bionic's libc
+    for t in nm objcopy; do ln -sf ${P}llvm-$t "$W/ndk/$t" ; done; ln -sf ${P}ld.lld "$W/ndk/ld"
+    for t in gcc g++; do c=clang; [ $t = gcc ] || c=clang++; printf '#!/bin/sh\nexec %saarch64-linux-android29-%s -Qunused-arguments -Wl,-z,max-page-size=16384 -L%s "$@"\n' $P $c "$W/ndk" > "$W/ndk/$t"; chmod +x "$W/ndk/$t"; done; P=$W/ndk/ ;;
   *) echo "unknown arch"; exit 2 ;;
 esac
-if [ $arch != x86_64 ]; then
+if [ $arch = arm64 ] || [ $arch = armhf ]; then
   r=/work; mkdir -p $R/work; mountpoint -q $R/work || mount --bind $V $R/work
   for m in proc sys dev; do mountpoint -q $R/$m || mount --bind /$m $R/$m; done
   run() { chroot $R /bin/bash -c "$1"; }
@@ -43,7 +48,7 @@ one() {	# id define source-folder linker extra-make
   local id=$1 def=$2 src=$3 ld=$4 mk=$5 so gl=:
   # GLES: linked against a stand-in with the real one's name; the library is the console's own, that the frontend draws with
   [ $id != n64gl ] || gl="${P}nm -u ../$id.o | sed -n 's/.* \\(gl[A-Z][A-Za-z0-9]*\\)\$/void \\1(void){}/p' > ../gles.c; ${P}gcc $F -shared -fPIC -Wl,-soname,libGLESv2.so.2 -o ../libGLESv2.so ../gles.c"
-  so=${id}_pixeltether_stock.so; [ ${id#n64} != $id ] || so=${id}_pixeltether_libretro.so
+  so=${id}_pixeltether_stock.so
   run "cd $w/work/$src && nice make -j$J $mk $T" > "$W/$src.log" 2>&1 || { echo "BUILD FAILED ($arch $id)"; grep -E "error|undefined" "$W/$src.log" | grep -v "^[a-z0-9-]*g[c+]* -o" | cut -c1-200 | head; return 1; }
   # one object of all the emulator, its retro_* renamed; then ptvk in front, and only ptvk's retro_* seen from outside
   run "set -e; cd $w/work/$src; sed -n 's/^[^ ].* -o ${src%%_*}[a-z0-9_]*_libretro.so \(.*\.o\) .*/\1/p' ../$src.log | tail -1 | tr ' ' '\n' | grep '\.o\$' > ../$src.new || true; [ ! -s ../$src.new ] || mv ../$src.new ../$src.objs   # make says it only where it links
@@ -58,9 +63,10 @@ one() {	# id define source-folder linker extra-make
   echo "BUILD OK ($arch $id) $(stat -c %s $out/$so) bytes, $(objdump -T $out/$so 2>/dev/null | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1)"
 }
 rc=0
+if [ $arch = android-arm64 ]; then one psxgl "PTVK_SYS_PSX -DPTVK_GL" swanstation gcc "-f Makefile.libretro $X $S"; exit; fi
 if [ $arch != armhf ]; then one n64vk PTVK_SYS_N64 parallel_n64 g++ "$X $N HAVE_PARALLEL=0" & a=$!
   one n64gl "PTVK_SYS_N64 -DPTVK_GL" parallel_n64_gl g++ "$X $N HAVE_PARALLEL=0 FORCE_GLES=1 GL_LIB=-Wl,--unresolved-symbols=ignore-all" & c=$!; fi
-one psxvk PTVK_SYS_PSX swanstation gcc "-f Makefile.libretro $X $S" & b=$!
+{ one psxvk PTVK_SYS_PSX swanstation gcc "-f Makefile.libretro $X $S" && one psxgl "PTVK_SYS_PSX -DPTVK_GL" swanstation gcc "-f Makefile.libretro $X $S"; } & b=$!
 [ $arch = armhf ] || { wait $a || rc=1; wait $c || rc=1; }
 wait $b || rc=1
 exit $rc

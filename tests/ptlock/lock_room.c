@@ -331,7 +331,7 @@ static void child_main(int i, const char *core, const char *rom, const char *dir
       if (cached) { memcpy(C[i].snap_csram, cached, 2); memcpy(C[i].snap_cmagic, cached + 8, 2); }
       C[i].snap_frame = fr;
       C[i].snap_hashes = hs;
-      C[i].snap_hash = fnv1a_state(p_retro_serialize_size, p_retro_serialize);
+      C[i].snap_hash = fnv1a_state(p_retro_serialize_size, (bool (*)(void *, size_t))dlsym(h, "ptl_state"));
       __atomic_store_n(&C[i].snap_done, 1, __ATOMIC_RELEASE);
       continue;
     }
@@ -859,8 +859,8 @@ static int run_drc(const char *core, const char *rom, const char *work_dir)
   snprintf(base, sizeof(base), "%s/s_drc", work_dir);
   mkdir(base, 0700);
   memset(C, 0, MAX_CON * sizeof(*C));
-  snprintf(C[1].opt_key, sizeof(C[1].opt_key), "%s", IS_N64 ? (getenv("N64_KEYS") ? "parallel-n64-cpucore" : "mupen64plus-cpucore") : "pcsx_rearmed_drc");   /* console 1 runs the interpreter */
-  snprintf(C[1].opt_val, sizeof(C[1].opt_val), "%s", IS_N64 ? "cached_interpreter" : "disabled");
+  snprintf(C[1].opt_key, sizeof(C[1].opt_key), "%s", IS_N64 ? (getenv("N64_KEYS") ? "parallel-n64-cpucore" : "mupen64plus-cpucore") : "swanstation_CPU_ExecutionMode");   /* console 1 runs the interpreter */
+  snprintf(C[1].opt_val, sizeof(C[1].opt_val), "%s", IS_N64 ? "cached_interpreter" : "Interpreter");
 
   pid_t pids[2] = { 0, 0 };
   for (int i = 0; i < 2; i++) {
@@ -1156,7 +1156,7 @@ int main(int argc, char **argv)
   }
   if (psx) {
     SYS_ID = "psx"; SYS_FPS = 59.94; RAM_OFF = 0x20100; PAD_MASK = 0x7FFFu; LINK_BIT = RETRO_DEVICE_ID_JOYPAD_R3;
-    RAM_AT_0 = 1; SRAM_TESTS = 0; OPT_KEY = "pcsx_rearmed_psxclock"; OPT_VAL = "auto";
+    SRAM_TESTS = 0; OPT_KEY = "swanstation_CPU_Overclock"; OPT_VAL = "100";
   }
   mkdir(work_dir, 0700);
   chmod(work_dir, 0700);

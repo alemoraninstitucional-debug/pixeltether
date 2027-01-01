@@ -344,7 +344,7 @@ static void *dev_thread(void *arg)
       int ok = 0;
       switch (d->fe_action) {
       case 1: ok = buf && ser && ser(buf, n); break;
-      case 2: ok = buf && ser && unser && ser(buf, n) && unser(buf, n); break;
+      case 2: ok = buf && ser && unser && (ser(buf, n), unser(buf, n)); break;
       case 3: if (cheat) { cheat(0, true, "02000000:00"); ok = 1; } break;
       case 4: if (rst) { rst(); ok = 1; } break;
       }
@@ -838,15 +838,15 @@ int main(int argc, char **argv)
       D[0].fe_action = a + 1;
       retro_time_t ta = now_us();
       while (!D[0].fe_done && now_us() - ta < 5000000) usleep(1000);
-      while (!(D[0].msgs_disconnected && D[1].msgs_disconnected) && now_us() - ta < 5000000)
-        usleep(1000);
       const double ms = (now_us() - ta) / 1000.0;
       uint32_t fa = D[0].frame, fb = D[1].frame;
-      usleep(500000);
+      sleep(2);
       report(scenario);
-      const bool ok = D[0].fe_done && D[0].fe_ok && D[0].msgs_disconnected >= 1 &&
-                      D[1].msgs_disconnected >= 1 && D[0].frame > fa + 10 && D[1].frame > fb + 10;
-      printf("RESULT %s=%s (function ok=%d, link ended A=%d B=%d in %.0f ms, both keep running)\n",
+      /* refused while linked; a save state only "works" where a refusal would stick (Pickles): the game from before the link */
+      const int want = a >= 2 || (a == 0 && getenv("PT_TEST_PICKLES"));
+      const bool ok = D[0].fe_done && D[0].fe_ok == want && !D[0].msgs_disconnected && !D[1].msgs_disconnected &&
+                      D[0].frame > fa + 10 && D[1].frame > fb + 10;
+      printf("RESULT %s=%s (answer=%d, link ended A=%d B=%d, %.0f ms, the link goes on)\n",
              scenario, ok ? "PASS" : "FAIL", D[0].fe_ok, D[0].msgs_disconnected,
              D[1].msgs_disconnected, ms);
       if (!ok) rc = 1;

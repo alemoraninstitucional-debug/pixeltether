@@ -46,7 +46,7 @@ class PlayActivity : PadActivity() {
             } catch (_: Exception) { tmp.delete(); false }
         }
 
-        /** the BIOS files PCSX-ReARMed looks for in the system folder (the lock core hashes the same names) */
+        /** the BIOS files SwanStation looks for in the system folder */
         private val PSX_BIOS_NAME = Regex("(scph5500|scph5501|scph5502|psxonpsp660|scph101|scph7001|scph1001)\\.bin")
         fun psxBiosFiles(ctx: Context): List<File> =
             (EmuActivity.systemDir(ctx).listFiles() ?: emptyArray()).filter { PSX_BIOS_NAME.matches(it.name.lowercase()) }.sortedBy { it.name }
@@ -347,7 +347,7 @@ class PlayActivity : PadActivity() {
             items += GridItem(R.drawable.ic_tile_update, getString(R.string.play_neo_update)) { downloadNeoGeo() }
         }
         if (s == Sys.PSX) {
-            // optional: without a BIOS file the built-in HLE BIOS runs (both players must use the same one to link)
+            // optional: without a BIOS file the free one built into the emulator runs (both players must use the same one to link)
             val have = psxBiosFiles(this)
             items += GridItem(R.drawable.ic_tile_cores, getString(R.string.play_psx_bios,
                 if (have.isEmpty()) getString(R.string.play_psx_bios_hle) else have.joinToString(", ") { it.name })) {

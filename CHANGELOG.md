@@ -1,5 +1,54 @@
 # Changelog
 
+## v0.10.23 — 2026-12-31 (tested on PC and under QEMU, not run on a console)
+
+PS1 converges on SwanStation: psxvk and psxgl (new) are link cores over one emulator object that draws with Vulkan, OpenGL ES or the
+processor and links across the three: what is read back from the picture comes from the software renderer on all of them. psx (PCSX-ReARMed) and n64
+(Mupen64Plus-Next) are retired: corecatalog.RETIRED and the "retired" list of updates.json. cores install removes a retired core once a successor is installed
+(files, frontend entries, defaults, the app's copy), copies its .srm files, and keeps it while muOS still assigns it. A core whose library name
+changed gets its saves copied as well. DriverScreen shows what wifi_driver.py writes to driver-progress.json.
+Link cores: pt_policy.h (nothing but playing while linked: states, reset, cheats, other speeds), L2 fast forward without the frontend's help.
+
+## psxvk-v1.5.0 — 2026-12-31 (tested on PC and under QEMU, not run on a console)
+
+Link play (it was for one console), also with psxgl. See v0.10.23.
+
+## psxgl-v1.5.0 — 2026-12-31 (tested on PC and under QEMU, not run on a console)
+
+First release: PS1 for consoles without a Vulkan driver. See v0.10.23.
+
+## gpsp-v2.3.14 — 2026-12-31 (tested on PC and under QEMU, not run on a console)
+
+L2 fast forward in Pickles; while linked only playing is possible, in Pickles too.
+
+## gambatte-v1.4.1 — 2026-12-31 (tested on PC and under QEMU, not run on a console)
+
+As gpsp-v2.3.14.
+
+## nes-v1.5.0 — 2026-12-31 (tested on PC and under QEMU, not run on a console)
+
+As gpsp-v2.3.14.
+
+## snes-v1.5.0 — 2026-12-31 (tested on PC and under QEMU, not run on a console)
+
+As gpsp-v2.3.14.
+
+## neogeo-v1.5.0 — 2026-12-31 (tested on PC and under QEMU, not run on a console)
+
+As gpsp-v2.3.14.
+
+## n64vk-v1.5.0 — 2026-12-31 (tested on PC and under QEMU, not run on a console)
+
+While linked only playing is possible, in Pickles too. The emulator is that of 1.4.2.
+
+## n64gl-v1.5.0 — 2026-12-31 (tested on PC and under QEMU, not run on a console)
+
+As n64vk-v1.5.0.
+
+## android-v0.4.27 — 2026-12-31 (built and unit-tested on PC, not run on a phone)
+
+PS1 is psxgl (SwanStation, drawing with the processor) in place of PCSX-ReARMed. gpSP 2.3.14, Gambatte 1.4.1, NES and SNES 1.5.0.
+
 ## android-v0.4.26 — 2026-12-31 (built and unit-tested on PC, not run on a phone)
 
 The N64 room says which N64 cores link with each other. Everything inside (cores, Melee, room server) is as in 0.4.25; the N64 Vulkan and OpenGL cores

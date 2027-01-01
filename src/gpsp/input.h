@@ -59,6 +59,7 @@ static const map btn_map[] = {
 extern bool libretro_supports_bitmasks;
 extern bool libretro_supports_ff_override;
 extern bool libretro_ff_enabled;
+bool input_l2_held(void);
 extern bool libretro_ff_enabled_prev;
 
 /* Minimum (and default) turbo pulse train

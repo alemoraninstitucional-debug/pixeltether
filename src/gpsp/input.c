@@ -265,3 +265,8 @@ unsigned input_write_savestate(u8 *dst)
   return (unsigned int)(dst - startp);
 }
 
+/* L2 right now, for a fast forward of our own (libretro.c) */
+bool input_l2_held(void)
+{
+   return input_state_cb && input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2);
+}

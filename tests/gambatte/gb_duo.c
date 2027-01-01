@@ -1329,50 +1329,42 @@ int main(int argc, char **argv)
 	}
 
 	if (!strcmp(sc, "protect")) {
-		/* no FF override any more: fast forward is detected through the throttle state */
+		/* other speeds are evened out by the core (throttle scenario): no override */
 		check(cmd_R(A, "FF", 5000) && kv(A, "set") == 0 && kv(A, "rel") == 0, "A: no fast-forward override is requested (set=%ld rel=%ld)", kv(A, "set"), kv(A, "rel"));
 		check(cmd_R(B, "FF", 5000) && kv(B, "set") == 0 && kv(B, "rel") == 0, "B: no fast-forward override is requested");
-		/* each game-altering frontend function ends the link (both sides), then works */
+		/* each game-altering frontend function is refused: the link goes on, nothing changes; after the link they work */
 		static const struct { int onB; const char *cmd; const char *what; } fns[5] = {
 			{ 0, "SER", "retro_serialize (save state)" }, { 0, "UNSER", "retro_unserialize (load state)" },
 			{ 1, "CHEAT", "retro_cheat_set" }, { 0, "CHEATRESET", "retro_cheat_reset" }, { 1, "RESET", "retro_reset" } };
+		const int pickles = getenv("PT_TEST_PICKLES") != NULL;   /* a refused save would stick there: it gets the game from before the link */
 		for (int i = 0; i < 5; i++) {
-			Child *X = fns[i].onB ? B : A, *Y = fns[i].onB ? A : B;
+			Child *X = fns[i].onB ? B : A;
 			const char *xn = fns[i].onB ? "B" : "A";
 			snap(A, "A"); snap(B, "B");
-			long okX = kv(X, "ok");
-			long okA0 = 0, okB0 = 0; (void)okA0; (void)okB0;
+			long okX = kv(X, "ok"), okA = kv(A, "ok"), okB = kv(B, "ok");
+			send_cmd(fns[i].onB ? A : B, "RUN_MS 300");
 			int r = cmd_R(X, fns[i].cmd, 20000);
-			if (!strcmp(fns[i].cmd, "SER")) check(r && kv(X, "ret") == 1 && kv(X, "size") > 1000, "%s: %s succeeds and ends the link", xn, fns[i].what);
-			else if (!strcmp(fns[i].cmd, "UNSER")) check(r && kv(X, "ret") == 1, "%s: %s succeeds and ends the link", xn, fns[i].what);
-			else if (!strcmp(fns[i].cmd, "CHEAT")) check(r && kv(X, "wr") == 0x42, "%s: %s works (WRAM C300 = 0x42) and ends the link", xn, fns[i].what);
-			else if (!strcmp(fns[i].cmd, "RESET")) check(r && kv(X, "ok") < okX, "%s: %s works (transfer count %ld -> %ld) and ends the link", xn, fns[i].what, okX, kv(X, "ok"));
-			else check(r, "%s: %s accepted and ends the link", xn, fns[i].what);
-			send_cmd(A, "RUN_MS 500"); wait_R(A, 10000);
-			long frA1 = kv(A, "fr"), okA1 = kv(A, "ok");
-			send_cmd(B, "RUN_MS 500"); wait_R(B, 10000);
-			long frB1 = kv(B, "fr"), okB1 = kv(B, "ok");
-			check(count_msg(A, aend) == i + 1 && count_msg(B, bend) == i + 1, "%s: link ended on BOTH consoles with the restored-controls notice (A=%d '%s', B=%d)", fns[i].what, count_msg(A, aend), aend, count_msg(B, bend));
-			(void)Y;
-			send_cmd(A, "RUN_MS 400"); wait_R(A, 10000);
-			send_cmd(B, "RUN_MS 400"); wait_R(B, 10000);
-			check(kv(A, "ok") == okA1 && kv(B, "ok") == okB1, "%s: no transfers after the end, no silent relink (A ok %ld, B ok %ld)", fns[i].what, okA1, okB1);
-			check(kv(A, "fr") > frA1 && kv(B, "fr") > frB1, "%s: both games keep running single-player (fr A %ld->%ld, B %ld->%ld)", fns[i].what, frA1, kv(A, "fr"), frB1, kv(B, "fr"));
-			check(cmd_R(A, "FF", 5000) && kv(A, "set") == 0 && kv(A, "rel") == 0, "%s: still no FF override calls", fns[i].what);
-			if (i == 4) break;
-			/* idle > 3 s (notice rate limit), then link again by re-selecting the mode */
-			send_cmd(A, "RUN_MS 3300"); send_cmd(B, "RUN_MS 3300");
-			wait_R(A, 30000); wait_R(B, 30000);
-			if (!strcmp(fns[i].cmd, "UNSER")) { /* A was rolled back to an old state: restart both games so the test ROMs stay in step */
-				cmd_R(A, "RESET", 10000); cmd_R(B, "RESET", 10000);
-			}
-			send_cmd(A, "RESELECT"); send_cmd(B, "RESELECT");
-			check(wait_R(A, 20000) && wait_R(B, 20000), "re-selected Direct Link Auto on both");
-			snap(A, "A"); snap(B, "B");
-			snprintf(cmd, sizeof(cmd), "RUN_OK %ld 30000", kv(A, "ok") + 60); send_cmd(A, cmd);
-			snprintf(cmd, sizeof(cmd), "RUN_OK %ld 30000", kv(B, "ok") + 60); send_cmd(B, cmd);
-			check(wait_R(A, 40000) && !strncmp(A->rline, "reached", 7) && wait_R(B, 40000) && !strncmp(B->rline, "reached", 7), "link works again after re-selection (+60)");
+			if (!strcmp(fns[i].cmd, "SER")) check(r && kv(X, "ret") == pickles && kv(X, "size") > 1000, "%s: %s %s", xn, fns[i].what, pickles ? "gives the game from before the link" : "is refused");
+			else if (!strcmp(fns[i].cmd, "UNSER")) check(r && kv(X, "ret") == 0, "%s: %s is refused", xn, fns[i].what);
+			else if (!strcmp(fns[i].cmd, "CHEAT")) check(r && kv(X, "wr") != 0x42, "%s: %s does nothing yet (WRAM C300 = 0x%02lx)", xn, fns[i].what, kv(X, "wr"));
+			else if (!strcmp(fns[i].cmd, "RESET")) check(r && kv(X, "ok") >= okX, "%s: %s does nothing (transfer count %ld -> %ld)", xn, fns[i].what, okX, kv(X, "ok"));
+			else check(r, "%s: %s accepted", xn, fns[i].what);
+			wait_R(fns[i].onB ? A : B, 10000);
+			snprintf(cmd, sizeof(cmd), "RUN_OK %ld 30000", okA + 60); send_cmd(A, cmd);
+			snprintf(cmd, sizeof(cmd), "RUN_OK %ld 30000", okB + 60); send_cmd(B, cmd);
+			check(wait_R(A, 40000) && !strncmp(A->rline, "reached", 7) && wait_R(B, 40000) && !strncmp(B->rline, "reached", 7), "%s: the link goes on (+60 transfers)", fns[i].what);
+			check(count_msg(A, aend) == 0 && count_msg(B, bend) == 0, "%s: no end-of-link notice", fns[i].what);
+			send_cmd(A, "RUN_MS 3300"); send_cmd(B, "RUN_MS 3300"); wait_R(A, 30000); wait_R(B, 30000);   /* notice rate limit */
 		}
+		check(count_msg(A, "This function is unavailable during Cable Link.") >= 2, "A: told that the function is unavailable (%d)", count_msg(A, "This function is unavailable during Cable Link."));
+		/* the cheat of B was kept for later (and A cleared its own): after the link everything works again */
+		send_cmd(B, "STALL 1000"); send_cmd(A, "RUN_MS 1500"); wait_R(B, 10000); wait_R(A, 20000);
+		send_cmd(B, "RUN_MS 800"); wait_R(B, 10000);
+		check(count_msg(A, aend) == 1 && count_msg(B, bend) == 1, "the menu ends the link on both");
+		check(cmd_R(A, "SER", 20000) && kv(A, "ret") == 1, "after the link: save state works");
+		check(cmd_R(A, "UNSER", 20000) && kv(A, "ret") == 1, "after the link: load state works");
+		cmd_R(B, "CHEATRESET", 5000);
+		check(cmd_R(B, "CHEAT", 20000) && kv(B, "wr") == 0x42, "after the link: cheats work");
 		/* in-game saves are untouched: SRAM written during the links survived the reset */
 		cmd_R(A, "SAVE", 10000); long svA = kv(A, "v");
 		cmd_R(B, "SAVE", 10000); long svB = kv(B, "v");
@@ -1387,27 +1379,14 @@ int main(int argc, char **argv)
 			{ RETRO_THROTTLE_FRAME_STEPPING, "frame stepping" }, { RETRO_THROTTLE_FAST_FORWARD, "fast-forward" },
 			{ RETRO_THROTTLE_REWINDING, "rewinding" }, { RETRO_THROTTLE_SLOW_MOTION, "slow motion" } };
 		for (int i = 0; i < 4; i++) {
-			snap(A, "A"); long okPre = kv(A, "ok");
+			snap(A, "A"); snap(B, "B"); long okA = kv(A, "ok"), okB = kv(B, "ok");
 			snprintf(cmd, sizeof(cmd), "THROTTLE %u", modes[i].mode); cmd_R(A, cmd, 5000);
-			send_cmd(A, "RUN_MS 500"); wait_R(A, 10000);
-			long okE = kv(A, "ok");
-			send_cmd(B, "RUN_MS 500"); wait_R(B, 10000);
-			check(count_msg(A, aend) == i + 1 && count_msg(B, aend) == i + 1, "%s: link ended on both consoles with the restored-controls notice (A=%d B=%d)", modes[i].name, count_msg(A, aend), count_msg(B, aend));
-			{ char why[80]; snprintf(why, sizeof(why), "closed: %s on this console", modes[i].name);
-			  check(count_log(A, why) == 1, "%s: A log names the close reason ('%s')", modes[i].name, why); }
-			check(cmd_R(A, "FF", 5000) && kv(A, "rel") == 0 && kv(A, "set") == 0, "%s: no FF override involved (set=%ld rel=%ld)", modes[i].name, kv(A, "set"), kv(A, "rel"));
+			snprintf(cmd, sizeof(cmd), "RUN_OK %ld 30000", okA + 60); send_cmd(A, cmd);
+			snprintf(cmd, sizeof(cmd), "RUN_OK %ld 30000", okB + 60); send_cmd(B, cmd);
+			check(wait_R(A, 40000) && !strncmp(A->rline, "reached", 7) && wait_R(B, 40000) && !strncmp(B->rline, "reached", 7), "%s on A: the link goes on (+60)", modes[i].name);
+			check(count_msg(A, aend) == 0 && count_msg(B, aend) == 0, "%s: no end-of-link notice", modes[i].name);
 			cmd_R(A, "THROTTLE 0", 5000);
-			/* idle > 3 s: no relink by itself; also lets the 3 s notice rate limit expire */
-			send_cmd(A, "RUN_MS 3300"); send_cmd(B, "RUN_MS 3300");
-			wait_R(A, 30000); wait_R(B, 30000);
-			long okA1 = kv(A, "ok"), okB1 = kv(B, "ok");
-			check(okA1 == okE && okB1 >= okPre && labs(okA1 - okB1) <= 3, "%s: counters frozen for 3.3 s, no automatic relink (A ok %ld -> %ld, B %ld)", modes[i].name, okE, okA1, okB1);
-			if (i == 3) break;
-			send_cmd(A, "RESELECT"); send_cmd(B, "RESELECT");
-			check(wait_R(A, 20000) && wait_R(B, 20000), "re-selected Direct Link Auto on both");
-			snprintf(cmd, sizeof(cmd), "RUN_OK %ld 30000", okA1 + 60); send_cmd(A, cmd);
-			snprintf(cmd, sizeof(cmd), "RUN_OK %ld 30000", okB1 + 60); send_cmd(B, cmd);
-			check(wait_R(A, 40000) && !strncmp(A->rline, "reached", 7) && wait_R(B, 40000) && !strncmp(B->rline, "reached", 7), "link works again after re-selection (+60)");
+			send_cmd(A, "RUN_MS 3300"); send_cmd(B, "RUN_MS 3300"); wait_R(A, 30000); wait_R(B, 30000);
 		}
 		quit_child(A); quit_child(B);
 		goto done;

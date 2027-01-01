@@ -25,8 +25,8 @@ enum class Sys(
     NES("nes", R.string.name_nes, listOf("nes", "fds", "unf", "unif"), listOf("libfceumm_libretro.so"), 2, 60.0988),
     SNES("snes", R.string.name_snes, listOf("smc", "sfc", "swc", "fig", "bs", "st"), listOf("libsnes9x_libretro.so"), 2, 60.0988),
     NEOGEO("neogeo", R.string.name_neo, listOf("zip", "neo"), listOf("libfbneo_libretro.so"), 2, 59.1856),
-    // PCSX-ReARMed (software GPU) behind the lock core; a disc is one file (.chd / .iso / .pbp / .bin) or a .cue next to its .bin
-    PSX("psx", R.string.name_psx, listOf("cue", "bin", "img", "iso", "chd", "pbp", "m3u", "exe"), listOf("libpcsx_rearmed_libretro.so"), 2, 59.94),
+    // SwanStation (src/ptvk, the emulator of the consoles' PS1 cores; here it draws with the processor) behind the lock core; a disc is one file (.chd / .iso / .pbp / .bin) or a .cue next to its .bin
+    PSX("psx", R.string.name_psx, listOf("cue", "bin", "img", "iso", "chd", "pbp", "m3u", "exe"), listOf("libpsxgl_pixeltether_stock.so"), 2, 59.94),
     // Mupen64Plus-Next (EXPERIMENTAL, consoles only, arm64 devices with the same GPU-type settings): the phone hosts the room as a
     // relay-only server (up to 4 players, 6-byte pads) but does not play N64 itself yet (no core bundled), so it is not a Play-screen system
     N64("n64", R.string.sys_n64, listOf("n64", "z64", "v64", "zip"), emptyList(), 4, 60.0),
@@ -55,7 +55,7 @@ enum class Sys(
         NES -> "libnes_pixeltether_libretro.so"
         SNES -> "libsnes_pixeltether_libretro.so"
         NEOGEO -> "libneogeo_pixeltether_libretro.so"
-        PSX -> "libpsx_pixeltether_libretro.so"
+        PSX -> "libpsxgl_pixeltether_libretro.so"
         N64 -> "libn64_pixeltether_libretro.so"      // never bundled: the phone does not play N64
         GENERIC -> ""                                // host-only: native games run on the players' devices
     }
@@ -69,7 +69,7 @@ enum class Sys(
             PadBtn(GamepadMap.Y, "Y", 3), PadBtn(GamepadMap.L, "L", 10), PadBtn(GamepadMap.R, "R", 11))
         // FBNeo maps the Neo Geo buttons A B C D to the libretro pad B A Y X (its own default layout)
         NEOGEO -> listOf(PadBtn(GamepadMap.B, "A", 4), PadBtn(GamepadMap.A, "B", 5), PadBtn(GamepadMap.Y, "C", 6), PadBtn(GamepadMap.X, "D", 7))
-        // PCSX-ReARMed digital pad: libretro B = cross, A = circle, Y = square, X = triangle; L2 / R2 are game buttons
+        // SwanStation digital pad: libretro B = cross, A = circle, Y = square, X = triangle; L2 / R2 are game buttons
         // (the link key is R3, so the Link button / a gamepad's right stick click does it)
         PSX -> listOf(PadBtn(GamepadMap.B, "✕", 4, "cross"), PadBtn(GamepadMap.A, "○", 5, "circle"),
             PadBtn(GamepadMap.Y, "□", 6, "square"), PadBtn(GamepadMap.X, "△", 7, "triangle"),

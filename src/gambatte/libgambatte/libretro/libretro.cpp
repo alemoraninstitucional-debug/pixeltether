@@ -12,6 +12,8 @@
 #ifdef HAVE_NETWORK
 #include "net_serial.h"
 #include "pt_corename.h"
+#include <vector>
+#include "pt_policy.h"
 #include "pt_directlink.h"
 #include "pt_muos_link.h"
 #endif
@@ -1378,6 +1380,10 @@ static bool update_option_visibility(void)
 }
 #endif
 
+#ifdef PT_DIRECTLINK
+static bool pt_blocked(void);
+#endif
+
 /* Fast forward override */
 static void set_fastforward_override(bool fastforward)
 {
@@ -1564,6 +1570,10 @@ static void update_input_state(void)
    }
 
    /* Handle fast forward button */
+#ifdef PT_DIRECTLINK
+   if (libretro_ff_enabled && pt_blocked())
+      libretro_ff_enabled = false;
+#endif
    if (libretro_ff_enabled != libretro_ff_enabled_prev)
    {
       set_fastforward_override(libretro_ff_enabled);
@@ -1774,19 +1784,21 @@ static void check_variables(bool startup);
 #ifdef PT_DIRECTLINK
 static bool pt_prot_active  = false; /* protection engaged for the current link */
 static bool pt_opts_pending = false; /* option update deferred until the link ends */
+static std::vector<char> pt_pre_snap; /* the game when the link began: what a save state gets while linked */
+static bool pt_cheats_pending = false; /* cheats changed while linked: applied when the link ends */
+static double pt_pace_due = 0;
+static void apply_libretro_cheats();
 
 static void pt_handle_event(PtLink::Event e);
 
-/* A game-altering frontend function (save/load state, cheats, reset) was
- * called while the cable is linked: end the link cleanly (the peer sees EOF,
- * the restored-controls notice is shown), then let the function run normally. */
-static void pt_end_link_for_call(void)
+/* A game-altering frontend function (save/load state, cheats, reset) while the
+ * cable is linked is refused with a notice; the link goes on. */
+static bool pt_blocked(void)
 {
    if (!gb_pt_link.linked())
-      return;
-   gambatte_log(RETRO_LOG_INFO, "PixelTether link: frontend function called during Cable Link; ending link\n");
-   gb_pt_link.endLink("frontend function on this console (save/load state, cheat or reset)");
-   pt_handle_event(gb_pt_link.poll());
+      return false;
+   pt_notify(PT_MSG_UNAVAILABLE);
+   return true;
 }
 
 static void pt_prot_begin(void)
@@ -1795,6 +1807,10 @@ static void pt_prot_begin(void)
       return;
    pt_prot_active  = true;
    pt_opts_pending = false;
+   pt_pace_due     = 0;
+   pt_pre_snap.resize(gb.stateSize());
+   if (!pt_pre_snap.empty())
+      gb.saveState(&pt_pre_snap[0]);
    pt_notify(PT_MSG_PROT_ON);
 }
 
@@ -1803,6 +1819,12 @@ static void pt_prot_end(bool notify)
    if (!pt_prot_active)
       return;
    pt_prot_active = false;
+   std::vector<char>().swap(pt_pre_snap);
+   if (pt_cheats_pending)
+   {
+      pt_cheats_pending = false;
+      apply_libretro_cheats();
+   }
    if (notify)
       pt_notify(PT_MSG_RESTORED);
    if (pt_opts_pending)
@@ -1841,27 +1863,7 @@ static bool pt_link_mode_is_direct(void)
           !strcmp(var.value, "Direct Link Auto");
 }
 
-/* Slow motion, frame stepping, rewinding (or fast-forward the frontend did not
- * inhibit) would desync the two consoles: end the link safely. */
-static void pt_throttle_check(void)
-{
-   struct retro_throttle_state ts;
-   if (!gb_pt_link.linked())
-      return;
-   memset(&ts, 0, sizeof(ts));
-   if (!environ_cb(RETRO_ENVIRONMENT_GET_THROTTLE_STATE, &ts))
-      return;
-   if (ts.mode == RETRO_THROTTLE_SLOW_MOTION || ts.mode == RETRO_THROTTLE_FRAME_STEPPING ||
-       ts.mode == RETRO_THROTTLE_REWINDING || ts.mode == RETRO_THROTTLE_FAST_FORWARD)
-   {
-      gambatte_log(RETRO_LOG_INFO, "PixelTether link: throttle mode %u during Cable Link; ending link\n", ts.mode);
-      gb_pt_link.endLink(ts.mode == RETRO_THROTTLE_FAST_FORWARD ? "fast-forward on this console" :
-                         ts.mode == RETRO_THROTTLE_REWINDING ? "rewinding on this console" :
-                         ts.mode == RETRO_THROTTLE_SLOW_MOTION ? "slow motion on this console" :
-                         "frame stepping on this console");
-   }
-}
-#define PT_END_LINK() pt_end_link_for_call()
+#define PT_BLOCKED() pt_blocked()
 
 /* Link-relevant core options, for the log and the identity exchange */
 static std::string pt_opts_text(void)
@@ -2052,8 +2054,8 @@ static void pt_r2_tick(void)
 #endif
 #endif
 
-#ifndef PT_END_LINK
-#define PT_END_LINK() ((void)0)
+#ifndef PT_BLOCKED
+#define PT_BLOCKED() false
 #endif
 
 /* "Gambatte PixelTether" from our own file (gambatte_pixeltether_libretro.so), stock "Gambatte" when running
@@ -2274,7 +2276,8 @@ void retro_set_controller_port_device(unsigned, unsigned) {}
 
 void retro_reset()
 {
-   PT_END_LINK(); /* Cable Link: ends the link, then runs normally */
+   if (PT_BLOCKED())
+      return;
    /* gb.reset() now preserves battery-backed SRAM and RTC
     * automatically (matching real Game Boy behavior), so the
     * old new[]/memcpy/delete[] dance is no longer needed. */
@@ -2324,9 +2327,17 @@ size_t retro_serialize_size(void)
 
 bool retro_serialize(void *data, size_t size)
 {
-   PT_END_LINK(); /* Cable Link: ends the link, then runs normally */
    if (size != retro_serialize_size())
       return false;
+#ifdef PT_DIRECTLINK
+   if (PT_BLOCKED())
+   {
+      if (pt_pre_snap.size() != size)
+         return false;
+      memcpy(data, &pt_pre_snap[0], size);
+      return pt_refusal_sticks();
+   }
+#endif
 
    gb.saveState(data);
    return true;
@@ -2334,8 +2345,7 @@ bool retro_serialize(void *data, size_t size)
 
 bool retro_unserialize(const void *data, size_t size)
 {
-   PT_END_LINK(); /* Cable Link: ends the link, then runs normally */
-   if (size != retro_serialize_size())
+   if (PT_BLOCKED() || size != retro_serialize_size())
       return false;
 
    /* gb.loadState now bounds-checks against the buffer size
@@ -2403,14 +2413,19 @@ static void apply_libretro_cheats(void)
 
 void retro_cheat_reset()
 {
-   PT_END_LINK(); /* Cable Link: ends the link, then runs normally */
    libretro_cheats.clear();
+#ifdef PT_DIRECTLINK
+   if (PT_BLOCKED())
+   {
+      pt_cheats_pending = true;
+      return;
+   }
+#endif
    gb.clearCheats();
 }
 
 void retro_cheat_set(unsigned index, bool enabled, const char *code)
 {
-   PT_END_LINK(); /* Cable Link: ends the link, then runs normally */
    std::string code_str(code ? code : "");
    replace(code_str.begin(), code_str.end(), '+', ';');
 
@@ -2420,6 +2435,13 @@ void retro_cheat_set(unsigned index, bool enabled, const char *code)
    libretro_cheats[index].code    = code_str;
    libretro_cheats[index].enabled = enabled;
    libretro_cheats[index].used    = true;
+#ifdef PT_DIRECTLINK
+   if (PT_BLOCKED())
+   {
+      pt_cheats_pending = true;
+      return;
+   }
+#endif
 
    apply_libretro_cheats();
 }
@@ -3232,7 +3254,7 @@ bool retro_load_game(const struct retro_game_info *info)
       { 0 },
    };
 
-   if (libretro_supports_ff_override)
+   if (true)   /* without the frontend's, ff_own() */
    {
       if (libretro_supports_set_variable)
          environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, desc_ff_ps);
@@ -3576,7 +3598,36 @@ static void pt_prot_sync(void)
 }
 #endif
 
-void retro_run()
+/* L2 = fast forward where the frontend has none to ask for (muOS's Pickles): up to three more frames, unseen and unheard, before
+ * the one that is shown, as many as fit in its time. Never with a link, starting or active. */
+static void ff_no_video(const void *d, unsigned w, unsigned h, size_t p) { (void)d; (void)w; (void)h; (void)p; }
+static size_t ff_no_audio(const int16_t *d, size_t n) { (void)d; return n; }
+static void ff_own()
+{
+   if (libretro_supports_ff_override || !input_state_cb ||
+#ifdef PT_DIRECTLINK
+         pt_r2_waiting || gb_pt_link.active() || gb_pt_link.linked() ||
+#endif
+         !input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2))
+      return;
+   const retro_video_refresh_t video = video_cb;
+   const retro_audio_sample_batch_t audio = audio_batch_cb;
+   struct timespec a, b;
+   clock_gettime(CLOCK_MONOTONIC, &a);
+   video_cb = ff_no_video;
+   audio_batch_cb = ff_no_audio;
+   for (int i = 0; i < 3; i++)
+   {
+      retro_run_core();
+      clock_gettime(CLOCK_MONOTONIC, &b);
+      if (((b.tv_sec - a.tv_sec) * 1e3 + (b.tv_nsec - a.tv_nsec) / 1e6) * (i + 2) / (i + 1) > 15.0)
+         break;
+   }
+   video_cb = video;
+   audio_batch_cb = audio;
+}
+
+static void run_frame()
 {
 #ifdef PT_DIRECTLINK
    if (!pt_save_logged && rom_loaded)
@@ -3607,8 +3658,6 @@ void retro_run()
    }
    gb_pt_link.runBegin();
    pt_handle_event(gb_pt_link.poll());
-   pt_throttle_check();
-   pt_handle_event(gb_pt_link.poll());
    {
       std::string other;
       if (gb_pt_link.takeOtherGame(other))
@@ -3624,12 +3673,29 @@ void retro_run()
       return;
    }
 #endif
+   ff_own();
    retro_run_core();
 #ifdef PT_DIRECTLINK
    gb_pt_link.runEnd();
    pt_handle_event(gb_pt_link.poll());
    pt_prot_sync();
 #endif
+}
+
+void retro_run()
+{
+   int n = 1;
+#ifdef PT_DIRECTLINK
+   if (gb_pt_link.linked())
+   {  /* the linked game keeps its own speed */
+      bool odd;
+      n = pt_pace(&pt_pace_due, 262144.0 / 4389.0, environ_cb, &odd);
+      if (odd)
+         pt_notify(PT_MSG_UNAVAILABLE);
+   }
+#endif
+   while (n-- > 0)
+      run_frame();
 }
 
 unsigned retro_api_version() { return RETRO_API_VERSION; }

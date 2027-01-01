@@ -10,6 +10,10 @@
 #ifdef PTL_SYS_N64VK
 #define PTL_SYS_N64
 #endif
+/* PSXVK / PSXGL: the same PlayStation emulator (src/ptvk, SwanStation) on Vulkan and on OpenGL ES; they link with each other. */
+#if defined(PTL_SYS_PSXVK) || defined(PTL_SYS_PSXGL)
+#define PTL_SYS_PSX
+#endif
 
 #if defined(PTL_SYS_NES)
 #define PTL_ID "nes"
@@ -30,11 +34,19 @@
 #define PTL_STOCK_HINT "fbneo_libretro.so or geolith_libretro.so"
 #define PTL_EXTENSIONS "zip|neo"
 #define PTL_BIOS_FILE "neogeo.zip"
-#elif defined(PTL_SYS_PSX)
-#define PTL_ID "psx"
-#define PTL_NAME "PCSX-ReARMed"
-#define PTL_STOCK_CANDIDATES "pcsx_rearmed_libretro.so"
-#define PTL_STOCK_HINT "pcsx_rearmed_libretro.so"
+#elif defined(PTL_SYS_PSXGL)
+#define PTL_ID "psxgl"
+#define PTL_LINK_SYS "psx"
+#define PTL_NAME "SwanStation OpenGL"
+#define PTL_STOCK_CANDIDATES "psxgl_pixeltether_stock.so"
+#define PTL_STOCK_HINT "psxgl_pixeltether_stock.so"
+#define PTL_EXTENSIONS "cue|bin|img|iso|chd|pbp|m3u|exe"
+#elif defined(PTL_SYS_PSXVK)
+#define PTL_ID "psxvk"
+#define PTL_LINK_SYS "psx"      /* what rooms know it as; 1.4 and older psx cores were another emulator: "another core" */
+#define PTL_NAME "SwanStation Vulkan"
+#define PTL_STOCK_CANDIDATES "psxvk_pixeltether_stock.so"
+#define PTL_STOCK_HINT "psxvk_pixeltether_stock.so"
 #define PTL_EXTENSIONS "cue|bin|img|iso|chd|pbp|m3u|exe"
 #elif defined(PTL_SYS_N64GL)
 #define PTL_ID "n64gl"
@@ -57,7 +69,7 @@
 #define PTL_STOCK_HINT "mupen64plus_next_libretro.so"
 #define PTL_EXTENSIONS "n64|z64|v64|zip"
 #else
-#error "define PTL_SYS_NES, PTL_SYS_SNES, PTL_SYS_NEOGEO, PTL_SYS_PSX, PTL_SYS_N64, PTL_SYS_N64VK or PTL_SYS_N64GL"
+#error "define PTL_SYS_NES, PTL_SYS_SNES, PTL_SYS_NEOGEO, PTL_SYS_PSXVK, PTL_SYS_PSXGL, PTL_SYS_N64, PTL_SYS_N64VK or PTL_SYS_N64GL"
 #endif
 #ifndef PTL_LINK_SYS
 #define PTL_LINK_SYS PTL_ID

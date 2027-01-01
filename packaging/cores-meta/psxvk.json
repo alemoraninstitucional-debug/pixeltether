@@ -1,9 +1,10 @@
 {
- "capability": "solo",
+ "capability": "link-serial",
  "es_ext": {
   "psx": ".chd"
  },
- "label": "PixelTether (PS1 Vulkan)",
+ "instead_of": "psx",
+ "label": "PixelTether Link (PS1 Vulkan)",
  "muos_folders": {
   "psx": [
    "Sony PlayStation",

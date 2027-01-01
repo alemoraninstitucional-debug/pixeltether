@@ -29,6 +29,7 @@ enum { PTN_ON, PTN_UNAVAILABLE, PTN_RESTORED };
 
 #include "../gba_memory.h"
 #include "../gba_cc_lut.h"
+#include "pt_policy.h"
 
 #if defined(VITA) && defined(HAVE_DYNAREC)
 #include <psp2/kernel/sysmem.h>
@@ -455,8 +456,9 @@ void set_fastforward_override(bool fastforward)
    }
    else
 #endif
-   if (pt_protected() && ff_override.fastforward && !pt_unlink_for("fast forward"))
-   {                               /* conventional cable: no fast forward at all */
+   if (pt_protected() && ff_override.fastforward)
+   {                               /* linked: no fast forward at all */
+      pt_notice(PTN_UNAVAILABLE);
       ff_override.fastforward    = false;
       ff_override.inhibit_toggle = true;
    }
@@ -999,9 +1001,7 @@ static bool pt_replica_linked(void)
 #endif
 }
 
-/* A game-altering frontend function was used while linked. Replicated link: end it safely
- * on both consoles (END_REQ/ACK/COMMIT, same path as the quick menu) and let the function
- * run; returns true. Conventional cable: cannot be closed here; returns false (refuse). */
+/* Ends a wait for the other console (or a link) for a function of the frontend: see pt_blocked(). */
 bool pt_unlink_for(const char *what)
 {
 #ifdef GPSP_TWIN
@@ -1048,6 +1048,47 @@ bool pt_protected(void)
    return pt_replica_linked() || pt_conv_linked();
 }
 
+/* A game-altering frontend function: refused while linked. Waiting for the other console is not linked: the wait is cancelled and the
+ * function runs. */
+static uint8_t *pt_pre_snap;            /* the game when the link began: what a save state gets while linked */
+static bool pt_waiting_only(void)
+{
+#ifdef GPSP_TWIN
+   return !pt_replica_linked() && (replica_waiting() || phone_room_waiting());
+#else
+   return false;
+#endif
+}
+static bool pt_blocked(const char *what)
+{
+   if (!pt_protected())
+      return false;
+   if (pt_waiting_only())
+      return !pt_unlink_for(what);
+   pt_notice(PTN_UNAVAILABLE);
+   return true;
+}
+
+/* cheat calls made while linked: done when the link ends */
+#define PT_CHEAT_QUEUE 256
+static struct { unsigned index; bool on; char *code; } pt_cheat_q[PT_CHEAT_QUEUE];
+static unsigned pt_cheat_n;
+static bool pt_cheat_clear;
+static void pt_cheats_later(void)
+{
+   unsigned i, n = pt_cheat_n;
+   pt_cheat_n = 0;
+   if (pt_cheat_clear)
+      retro_cheat_reset();
+   pt_cheat_clear = false;
+   for (i = 0; i < n; i++)
+   {
+      retro_cheat_set(pt_cheat_q[i].index, pt_cheat_q[i].on, pt_cheat_q[i].code);
+      free(pt_cheat_q[i].code);
+      pt_cheat_q[i].code = NULL;
+   }
+}
+
 static void pt_ff_inhibit(bool on)
 {
    struct retro_fastforwarding_override o;
@@ -1065,7 +1106,6 @@ static void pt_ff_inhibit(bool on)
 static void pt_protect_tick(void)
 {
    const bool on = pt_protected();
-   struct retro_throttle_state ts;
    if (on != pt_prot_on)
    {
       const bool phone =
@@ -1075,7 +1115,13 @@ static void pt_protect_tick(void)
          false;
 #endif
       pt_prot_on = on;
-      pt_ff_inhibit(on && !pt_replica_linked());
+      pt_ff_inhibit(on);
+      free(pt_pre_snap);
+      pt_pre_snap = on ? (uint8_t *)calloc(1, GBA_STATE_MEM_SIZE) : NULL;
+      if (pt_pre_snap)
+         gba_save_state(pt_pre_snap);
+      if (!on)
+         pt_cheats_later();
       if (on)
       {
          pt_prot_replica = pt_replica_linked() || phone;
@@ -1085,32 +1131,14 @@ static void pt_protect_tick(void)
       else if (!pt_prot_replica)                /* the replica / phone room posts its own */
          pt_notice(PTN_RESTORED);
    }
-   if (!on || !environ_cb)
-      return;
-   ts.mode = RETRO_THROTTLE_NONE;
-   ts.rate = 0.0f;
-#ifdef GPSP_TWIN
-   if ((replica_waiting() || phone_room_waiting()) && !pt_replica_linked())
-      return;                       /* frozen while waiting: fast forward changes nothing */
-#endif
-   if (!environ_cb(RETRO_ENVIRONMENT_GET_THROTTLE_STATE, &ts))
-      return;
-   if (ts.mode == RETRO_THROTTLE_FAST_FORWARD || ts.mode == RETRO_THROTTLE_SLOW_MOTION ||
-       ts.mode == RETRO_THROTTLE_FRAME_STEPPING || ts.mode == RETRO_THROTTLE_REWINDING)
-   {
-      if (!pt_unlink_for(ts.mode == RETRO_THROTTLE_FAST_FORWARD ? "fast forward" :
-                         ts.mode == RETRO_THROTTLE_REWINDING ? "rewind" :
-                         ts.mode == RETRO_THROTTLE_SLOW_MOTION ? "slow motion" : "frame advance"))
-         seriallink_reset();                    /* conventional link: unplug */
-   }
 }
 
 void retro_set_controller_port_device(unsigned port, unsigned device) {}
 
 void retro_reset(void)
 {
-   if (pt_protected() && !pt_unlink_for("reset"))
-      return;                       /* conventional cable: a reset would desync it */
+   if (pt_blocked("reset"))
+      return;
    reset_gba();
 }
 
@@ -1123,14 +1151,16 @@ bool retro_serialize(void* data, size_t size)
 {
    if (size != GBA_STATE_MEM_SIZE)
       return false;
-   /* Frontend save state / rewind / run-ahead while linked: refused.
-    * PixelTether's own snapshots use retro_gpsp_twin_save, not this. */
-#ifdef GPSP_TWIN
-   if ((replica_waiting() || phone_room_waiting()) && !twin_is_shadow)
-      return false;                 /* waiting: nothing to save, and rewind must not cancel it */
-#endif
-   if (pt_protected() && !pt_unlink_for("state"))
-      return false;
+   /* Frontend save state / rewind / run-ahead while linked: refused (the game from before the link, where a refusal would stick).
+    * PixelTether's own snapshots use retro_gpsp_twin_save, not this. Waiting for the other console: frozen, it is this game. */
+   if (pt_protected() && !pt_waiting_only())
+   {
+      pt_notice(PTN_UNAVAILABLE);
+      if (!pt_pre_snap)
+         return false;
+      memcpy(data, pt_pre_snap, GBA_STATE_MEM_SIZE);
+      return pt_refusal_sticks();
+   }
 
    memset (data,0, GBA_STATE_MEM_SIZE);
    gba_save_state(data);
@@ -1142,7 +1172,7 @@ bool retro_unserialize(const void* data, size_t size)
 {
    if (size != GBA_STATE_MEM_SIZE)
       return false;
-   if (pt_protected() && !pt_unlink_for("state"))
+   if (pt_blocked("state"))
       return false;
 
    return gba_load_state(data);
@@ -1512,13 +1542,28 @@ bool replica_core_frozen_frame(void)
 
 void retro_cheat_reset(void)
 {
-   if (pt_protected() && !pt_unlink_for("cheats")) return;
+   if (pt_blocked("cheats"))
+   {
+      while (pt_cheat_n)
+         free(pt_cheat_q[--pt_cheat_n].code);
+      pt_cheat_clear = true;
+      return;
+   }
    cheat_clear();
 }
 
 void retro_cheat_set(unsigned index, bool enabled, const char* code)
 {
-   if (pt_protected() && !pt_unlink_for("cheats")) return;
+   if (pt_blocked("cheats"))
+   {
+      if (pt_cheat_n < PT_CHEAT_QUEUE)
+      {
+         pt_cheat_q[pt_cheat_n].index  = index;
+         pt_cheat_q[pt_cheat_n].on     = enabled;
+         pt_cheat_q[pt_cheat_n++].code = strdup(code ? code : "");
+      }
+      return;
+   }
    if (!enabled)
    {
       /* Per the libretro contract, retro_cheat_set with enabled=false
@@ -1882,7 +1927,7 @@ static void set_input_descriptors()
    };
 #ifdef GPSP_TWIN
    {  /* R2 starts / cancels / ends the link (PixelTether); L2 is fast forward */
-      struct retro_input_descriptor *src = libretro_supports_ff_override ? descriptors_ff : descriptors;
+      struct retro_input_descriptor *src = descriptors_ff;
       struct retro_input_descriptor d[20];
       unsigned n = 0;
       while (src[n].description && n < 18) { d[n] = src[n]; n++; }
@@ -2213,7 +2258,7 @@ static void pt_r2_tick(void)
 }
 #endif
 
-void retro_run(void)
+static void run_frame(void)
 {
    bool updated = false;
    int av_enable = 3;
@@ -2412,6 +2457,54 @@ void retro_run(void)
 
    if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated)
       check_variables(false);
+}
+
+/* L2 = fast forward where the frontend has none to ask for (muOS's Pickles): up to three more frames, unseen and unheard, before
+ * the one that is shown, as many as fit in its time. Never with a link, starting or active. */
+static void ff_no_video(const void *d, unsigned w, unsigned h, size_t p) { (void)d; (void)w; (void)h; (void)p; }
+static size_t ff_no_audio(const int16_t *d, size_t n) { (void)d; return n; }
+
+void retro_run(void)
+{
+   int n = 1;
+   if (
+#ifdef GPSP_TWIN
+       !twin_is_shadow &&
+#endif
+       !libretro_supports_ff_override && !pt_protected() && input_l2_held())
+   {
+      const retro_video_refresh_t video = video_cb;
+      const retro_audio_sample_batch_t audio = audio_batch_cb;
+      struct timespec a, b;
+      int i;
+      clock_gettime(CLOCK_MONOTONIC, &a);
+      for (i = 0; i < 3 && !pt_protected(); i++)
+      {
+         double ms;
+         video_cb = ff_no_video;
+         audio_batch_cb = ff_no_audio;
+         run_frame();
+         video_cb = video;
+         audio_batch_cb = audio;
+         clock_gettime(CLOCK_MONOTONIC, &b);
+         ms = (b.tv_sec - a.tv_sec) * 1e3 + (b.tv_nsec - a.tv_nsec) / 1e6;
+         if (ms * (i + 2) / (i + 1) > 15.0)
+            break;
+      }
+   }
+#ifdef GPSP_TWIN
+   if (!twin_is_shadow)
+#endif
+   if (pt_protected() && !pt_waiting_only())
+   {                               /* the linked game keeps its own speed */
+      static double due;
+      bool odd;
+      n = pt_pace(&due, 16777216.0 / 280896.0, environ_cb, &odd);
+      if (odd)
+         pt_notice(PTN_UNAVAILABLE);
+   }
+   while (n-- > 0)
+      run_frame();
 }
 
 unsigned retro_api_version(void)

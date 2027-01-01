@@ -326,9 +326,9 @@ class CheckAndApply(UpdBase):
         self.assertTrue(info["cores"]["gambatte"]["needs_app"])
 
     def test_unknown_capability_is_refused_cleanly(self):
-        blob, man = core_zip("n64", "1.0.0", meta=dict(SNES_META, name="N64", systems=["n64"], playlists={},
+        blob, man = core_zip("neogeo", "1.0.0", meta=dict(SNES_META, name="N64", systems=["neogeo"], playlists={},
                                                        es_ext={}, muos_folders={}), capability="netplay-lockstep")
-        f = self.fake([app_release(APP), core_release("n64", "1.0.0", blob, man)])
+        f = self.fake([app_release(APP), core_release("neogeo", "1.0.0", blob, man)])
         info = updater.check(f)
         self.assertEqual((info["update"], info["core_updates"]), (False, []))
         self.assertEqual(info["core_unsupported"][0]["capability"], "netplay-lockstep")

@@ -403,7 +403,10 @@ def catalog_releases(fetcher, timeout):
     """The newest app and cores as the repository's updates.json lists them (one small request); None when there is no
     usable catalog."""
     try:
-        out = parse_catalog(fetcher(CATALOG_URL, None, MAX_CATALOG, "application/json", timeout)["data"])
+        raw = fetcher(CATALOG_URL, None, MAX_CATALOG, "application/json", timeout)["data"]
+        out = parse_catalog(raw)
+        if out is not None:
+            corecatalog.save_retired(app_dir(), json.loads(raw.decode("utf-8")).get("retired"))
     except UpdateError as e:
         if e.key != "msg.update_failed":            # no internet: the API would fail too
             raise
@@ -515,6 +518,7 @@ def core_updates(releases, app_version, adir, no_driver=None, quick=False):
     needs a newer app (min_app, or a capability this app does not provide) goes to ``unsupported``. Vulkan cores left
     out because the console has no driver are added to ``no_driver``; ``quick``: the last answer about it will do."""
     bundled = coreversion.bundled_versions(adir)
+    gone = corecatalog.retired(adir)
     best, unsup = {}, {}
     for r in releases:
         if not isinstance(r, dict) or r.get("draft"):
@@ -523,6 +527,8 @@ def core_updates(releases, app_version, adir, no_driver=None, quick=False):
         if not m:
             continue
         name, ver = m.group(1), m.group(2)
+        if name in gone:                            # its successors are offered
+            continue
         man = r.get("_manifest") or coreversion.from_release_body(r.get("body"))
         if not man or man.get("kind") != "core" or man["core"] != name or man["version"] != ver:
             _log("check: %s skipped (no valid component manifest)" % r.get("tag_name"))

@@ -418,6 +418,28 @@ def _iface_up():
         return False
 
 
+def step(phase):
+    """driver-progress.json next to status.json: what is being done, for the app's driver screen. Never fails."""
+    p = os.path.join(os.path.dirname(os.environ.get("PIXELTETHER_STATUS") or "/tmp/pixeltether/status.json"), "driver-progress.json")
+    try:
+        if phase is None:
+            os.unlink(p)
+            return
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p + ".tmp", "w") as f:
+            json.dump({"phase": phase}, f)
+        os.replace(p + ".tmp", p)
+    except OSError:
+        pass
+
+
+def _wait_iface(seconds):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end and not _iface_up():
+        time.sleep(0.5)
+    return _iface_up()
+
+
 def load(holder=None, log=None):
     """Entering Wi-Fi: swap to the downloaded driver for this console. Never raises; not loaded keeps the original."""
     log = log or (lambda m: None)
@@ -433,20 +455,24 @@ def load(holder=None, log=None):
         if not downloaded(p):
             return {"loaded": False, "reason": "not_downloaded"}
         _write_marker({"id": p["id"], "holder": holder})     # first: a crash mid-swap is undone at the next start
+        step("load")
         rc, out = broker.wifi_driver_swap(p["id"], "load")
         if rc:
             _clear_marker()
             log("wifi driver: %s failed (%s): original driver back" % (p["id"], out[-160:]))
             return {"loaded": False, "reason": "failed", "detail": out[-160:]}
-        end = time.monotonic() + 25
-        while time.monotonic() < end and not _iface_up():
-            time.sleep(0.5)
+        step("validate")
+        up = _wait_iface(25)
         time.sleep(0 if _test() else 4)                  # NetworkManager / the supplicant pick the interface up
+        if not up:
+            log("wifi driver: %s loaded, but no Wi-Fi interface came up in 25 s" % p["id"])
         log("wifi driver: %s loaded (in memory; the original comes back when leaving Wi-Fi)" % p["id"])
         return {"loaded": True, "id": p["id"]}
     except Exception as e:  # pragma: no cover - a driver problem must never block Wi-Fi
         log("wifi driver: skipped (%s)" % e)
         return {"loaded": False, "reason": "error"}
+    finally:
+        step(None)
 
 
 def _restore(m, log):
@@ -469,7 +495,16 @@ def release(log=None, force=False):
             _write_marker(m)
             log("wifi driver: kept while the link runs; the original comes back when it ends")
             return {"restored": False, "loaded": True, "deferred": True}
-    return {"restored": _restore(m, log), "loaded": False}
+    try:
+        step("restore")
+        ok = _restore(m, log)
+        step("validate")
+        up = _wait_iface(15)
+        if not up:
+            log("wifi driver: the original driver shows no Wi-Fi interface yet")
+        return {"restored": ok, "loaded": False}
+    finally:
+        step(None)
 
 
 def after_link(log=None):

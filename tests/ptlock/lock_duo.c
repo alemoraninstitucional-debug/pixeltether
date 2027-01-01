@@ -6,7 +6,7 @@
  * SCENARIO=run (default): B starts later (its own game is behind), both press R2, they link, play FRAMES
  *   linked frames, RAM at one linked frame is compared, A presses R2 to end; B must be back in its own game.
  * SCENARIO=diffrom: ROM_B differs: both press R2 -> both refuse with "different games".
- * SCENARIO=drcdiff (PS1 / N64): the consoles report different dynarecs (PS1: DRC_A / DRC_B = value of pcsx_rearmed_drc;
+ * SCENARIO=drcdiff (PS1 / N64): the consoles report different dynarecs (PS1: DRC_A / DRC_B = value of swanstation_CPU_ExecutionMode;
  *   N64: OPTS_A / OPTS_B = "key=value;..." answers of each frontend, e.g. another mupen64plus-cpucore) -> both refuse.
  *   N64 also: ANALOG=1 (random analog sticks), PAD_SUMS=1 (compare the test ROM's pad sums), RAM_OFF=0x100.
  * Env: CORE, ROM_A, ROM_B, FRAMES, STOCK (dir), RAM_OFF (offset of the test bytes, default 0x10), WORK (dir).
@@ -37,6 +37,7 @@ struct con {
   volatile uint32_t solo_n, link_n, stalls;
   uint8_t snap[16], ram[16], sram[2], csram[2], cmagic[2]; volatile int has_sram;
   volatile int m_p1, m_p2, m_diff, m_ended, m_peer, m_nostock, m_nobios, m_biosdiff, m_drc;
+  volatile int act, ret, speed, m_blocked, m_func;   /* act: 1 save, 2 load, 3 reset, 4 cheat; speed: what GET_THROTTLE_STATE answers, + its pace */
   char last[200];
 };
 static struct con *C;
@@ -50,6 +51,8 @@ static void on_msg(const char *m)
   if (strstr(m, "Player 1")) c->m_p1++;
   if (strstr(m, "Player 2")) c->m_p2++;
   if (strstr(m, "different games")) c->m_diff++;
+  if (strstr(m, "Not available while linked")) c->m_blocked++;
+  if (strstr(m, "Link ended by")) c->m_func++;
   if (strstr(m, "Link ended (R")) c->m_ended++;
   if (strstr(m, "other console ended")) c->m_peer++;
   if (strstr(m, "stock emulator core")) c->m_nostock++;
@@ -78,13 +81,18 @@ static bool env_cb(unsigned cmd, void *data)
   case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
   case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY: *(const char **)data = "."; return true;
   case RETRO_ENVIRONMENT_GET_INPUT_BITMASKS: return true;
+  case RETRO_ENVIRONMENT_GET_THROTTLE_STATE:
+    if (!C[me].speed) return false;
+    ((struct retro_throttle_state *)data)->mode = (unsigned)C[me].speed;
+    ((struct retro_throttle_state *)data)->rate = 0;
+    return true;
   case RETRO_ENVIRONMENT_GET_CAN_DUPE: *(bool *)data = true; return true;
   case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT: return true;
   case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE: *(bool *)data = false; return true;
   case RETRO_ENVIRONMENT_GET_VARIABLE: {            /* only the PS1 dynarec option is answered (DRC_A / DRC_B) */
     struct retro_variable *v = (struct retro_variable *)data;
     const char *d = getenv(me ? "DRC_B" : "DRC_A");
-    if (v && v->key && d && !strcmp(v->key, "pcsx_rearmed_drc")) { v->value = d; return true; }
+    if (v && v->key && d && !strcmp(v->key, "swanstation_CPU_ExecutionMode")) { v->value = d; return true; }
     /* OPTS_A / OPTS_B = "key=value;key=value": the options this console's frontend answers (N64: plugins, CPU core ...) */
     const char *o = getenv(me ? "OPTS_B" : "OPTS_A");
     static char val[128];
@@ -136,7 +144,8 @@ static void child(int i, const char *core, const char *rom, const char *dir)
     const char *bfile = getenv("BIOS_FILE") ? getenv("BIOS_FILE") : "neogeo.zip";
     if (chdir(dir)) _exit(2);
     unlink(bfile);
-    if (bios) { FILE *bf = fopen(bfile, "w"); fputs(bios, bf); fclose(bf); }
+    if (bios && *bios == '@') { char cm[1400]; snprintf(cm, sizeof(cm), "cp '%s' '%s'", bios + 1, bfile); if (system(cm)) _exit(2); }   /* @file: a copy of it */
+    else if (bios) { FILE *bf = fopen(bfile, "w"); fputs(bios, bf); if (getenv("BIOS_LEN")) { fseek(bf, atol(getenv("BIOS_LEN")) - 1, SEEK_SET); fputc(0, bf); } fclose(bf); }
   }
   void *h = dlopen(core, RTLD_NOW | RTLD_LOCAL);
   if (!h) { fprintf(stderr, "dlopen: %s\n", dlerror()); C[i].load_failed = 1; _exit(2); }
@@ -185,6 +194,18 @@ static void child(int i, const char *core, const char *rom, const char *dir)
       }
     }
     if (C[i].r2) cur_pad = (uint16_t)(1u << link_bit);
+    if (C[i].act) {
+      static uint8_t *st; static size_t sn;
+      size_t n = ((size_t (*)(void))dlsym(h, "retro_serialize_size"))();
+      if (!st) { st = calloc(1, n); sn = n; }
+      switch (C[i].act) {
+      case 1: C[i].ret = ((bool (*)(void *, size_t))dlsym(h, "retro_serialize"))(st, sn); break;
+      case 2: C[i].ret = ((bool (*)(const void *, size_t))dlsym(h, "retro_unserialize"))(st, sn); break;
+      case 3: ((void (*)(void))dlsym(h, "retro_reset"))(); C[i].ret = 1; break;
+      case 4: ((void (*)(void))dlsym(h, "retro_cheat_reset"))(); C[i].ret = 1; break;
+      }
+      C[i].act = 0;
+    }
     int64_t rt0 = now_us_mono();
     p_retro_run();
     int64_t rt1 = now_us_mono();
@@ -221,7 +242,7 @@ static void child(int i, const char *core, const char *rom, const char *dir)
       }
       usleep((useconds_t)((slow_ms + extra) * 1000));
     } else {
-      usleep((useconds_t)pace_us);
+      usleep((useconds_t)(C[i].speed == RETRO_THROTTLE_SLOW_MOTION ? 33000 : C[i].speed ? 0 : pace_us));
     }
   }
   p_retro_unload_game();
@@ -263,6 +284,7 @@ static int both_snap(void) { return C[0].snap_done && C[1].snap_done; }
 static int diff_both(void) { return C[0].m_diff && C[1].m_diff; }
 static int a_ahead(void) { return C[0].frames >= target; }
 
+static int act(int i, int a) { C[i].ret = -1; C[i].act = a; for (int t = 0; t < 2000 && C[i].act; t++) usleep(5000); return C[i].ret; }
 static void press(int i) { C[i].r2 = 1; usleep(150000); C[i].r2 = 0; usleep(100000); }
 
 int main(void)
@@ -270,7 +292,7 @@ int main(void)
   const char *core = getenv("CORE"), *ra = getenv("ROM_A"), *rb = getenv("ROM_B");
   const char *work = getenv("WORK") ? getenv("WORK") : "/tmp/lock_duo";
   const char *sc = getenv("SCENARIO") ? getenv("SCENARIO") : "run";
-  const int frames = getenv("FRAMES") ? atoi(getenv("FRAMES")) : 600;
+  int frames = getenv("FRAMES") ? atoi(getenv("FRAMES")) : 600;
   if (!core || !ra || !rb) { fprintf(stderr, "need CORE ROM_A ROM_B\n"); return 2; }
   if (getenv("STOCK")) setenv("PTL_STOCK_DIR", getenv("STOCK"), 1);
   C = mmap(NULL, 2 * sizeof(struct con), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
@@ -281,7 +303,7 @@ int main(void)
   write_files(da, 1); write_files(db, 0);
   C[1].hold = 1;
   pid_t pa = fork(); if (!pa) child(0, core, ra, da);
-  pid_t pb = fork(); if (!pb) child(1, core, rb, db);
+  pid_t pb = fork(); if (!pb) child(1, getenv("CORE_B") ? getenv("CORE_B") : core, rb, db);   /* CORE_B: two cores that link with each other */
   for (int t = 0; t < 1500 && !(C[0].loaded && C[1].loaded) && !C[0].load_failed && !C[1].load_failed; t++) usleep(20000);
   if (!strcmp(sc, "nostock")) {
     CHECK(C[0].load_failed && C[0].m_nostock, "no stock core: load refused with the notice (%s)", C[0].last);
@@ -316,6 +338,7 @@ int main(void)
   }
   if (!strcmp(sc, "diffrom")) {
     CHECK(wait_for(diff_both, 15000), "different ROMs: both consoles refuse ('%s' / '%s')", C[0].last, C[1].last);
+    for (int t = 0; t < 100 && (C[0].state || C[1].state); t++) usleep(20000);
     CHECK(C[0].state == 0 && C[1].state == 0, "no link, both back to normal play");
     uint32_t a0 = C[0].frames, b0 = C[1].frames; usleep(500000);
     CHECK(C[0].frames > a0 && C[1].frames > b0, "both games keep running");
@@ -352,6 +375,27 @@ int main(void)
     goto out;
   }
   uint8_t b_sr1[2], a_sr1[2]; memcpy(b_sr1, C[1].sram, 2); memcpy(a_sr1, C[0].sram, 2);
+  const int pickles = getenv("PT_TEST_PICKLES") != NULL;
+  if (!strcmp(sc, "funcs")) {          /* what a frontend may not do while linked: both consoles try everything */
+    static const char *const nm[] = { "", "save state", "load state", "reset", "cheats" };
+    for (int a = 1; a <= 4; a++)
+      for (int i = 0; i < 2; i++) {
+        int rv = act(i, a);
+        CHECK(a == 1 ? rv == pickles : a == 2 ? rv == 0 : rv == 1, "%c: %s while linked: %s", 'A' + i, nm[a],
+              a == 1 ? (pickles ? "gives this console's own game" : "refused") : a == 2 ? "refused" : "does nothing");
+      }
+    for (int m = 0; m < 2; m++) {
+      uint32_t f0 = C[0].lframe; int64_t t0 = now_us_mono();
+      C[0].speed = C[1].speed = m ? RETRO_THROTTLE_SLOW_MOTION : RETRO_THROTTLE_FAST_FORWARD;
+      usleep(3000000);
+      double fps = (C[0].lframe - f0) * 1e6 / (double)(now_us_mono() - t0);
+      C[0].speed = C[1].speed = 0;
+      CHECK(getenv("SLOW_HOST") ? fps < 66 : fps > 45 && fps < 66, "%s on both: the linked game keeps its speed (%.1f frames/s)", m ? "slow motion" : "fast forward", fps);
+    }
+    CHECK(both_run() && !C[0].m_func && !C[1].m_func, "the link goes on");
+    CHECK(C[0].m_blocked && C[1].m_blocked, "both were told ('%s')", C[0].last);
+    if ((int)C[0].lframe + 120 > frames) frames = (int)C[0].lframe / 60 * 60 + 180;
+  }
   C[0].snap_at = C[1].snap_at = frames;
   CHECK(wait_for(both_snap, 600000), "both reached linked frame %d", frames);
   {
@@ -389,6 +433,21 @@ int main(void)
   press(0);
   CHECK(wait_for(both_idle, 10000), "R2 on A ends the link on both");
   usleep(500000);
+  if (!strcmp(sc, "funcs")) {
+    if (pickles) {
+      unsigned had = C[1].ram[4] | C[1].ram[5] << 8;
+      CHECK(act(1, 2) == 1, "after the link, B loads the state it saved while linked");
+      usleep(100000);
+      unsigned now = C[1].ram[4] | C[1].ram[5] << 8;
+      CHECK(now >= b_cnt_pre && now <= had + 30, "it is B's own game from before the link (counter %u, before the link %u)", now, b_cnt_pre);
+    }
+    for (int i = 0; i < 2; i++)
+      CHECK(act(i, 1) == 1 && act(i, 2) == 1 && act(i, 4) == 1, "%c: after the link, save, load and cheats work", 'A' + i);
+    CHECK(act(0, 3) == 1, "A: reset works");
+    usleep(300000);
+    if (getenv("RESET_CNT")) CHECK((unsigned)(C[0].ram[4] | C[0].ram[5] << 8) < 400, "A started again (counter %u)", C[0].ram[4] | C[0].ram[5] << 8);
+    goto out;
+  }
   CHECK(C[0].m_ended >= 1 && C[1].m_peer >= 1, "notices: A 'ended (R2)', B 'other console ended'");
   unsigned a_cnt = C[0].ram[4] | C[0].ram[5] << 8, b_cnt = C[1].ram[4] | C[1].ram[5] << 8;
   CHECK(b_cnt < a_cnt && b_cnt + 120 < a_cnt, "B is back in its own game (B counter %u, A counter %u)", b_cnt, a_cnt);
