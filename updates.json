@@ -2,20 +2,20 @@
  "app": {
   "assets": [
    {
-    "name": "PixelTether-v0.10.26.muxapp",
-    "sha256": "cbc1870421c3f477da5690ba98bbd2da7047932777cc6c2bd9bc3645ff6f6995",
-    "size": 2513394
+    "name": "PixelTether-v0.10.27.muxapp",
+    "sha256": "35209685259524142b7797fa1142c3efdcccacef1bd6dbde9bfd8df636a5939d",
+    "size": 2514308
    },
    {
     "name": "pixeltether.zip",
-    "sha256": "2d0da13596b7809df44a884f00c2d65716c9c253252a5535d39ed013ba8513dd",
-    "size": 2515541
+    "sha256": "4e7fe29345859b1fd7948191814237e65e969b3a4afd2fc38ab888b46b6d67d9",
+    "size": 2516507
    }
   ],
   "date": "2027-01-01",
   "prerelease": true,
-  "release": "https://github.com/alemoraninstitucional-debug/pixeltether/releases/tag/v0.10.26",
-  "version": "0.10.26"
+  "release": "https://github.com/alemoraninstitucional-debug/pixeltether/releases/tag/v0.10.27",
+  "version": "0.10.27"
  },
  "cores": {
   "gambatte": {
