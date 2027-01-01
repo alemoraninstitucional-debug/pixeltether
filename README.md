@@ -65,6 +65,8 @@ More details: [Cable usage](#cable-usage) · [KNOWN-ISSUES](docs/KNOWN-ISSUES.md
 
 <a id="whats-new"></a>
 ### What's new
+- **N64 and PS1 cores 1.6.5 (all four) — less work for the processor.** In a simulated Cortex-A35 (R36S): Perfect Dark 41 % fewer cycles, Conker 15 %, three of four
+  PS1 games 14 to 19 %, with the same pictures. A second game opened without closing the frontend keeps its colours. *PC-tested; speed and battery not measured on a console.*
 - **Console app v0.10.27, N64 and PS1 Vulkan cores 1.6.4 — the driver itself is compared, not its name.** In N64 linked play, two consoles whose GPU drivers
   differ are told so, even if the files have the same name (SP Kit can now update its driver). With the same driver as before they link with 1.6.0 to 1.6.3. *PC-tested.*
 - **N64 and PS1 cores 1.6.3 — faster, and the controls answer at once.** On Mali the OpenGL cores left each picture in memory that is slow to
@@ -110,7 +112,7 @@ It has these parts:
 | **gpSP PixelTether core** (GBA, 2.3.14) | *Two local GBAs* link mode (cable or Wireless Adapter): each console runs **both** GBAs (yours, plus a hidden copy of your friend's) in perfect sync, with the fast recompiler (DRC) on. Also joins 2–4 player GBA **phone rooms** (gpSP 2.x). |
 | **Gambatte PixelTether core** (GB/GBC, 1.4.1) | *Direct Link Auto*: the classic serial link plus GBC infrared over an authenticated connection. |
 | **NES / SNES / Neo Geo link cores** (1.5.0) | Installed through *Check for update*: 2-player lockstep link wrapping the stock FCEUmm, Snes9x or FBNeo core (keeps the guest's own `.srm` save untouched during the link). |
-| **N64 and PS1 cores: Vulkan (1.6.4) and OpenGL (N64 1.6.4, PS1 1.6.3)** | Consoles with a Vulkan driver get both, with Vulkan as the default; the others get OpenGL. PS1 Vulkan and PS1 OpenGL link with each other; N64 ones too in *Fast*, in most games. N64 is 64-bit only. *All four were run on an RG34XX-SP, one console alone; linked play is PC-tested only.* See [docs/VULKAN-CORES.md](docs/VULKAN-CORES.md). |
+| **N64 and PS1 cores: Vulkan and OpenGL (1.6.5)** | Consoles with a Vulkan driver get both, with Vulkan as the default; the others get OpenGL. PS1 Vulkan and PS1 OpenGL link with each other; N64 ones too in *Fast*, in most games. N64 is 64-bit only. *All four, as 1.6.3, were run on an RG34XX-SP, one console alone; linked play is PC-tested only.* See [docs/VULKAN-CORES.md](docs/VULKAN-CORES.md). |
 | **PixelTether Room** (Android, `android-v0.4.30`) | Optional Android 10+ (arm64) app that opens a Wi-Fi Direct room and runs the link server for 2 to 4 players (with the phone optionally playing as Player 1). *GBA rooms are field-tested; the other systems are PC-tested only.* |
 
 ### Meet Pixelthe
@@ -576,7 +578,7 @@ or end the link and hold **L2** for fast forward when not linked; the guest's ow
 during the link. *Evidence: NES/SNES tested on PC (and NES under arm64 QEMU) with homebrew ROMs; Neo Geo tested on PC
 with a stand-in core only (untested with FBNeo or real Neo Geo games).*
 
-**N64 and PS1 (Vulkan or OpenGL, 1.6.3):** they play alone or linked: the same game on both consoles, 2 players, up to 4 with a phone room. Press
+**N64 and PS1 (Vulkan or OpenGL, 1.6.5):** they play alone or linked: the same game on both consoles, 2 players, up to 4 with a phone room. Press
 **R3** on both. PS1 Vulkan and PS1 OpenGL link with each other. N64 needs 64-bit consoles, and the same GPU and driver on both unless both use *Fast*
 ([which games need it anyway](docs/VULKAN-CORES.md#link-play-and-gpus)). L2 is a button of the game there, not fast forward. *Linked play is tested on PC and under QEMU only.*
 
@@ -735,7 +737,7 @@ Logs* in the core options of both consoles and make it happen again. The link co
   dump goes to the RetroArch save folder (`pixeltether-divergence`). Apart from the N64 and PS1 reports below, PixelTether writes nothing else in the ROM
   folder and never modifies your games.
 
-**N64 and PS1 (1.6.3):** *Write Logs* also writes `PixelTether-<core>-debug.txt` next to the game (each step of the start, errors of the GPU, where it
+**N64 and PS1 (1.6.3 and later):** *Write Logs* also writes `PixelTether-<core>-debug.txt` next to the game (each step of the start, errors of the GPU, where it
 crashed), and *Write Speed Report* writes `PixelTether-<core>-report.txt` there: what each frame waited for (`<core>` is `n64gl` or `psxgl`; with Vulkan, `n64` or `psx`). Play a couple of minutes, leave from the
 menu, and send both. Reports from an R36S or another RK3326 console are the ones we miss most.
 
@@ -836,6 +838,8 @@ Más detalles: [Uso del cable](#uso-del-cable) · [KNOWN-ISSUES](docs/KNOWN-ISSU
 
 <a id="novedades"></a>
 ### Novedades
+- **Cores de N64 y PS1 1.6.5 (los cuatro) — menos trabajo del procesador.** En un Cortex-A35 simulado (R36S): Perfect Dark, 41 % menos ciclos; Conker, 15 %; tres de
+  cuatro juegos de PS1, entre 14 y 19 %, con las mismas imágenes. Un segundo juego abierto sin cerrar la interfaz conserva sus colores. *Probado en PC; velocidad y batería sin medir en una consola.*
 - **App de consola v0.10.27, cores Vulkan de N64 y PS1 1.6.4 — se compara el driver, no su nombre.** En el enlace de N64, a dos consolas con drivers de GPU
   distintos se les avisa, aunque los archivos se llamen igual (SP Kit ya puede actualizar su driver). Con el mismo driver de antes, enlazan con 1.6.0 a 1.6.3. *Probado en PC.*
 - **Cores de N64 y PS1 1.6.3 — más rápidos, y los controles responden al momento.** En Mali, los cores OpenGL dejaban cada imagen en una memoria lenta
@@ -886,7 +890,7 @@ Tiene estas partes:
 | **Core gpSP PixelTether** (GBA, 2.3.14) | Modo *Two local GBAs* (cable o Wireless Adapter): cada consola ejecuta **las dos** GBA (la tuya y una copia oculta de la de tu amigo) perfectamente sincronizadas, con el recompilador rápido (DRC) activo. También se une a **salas del celular** de 2 a 4 jugadores en GBA (gpSP 2.x). |
 | **Core Gambatte PixelTether** (GB/GBC, 1.4.1) | *Direct Link Auto*: el enlace serie clásico más el infrarrojo de GBC sobre una conexión autenticada. |
 | **Cores de enlace NES / SNES / Neo Geo** (1.5.0) | Se instalan desde *Buscar actualización*: enlace lockstep de 2 jugadores sobre el core original FCEUmm, Snes9x o FBNeo (mantiene intacto el `.srm` propio del invitado durante el enlace). |
-| **Cores de N64 y PS1: Vulkan (1.6.4) y OpenGL (N64 1.6.4, PS1 1.6.3)** | Las consolas con driver Vulkan reciben los dos, con Vulkan como predeterminado; las demás, OpenGL. PS1 Vulkan y PS1 OpenGL enlazan entre sí; los de N64 también en *Fast*, en la mayoría de juegos. N64 es solo de 64 bits. *Los cuatro se probaron en una RG34XX-SP, sin enlace; el juego en enlace, solo en PC.* Ver [docs/VULKAN-CORES.md](docs/VULKAN-CORES.md) (en inglés). |
+| **Cores de N64 y PS1: Vulkan y OpenGL (1.6.5)** | Las consolas con driver Vulkan reciben los dos, con Vulkan como predeterminado; las demás, OpenGL. PS1 Vulkan y PS1 OpenGL enlazan entre sí; los de N64 también en *Fast*, en la mayoría de juegos. N64 es solo de 64 bits. *Los cuatro, en su versión 1.6.3, se probaron en una RG34XX-SP, sin enlace; el juego en enlace, solo en PC.* Ver [docs/VULKAN-CORES.md](docs/VULKAN-CORES.md) (en inglés). |
 | **PixelTether Room** (Android, `android-v0.4.30`) | App opcional de Android 10+ (arm64) que abre una sala Wi-Fi Direct y corre el servidor de enlace para 2 a 4 jugadores (con el celular jugando opcionalmente como Jugador 1). *Las salas de GBA se probaron en el campo; los demás sistemas, solo en PC.* |
 
 ### Conoce a Pixelthe
@@ -1369,7 +1373,7 @@ el archivo `.srm` del invitado permanece congelado e intacto durante el enlace. 
 NES en arm64 bajo QEMU) con ROMs homebrew; Neo Geo probado en PC solo con un core sustituto (sin probar con FBNeo ni con
 juegos reales de Neo Geo).*
 
-**N64 y PS1 (Vulkan u OpenGL, 1.6.3):** se juegan solos o en enlace: el mismo juego en las dos consolas, 2 jugadores, hasta 4 con una sala del celular.
+**N64 y PS1 (Vulkan u OpenGL, 1.6.5):** se juegan solos o en enlace: el mismo juego en las dos consolas, 2 jugadores, hasta 4 con una sala del celular.
 Pulsa **R3** en las dos. PS1 Vulkan y PS1 OpenGL enlazan entre sí. N64 necesita consolas de 64 bits, y la misma GPU y driver en las dos salvo que ambas usen
 *Fast* ([qué juegos lo necesitan igualmente](docs/VULKAN-CORES.md#link-play-and-gpus)). Ahí L2 es un botón del juego, no avance rápido. *El enlace solo se ha probado en PC y bajo QEMU.*
 
@@ -1537,7 +1541,7 @@ Los registros vienen **desactivados** (desde gpSP 2.3.14, Gambatte 1.4.1 y los c
   volcado va a la carpeta de guardado de RetroArch (`pixeltether-divergence`). Aparte de los informes de N64 y PS1 (abajo), PixelTether no escribe nada más en la
   carpeta de ROMs y nunca modifica tus juegos.
 
-**N64 y PS1 (1.6.3):** *Write Logs* escribe además `PixelTether-<core>-debug.txt` junto al juego (cada paso del arranque, errores de la GPU, dónde se
+**N64 y PS1 (1.6.3 en adelante):** *Write Logs* escribe además `PixelTether-<core>-debug.txt` junto al juego (cada paso del arranque, errores de la GPU, dónde se
 cerró), y *Write Speed Report* escribe ahí `PixelTether-<core>-report.txt`: qué esperó cada fotograma (`<core>` es `n64gl` o `psxgl`; con Vulkan, `n64` o `psx`). Juega un par de minutos, sal desde el menú y envía
 los dos. Los informes que más faltan son los de una R36S u otra consola RK3326.
 

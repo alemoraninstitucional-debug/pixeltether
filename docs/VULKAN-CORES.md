@@ -1,7 +1,7 @@
 # Vulkan cores: N64 and PS1, and both on OpenGL
 
 Source of two emulators that draw with Vulkan, for consoles that have a Vulkan driver, and with OpenGL ES for those that have none.
-First released on 2026-12-31; 1.5.0 is the version where PS1 links; the newest are 1.6.4, and 1.6.3 for PS1 on OpenGL. All four have been run on one
+First released on 2026-12-31; 1.5.0 is the version where PS1 links; the newest are 1.6.5. All four have been run on one
 console (RG34XX-SP: H700, Mali-G31), not linked: with 1.6.3 its owner reports much better emulation and no input lag, without figures. None has run on an RK3326. Where nothing else is said, what is below was checked on a PC, on software Vulkan drivers, and on ARM under QEMU.
 
 | Core | Emulator | Link play |
@@ -15,7 +15,7 @@ console (RG34XX-SP: H700, Mali-G31), not linked: with 1.6.3 its owner reports mu
 
 - **Finds a driver.** `ptvk_probe`, a separate process, makes a device and draws; a driver that crashes only takes the probe with it.
 - **Who draws.** On the frontend's own device when it uses the same driver (no copies: muOS's Pickles, RetroArch with Vulkan);
-  else on a device of its own, handing an ordinary picture to any frontend; with no driver, with the processor (slow, and it says so).
+  else on a device of its own, handing an ordinary picture to any frontend (its format is told for each game: this library stays loaded, `tools/t_two_games.sh`); with no driver, with the processor (slow, and it says so).
 - **Plan B.** What is about to be tried is written to `PixelTether/vulkan-*.txt` in the BIOS folder and crossed out once it has drawn. After
   two starts that never drew, the next one tries the next way; three slow starts later Vulkan gets another chance.
 - **Speed report** (core option, off): per frame, what the processor, the GPU, the copies and the frontend took, the picture's size and the
@@ -106,6 +106,10 @@ the script, first: it copies them from there and applies `src/ptvk/patches`. ARM
 - PS1: `cpu_idle.c` skips loops that only wait. It goes round once by itself, works out how each register and word changes, checks that by induction with the
   changes as symbols, and goes on to the last time round before the next event. Loops that read hardware or move a pointer are left alone. A picture that
   nothing was written to since is not made again (`update_display` in gpu.c). Simulated Cortex-A35-like cores: 21 to 74% fewer cycles of the main thread, without the graphics driver, in 5 games.
+- N64: a picture that the game draws in memory itself, or that is kept there, is turned into the GPU's colours eight pixels at a time, and compared with its copy the same way
+  (1.6.5, `tools/t_rdram_copy.sh`). Simulated Cortex-A35, main thread, without the graphics driver: Perfect Dark 41 % fewer cycles, Conker 15 %; Ocarina of Time, Smash, Mario Kart 64 and Banjo-Kazooie the same.
+- PS1: a game that waits by reading a timer or the GPU's status gets there without the general way to a register (1.6.5), and a timer that reaches nothing is only added to. The same
+  simulation: Castlevania 19 % fewer cycles, Crash Team Racing 17, Gran Turismo 14, Tekken 3 the same. Pictures, sound and memory the same in 6 games, 3000 frames on the PC.
 - PS1: pipeline cache on disk; a notice when no BIOS is found and the free one built in is used.
 
 Draws on Mali: the ring the GPU reads is written once and never read back (`vkr_values_raw` keeps its own copy). `gli_used_vertices.h` leaves out the vertices a

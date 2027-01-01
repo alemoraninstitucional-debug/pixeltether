@@ -337,7 +337,7 @@ index 31ec2f8..35a6a53 100644
 +DEFINE(new_dynarec_hot_state, saved_fp);
 +#endif
 diff --git a/mupen64plus-core/src/device/memory/m64p_memory.c b/mupen64plus-core/src/device/memory/m64p_memory.c
-index 688b689..5ab3c21 100644
+index 688b689..9f748b2 100644
 --- a/mupen64plus-core/src/device/memory/m64p_memory.c
 +++ b/mupen64plus-core/src/device/memory/m64p_memory.c
 @@ -273,6 +273,49 @@ static void* virtual_mem_base(void)
@@ -2127,7 +2127,7 @@ index 8cf8e93..959b004 100644
    assert((fp_memory_map&7)==0);
    g_dev.r4300.new_dynarec_hot_state.rounding_modes[0]=0x0<<22; // round
 diff --git a/mupen64plus-core/src/device/r4300/new_dynarec/arm64/assem_arm64.h b/mupen64plus-core/src/device/r4300/new_dynarec/arm64/assem_arm64.h
-index b5f28ad..1f91e5f 100644
+index b5f28ad..c08baa9 100644
 --- a/mupen64plus-core/src/device/r4300/new_dynarec/arm64/assem_arm64.h
 +++ b/mupen64plus-core/src/device/r4300/new_dynarec/arm64/assem_arm64.h
 @@ -5,13 +5,17 @@
@@ -6574,7 +6574,7 @@ index 4b06e38..8bd62b6 100644
  
  	if (config.stereo.mode != stereoOff)
 diff --git a/mupen64plus-video-gliden64/src/FrameBufferRdram.c b/mupen64plus-video-gliden64/src/FrameBufferRdram.c
-index 82bcbf4..4d94fad 100644
+index 82bcbf4..fc5ff93 100644
 --- a/mupen64plus-video-gliden64/src/FrameBufferRdram.c
 +++ b/mupen64plus-video-gliden64/src/FrameBufferRdram.c
 @@ -9,6 +9,9 @@
@@ -6650,7 +6650,37 @@ index 82bcbf4..4d94fad 100644
  }
  
  int gli_fb_rdram_mark_valid(u32 _startAddress)
-@@ -95,6 +128,8 @@ void gli_fb_rdram_fill(s32 _ulx, s32 _uly, s32 _lrx, s32 _lry, s32 *_rect)
+@@ -76,7 +109,28 @@ int gli_fb_rdram_copy_valid(u32 _startAddress, const u8 *_copy, u32 _size)
+ 	 * nothing to count, and memcmp finds that out the fastest */
+ 	if (memcmp(pData, pCopy, size_dwords << 2) == 0)
+ 		return 0 < _size / 400;
+-	for (i = 0; i < size_dwords; ++i) {
++	i = 0;
++#if defined(__ARM_NEON) || defined(__ARM_NEON__)
++	{	/* PixelTether: four at a time; the answer is known once enough are wrong */
++		const uint32x4_t mask = vdupq_n_u32(0xFFFEFFFE);
++		while (size_dwords - i >= 16) {
++			const u32 stop = size_dwords - i >= 1024 ? i + 1024 : i + ((size_dwords - i) & ~15u);
++			uint32x4_t n = vdupq_n_u32(0);
++			uint32x2_t h;
++			for (; i < stop; i += 8) {
++				__builtin_prefetch(pData + i + 128);
++				__builtin_prefetch(pCopy + i + 128);
++				n = vsubq_u32(n, vtstq_u32(veorq_u32(vld1q_u32(pData + i), vld1q_u32(pCopy + i)), mask));
++				n = vsubq_u32(n, vtstq_u32(veorq_u32(vld1q_u32(pData + i + 4), vld1q_u32(pCopy + i + 4)), mask));
++			}
++			h = vadd_u32(vget_low_u32(n), vget_high_u32(n));
++			wrongPixels += vget_lane_u32(h, 0) + vget_lane_u32(h, 1);
++			if (wrongPixels >= _size / 400)
++				return 0;
++		}
++	}
++#endif
++	for (; i < size_dwords; ++i) {
+ 		if ((pData[i] & 0xFFFEFFFE) != (pCopy[i] & 0xFFFEFFFE))
+ 			++wrongPixels;
+ 	}
+@@ -95,6 +149,8 @@ void gli_fb_rdram_fill(s32 _ulx, s32 _uly, s32 _lrx, s32 _lry, s32 *_rect)
  	u32 stride, lowerBound, ci_width_in_dwords;
  	u32 *dst;
  	s32 x, y;
@@ -6659,7 +6689,7 @@ index 82bcbf4..4d94fad 100644
  
  	_ulx = (s32)clampf((f32)_ulx, gDP.scissor.ulx, gDP.scissor.lrx);
  	_lrx = (s32)clampf((f32)_lrx, gDP.scissor.ulx, gDP.scissor.lrx);
-@@ -111,8 +146,19 @@ void gli_fb_rdram_fill(s32 _ulx, s32 _uly, s32 _lrx, s32 _lry, s32 *_rect)
+@@ -111,8 +167,19 @@ void gli_fb_rdram_fill(s32 _ulx, s32 _uly, s32 _lrx, s32 _lry, s32 *_rect)
  	dst = (u32*)(RDRAM + gDP.colorImage.address);
  	dst += _uly * ci_width_in_dwords;
  	for (y = _uly; y < _lry; ++y) {
@@ -6902,6 +6932,24 @@ index 0881c16..d3403bc 100644
  	d->ops->draw_line(d, _width, (struct SPVertex *)_vertices);
  }
  
+diff --git a/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/opengl_UnbufferedDrawer.c b/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/opengl_UnbufferedDrawer.c
+index 4da402e..0757126 100644
+--- a/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/opengl_UnbufferedDrawer.c
++++ b/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/opengl_UnbufferedDrawer.c
+@@ -33,10 +33,9 @@ static void draw_triangles(gli_gl_drawer *_drawer, const gli_draw_triangles_para
+ 	const SPVertex *v = _params->vertices;
+ 
+ 	attrib(d, GLI_TRI_ATTRIB_POSITION, 4, GL_FLOAT, sizeof(SPVertex), &v->x);
+-	if (combiner->ops->usesShade(combiner))
+-		attrib(d, GLI_TRI_ATTRIB_COLOR, 4, GL_FLOAT, sizeof(SPVertex), _params->flatColors ? &v->flat_r : &v->r);
+-	else
+-		gli_gl_attribs_enable(d->attribs, GLI_TRI_ATTRIB_COLOR, 0);
++	/* always: the blender's fog reads the shade alpha, whatever the
++	 * combiner uses, and an array turned off reads as an alpha of 1 */
++	attrib(d, GLI_TRI_ATTRIB_COLOR, 4, GL_FLOAT, sizeof(SPVertex), _params->flatColors ? &v->flat_r : &v->r);
+ 	if (combiner->ops->usesTexture(combiner))
+ 		attrib(d, GLI_TRI_ATTRIB_TEXCOORD, 2, GL_FLOAT, sizeof(SPVertex), &v->s);
+ 	else
 diff --git a/mupen64plus-video-gliden64/src/Graphics/VulkanContext/vk_ContextImpl.c b/mupen64plus-video-gliden64/src/Graphics/VulkanContext/vk_ContextImpl.c
 index b3c9424..abeb013 100644
 --- a/mupen64plus-video-gliden64/src/Graphics/VulkanContext/vk_ContextImpl.c
@@ -7139,6 +7187,30 @@ index 6810acf..a7091f5 100644
  /* nor of one that is not to be shown */
  #ifdef __cplusplus
  extern "C"
+diff --git a/mupen64plus-video-gliden64/src/Graphics/VulkanContext/vk_device.c b/mupen64plus-video-gliden64/src/Graphics/VulkanContext/vk_device.c
+index ffa4daa..81a3472 100644
+--- a/mupen64plus-video-gliden64/src/Graphics/VulkanContext/vk_device.c
++++ b/mupen64plus-video-gliden64/src/Graphics/VulkanContext/vk_device.c
+@@ -235,10 +235,16 @@ static bool create_device(struct retro_vulkan_context *context,
+    memset(&query, 0, sizeof(query));
+    eds3_have.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT;
+    interlock_have.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_INTERLOCK_FEATURES_EXT;
+-   eds3_have.pNext = &interlock_have;
+    query.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+-   query.pNext = &eds3_have;
+-   if (features2)
++   /* only what the driver knows: some end the program at a structure they do not */
++   if (have_extension(ext, n_ext, VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME))
++      query.pNext = &eds3_have;
++   if (have_extension(ext, n_ext, VK_EXT_FRAGMENT_SHADER_INTERLOCK_EXTENSION_NAME))
++   {
++      interlock_have.pNext = query.pNext;
++      query.pNext = &interlock_have;
++   }
++   if (features2 && query.pNext)
+       features2(gpu, &query);
+ 
+    /* blending and depth clamp as dynamic state take them out of the pipeline
 diff --git a/mupen64plus-video-gliden64/src/Graphics/VulkanContext/vk_renderer.c b/mupen64plus-video-gliden64/src/Graphics/VulkanContext/vk_renderer.c
 index a1f12dd..065dac6 100644
 --- a/mupen64plus-video-gliden64/src/Graphics/VulkanContext/vk_renderer.c
@@ -8357,6 +8429,106 @@ index 27e5c68..499df88 100644
  #ifdef __cplusplus
  extern "C"
  #endif
+diff --git a/mupen64plus-video-gliden64/src/RdramToColor.c b/mupen64plus-video-gliden64/src/RdramToColor.c
+index 95fe7aa..43e8546 100644
+--- a/mupen64plus-video-gliden64/src/RdramToColor.c
++++ b/mupen64plus-video-gliden64/src/RdramToColor.c
+@@ -6,6 +6,9 @@
+ #include "N64.h"
+ #include "GBI.h"
+ #include "gli_rdram_to_color.h"
++#if defined(__ARM_NEON) || defined(__ARM_NEON__)
++#include <arm_neon.h>
++#endif
+ 
+ /* 5 bits to 8, the top bits repeated in the low ones: 0 stays 0 and 31
+  * becomes 255. A plain shift left white at 248 */
+@@ -71,17 +74,68 @@ void gli_r2c_mark(gli_r2c_marks *_m, u32 _address)
+ 	_m->bits[word] |= 1u << (bit & 31);
+ }
+ 
++#if defined(__ARM_NEON) || defined(__ARM_NEON__)
++/* PixelTether: the first of @_n pixels, as many as go eight at a time. How many they were; the rest, and the end of RDRAM, are for the
++ * plain code. */
++static u32 copy16_neon(const u16 *_src, u32 *_dst, u32 _n, int _fullAlpha, u32 *_any)
++{
++	const uint8x8_t top = vdup_n_u8(0xF8), full = vdup_n_u8(_fullAlpha ? 0xFF : 0);
++	const uint16x8_t one = vdupq_n_u16(1);
++	uint16x8_t any = vdupq_n_u16(0);
++	uint64x2_t sum;
++	u32 i;
++	for (i = 0; _n - i >= 8; i += 8) {
++		/* pixels are stored word-swapped in pairs */
++		const uint16x8_t c = vrev32q_u16(vld1q_u16(_src + i));
++		const uint8x8_t r = vand_u8(vshrn_n_u16(c, 8), top);
++		const uint8x8_t g = vand_u8(vshrn_n_u16(c, 3), top);
++		const uint8x8_t b = vand_u8(vmovn_u16(vshlq_n_u16(c, 2)), top);
++		uint8x8x4_t o;
++		any = vorrq_u16(any, c);
++		o.val[0] = vsri_n_u8(r, r, 5);
++		o.val[1] = vsri_n_u8(g, g, 5);
++		o.val[2] = vsri_n_u8(b, b, 5);
++		o.val[3] = vorr_u8(vmovn_u16(vtstq_u16(c, one)), full);
++		vst4_u8((u8 *)(_dst + i), o);
++	}
++	sum = vreinterpretq_u64_u16(any);
++	*_any |= (vgetq_lane_u64(sum, 0) | vgetq_lane_u64(sum, 1)) != 0;
++	return i;
++}
++
++static u32 copy32_neon(const u32 *_src, u32 *_dst, u32 _n, int _fullAlpha, u32 *_any)
++{
++	const uint32x4_t full = vdupq_n_u32(_fullAlpha ? 0xFF000000U : 0);
++	uint32x4_t any = vdupq_n_u32(0);
++	uint64x2_t sum;
++	u32 i;
++	for (i = 0; _n - i >= 4; i += 4) {
++		const uint32x4_t c = vld1q_u32(_src + i);
++		any = vorrq_u32(any, c);
++		vst1q_u32(_dst + i, vorrq_u32(vreinterpretq_u32_u8(vrev32q_u8(vreinterpretq_u8_u32(c))), full));
++	}
++	sum = vreinterpretq_u64_u32(any);
++	*_any |= (vgetq_lane_u64(sum, 0) | vgetq_lane_u64(sum, 1)) != 0;
++	return i;
++}
++#endif
++
+ int gli_r2c_copy_image(u32 _address, u32 _size, u32 *_dst, u32 _width, u32 _height, int _fullAlpha)
+ {
+ 	u32 any = 0;
++	u32 done = 0;	/* pixels, from the first on */
+ 	u32 x, y;
+ 	/* (the VI's origin may be odd) */
+ 	_address &= _size == G_IM_SIZ_16b ? ~1u : ~3u;
+ 	if (_size == G_IM_SIZ_16b) {
+ 		const u16 *src = (const u16 *)(RDRAM + _address);
+ 		const u32 bound = (RDRAMSize + 1 - _address) >> 1;
+-		for (y = 0; y < _height; ++y) {
+-			for (x = 0; x < _width; ++x) {
++#if defined(__ARM_NEON) || defined(__ARM_NEON__)
++		if (_address <= RDRAMSize)
++			done = copy16_neon(src, _dst, _width * _height < bound ? _width * _height : bound, _fullAlpha, &any);
++#endif
++		for (y = _width != 0 ? done / _width : 0; y < _height; ++y) {
++			for (x = y * _width < done ? done - y * _width : 0; x < _width; ++x) {
+ 				const u32 idx = (x + y * _width) ^ 1;
+ 				u32 col;
+ 				if (idx >= bound)
+@@ -94,8 +148,12 @@ int gli_r2c_copy_image(u32 _address, u32 _size, u32 *_dst, u32 _width, u32 _heig
+ 	} else {
+ 		const u32 *src = (const u32 *)(RDRAM + _address);
+ 		const u32 bound = (RDRAMSize + 1 - _address) >> 2;
+-		for (y = 0; y < _height; ++y) {
+-			for (x = 0; x < _width; ++x) {
++#if defined(__ARM_NEON) || defined(__ARM_NEON__)
++		if (_address <= RDRAMSize)
++			done = copy32_neon(src, _dst, _width * _height < bound ? _width * _height : bound, _fullAlpha, &any);
++#endif
++		for (y = _width != 0 ? done / _width : 0; y < _height; ++y) {
++			for (x = y * _width < done ? done - y * _width : 0; x < _width; ++x) {
+ 				const u32 idx = x + y * _width;
+ 				u32 col;
+ 				if (idx >= bound)
 diff --git a/mupen64plus-video-gliden64/src/RdramWrite.c b/mupen64plus-video-gliden64/src/RdramWrite.c
 index d0b3090..7e48f5e 100644
 --- a/mupen64plus-video-gliden64/src/RdramWrite.c
@@ -9328,42 +9500,3 @@ index cf1a624..d41d162 100644
  void vkr_draw_tris(vkr_renderer *_r, int _t, unsigned _v, unsigned _i) { (void)_r; say("drawtris:%d:%u:%u", _t, _v, _i); }
  void vkr_draw_rects(vkr_renderer *_r, int _t, unsigned _v) { (void)_r; say("drawrects:%d:%u", _t, _v); }
  void vkr_draw_line(vkr_renderer *_r, unsigned _v, float _w) { (void)_r; say("drawline:%u:%g", _v, _w); }
---- a/mupen64plus-video-gliden64/src/Graphics/VulkanContext/vk_device.c
-+++ b/mupen64plus-video-gliden64/src/Graphics/VulkanContext/vk_device.c
-@@ -235,10 +235,16 @@
-    memset(&query, 0, sizeof(query));
-    eds3_have.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT;
-    interlock_have.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_INTERLOCK_FEATURES_EXT;
--   eds3_have.pNext = &interlock_have;
-    query.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
--   query.pNext = &eds3_have;
--   if (features2)
-+   /* only what the driver knows: some end the program at a structure they do not */
-+   if (have_extension(ext, n_ext, VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME))
-+      query.pNext = &eds3_have;
-+   if (have_extension(ext, n_ext, VK_EXT_FRAGMENT_SHADER_INTERLOCK_EXTENSION_NAME))
-+   {
-+      interlock_have.pNext = query.pNext;
-+      query.pNext = &interlock_have;
-+   }
-+   if (features2 && query.pNext)
-       features2(gpu, &query);
- 
-    /* blending and depth clamp as dynamic state take them out of the pipeline
-diff --git a/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/opengl_UnbufferedDrawer.c b/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/opengl_UnbufferedDrawer.c
---- a/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/opengl_UnbufferedDrawer.c
-+++ b/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/opengl_UnbufferedDrawer.c
-@@ -33,10 +33,9 @@
- 	const SPVertex *v = _params->vertices;
- 
- 	attrib(d, GLI_TRI_ATTRIB_POSITION, 4, GL_FLOAT, sizeof(SPVertex), &v->x);
--	if (combiner->ops->usesShade(combiner))
--		attrib(d, GLI_TRI_ATTRIB_COLOR, 4, GL_FLOAT, sizeof(SPVertex), _params->flatColors ? &v->flat_r : &v->r);
--	else
--		gli_gl_attribs_enable(d->attribs, GLI_TRI_ATTRIB_COLOR, 0);
-+	/* always: the blender's fog reads the shade alpha, whatever the
-+	 * combiner uses, and an array turned off reads as an alpha of 1 */
-+	attrib(d, GLI_TRI_ATTRIB_COLOR, 4, GL_FLOAT, sizeof(SPVertex), _params->flatColors ? &v->flat_r : &v->r);
- 	if (combiner->ops->usesTexture(combiner))
- 		attrib(d, GLI_TRI_ATTRIB_TEXCOORD, 2, GL_FLOAT, sizeof(SPVertex), &v->s);
- 	else

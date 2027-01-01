@@ -64,7 +64,7 @@ static void say(const char *f, ...)
 #define PTVK_OWN
 #endif
 struct kv { const char *key, *value; };
-#define PTVK_VERSION "1.6.4"
+#define PTVK_VERSION "1.6.5"
 #if defined(PTVK_SYS_N64)
 #define WHAT "N64"
 #ifdef PTVK_GL

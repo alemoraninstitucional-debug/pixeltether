@@ -64,7 +64,7 @@ Choose the same method on both: **Wi-Fi** (Wi-Fi Direct style, no router), **Cab
   ROM file) on both consoles with *PixelTether Link (FCEUmm / Snes9x / FBNeo)* and press **R2** on both (1.0.x link
   cores used L2). They need the stock FCEUmm / Snes9x / FBNeo core installed; the host is Player 1, the guest Player 2;
   when the link ends the guest is back in its own game. Neo Geo needs your own `neogeo.zip` (BIOS) on both consoles.
-- **N64, PS1 (cores 1.6.3, Vulkan or OpenGL; installed the same way):** alone, just play. Linked: the same game on both, press **R3** on both. N64 needs
+- **N64, PS1 (cores 1.6.5, Vulkan or OpenGL; installed the same way):** alone, just play. Linked: the same game on both, press **R3** on both. N64 needs
   64-bit consoles, with the same GPU and driver unless both use *Fast*. Details: [VULKAN-CORES.md](VULKAN-CORES.md).
 - **GB/GBC (Gambatte):** *Core Options > Game Link Mode > Direct Link Auto* on both, or press **R2** on both.
   Gambatte core 1.1.0+: *Core Options > Infrared (GBC)* on both consoles carries the Game Boy Color infrared port
@@ -151,7 +151,7 @@ Elige el mismo método en las dos: **Wi-Fi** (estilo Wi-Fi Direct, sin router), 
   de enlace 1.0.x usaban L2). Necesitan el core original FCEUmm / Snes9x / FBNeo instalado; el anfitrión es el
   Jugador 1 y el invitado el Jugador 2; al terminar el enlace el invitado vuelve a su propio juego. Neo Geo necesita
   tu propia `neogeo.zip` (BIOS) en las dos.
-- **N64, PS1 (cores 1.6.3, Vulkan u OpenGL; se instalan igual):** solo, juega sin más. En enlace: el mismo juego en las dos y pulsa **R3** en las dos. N64
+- **N64, PS1 (cores 1.6.5, Vulkan u OpenGL; se instalan igual):** solo, juega sin más. En enlace: el mismo juego en las dos y pulsa **R3** en las dos. N64
   necesita consolas de 64 bits, con la misma GPU y driver salvo que las dos usen *Fast*. Detalles: [VULKAN-CORES.md](VULKAN-CORES.md) (en inglés).
 - **GB/GBC (Gambatte):** *Opciones del core > Game Link Mode > Direct Link Auto* en las dos, o pulsa **R2** en las dos.
   Core Gambatte 1.1.0+: *Opciones del core > Infrarrojo (GBC)* en las dos consolas lleva el puerto de infrarrojos

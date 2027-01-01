@@ -1,5 +1,21 @@
 # Changelog
 
+## n64vk-v1.6.5 — 2027-01-01 (tested on PC, not run on a console)
+
+gli_r2c_copy_image and gli_fb_rdram_copy_valid with NEON, the same results as the plain code in 40000 random calls (tools/t_rdram_copy.sh). Simulated Cortex-A35 cycles of the main thread: Perfect Dark -41 %, Conker -15 %, four other games the same. The pixel format is told for each game (tools/t_two_games.sh).
+
+## n64gl-v1.6.5 — 2027-01-01 (tested on PC, not run on a console)
+
+gli_r2c_copy_image and gli_fb_rdram_copy_valid with NEON, the same results as the plain code in 40000 random calls (tools/t_rdram_copy.sh). Simulated Cortex-A35 cycles of the main thread: Perfect Dark -41 %, Conker -15 %, four other games the same. The pixel format is told for each game (tools/t_two_games.sh).
+
+## psxvk-v1.6.5 — 2027-01-01 (tested on PC, not run on a console)
+
+Reads of the timers and of GPUSTAT skip read_io, and a timer that only counts on is not looked at twice. Six games: the same pictures, sound and memory. Simulated Cortex-A35 cycles of the main thread: Castlevania -19 %, Crash Team Racing -17, Gran Turismo -14, Tekken 3 the same. The pixel format is told for each game (tools/t_two_games.sh).
+
+## psxgl-v1.6.5 — 2027-01-01 (tested on PC, not run on a console)
+
+Reads of the timers and of GPUSTAT skip read_io, and a timer that only counts on is not looked at twice. Six games: the same pictures, sound and memory. Simulated Cortex-A35 cycles of the main thread: Castlevania -19 %, Crash Team Racing -17, Gran Turismo -14, Tekken 3 the same. The pixel format is told for each game (tools/t_two_games.sh).
+
 ## android-v0.4.30 — 2027-01-01 (tested on PC and on an Android emulator, not on a real phone)
 
 The second N64 or PS1 game opened without ending the app was yellow and stretched: the core told the pixel format only once, and the app forgets it with each game. It is told for each game now, on Vulkan and on OpenGL. New test: tests/ptvk/two_games.c fails with the four former cores and passes with the new ones.

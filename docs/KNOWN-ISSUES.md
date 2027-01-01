@@ -1,13 +1,13 @@
 # PixelTether — Known issues
 
-Up to date with the console app v0.10.27, the N64 / PS1 cores 1.6.4 (PS1 OpenGL: 1.6.3) and PixelTether Room 0.4.30 (2027-01-01).
+Up to date with the console app v0.10.27, the N64 / PS1 cores 1.6.5 and PixelTether Room 0.4.30 (2027-01-01).
 
 Evidence labels used in this repository: **local** (x86_64 PC), **QEMU** (ARM user-mode emulation),
 **loopback** (two consoles simulated on one machine with real sockets), **fake firmware tree**, **physical**
 (a real console). Every version is a pre-release. There are field reports from four consoles (RG353V / dArkOS,
 RG34XX-SP / muOS, Miyoo Flip / Knulli, RG35XX-H / muOS), but no item below is confirmed fixed on a physical console unless it says so.
 
-## N64 and PS1, Vulkan and OpenGL (1.6.3)
+## N64 and PS1, Vulkan and OpenGL (1.6.5)
 
 - **physical**, RG34XX-SP (H700, Mali-G31, muOS): the owner played with all four cores 1.6.3 and reports much better emulation and no input lag. No
   figures. Not tried on an R36S or any other RK3326 console, nor linked on a console.
@@ -24,7 +24,7 @@ RG34XX-SP / muOS, Miyoo Flip / Knulli, RG35XX-H / muOS), but no item below is co
 - If a phone's driver ends the app while Vulkan starts, the next game uses OpenGL and says so.
 - OpenGL: a GPU without OpenGL ES 3.2 and GL_EXT_buffer_storage drew some N64 objects black (Diddy Kong Racing's palms). Fixed in the phone app and
   in n64gl 1.6.4. On consoles that means Mesa's Panfrost driver (OpenGL ES 3.1), not muOS's Mali driver. Not seen on a console.
-- **Wrong colours and a stretched picture from the second N64 or PS1 game on**: fixed in the app 0.4.30. The console cores up to 1.6.4 have the same fault when a frontend opens a second game without ending; not seen on a console. Closing the frontend and opening it again avoids it.
+- **Wrong colours and a stretched picture from the second N64 or PS1 game on**: fixed in the app 0.4.30 and the console cores 1.6.5. On a console it could happen where a frontend opens a second game without ending; not seen there.
 - **The app 0.4.28 and earlier may say it is up to date when it is not**: it reads only the first 30 releases of GitHub's list. Install 0.4.29 by hand once, over the old one.
 
 ## Linked play (gpSP 2.3.14, Gambatte 1.4.1, NES / SNES / Neo Geo 1.5.0, N64 / PS1 1.5.0 or later)

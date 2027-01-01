@@ -70,7 +70,7 @@
 #include "pth_crypto.h"
 #include "pth_proto.h"
 
-#define PTL_VERSION "1.6.4"
+#define PTL_VERSION "1.6.5"
 #define PTL_PORT 56400
 #define PTL_DELAY 2
 #define PTL_HASH_EVERY 120

@@ -100,6 +100,42 @@ index 4e7b83e..da04584 100644
      cpu_code_cache.h
      cpu_core.c
      cpu_core.h
+diff --git a/src/core/bus.c b/src/core/bus.c
+index 01e4b4e..aa6fbfe 100644
+--- a/src/core/bus.c
++++ b/src/core/bus.c
+@@ -993,13 +993,31 @@ uint32_t cpu_thunk_unchecked_read_memory_byte(uint32_t address)
+    return thunk_unchecked_read(address, MEMORY_ACCESS_SIZE_BYTE);
+ }
+ 
++/* PixelTether: games wait by reading a timer or the GPU's status over and over, thousands of times a frame. The same calls as read_io's,
++ * without the way there. */
++#define IS_TIMER(physical) ((physical) - TIMERS_BASE < TIMERS_END - TIMERS_BASE)
++
+ uint32_t cpu_thunk_unchecked_read_memory_halfword(uint32_t address)
+ {
++   const PhysicalMemoryAddress physical = PHYSICAL(address);
++   if (IS_TIMER(physical) && IS_MEMORY_SEGMENT(SEGMENT(address)))
++   {
++      const uint32_t value = timers_read_register((physical - TIMERS_BASE) & ~3u) >> ((physical & 3u) * 8);
++      g_state.pending_ticks += IO_READ_TICKS;
++      return value;
++   }
+    return thunk_unchecked_read(address, MEMORY_ACCESS_SIZE_HALFWORD);
+ }
+ 
+ uint32_t cpu_thunk_unchecked_read_memory_word(uint32_t address)
+ {
++   const PhysicalMemoryAddress physical = PHYSICAL(address);
++   if ((physical == GPU_BASE + 4 || IS_TIMER(physical)) && IS_MEMORY_SEGMENT(SEGMENT(address)))
++   {
++      const uint32_t value = (physical == GPU_BASE + 4) ? gpu_read_register(4) : timers_read_register(physical - TIMERS_BASE);
++      g_state.pending_ticks += IO_READ_TICKS;
++      return value;
++   }
+    return thunk_unchecked_read(address, MEMORY_ACCESS_SIZE_WORD);
+ }
+ 
 diff --git a/src/core/cpu_code_block.h b/src/core/cpu_code_block.h
 index 888be69..880e0d5 100644
 --- a/src/core/cpu_code_block.h
@@ -1438,6 +1474,61 @@ index a3848a5..13da931 100644
     return true;
  }
  
+diff --git a/src/core/timers.c b/src/core/timers.c
+index 4274f01..679340d 100644
+--- a/src/core/timers.c
++++ b/src/core/timers.c
+@@ -18,6 +18,8 @@ static TickCount counts_until_irq(const timer_counter_state_t *cs)
+ {
+    TickCount counts = INT32_MAX;
+ 
++   if (!cs->mode.irq_at_target && !cs->mode.irq_on_overflow) /* PixelTether: most of them */
++      return INT32_MAX;
+    if (!cs->counting_enabled || (!cs->mode.irq_repeat && cs->irq_done))
+       return INT32_MAX;
+ 
+@@ -135,6 +137,19 @@ static void set_counter(uint32_t timer, uint32_t value)
+       timer_hit(timer, true, false);
+ }
+ 
++/* PixelTether: most of the time it only counts on, and reaches neither the target nor the end */
++static INLINE void count_on(uint32_t timer, TickCount count)
++{
++   timer_counter_state_t *cs = &g_timer_states[timer];
++   const uint32_t now        = cs->counter + (uint32_t)count;
++
++   if (count > 0 && now > cs->counter && now < ((cs->counter < cs->target) ? cs->target : 0xFFFFu) &&
++         (cs->counter != cs->target || !cs->mode.reset_at_target))
++      cs->counter = now;
++   else
++      timers_add_ticks(timer, count);
++}
++
+ static void add_sysclk_ticks(void *param, TickCount sysclk_ticks, TickCount ticks_late)
+ {
+    (void)param;
+@@ -143,17 +158,17 @@ static void add_sysclk_ticks(void *param, TickCount sysclk_ticks, TickCount tick
+    sysclk_ticks = system_unscale_ticks_to_overclock(sysclk_ticks, &s_sysclk_ticks_carry);
+ 
+    if (!g_timer_states[0].external_counting_enabled && g_timer_states[0].counting_enabled)
+-      timers_add_ticks(0, sysclk_ticks);
++      count_on(0, sysclk_ticks);
+    if (!g_timer_states[1].external_counting_enabled && g_timer_states[1].counting_enabled)
+-      timers_add_ticks(1, sysclk_ticks);
++      count_on(1, sysclk_ticks);
+    if (g_timer_states[2].external_counting_enabled)
+    {
+       const uint32_t total = (uint32_t)sysclk_ticks + s_sysclk_div_8_carry;
+       s_sysclk_div_8_carry = total % 8;
+-      timers_add_ticks(2, (TickCount)(total / 8));
++      count_on(2, (TickCount)(total / 8));
+    }
+    else if (g_timer_states[2].counting_enabled)
+-      timers_add_ticks(2, sysclk_ticks);
++      count_on(2, sysclk_ticks);
+ 
+    update_sysclk_event();
+ }
 diff --git a/src/libretro/libretro_host_display.c b/src/libretro/libretro_host_display.c
 index 7efba52..72675e2 100644
 --- a/src/libretro/libretro_host_display.c
