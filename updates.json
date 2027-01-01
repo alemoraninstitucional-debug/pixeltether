@@ -356,14 +356,14 @@
   "nes": {
    "assets": [
     {
-     "name": "PixelTether-nes-v1.4.0-core.zip",
-     "sha256": "1cfef8fa08db1e2265d027dbbb42d58aa0f6779dcb33e885268049a28bb2d4df",
-     "size": 1399577
+     "name": "PixelTether-nes-v1.5.0-core.zip",
+     "sha256": "2064d1ecdbda57126676504fe02549684b9fd79f95b71ffdde6583e8c3f983ce",
+     "size": 1405187
     }
    ],
-   "date": "2026-12-18",
+   "date": "2027-01-01",
    "manifest": {
-    "asset": "PixelTether-nes-v1.4.0-core.zip",
+    "asset": "PixelTether-nes-v1.5.0-core.zip",
     "capability": "link-serial",
     "core": "nes",
     "es_ext": {
@@ -372,12 +372,12 @@
     "files": {
      "aarch64": {
       "info": {
-       "sha256": "95185e2015511b0da0609afd33e1af5b36ff791ca85cb18dfea79da7a67e6054",
+       "sha256": "c80ec6320c4c5b0d003b9092e8bf5ef1ee2437d4e8e62d874134b422225cc965",
        "size": 614
       },
       "so": {
-       "sha256": "9f291c6ce82f42b74b56fbf1897e9614c1b879bf0c072e38bd9f0030eca9c9bc",
-       "size": 130960
+       "sha256": "8948b9d548efaa535d03309adeb001b10ac8a58b726eb01425bc2a145a344b59",
+       "size": 135912
       },
       "stock": {
        "sha256": "515937f2b36ee0475a8402e5921cb22a9990076ce28e8f36feb18be4cc6c97c1",
@@ -386,12 +386,12 @@
      },
      "armhf": {
       "info": {
-       "sha256": "95185e2015511b0da0609afd33e1af5b36ff791ca85cb18dfea79da7a67e6054",
+       "sha256": "c80ec6320c4c5b0d003b9092e8bf5ef1ee2437d4e8e62d874134b422225cc965",
        "size": 614
       },
       "so": {
-       "sha256": "28f6e87d8c1cfe543a673c190a30359a5b9d4f75b01139cb20c096ca31f8ebde",
-       "size": 101688
+       "sha256": "d998fa634975b1931409da6afa58638778c6154fd54e33f33f28ecbee8bc1211",
+       "size": 106728
       },
       "stock": {
        "sha256": "01d4f9c4f4e113cfd971dac91d976ad271215c4ee0a9821dd6fac3645aa40baa",
@@ -402,7 +402,7 @@
     "info": "nes_pixeltether_libretro.info",
     "kind": "core",
     "label": "PixelTether Link (FCEUmm)",
-    "min_app": "0.10.16",
+    "min_app": "0.10.23",
     "muos_folders": {
      "nes": [
       "Nintendo NES-Famicom",
@@ -421,11 +421,11 @@
     "systems": [
      "nes"
     ],
-    "version": "1.4.0"
+    "version": "1.5.0"
    },
    "prerelease": true,
-   "release": "https://github.com/alemoraninstitucional-debug/pixeltether/releases/tag/nes-v1.4.0",
-   "version": "1.4.0"
+   "release": "https://github.com/alemoraninstitucional-debug/pixeltether/releases/tag/nes-v1.5.0",
+   "version": "1.5.0"
   },
   "psxgl": {
    "assets": [
