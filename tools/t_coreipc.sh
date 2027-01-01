@@ -10,6 +10,7 @@
 #           core 1000 + root files without link.sock (precise reason)
 #   gambatte real Gambatte core (gb_duo): the same three
 # usage: t_coreipc.sh [x86_64] [probe linkd gpsp gambatte]
+export PIXELTETHER_LOGS=1     # core logs are off otherwise (core option "Write Logs")
 ARCH=${1:-x86_64}; shift
 PHASES=${*:-probe linkd gpsp gambatte}
 V=/root/gbl/v07; BK=$V/src/app/pixeltether/backend; BLD=$V/build

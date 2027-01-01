@@ -109,6 +109,7 @@ bool pt_read_status(PtStatus &out);
 enum { PT_LINK_LINKED = 0, PT_LINK_NOT_LINKED, PT_LINK_LOST, PT_LINK_NO_SERVICE, PT_LINK_UNTRUSTED };
 int pt_link_reason();
 
+void pt_set_logs(bool on);        /* core option "Write Logs"; off: no files at all */
 /* <rom dir>/pixeltether-logs/core-gambatte.log + identity lines (pt_linkinfo.h). */
 void pt_log_content(const char *rom_path, const void *rom, size_t rom_size, const char *version);
 void pt_log_save_memory(const char *when, const void *p, size_t n);

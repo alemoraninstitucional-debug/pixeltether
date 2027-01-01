@@ -2765,6 +2765,14 @@ static void find_internal_palette(const unsigned short **palette, bool *is_gbc)
    internal_palette_active = true;
 }
 
+#ifdef PT_DIRECTLINK
+static void check_logs_option(void)
+{
+   struct retro_variable var = { "pixeltether_logs", NULL };
+   pt_set_logs(environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value && !strcmp(var.value, "enabled"));
+}
+#endif
+
 static void check_variables(bool startup)
 {
    unsigned i, j;
@@ -2773,6 +2781,10 @@ static void check_variables(bool startup)
    struct retro_variable var       = {0};
    float colorCorrectionBrightness = 0.5f; /* central */
    unsigned darkFilterLevel        = 0;
+
+#ifdef PT_DIRECTLINK
+   check_logs_option();
+#endif
 
    var.key = "gambatte_gbc_color_correction";
    if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
@@ -3323,6 +3335,7 @@ bool retro_load_game(const struct retro_game_info *info)
    {
       struct retro_system_info si;
       retro_get_system_info(&si);
+      check_logs_option();
       pt_log_content(info->path, info->data, info->size, si.library_version);
       pt_save_logged = false;
    }

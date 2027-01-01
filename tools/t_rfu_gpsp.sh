@@ -6,6 +6,7 @@
 # stage and receive the other side's words; a cable/adapter mismatch is refused with a clear
 # message; optional OLD core (1.0.0): adapter vs old core refused, cable vs old core still links.
 # Usage: t_rfu_gpsp.sh <x86_64|arm64> [old 1.0.0 core .so] [frames]
+export PIXELTETHER_LOGS=1     # core logs are off otherwise (core option "Write Logs")
 ARCH=${1:-x86_64}; OLD=${2:+$(realpath -m "$2")}; FR=${3:-900}
 V=/root/gbl/v07; B=$V/build/tests; T=$V/tmp/rfu-$ARCH
 case $ARCH in

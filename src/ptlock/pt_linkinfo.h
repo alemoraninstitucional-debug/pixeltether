@@ -23,6 +23,10 @@
  * the "key": value pairs of the reply (or of status.json then session.json)
  * can be looked up; session keys are only present when trusted.
  *
+ * Logs are off until the player turns them on (PT_LI_LOGS_KEY, pt_li_set_logs():
+ * the core option, or PIXELTETHER_LOGS in the environment, for tests): nothing
+ * below is written then. The libretro log callback still gets every line.
+ *
  * Core log: <dir>/core-<name>.log (only when <dir> exists; never created
  * here), capped at PT_LI_LOG_CAP bytes and rotated once to .log.1, plus an
  * optional hook (the libretro log callback). Never logs a key.
@@ -73,6 +77,17 @@ static char pt_li_name[24] = "core";
 static pt_li_hook_fn pt_li_hook = NULL;
 static pthread_mutex_t pt_li_lock = PTHREAD_MUTEX_INITIALIZER;
 static char pt_li_romdir[1024];   /* <rom dir>/pixeltether-logs, "" = off */
+static char pt_li_rompath[1024];
+static int pt_li_logs;            /* the core option */
+
+#define PT_LI_LOGS_KEY "pixeltether_logs"
+#define PT_LI_LOGS_DESC "PixelTether: Write Logs"
+#define PT_LI_LOGS_INFO "Writes what the link does to a 'pixeltether-logs' folder next to the game. Turn it on to report a problem; off, nothing is written."
+
+static inline int pt_li_logs_on(void)
+{
+  return pt_li_logs || getenv("PIXELTETHER_LOGS") != NULL;
+}
 
 static inline const char *pt_li_reason_name(int r)
 {
@@ -114,15 +129,15 @@ static inline unsigned pt_li_dirs(char dirs[2][1024])
 
 /* ---- core log ---------------------------------------------------------- */
 
-/* Call at content load (after pt_li_name is set). */
-static inline void pt_li_set_rom(const char *rom_path)
+static inline void pt_li_open_rom_log(void)
 {
+  const char *rom_path = pt_li_rompath;
   char dir[1024], path[1100];
   const char *sl;
   struct stat s;
   int fd;
   pt_li_romdir[0] = 0;
-  if (!rom_path || !(sl = strrchr(rom_path, '/')) || sl == rom_path)
+  if (!pt_li_logs_on() || !(sl = strrchr(rom_path, '/')) || sl == rom_path)
     return;
   if (snprintf(dir, sizeof(dir), "%.*s/pixeltether-logs", (int)(sl - rom_path), rom_path) >= (int)sizeof(dir))
     return;
@@ -136,6 +151,22 @@ static inline void pt_li_set_rom(const char *rom_path)
     return;
   close(fd);
   snprintf(pt_li_romdir, sizeof(pt_li_romdir), "%s", dir);
+}
+
+/* Call at content load (after pt_li_name is set). */
+static inline void pt_li_set_rom(const char *rom_path)
+{
+  snprintf(pt_li_rompath, sizeof(pt_li_rompath), "%s", rom_path ? rom_path : "");
+  pt_li_open_rom_log();
+}
+
+/* What the core option says, at any time. */
+static inline void pt_li_set_logs(int on)
+{
+  if (on == pt_li_logs)
+    return;
+  pt_li_logs = on;
+  pt_li_open_rom_log();
 }
 
 /* <rom dir>/pixeltether-logs/<sub> (created), or 0 when the ROM folder is not writable. */
@@ -184,6 +215,8 @@ static inline void pt_li_file_line(const char *line)
   struct stat s;
   long long now = pt_li_now_ms();
   int fd, k;
+  if (!pt_li_logs_on())
+    return;
   /* rate limit: 60 lines per 10 s window (a flood of identical events
    * must not turn into disk I/O every frame) */
   if (now - win_start > 10000) {

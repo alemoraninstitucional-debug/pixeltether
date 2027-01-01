@@ -340,7 +340,7 @@ static void post(unsigned id)
   pthread_mutex_unlock(&rp.lock);
 }
 
-/* Always-on: core-gpsp.log in the PixelTether state directory (capped, see
+/* With the logs turned on: core-gpsp.log in the PixelTether state directory (capped, see
  * pt_linkinfo.h) and the frontend log; stderr too with PIXELTETHER_DEBUG. */
 static void logf_(const char *fmt, ...)
 {
@@ -1852,6 +1852,12 @@ static void *net_main(void *unused)
 
 /* ---- main-thread API --------------------------------------------------- */
 
+/* core option "Write Logs" */
+void replica_set_logs(bool on)
+{
+  pt_li_set_logs(on);
+}
+
 void replica_attach_content(const char *path, retro_environment_t env)
 {
   snprintf(rp.path, sizeof(rp.path), "%s", path ? path : "");
@@ -1895,6 +1901,8 @@ void replica_attach_content(const char *path, retro_environment_t env)
 bool replica_dump_dir(char *out, size_t len)
 {
   struct stat st;
+  if (!pt_li_logs_on())
+    return false;
   if (pt_li_rom_dir("divergence", out, len))
     return true;
   if (!rp.save_dir[0])

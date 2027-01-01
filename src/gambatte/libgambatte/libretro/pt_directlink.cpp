@@ -94,6 +94,12 @@ static std::string pt_clean(const std::string &s, size_t max)
 	return o;
 }
 
+void pt_set_logs(bool on)
+{
+	pt_li_setup();
+	pt_li_set_logs(on);
+}
+
 void pt_log_content(const char *rom_path, const void *rom, size_t rom_size, const char *version)
 {
 	pt_sha256 s;

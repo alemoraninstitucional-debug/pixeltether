@@ -2,6 +2,7 @@
 # v0.8.1: a 0.8.1 gpSP core links with a 0.8.0 core (HELLO "version=" is informational; the compatibility
 # label build=gpsp-pt0.7/state<N> is unchanged), and the identity log shows the app version.
 # Usage: t_mixver.sh <arch: x86_64|arm64> <0.8.0 core .so>      (console B runs the 0.8.0 core: CORE_B)
+export PIXELTETHER_LOGS=1     # core logs are off otherwise (core option "Write Logs")
 ARCH=${1:-x86_64}; OLD=$(realpath -m "$2")
 V=/root/gbl/v07; B=$V/build/tests; T=$V/tmp/mixver-$ARCH
 case $ARCH in

@@ -213,7 +213,7 @@ Attach these files from `ports/pixeltether/`:
 - `backend.log`
 - `log.txt`
 
-If the problem happened inside a game, also attach `pixeltether-logs/core-gpsp.log` or `core-gambatte.log` from the ROM
+If the problem happened inside a game, turn on *PixelTether: Write Logs* in the core options, repeat it and also attach `pixeltether-logs/core-gpsp.log` or `core-gambatte.log` from the ROM
 folder of both consoles (see [Troubleshooting: core logs](#troubleshooting-core-logs)).
 
 The diagnostics report is anonymised (MAC, IP, Wi-Fi names, serials, host and user names are removed). The logs
@@ -695,7 +695,9 @@ With RetroArch's own *conventional* netplay cable (not a PixelTether link), save
 are refused instead, because the core cannot close that connection.
 
 ### Troubleshooting: core logs
-The link cores write a log **next to your game**, in a `pixeltether-logs` folder inside the ROM folder:
+Logs are **off by default** (since gpSP 2.3.14, Gambatte 1.4.1 and the 1.5.0 cores). To report a problem, turn on *PixelTether: Write
+Logs* in the core options of both consoles and make it happen again. The link cores then write a log **next to your game**, in a
+`pixeltether-logs` folder inside the ROM folder:
 - `<ROM folder>/pixeltether-logs/core-gpsp.log` (GBA) and `<ROM folder>/pixeltether-logs/core-gambatte.log` (GB/GBC).
   The log starts empty each time you load a game and is capped at about 512 KB. It records the session identity
   (core build, recompiler or interpreter, BIOS official or built-in with its checksum, game checksum, the options of both
@@ -967,7 +969,7 @@ Adjunta estos archivos de `ports/pixeltether/`:
 - `backend.log`
 - `log.txt`
 
-Si el problema pasó dentro de un juego, adjunta también `pixeltether-logs/core-gpsp.log` o `core-gambatte.log` de la
+Si el problema pasó dentro de un juego, activa *PixelTether: Write Logs* en las opciones del core, repítelo y adjunta también `pixeltether-logs/core-gpsp.log` o `core-gambatte.log` de la
 carpeta de ROMs de las dos consolas (ver [Solución de problemas: registros de los cores](#solución-de-problemas-registros-de-los-cores)).
 
 El informe de diagnóstico está anonimizado (se quitan MAC, IP, nombres de redes Wi-Fi, números de serie y
@@ -1469,7 +1471,9 @@ Con el cable *convencional* de netplay de RetroArch (no un enlace PixelTether), 
 rechazan, porque el core no puede cerrar esa conexión.
 
 ### Solución de problemas: registros de los cores
-Los cores de enlace escriben un registro **junto a tu juego**, en una carpeta `pixeltether-logs` dentro de la carpeta de ROMs:
+Los registros vienen **desactivados** (desde gpSP 2.3.14, Gambatte 1.4.1 y los cores 1.5.0). Para informar de un problema, activa
+*PixelTether: Write Logs* en las opciones del core en las dos consolas y repítelo. Los cores de enlace escriben entonces un registro
+**junto a tu juego**, en una carpeta `pixeltether-logs` dentro de la carpeta de ROMs:
 - `<carpeta de ROMs>/pixeltether-logs/core-gpsp.log` (GBA) y `<carpeta de ROMs>/pixeltether-logs/core-gambatte.log`
   (GB/GBC). El registro empieza vacío cada vez que cargas un juego y tiene un tope de unos 512 KB. Guarda la identidad de
   la sesión (versión del core, recompilador o intérprete, BIOS oficial o integrada con su suma de control, suma de control

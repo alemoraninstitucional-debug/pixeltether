@@ -2,6 +2,7 @@
 # Multi-Play diagnostics check: two consoles (pt_duo, cable twin) run tests/roms/siomulti.s with N transfers per
 # frame; the core-gpsp.log diag line must report ~N transfers per frame and the ROM must see no bad words.
 # Usage: t_siodiag.sh [N list] [frames]
+export PIXELTETHER_LOGS=1     # core logs are off otherwise (core option "Write Logs")
 NS=${1:-"1 4 16"}; FR=${2:-1300}
 V=/root/gbl/v07; B=$V/build/tests; T=$V/tmp/siodiag
 fail=0

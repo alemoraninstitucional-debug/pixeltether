@@ -82,7 +82,7 @@ Choose the same method on both: **Wi-Fi** (Wi-Fi Direct style, no router), **Cab
 
 ### 5. When something goes wrong
 - *Settings & status > Diagnostics > Save full report* writes `pixeltether-diag.txt` (anonymised; includes the
-  *Port type*). Core logs: `<ROM folder>/pixeltether-logs/core-gpsp.log` / `core-gambatte.log` (Gambatte logs why
+  *Port type*). Core logs (off until you turn on the core option *PixelTether: Write Logs*): `<ROM folder>/pixeltether-logs/core-gpsp.log` / `core-gambatte.log` (Gambatte logs why
   the link closed and whether both consoles run the same game).
 - Report in the [compatibility thread](https://github.com/alemoraninstitucional-debug/pixeltether/issues/1).
   Known issues: [KNOWN-ISSUES.md](KNOWN-ISSUES.md).
@@ -169,7 +169,7 @@ Elige el mismo método en las dos: **Wi-Fi** (estilo Wi-Fi Direct, sin router), 
 
 ### 5. Si algo falla
 - *Configuración y estado > Diagnóstico > Guardar informe completo* escribe `pixeltether-diag.txt` (anonimizado;
-  incluye el *Tipo de puerto*). Registros de los cores: `<carpeta de ROMs>/pixeltether-logs/core-gpsp.log` /
+  incluye el *Tipo de puerto*). Registros de los cores (desactivados hasta que actives la opción *PixelTether: Write Logs* del core): `<carpeta de ROMs>/pixeltether-logs/core-gpsp.log` /
   `core-gambatte.log` (Gambatte registra por qué se cerró el enlace y si las dos consolas tienen el mismo juego).
 - Informa en el [hilo de compatibilidad](https://github.com/alemoraninstitucional-debug/pixeltether/issues/1).
   Problemas conocidos: [KNOWN-ISSUES.md](KNOWN-ISSUES.md).

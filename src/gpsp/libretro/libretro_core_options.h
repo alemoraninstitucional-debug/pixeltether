@@ -402,6 +402,17 @@ struct retro_core_option_definition option_defs_us[] = {
       },
       "4"
    },
+   {
+      "pixeltether_logs",
+      "PixelTether: Write Logs",
+      "Writes what the link does to a 'pixeltether-logs' folder next to the game. Turn it on to report a problem; off, nothing is written.",
+      {
+         { "disabled", NULL },
+         { "enabled",  NULL },
+         { NULL, NULL },
+      },
+      "disabled"
+   },
    { NULL, NULL, NULL, {{0}}, NULL },
 };
 

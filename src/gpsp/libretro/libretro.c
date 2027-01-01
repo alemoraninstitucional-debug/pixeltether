@@ -1618,6 +1618,15 @@ static void check_variables(bool started_from_load)
    bool post_process_cc_prev;
    bool post_process_mix_prev;
 
+#ifdef GPSP_TWIN
+   if (!twin_is_shadow)
+   {
+      var.key   = "pixeltether_logs";
+      var.value = NULL;
+      replica_set_logs(environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value && !strcmp(var.value, "enabled"));
+   }
+#endif
+
 #ifdef HAVE_DYNAREC
    var.key = "gpsp_drc";
    var.value = NULL;

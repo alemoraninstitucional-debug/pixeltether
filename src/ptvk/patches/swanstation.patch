@@ -1,3 +1,15 @@
+diff --git a/Makefile.libretro b/Makefile.libretro
+index 1f26f32..644e316 100644
+--- a/Makefile.libretro
++++ b/Makefile.libretro
+@@ -342,6 +342,7 @@ SOURCES_C += \
+    $(CORE_SRC_DIR)/cheats.c \
+    $(CORE_SRC_DIR)/controller.c \
+    $(CORE_SRC_DIR)/cpu_code_cache.c \
++   $(CORE_SRC_DIR)/cpu_idle.c \
+    $(CORE_SRC_DIR)/cpu_core.c \
+    $(CORE_SRC_DIR)/cpu_types.c \
+    $(CORE_SRC_DIR)/dma.c \
 diff --git a/src/common/vulkan/pipeline.c b/src/common/vulkan/pipeline.c
 index a49f632..62b2725 100644
 --- a/src/common/vulkan/pipeline.c
@@ -76,8 +88,937 @@ index 59c2979..857df7d 100644
  /* One of its own for another thread, with what is in there now, and then what that added put back. */
  VkPipelineCache vulkan_pipeline_cache_split(void);
  void vulkan_pipeline_cache_join(VkPipelineCache cache);
+diff --git a/src/core/CMakeLists.txt b/src/core/CMakeLists.txt
+index 4e7b83e..da04584 100644
+--- a/src/core/CMakeLists.txt
++++ b/src/core/CMakeLists.txt
+@@ -14,6 +14,7 @@ add_library(core
+     controller.h
+     cpu_code_block.h
+     cpu_code_cache.c
++    cpu_idle.c
+     cpu_code_cache.h
+     cpu_core.c
+     cpu_core.h
+diff --git a/src/core/cpu_code_block.h b/src/core/cpu_code_block.h
+index 888be69..880e0d5 100644
+--- a/src/core/cpu_code_block.h
++++ b/src/core/cpu_code_block.h
+@@ -6,6 +6,7 @@
+ #include <boolean.h>
+ #include <retro_common_api.h>
+ 
++#include "cpu_idle.h"
+ #include "cpu_types.h"
+ 
+ #ifdef WITH_RECOMPILER
+@@ -61,6 +62,10 @@ struct cpu_code_block
+    uint32_t  recompile_count;
+    uint32_t  invalidate_frame_number;
+ 
++   /* where a game may wait */
++   bool            may_idle;
++   cpu_idle_loop_t idle;
++
+    /* in the same bucket of the map */
+    cpu_code_block_t *next;
+ 
+diff --git a/src/core/cpu_code_cache.c b/src/core/cpu_code_cache.c
+index e5e2163..c4281d4 100644
+--- a/src/core/cpu_code_cache.c
++++ b/src/core/cpu_code_cache.c
+@@ -679,6 +679,11 @@ static bool compile_block(cpu_code_block_t *block, bool allow_flush)
+    memcpy(block->instructions, s_instructions, count * sizeof(*block->instructions));
+    block->num_instructions = count;
+ 
++   /* With the instruction cache the time a loop takes is not always the same. */
++   memset(&block->idle, 0, sizeof(block->idle));
++   block->may_idle = !g_settings.cpu_recompiler_icache && !g_settings.cpu_recompiler_memory_exceptions
++      && !g_settings.gpu_pgxp_enable && cpu_idle_is_candidate(CPU_BLOCK_KEY_PC(block->key));
++
+ #ifdef WITH_RECOMPILER
+    if (SETTINGS_USING_RECOMPILER() && !compile_host_code(block, allow_flush))
+       return false;
+@@ -1021,6 +1026,8 @@ void cpu_code_cache_execute(void)
+ 
+          if (g_settings.cpu_recompiler_icache)
+             cpu_check_icache_tags(block->icache_line_count, block->uncached_fetch_ticks);
++         if (block->may_idle)
++            cpu_idle_skip(&block->idle, CPU_BLOCK_KEY_PC(block->key));
+          interpret_cached_block(block->instructions, block->instructions + block->num_instructions);
+ 
+          if (g_state.pending_ticks < g_state.downcount)
+diff --git a/src/core/cpu_idle.c b/src/core/cpu_idle.c
+new file mode 100644
+index 0000000..af0f516
+--- /dev/null
++++ b/src/core/cpu_idle.c
+@@ -0,0 +1,611 @@
++#include "cpu_idle.h"
++
++#include <string.h>
++
++#include <retro_inline.h>
++
++#include "bus.h"
++#include "cpu_core.h"
++#include "timing_event.h"
++
++#define MAX_INSTRUCTIONS 64u
++#define MAX_WORDS        8u
++#define MAX_FAILURES     4u
++#define MIN_REST         8u
++#define MAX_REST         2048u
++#define MAX_PROVEN_REST  16u
++#define NO_LIMIT         0x7FFFFFFFu
++
++/* What something is the i-th time round: v + i * d, modulo 2^32. */
++typedef struct affine
++{
++   uint32_t v;
++   uint32_t d;
++} affine_t;
++
++typedef struct word
++{
++   uint8_t *host;
++   affine_t value;
++   bool     written;
++} word_t;
++
++typedef struct machine
++{
++   affine_t r[32];
++   word_t   words[MAX_WORDS];
++   uint32_t num_words;
++   uint32_t limit; /* the last i for which all branches and comparisons go the same way */
++   uint32_t path;
++} machine_t;
++
++static bool read_code(uint32_t pc, uint32_t *bits)
++{
++   const uint32_t address = CPU_VIRTUAL_TO_PHYSICAL(pc);
++   if ((pc & 3u) != 0)
++      return false;
++   if (address < 0x00800000u)
++      memcpy(bits, &g_ram[address & g_ram_mask], sizeof(*bits));
++   else if (address >= 0x1FC00000u && address < 0x1FC00000u + BIOS_SIZE)
++      memcpy(bits, &g_bios[address - 0x1FC00000u], sizeof(*bits));
++   else
++      return false;
++   return true;
++}
++
++static INLINE void limit_to(machine_t *m, uint64_t i)
++{
++   if (i < m->limit)
++      m->limit = (uint32_t)i;
++}
++
++/* a == b, and for how long that stays so */
++static bool is_equal(machine_t *m, affine_t a, affine_t b)
++{
++   const uint32_t x = a.v - b.v;
++   const int32_t  d = (int32_t)(a.d - b.d);
++
++   if (d == 0)
++      return x == 0;
++   if (x == 0)
++      limit_to(m, 0);
++   else if (d < 0)
++      limit_to(m, (x - 1u) / (uint32_t)(-(int64_t)d));
++   else
++      limit_to(m, (uint32_t)(-x - 1u) / (uint32_t)d);
++   return x == 0;
++}
++
++/* a < b, and for how long that stays so; neither may wrap around meanwhile */
++static bool is_changing_less(machine_t *m, affine_t a, affine_t b, bool is_signed)
++{
++   const int64_t low  = is_signed ? INT32_MIN : 0;
++   const int64_t high = is_signed ? INT32_MAX : (int64_t)UINT32_MAX;
++   const int64_t av   = is_signed ? (int64_t)(int32_t)a.v : (int64_t)a.v;
++   const int64_t bv   = is_signed ? (int64_t)(int32_t)b.v : (int64_t)b.v;
++   const int64_t ad   = (int32_t)a.d;
++   const int64_t bd   = (int32_t)b.d;
++   const int64_t x    = av - bv;
++   const int64_t d    = ad - bd;
++
++   if (ad)
++      limit_to(m, (uint64_t)((ad > 0) ? (high - av) / ad : (av - low) / -ad));
++   if (bd)
++      limit_to(m, (uint64_t)((bd > 0) ? (high - bv) / bd : (bv - low) / -bd));
++   if (x < 0 && d > 0)
++      limit_to(m, (uint64_t)((-x - 1) / d));
++   else if (x >= 0 && d < 0)
++      limit_to(m, (uint64_t)(x / -d));
++   return x < 0;
++}
++
++static INLINE bool is_less(machine_t *m, affine_t a, affine_t b, bool is_signed)
++{
++   if ((a.d | b.d) != 0)
++      return is_changing_less(m, a, b, is_signed);
++   return is_signed ? ((int32_t)a.v < (int32_t)b.v) : (a.v < b.v);
++}
++
++/* The word of RAM or of the scratchpad at an address, or NULL. */
++static word_t *find_word(machine_t *m, affine_t base, uint32_t offset, bool write)
++{
++   const uint32_t address  = base.v + offset;
++   const uint32_t physical = CPU_VIRTUAL_TO_PHYSICAL(address);
++   const uint32_t segment  = address >> 29;
++   uint8_t *host;
++   uint32_t i;
++
++   if (base.d != 0 || (segment != 0 && segment != 4 && segment != 5))
++      return NULL;
++   if (physical < 0x00800000u)
++   {
++      const uint32_t ram = physical & g_ram_mask & ~3u;
++      if (write && g_ram_code_pages[BUS_RAM_PAGE_INDEX(ram)])
++         return NULL;
++      host = &g_ram[ram];
++   }
++   else if ((physical & CPU_DCACHE_LOCATION_MASK) == CPU_DCACHE_LOCATION && segment != 5)
++      host = &g_state.dcache[physical & CPU_DCACHE_OFFSET_MASK & ~3u];
++   else
++      return NULL;
++
++   for (i = 0; i < m->num_words; i++)
++      if (m->words[i].host == host)
++         return &m->words[i];
++   if (i == MAX_WORDS)
++      return NULL;
++   m->num_words++;
++   m->words[i].host    = host;
++   m->words[i].written = false;
++   m->words[i].value.d = 0;
++   memcpy(&m->words[i].value.v, host, sizeof(uint32_t));
++   return &m->words[i];
++}
++
++/* Once round, from start to start. False if it does anything else, or what cannot be foreseen. */
++static bool go_round(machine_t *m, const uint32_t start)
++{
++   static const affine_t zero = { 0, 0 };
++   uint32_t pc                = start;
++   uint32_t target            = 0;
++   bool     in_delay_slot     = false;
++   uint32_t load_reg          = 0;
++   affine_t load_value        = { 0, 0 };
++   uint32_t path              = 2166136261u;
++   uint32_t n;
++
++   for (n = 0; n < MAX_INSTRUCTIONS; n++)
++   {
++      cpu_instruction_t in;
++      affine_t rs, rt, value = { 0, 0 };
++      uint32_t dest          = 0; /* written at once */
++      uint32_t next_load_reg = 0;
++      affine_t next_load     = { 0, 0 };
++      bool     branch        = false;
++      bool     taken         = false;
++      uint32_t to            = 0;
++      uint32_t imm;
++
++      if (!read_code(pc, &in.bits))
++         return false;
++      path = ((path ^ pc) * 16777619u ^ in.bits) * 16777619u;
++      rs   = m->r[in.r.rs];
++      rt   = m->r[in.r.rt];
++      imm  = CPU_INSTRUCTION_IMM_SEXT32(in);
++
++      switch (in.op)
++      {
++         case CPU_OP_FUNCT:
++            dest = in.r.rd;
++            switch (in.r.funct)
++            {
++               case CPU_FUNCT_ADDU:
++                  value.v = rs.v + rt.v;
++                  value.d = rs.d + rt.d;
++                  break;
++               case CPU_FUNCT_SUBU:
++                  value.v = rs.v - rt.v;
++                  value.d = rs.d - rt.d;
++                  break;
++               case CPU_FUNCT_SLL:
++                  value.v = rt.v << in.r.shamt;
++                  value.d = rt.d << in.r.shamt;
++                  break;
++               case CPU_FUNCT_OR:
++                  if (in.r.rt == 0 || in.r.rs == 0) /* a move */
++                  {
++                     value = (in.r.rt == 0) ? rs : rt;
++                     break;
++                  }
++                  if (rs.d | rt.d)
++                     return false;
++                  value.v = rs.v | rt.v;
++                  break;
++               case CPU_FUNCT_SLT:
++               case CPU_FUNCT_SLTU:
++                  value.v = is_less(m, rs, rt, in.r.funct == CPU_FUNCT_SLT);
++                  break;
++               case CPU_FUNCT_AND:
++               case CPU_FUNCT_XOR:
++               case CPU_FUNCT_NOR:
++               case CPU_FUNCT_SRL:
++               case CPU_FUNCT_SRA:
++                  if (rt.d || (rs.d && in.r.funct != CPU_FUNCT_SRL && in.r.funct != CPU_FUNCT_SRA))
++                     return false;
++                  value.v = (in.r.funct == CPU_FUNCT_AND) ? (rs.v & rt.v)
++                          : (in.r.funct == CPU_FUNCT_XOR) ? (rs.v ^ rt.v)
++                          : (in.r.funct == CPU_FUNCT_NOR) ? ~(rs.v | rt.v)
++                          : (in.r.funct == CPU_FUNCT_SRL) ? (rt.v >> in.r.shamt)
++                          : (uint32_t)((int32_t)rt.v >> in.r.shamt);
++                  break;
++               case CPU_FUNCT_JR:
++                  if (rs.d)
++                     return false;
++                  dest   = 0;
++                  branch = true;
++                  taken  = true;
++                  to     = rs.v;
++                  break;
++               default:
++                  return false;
++            }
++            break;
++
++         case CPU_OP_ADDIU:
++            dest    = in.i.rt;
++            value.v = rs.v + imm;
++            value.d = rs.d;
++            break;
++         case CPU_OP_SLTI:
++         case CPU_OP_SLTIU:
++         {
++            const affine_t b = { imm, 0 };
++            dest    = in.i.rt;
++            value.v = is_less(m, rs, b, in.op == CPU_OP_SLTI);
++            break;
++         }
++         case CPU_OP_ANDI:
++         case CPU_OP_ORI:
++         case CPU_OP_XORI:
++            if (rs.d)
++               return false;
++            dest    = in.i.rt;
++            imm     = CPU_INSTRUCTION_IMM_ZEXT32(in);
++            value.v = (in.op == CPU_OP_ANDI) ? (rs.v & imm) : (in.op == CPU_OP_ORI) ? (rs.v | imm) : (rs.v ^ imm);
++            break;
++         case CPU_OP_LUI:
++            dest    = in.i.rt;
++            value.v = CPU_INSTRUCTION_IMM_ZEXT32(in) << 16;
++            break;
++
++         case CPU_OP_LW:
++         case CPU_OP_LH:
++         case CPU_OP_LHU:
++         case CPU_OP_LB:
++         case CPU_OP_LBU:
++         {
++            const uint32_t byte = (rs.v + imm) & 3u;
++            const word_t *word  = find_word(m, rs, imm, false);
++            if (!word)
++               return false;
++            next_load_reg = in.i.rt;
++            next_load     = word->value;
++            if (in.op == CPU_OP_LW)
++            {
++               if (byte)
++                  return false;
++               break;
++            }
++            if (next_load.d)
++               return false;
++            next_load.v >>= byte * 8u;
++            if (in.op == CPU_OP_LB)
++               next_load.v = (uint32_t)(int32_t)(int8_t)next_load.v;
++            else if (in.op == CPU_OP_LBU)
++               next_load.v = (uint8_t)next_load.v;
++            else if (byte & 1u)
++               return false;
++            else
++               next_load.v = (in.op == CPU_OP_LH) ? (uint32_t)(int32_t)(int16_t)next_load.v : (uint16_t)next_load.v;
++            break;
++         }
++         case CPU_OP_SW:
++         {
++            word_t *word = find_word(m, rs, imm, true);
++            if (!word || ((rs.v + imm) & 3u) != 0)
++               return false;
++            word->value   = rt;
++            word->written = true;
++            break;
++         }
++
++         case CPU_OP_J:
++         case CPU_OP_JAL:
++            branch = true;
++            taken  = true;
++            to     = ((pc + 4u) & 0xF0000000u) | (in.j.target << 2);
++            if (in.op == CPU_OP_JAL)
++            {
++               dest    = 31;
++               value.v = pc + 8u;
++            }
++            break;
++         case CPU_OP_BEQ:
++         case CPU_OP_BNE:
++            branch = true;
++            taken  = is_equal(m, rs, rt) == (in.op == CPU_OP_BEQ);
++            break;
++         case CPU_OP_BLEZ:
++         case CPU_OP_BGTZ:
++            branch = true;
++            taken  = is_less(m, zero, rs, true) == (in.op == CPU_OP_BGTZ);
++            break;
++         case CPU_OP_B:
++            if (in.i.rt > 1) /* with a link */
++               return false;
++            branch = true;
++            taken  = is_less(m, rs, zero, true) == (in.i.rt == 0);
++            break;
++
++         default:
++            return false;
++      }
++
++      if (branch && in.op != CPU_OP_J && in.op != CPU_OP_JAL && in.op != CPU_OP_FUNCT)
++         to = pc + 4u + (imm << 2);
++      if (branch && in_delay_slot)
++         return false;
++
++      /* What was loaded before is there from the next instruction on, unless this one writes the register too. */
++      if (load_reg && load_reg != next_load_reg)
++         m->r[load_reg] = load_value;
++      if (dest)
++         m->r[dest] = value;
++      load_reg   = next_load_reg;
++      load_value = next_load;
++
++      if (in_delay_slot)
++      {
++         pc            = target;
++         in_delay_slot = false;
++         if (pc == start)
++         {
++            m->path = path ? path : 1u;
++            return load_reg == 0;
++         }
++         continue;
++      }
++      pc += 4u;
++      /* A block ends after the delay slot of a branch that is not taken, too. */
++      if (branch)
++      {
++         in_delay_slot = true;
++         target        = taken ? to : pc + 4u;
++      }
++      else if (pc == start)
++         return false;
++   }
++   return false;
++}
++
++/* Something to know again what the machine is like */
++static uint32_t check_of(const machine_t *m)
++{
++   uint32_t h = 2166136261u;
++   uint32_t i;
++   for (i = 1; i < 32; i++)
++      h = (h ^ m->r[i].v) * 16777619u;
++   return h;
++}
++
++/* Without values: whether there is a way back to the start that only has such instructions, and no pointer that moves. */
++static bool find_way(uint32_t *budget, uint32_t start, uint32_t pc, uint32_t n, uint32_t set, uint32_t moving, uint32_t link)
++{
++   for (; n < MAX_INSTRUCTIONS / 2u; n++, pc += 4u)
++   {
++      cpu_instruction_t in, slot;
++      uint32_t to = 0, dest = 0, sources = 0;
++      bool branch = false, always = false, memory = false;
++
++      if (*budget == 0 || --*budget == 0 || !read_code(pc, &in.bits))
++         return false;
++      switch (in.op)
++      {
++         case CPU_OP_FUNCT:
++            switch (in.r.funct)
++            {
++               case CPU_FUNCT_JR:
++                  if (in.r.rs != 31 || !link)
++                     return false;
++                  branch = always = true;
++                  to     = link;
++                  link   = 0;
++                  break;
++               case CPU_FUNCT_ADDU: case CPU_FUNCT_SUBU: case CPU_FUNCT_SLL: case CPU_FUNCT_SRL: case CPU_FUNCT_SRA:
++               case CPU_FUNCT_AND:  case CPU_FUNCT_OR:   case CPU_FUNCT_XOR: case CPU_FUNCT_NOR:
++               case CPU_FUNCT_SLT:  case CPU_FUNCT_SLTU:
++                  dest    = in.r.rd;
++                  sources = (1u << in.r.rs) | (1u << in.r.rt);
++                  break;
++               default:
++                  return false;
++            }
++            break;
++         case CPU_OP_ADDIU: case CPU_OP_SLTI: case CPU_OP_SLTIU: case CPU_OP_ANDI: case CPU_OP_ORI: case CPU_OP_XORI:
++            dest    = in.i.rt;
++            sources = 1u << in.i.rs;
++            break;
++         case CPU_OP_LUI:
++            dest = in.i.rt;
++            break;
++         case CPU_OP_LW: case CPU_OP_LH: case CPU_OP_LHU: case CPU_OP_LB: case CPU_OP_LBU:
++            dest   = in.i.rt;
++            memory = true;
++            break;
++         case CPU_OP_SW:
++            memory = true;
++            break;
++         case CPU_OP_J:
++         case CPU_OP_JAL:
++            branch = always = true;
++            to     = ((pc + 4u) & 0xF0000000u) | (in.j.target << 2);
++            if (in.op == CPU_OP_JAL)
++               link = pc + 8u;
++            break;
++         case CPU_OP_B:
++            if (in.i.rt > 1)
++               return false;
++            /* fall through */
++         case CPU_OP_BEQ: case CPU_OP_BNE: case CPU_OP_BLEZ: case CPU_OP_BGTZ:
++            branch = true;
++            to     = pc + 4u + (CPU_INSTRUCTION_IMM_SEXT32(in) << 2);
++            break;
++         default:
++            return false;
++      }
++      if (memory && ((moving >> in.i.rs) & 1u))
++         return false;
++      if (dest)
++      {
++         /* It goes on from what it was the last time round. */
++         if ((sources & (1u << dest) & ~set) || (sources & moving))
++            moving |= 1u << dest;
++         else
++            moving &= ~(1u << dest);
++         set |= 1u << dest;
++      }
++      if (!branch)
++         continue;
++
++      /* The delay slot is looked at when it is run. */
++      if (!read_code(pc + 4u, &slot.bits))
++         return false;
++      if (to == start)
++         return true;
++      if (to > pc && to - pc < 0x400u && find_way(budget, start, to, n + 2u, set, moving, link))
++         return true;
++      if (always)
++      {
++         if (to > pc && to - pc < 0x400u)
++            return false;
++         pc = to - 4u;
++         n++;
++      }
++   }
++   return false;
++}
++
++bool cpu_idle_is_candidate(uint32_t pc)
++{
++   uint32_t budget = 300;
++   return find_way(&budget, pc, pc, 0, 1u, 0, 0);
++}
++
++static void fail(cpu_idle_loop_t *loop)
++{
++   loop->seen_path = 0;
++   if (++loop->failures >= MAX_FAILURES)
++   {
++      const uint32_t most = loop->proven ? MAX_PROVEN_REST : MAX_REST;
++      loop->failures      = MAX_FAILURES - 1u;
++      loop->next_rest     = (loop->next_rest < MIN_REST) ? MIN_REST : loop->next_rest * 2u;
++      if (loop->next_rest > most)
++         loop->next_rest = most;
++      loop->rest = loop->next_rest;
++   }
++}
++
++void cpu_idle_skip(cpu_idle_loop_t *loop, uint32_t pc)
++{
++   machine_t m, first;
++   const uint32_t time = timing_events_global_tick_counter();
++   uint32_t i, times, moving = 0;
++
++   if (loop->rest)
++   {
++      loop->rest--;
++      return;
++   }
++   if (g_state.load_delay_reg != CPU_REG_COUNT || g_state.next_load_delay_reg != CPU_REG_COUNT
++         || g_state.cop0_regs.sr.Isc || g_state.use_debug_dispatcher)
++      return;
++
++   /* Too close to the next event for it to be worth anything */
++   if (loop->ticks && !loop->seen_path && g_state.downcount - g_state.pending_ticks <= (TickCount)(3u * loop->ticks))
++      return;
++
++   for (i = 0; i < 32; i++)
++   {
++      m.r[i].v = g_state.regs.r[i];
++      m.r[i].d = 0;
++   }
++   m.num_words = 0;
++   m.limit     = NO_LIMIT;
++
++   /* It was here before, no event has run since, and it did what it was going to: that is how long it takes. */
++   if (loop->seen_path && loop->seen_time == time && g_state.pending_ticks > loop->seen_pending)
++   {
++      if (loop->seen_check != check_of(&m))
++      {
++         fail(loop);
++         return;
++      }
++      loop->path  = loop->seen_path;
++      loop->ticks = (uint32_t)(g_state.pending_ticks - loop->seen_pending);
++   }
++   loop->seen_path = 0;
++
++   if (!go_round(&m, pc))
++   {
++      fail(loop);
++      return;
++   }
++   if (!loop->ticks || loop->path != m.path)
++   {
++      loop->seen_path    = m.path;
++      loop->seen_check   = check_of(&m);
++      loop->seen_time    = time;
++      loop->seen_pending = g_state.pending_ticks;
++      return;
++   }
++
++   /* How often before an event is due. Blocks look at that when they end, which is before the next time it is here. */
++   if (g_state.downcount <= g_state.pending_ticks)
++      return;
++   times = (uint32_t)(g_state.downcount - g_state.pending_ticks - 1) / loop->ticks;
++   if (times < 3)
++      return;
++
++   /* Once more tells how much everything changes each time. If going round with that ends in that again, it goes on
++    * so until a branch goes another way. */
++   first = m;
++   if (!go_round(&m, pc) || m.path != first.path || m.num_words != first.num_words)
++   {
++      fail(loop);
++      return;
++   }
++   for (i = 1; i < 32; i++)
++      moving |= first.r[i].d = m.r[i].v - first.r[i].v;
++   for (i = 0; i < m.num_words; i++)
++      moving |= first.words[i].value.d = m.words[i].value.v - first.words[i].value.v;
++   /* If it ends just as it began there is nothing left to show. */
++   if (moving)
++   {
++      machine_t last = first;
++      last.limit     = NO_LIMIT;
++      if (!go_round(&last, pc) || last.path != first.path || last.num_words != first.num_words)
++      {
++         fail(loop);
++         return;
++      }
++      for (i = 1; i < 32; i++)
++         if (last.r[i].v != m.r[i].v || last.r[i].d != first.r[i].d)
++         {
++            fail(loop);
++            return;
++         }
++      for (i = 0; i < m.num_words; i++)
++         if (last.words[i].value.v != m.words[i].value.v || last.words[i].value.d != first.words[i].value.d)
++         {
++            fail(loop);
++            return;
++         }
++      if (times > last.limit)
++         times = last.limit;
++   }
++   if (times < 1)
++      return;
++
++   loop->failures  = 0;
++   loop->next_rest = 0;
++   loop->proven    = true;
++   for (i = 1; i < 32; i++)
++      g_state.regs.r[i] = first.r[i].v + (times - 1u) * first.r[i].d;
++   for (i = 0; i < m.num_words; i++)
++      if (m.words[i].written)
++      {
++         const uint32_t value = first.words[i].value.v + (times - 1u) * first.words[i].value.d;
++         memcpy(m.words[i].host, &value, sizeof(value));
++      }
++   g_state.pending_ticks += (TickCount)(times * loop->ticks);
++}
+diff --git a/src/core/cpu_idle.h b/src/core/cpu_idle.h
+new file mode 100644
+index 0000000..199e3c4
+--- /dev/null
++++ b/src/core/cpu_idle.h
+@@ -0,0 +1,38 @@
++#ifndef SWANSTATION_CORE_CPU_IDLE_H
++#define SWANSTATION_CORE_CPU_IDLE_H
++
++#include <stdint.h>
++
++#include <boolean.h>
++#include <retro_common_api.h>
++
++/*
++ * A game that has finished its work goes round a few instructions until the next frame is there. What such a loop does is
++ * known beforehand, so the recompiler goes to the end of it at once: to the last time it gets to the start of the loop
++ * before an event is due. Registers, RAM and ticks are then what they would have been.
++ */
++typedef struct cpu_idle_loop
++{
++   uint32_t path;        /* which instructions the last time round was, 0 if that is not known */
++   uint32_t ticks;       /* what going round that way takes, 0 until it has been seen */
++   uint32_t seen_path;   /* what it was going to do when it was here last, and when that was */
++   uint32_t seen_check;
++   uint32_t seen_time;
++   int32_t  seen_pending;
++   uint32_t failures;
++   uint32_t rest;        /* times to let it be */
++   uint32_t next_rest;   /* longer each time, but short for a loop that has been gone through */
++   bool     proven;
++} cpu_idle_loop_t;
++
++RETRO_BEGIN_DECLS
++
++/* Whether the code at pc may be such a loop. */
++bool cpu_idle_is_candidate(uint32_t pc);
++
++/* Called by the code of a block at pc that may be one, with nothing in host registers. */
++void cpu_idle_skip(cpu_idle_loop_t *loop, uint32_t pc);
++
++RETRO_END_DECLS
++
++#endif
+diff --git a/src/core/cpu_recompiler_code_generator.c b/src/core/cpu_recompiler_code_generator.c
+index 35f14e7..d9ee188 100644
+--- a/src/core/cpu_recompiler_code_generator.c
++++ b/src/core/cpu_recompiler_code_generator.c
+@@ -579,6 +579,10 @@ static void block_prologue(code_generator_t *cg)
+ {
+    speculative_initialize(cg);
+ 
++   if (cg->block->may_idle)
++      cg_call2(cg, NULL, HOST_FUNCTION(cpu_idle_skip), value_constant_ptr(&cg->block->idle),
++            value_constant32(CPU_BLOCK_KEY_PC(cg->block->key)));
++
+    if (cg->block->uncached_fetch_ticks > 0 || cg->block->icache_line_count > 0)
+       cg_check_and_update_icache(cg);
+ 
+diff --git a/src/core/gpu.c b/src/core/gpu.c
+index 14bdf60..c2194d0 100644
+--- a/src/core/gpu.c
++++ b/src/core/gpu.c
+@@ -3,6 +3,8 @@
+ #include <stdlib.h>
+ #include <string.h>
+ 
++#include <retro_inline.h>
++
+ #include "bus.h"
+ #include "cpu_core.h"
+ #include "dma.h"
+@@ -61,6 +63,64 @@ uint16_t    g_vram[VRAM_WIDTH * VRAM_HEIGHT];
+ static void execute_commands(void);
+ static void finish_vram_write(void);
+ 
++/* What is on screen, and whether any of it was written to since. A game that draws 30 pictures a second shows each of them twice,
++ * and the second time there is nothing to do. */
++static struct
++{
++   uint32_t what[8];
++   bool     written;
++} s_shown = { { 0 }, true };
++
++static INLINE bool do_ranges_meet(uint32_t a, uint32_t a_size, uint32_t b, uint32_t b_size, uint32_t size)
++{
++   /* What goes over the edge goes on at the other one: that counts as everywhere. */
++   return a + a_size > size || b + b_size > size || (a < b + b_size && b < a + a_size);
++}
++
++static void note_write(uint32_t x, uint32_t y, uint32_t width, uint32_t height)
++{
++   if (!s_shown.written && do_ranges_meet(x, width, s_shown.what[0], s_shown.what[2], VRAM_WIDTH)
++         && do_ranges_meet(y, height, s_shown.what[1], s_shown.what[3], VRAM_HEIGHT))
++      s_shown.written = true;
++}
++
++static void note_drawing(void)
++{
++   if (GPU_IS_DRAWING_AREA_VALID())
++      note_write(g_gpu.drawing_area.left, g_gpu.drawing_area.top, g_gpu.drawing_area.right - g_gpu.drawing_area.left + 1u,
++            g_gpu.drawing_area.bottom - g_gpu.drawing_area.top + 1u);
++}
++
++/* The renderer has the picture made, unless it is the one that was handed over last. */
++static void update_display(void)
++{
++   const gpu_crtc_t *crtc    = &g_gpu.crtc;
++   host_display_t   *display = g_gpu.display;
++   const bool        is_24bit = (g_gpu.stat & GPUSTAT_DISPLAY_24BIT) != 0;
++   uint32_t          what[8];
++
++   /* In VRAM, with what is left of it in 24 bits, where a pixel takes one and a half */
++   what[0] = is_24bit ? 0 : crtc->display_vram_left;
++   what[1] = crtc->display_vram_top;
++   what[2] = is_24bit ? VRAM_WIDTH : crtc->display_vram_width;
++   what[3] = crtc->display_vram_height;
++   what[4] = ((uint32_t)crtc->display_width << 16) | crtc->display_height;
++   what[5] = ((uint32_t)crtc->display_origin_left << 16) | crtc->display_origin_top;
++   what[6] = (g_gpu.stat & (GPUSTAT_DISPLAY_24BIT | GPUSTAT_DISPLAY_DISABLE | GPUSTAT_VERTICAL_INTERLACE
++            | GPUSTAT_VERTICAL_RESOLUTION));
++   what[7] = crtc->display_address_start;
++
++   display->same = !s_shown.written && display->handed_over && !display->crosshair && !GPU_IS_DISPLAY_DISABLED()
++      && !(g_gpu.stat & GPUSTAT_VERTICAL_INTERLACE) && memcmp(what, s_shown.what, sizeof(what)) == 0;
++   if (!display->same)
++   {
++      display->handed_over = false;
++      memcpy(s_shown.what, what, sizeof(what));
++      s_shown.written = false;
++   }
++   g_gpu.renderer->update_display();
++}
++
+ /* NTSC GPU clock 53.693175 MHz, PAL GPU clock 53.203425 MHz, courtesy of
+  * @ggrtk: the system clock * 715909 / 451584 and * 709379 / 451584. */
+ #define CRTC_CLOCK_MULTIPLIER() (g_gpu.console_is_pal ? 709379u : 715909u)
+@@ -425,7 +485,7 @@ static void crtc_tick_event(void *param, TickCount ticks, TickCount ticks_late)
+ 
+             /* The picture is complete. */
+             g_gpu.renderer->flush();
+-            g_gpu.renderer->update_display();
++            update_display();
+             system_frame_done();
+ 
+             /* The other field is on screen from here on, so drawing goes to the right one. */
+@@ -596,6 +656,7 @@ static void copy_vram(uint32_t source, uint32_t destination, uint32_t width, uin
+    const uint32_t down  = (GPU_XY_H(destination) - GPU_XY_H(source)) & VRAM_HEIGHT_MASK;
+    uint32_t       row   = 0;
+ 
++   note_write(GPU_XY_W(destination), GPU_XY_H(destination), width, height);
+    if (g_gpu.renderer != &g_gpu_sw_renderer && down != 0 && (right < width || VRAM_WIDTH - right < width))
+    {
+       for (; height - row > down; row += down)
+@@ -792,6 +853,7 @@ static void finish_vram_write(void)
+ 
+    set_mask   = (g_gpu.stat & GPUSTAT_SET_MASK) != 0;
+    check_mask = (g_gpu.stat & GPUSTAT_CHECK_MASK) != 0;
++   note_write(x, y, width, height);
+    if (g_gpu.blit_remaining_words == 0)
+       g_gpu.renderer->update_vram(GPU_XY(x, y), GPU_XY(width, height), g_gpu.blit_buffer, set_mask, check_mask);
+    else
+@@ -818,6 +880,7 @@ static void draw_primitive(uint32_t rc)
+ {
+    g_gpu.render_command = rc;
+    FIFO_REMOVE(g_gpu.fifo, 1);
++   note_drawing();
+    g_gpu.renderer->draw();
+    END_COMMAND();
+ }
+@@ -860,7 +923,10 @@ static bool execute_command(void)
+                height   = (size >> 16) & VRAM_HEIGHT_MASK;
+                FIFO_REMOVE(g_gpu.fifo, 3);
+                if (width > 0 && height > 0)
++               {
++                  note_write(GPU_XY_W(position), GPU_XY_H(position), width, height);
+                   g_gpu.renderer->fill_vram(position, GPU_XY(width, height), word & 0x00FFFFFFu);
++               }
+ 
+                ADD_COMMAND_TICKS(46u + ((width / 8u) + 9u) * height);
+                END_COMMAND();
+@@ -1098,6 +1164,7 @@ static void execute_polyline(void)
+    if (found)
+    {
+       FIFO_REMOVE(g_gpu.fifo, 1);
++      note_drawing();
+       g_gpu.renderer->draw();
+       g_gpu.blit_size = 0;
+       END_COMMAND();
+@@ -1112,6 +1179,7 @@ static void execute_polyline(void)
+       const uint32_t  count = g_gpu.blit_size;
+       uint32_t       *words = g_gpu.blit_buffer;
+ 
++      note_drawing();
+       g_gpu.renderer->draw();
+       if (!shaded)
+       {
+@@ -1690,6 +1758,7 @@ void gpu_update_settings(void)
+    /* The crop mode may be another one. */
+    update_crtc_display_parameters();
+    g_gpu.renderer->update_settings();
++   s_shown.written = true;
+ }
+ 
+ void gpu_cpu_clock_changed(void)
+@@ -1713,8 +1782,10 @@ static void reset(bool clear_vram)
+    crtc->interlaced_field         = 0;
+    crtc->interlaced_display_field = 0;
+    soft_reset();
+-   g_gpu.renderer->update_display();
++   s_shown.written = true;
++   update_display();
+    g_gpu.renderer->reset(clear_vram);
++   s_shown.written = true;
+ }
+ 
+ void gpu_reset(void)
+@@ -1814,7 +1885,7 @@ static void do_state_palette(state_wrapper_t *sw)
+       gpu_backend_set_palette(colors);
+ }
+ 
+-bool gpu_do_state(state_wrapper_t *sw, host_display_texture_t **vram_texture, bool update_display)
++bool gpu_do_state(state_wrapper_t *sw, host_display_texture_t **vram_texture, bool is_display_wanted)
+ {
+    TickCount dot_ticks = 0;
+    gpu_draw_mode_t *mode = &g_gpu.draw_mode;
+@@ -1964,8 +2035,10 @@ bool gpu_do_state(state_wrapper_t *sw, host_display_texture_t **vram_texture, bo
+          g_gpu.renderer->read_vram(0, GPU_XY(VRAM_WIDTH, VRAM_HEIGHT));
+ 
+       update_crtc_config();
+-      if (update_display)
+-         g_gpu.renderer->update_display();
++      s_shown.written = true;
++      if (is_display_wanted)
++         update_display();
++      s_shown.written = true;
+ 
+       update_command_tick_event();
+       if (!sw->error && g_gpu.renderer->state_loaded)
+diff --git a/src/core/gpu_hw_opengl.c b/src/core/gpu_hw_opengl.c
+index c3b33d7..02f0856 100644
+--- a/src/core/gpu_hw_opengl.c
++++ b/src/core/gpu_hw_opengl.c
+@@ -1022,6 +1022,8 @@ static void update_display(void)
+    const uint32_t                 height     = crtc->display_vram_height * scale;
+    gpu_hw_display_uniforms_t      uniforms;
+ 
++   if (g_gpu.display->same)
++      return;
+    gpu_set_display_parameters();
+    if (GPU_IS_DISPLAY_DISABLED())
+    {
 diff --git a/src/core/gpu_hw_vulkan.c b/src/core/gpu_hw_vulkan.c
-index 5746834..22ed9fd 100644
+index 5746834..beeb5b0 100644
 --- a/src/core/gpu_hw_vulkan.c
 +++ b/src/core/gpu_hw_vulkan.c
 @@ -610,26 +610,15 @@ static bool compile_batch_pipelines(GPUTextureFilter filter, bool true_color, bo
@@ -112,7 +1053,7 @@ index 5746834..22ed9fd 100644
  }
  
  static void start_worker(void)
-@@ -1512,6 +1501,12 @@ static void update_display(void)
+@@ -1512,6 +1501,17 @@ static void update_display(void)
     const uint32_t                 height     = crtc->display_vram_height * scale;
  
     end_pass();
@@ -122,9 +1063,292 @@ index 5746834..22ed9fd 100644
 +      stop_worker();
 +      vulkan_pipeline_cache_save();
 +   }
++   if (g_gpu.display->same)
++   {
++      restore_batch_state();
++      return;
++   }
     gpu_set_display_parameters();
     if (GPU_IS_DISPLAY_DISABLED())
     {
+diff --git a/src/core/gpu_sw.c b/src/core/gpu_sw.c
+index 1474135..cb401b2 100644
+--- a/src/core/gpu_sw.c
++++ b/src/core/gpu_sw.c
+@@ -9,7 +9,7 @@
+ 
+ #if defined(CPU_X64)
+ #include <emmintrin.h>
+-#elif defined(CPU_AARCH64)
++#elif (defined(CPU_AARCH64) || defined(__ARM_NEON))
+ #ifdef _MSC_VER
+ #include <arm64_neon.h>
+ #else
+@@ -58,7 +58,7 @@ static void line_15bit_to_0rgb1555(void *dst_, const uint16_t *src, uint32_t wid
+       const __m128i r     = _mm_slli_epi16(_mm_and_si128(value, low), 10);
+       _mm_storeu_si128((__m128i*)(dst + col), _mm_or_si128(_mm_or_si128(g, b), r));
+    }
+-#elif defined(CPU_AARCH64)
++#elif (defined(CPU_AARCH64) || defined(__ARM_NEON))
+    const uint16x8_t low = vdupq_n_u16(0x1F);
+    for (; col + 8u <= width; col += 8)
+    {
+@@ -90,7 +90,7 @@ static void line_15bit_to_rgb565(void *dst_, const uint16_t *src, uint32_t width
+       const __m128i r      = _mm_slli_epi16(value, 11);
+       _mm_storeu_si128((__m128i*)(dst + col), _mm_or_si128(_mm_or_si128(g, lowest), _mm_or_si128(b, r)));
+    }
+-#elif defined(CPU_AARCH64)
++#elif (defined(CPU_AARCH64) || defined(__ARM_NEON))
+    const uint16x8_t low = vdupq_n_u16(0x1F);
+    for (; col + 8u <= width; col += 8)
+    {
+@@ -127,7 +127,7 @@ static void line_15bit_to_abgr8888(void *dst_, const uint16_t *src, uint32_t wid
+       _mm_storeu_si128((__m128i*)(dst + col), _mm_unpacklo_epi16(lower, upper));
+       _mm_storeu_si128((__m128i*)(dst + col + 4), _mm_unpackhi_epi16(lower, upper));
+    }
+-#elif defined(CPU_AARCH64)
++#elif (defined(CPU_AARCH64) || defined(__ARM_NEON))
+    const uint16x8_t five = vdupq_n_u16(0xF8);
+    for (; col + 8u <= width; col += 8)
+    {
+@@ -147,6 +147,7 @@ static void line_15bit_to_abgr8888(void *dst_, const uint16_t *src, uint32_t wid
+       dst[col] = COLOR_15BIT_TO_ABGR8888((uint32_t)src[col]);
+ }
+ 
++/* White is white: the lower bits are the upper ones again. */
+ static void line_15bit_to_xrgb8888(void *dst_, const uint16_t *src, uint32_t width)
+ {
+    uint32_t *dst = (uint32_t*)dst_;
+@@ -154,27 +155,35 @@ static void line_15bit_to_xrgb8888(void *dst_, const uint16_t *src, uint32_t wid
+ 
+ #if defined(CPU_X64)
+    const __m128i five  = _mm_set1_epi16(0xF8);
++   const __m128i low   = _mm_set1_epi16(0x07);
+    const __m128i alpha = _mm_set1_epi16((short)0xFF00);
+    for (; col + 8u <= width; col += 8)
+    {
+       const __m128i value = _mm_loadu_si128((const __m128i*)(src + col));
+-      const __m128i r     = _mm_and_si128(_mm_slli_epi16(value, 3), five);
+-      const __m128i g     = _mm_slli_epi16(_mm_and_si128(_mm_srli_epi16(value, 2), five), 8);
+-      const __m128i b     = _mm_and_si128(_mm_srli_epi16(value, 7), five);
++      const __m128i r     = _mm_or_si128(_mm_and_si128(_mm_slli_epi16(value, 3), five),
++            _mm_and_si128(_mm_srli_epi16(value, 2), low));
++      const __m128i g     = _mm_slli_epi16(_mm_or_si128(_mm_and_si128(_mm_srli_epi16(value, 2), five),
++            _mm_and_si128(_mm_srli_epi16(value, 7), low)), 8);
++      const __m128i b     = _mm_or_si128(_mm_and_si128(_mm_srli_epi16(value, 7), five),
++            _mm_and_si128(_mm_srli_epi16(value, 12), low));
+       const __m128i lower = _mm_or_si128(b, g);
+       const __m128i upper = _mm_or_si128(r, alpha);
+       _mm_storeu_si128((__m128i*)(dst + col), _mm_unpacklo_epi16(lower, upper));
+       _mm_storeu_si128((__m128i*)(dst + col + 4), _mm_unpackhi_epi16(lower, upper));
+    }
+-#elif defined(CPU_AARCH64)
++#elif (defined(CPU_AARCH64) || defined(__ARM_NEON))
+    const uint16x8_t five  = vdupq_n_u16(0xF8);
++   const uint16x8_t low   = vdupq_n_u16(0x07);
+    const uint16x8_t alpha = vdupq_n_u16(0xFF00);
+    for (; col + 8u <= width; col += 8)
+    {
+       const uint16x8_t value = vld1q_u16(src + col);
+-      const uint16x8_t r     = vandq_u16(vshlq_n_u16(value, 3), five);
+-      const uint16x8_t g     = vshlq_n_u16(vandq_u16(vshrq_n_u16(value, 2), five), 8);
+-      const uint16x8_t b     = vandq_u16(vshrq_n_u16(value, 7), five);
++      const uint16x8_t r     = vorrq_u16(vandq_u16(vshlq_n_u16(value, 3), five),
++            vandq_u16(vshrq_n_u16(value, 2), low));
++      const uint16x8_t g     = vshlq_n_u16(vorrq_u16(vandq_u16(vshrq_n_u16(value, 2), five),
++            vandq_u16(vshrq_n_u16(value, 7), low)), 8);
++      const uint16x8_t b     = vorrq_u16(vandq_u16(vshrq_n_u16(value, 7), five),
++            vandq_u16(vshrq_n_u16(value, 12), low));
+       uint16x8x2_t     halves;
+       halves.val[0] = vorrq_u16(b, g);
+       halves.val[1] = vorrq_u16(r, alpha);
+@@ -183,7 +192,11 @@ static void line_15bit_to_xrgb8888(void *dst_, const uint16_t *src, uint32_t wid
+ #endif
+ 
+    for (; col < width; col++)
+-      dst[col] = COLOR_15BIT_TO_XRGB8888((uint32_t)src[col]);
++   {
++      const uint32_t v = src[col] & 0x7FFFu;
++      const uint32_t c = COLOR_15BIT_TO_XRGB8888(v);
++      dst[col]         = c | ((c >> 5) & 0x070707u);
++   }
+ }
+ 
+ /* Bytes of red, green and blue */
+@@ -304,6 +317,8 @@ static void update_display(void)
+    void                     *pixels;
+ 
+    gpu_backend_sync(true);
++   if (g_gpu.display->same)
++      return;
+ 
+    gpu_set_display_parameters();
+ 
+diff --git a/src/core/host_display.h b/src/core/host_display.h
+index 711bbe6..46bf961 100644
+--- a/src/core/host_display.h
++++ b/src/core/host_display.h
+@@ -100,6 +100,10 @@ struct host_display
+    int32_t  view_height;
+ 
+    host_display_texture_t *crosshair;
++
++   /* The picture is the one the frontend has already. */
++   bool same;
++   bool handed_over;
+ };
+ 
+ /* What the GPU draws on, NULL while nothing runs. The host sets it. */
+diff --git a/src/core/host_display_opengl.c b/src/core/host_display_opengl.c
+index 57e929a..6c95728 100644
+--- a/src/core/host_display_opengl.c
++++ b/src/core/host_display_opengl.c
+@@ -320,6 +320,11 @@ static void opengl_render(host_display_t *base)
+ 
+    if (g_retro_skip_video_this_frame)
+       return;
++   if (base->same)
++   {
++      g_retro_video_refresh_callback(NULL, width, height, 0);
++      return;
++   }
+    if (!base->texture || width == 0 || height == 0)
+    {
+       g_retro_video_refresh_callback(NULL, 0, 0, 0);
+@@ -360,6 +365,7 @@ static void opengl_render(host_display_t *base)
+    }
+ 
+    g_retro_video_refresh_callback(RETRO_HW_FRAME_BUFFER_VALID, width, height, 0);
++   base->handed_over = true;
+    gl_program_forget();
+ }
+ 
+diff --git a/src/core/host_display_vulkan.c b/src/core/host_display_vulkan.c
+index ae74bb0..6ad01aa 100644
+--- a/src/core/host_display_vulkan.c
++++ b/src/core/host_display_vulkan.c
+@@ -13,7 +13,8 @@
+ 
+ static const char s_channel[] = "GPU_HW_Vulkan";
+ 
+-#define FRAME_FORMAT VK_FORMAT_R8G8B8A8_UNORM
++/* As pictures are shown, so that nobody has to turn red and blue around. */
++#define FRAME_FORMAT VK_FORMAT_B8G8R8A8_UNORM
+ 
+ /* What is drawn: the picture, and the crosshair over it */
+ #define NUM_LAYERS 2u
+@@ -294,7 +295,7 @@ static host_display_texture_t *vulkan_create_texture(host_display_t *base, uint3
+ 
+    if (!texture)
+       return NULL;
+-   if (!vulkan_texture_create(&texture->texture, width, height, 1, samples, FRAME_FORMAT, usage))
++   if (!vulkan_texture_create(&texture->texture, width, height, 1, samples, VK_FORMAT_R8G8B8A8_UNORM, usage))
+    {
+       free(texture);
+       return NULL;
+@@ -462,6 +463,13 @@ static void vulkan_render(host_display_t *base)
+ 
+    if (g_retro_skip_video_this_frame)
+       return;
++   /* What was drawn for the next one need not wait for it. */
++   if (base->same)
++   {
++      vulkan_submit(false);
++      g_retro_video_refresh_callback(NULL, width, height, 0);
++      return;
++   }
+    /* Without a picture, the frontend shows the last one again. */
+    if (!base->texture || width == 0 || height == 0 || !resize_frame(display, width, height))
+    {
+@@ -504,6 +512,7 @@ static void vulkan_render(host_display_t *base)
+    g_vulkan.frontend->set_image(g_vulkan.frontend->handle, &display->frame_view, 0, NULL, VK_QUEUE_FAMILY_IGNORED);
+    vulkan_submit(false);
+    g_retro_video_refresh_callback(RETRO_HW_FRAME_BUFFER_VALID, width, height, 0);
++   base->handed_over = true;
+ }
+ 
+ const host_display_driver_t g_host_display_vulkan =
+diff --git a/src/core/spu.c b/src/core/spu.c
+index 16763cf..d62e085 100644
+--- a/src/core/spu.c
++++ b/src/core/spu.c
+@@ -2,6 +2,8 @@
+ 
+ #include <string.h>
+ 
++#include <compat/intrinsics.h>
++
+ #include "system.h"
+ #include "cdrom.h"
+ #include "common/fifo.h"
+@@ -935,8 +937,9 @@ static void process_reverb(int32_t left_in, int32_t right_in, int32_t *left_out,
+       if (s_reverb_current_address == 0)
+          s_reverb_current_address = s_reverb_base_address;
+ 
+-      out[0] = reverb_upsample(&s_reverb_upsample_buffer[0][up_offset]);
+-      out[1] = reverb_upsample(&s_reverb_upsample_buffer[1][up_offset]);
++      /* Not to be heard is not to be made. */
++      out[0] = s_reverb_vLOUT ? reverb_upsample(&s_reverb_upsample_buffer[0][up_offset]) : 0;
++      out[1] = s_reverb_vROUT ? reverb_upsample(&s_reverb_upsample_buffer[1][up_offset]) : 0;
+    }
+    else
+    {
+@@ -1130,22 +1133,26 @@ static void key_voices(void)
+    }
+ }
+ 
+-/* Makes one stereo frame. */
+-static INLINE void make_frame(int16_t *output)
++#define ALL_VOICES ((1u << NUM_VOICES) - 1u)
++
++/* Makes one stereo frame. Voices that are found to be off leave voices: they stay so until they are keyed on. */
++static INLINE void make_frame(int16_t *output, uint32_t *voices)
+ {
++   uint32_t left_to_do = *voices;
+    int32_t left_sum = 0, right_sum = 0;
+    int32_t reverb_in_left = 0, reverb_in_right = 0;
+    int32_t reverb_out_left, reverb_out_right;
+    int16_t cd_audio[2];
+-   uint32_t i;
+ 
+-   for (i = 0; i < NUM_VOICES; i++)
++   for (; left_to_do != 0; left_to_do &= left_to_do - 1u)
+    {
++      const uint32_t i = (uint32_t)compat_ctz(left_to_do);
+       int32_t left, right;
+ 
+       if (!IS_VOICE_ON(&s_voices[i]) && !(s_SPUCNT & SPUCNT_IRQ9_ENABLE))
+       {
+          s_voices[i].last_volume = 0;
++         *voices                &= ~(1u << i);
+          continue;
+       }
+ 
+@@ -1202,6 +1209,7 @@ static INLINE void make_frame(int16_t *output)
+ static void execute(void *param, TickCount ticks, TickCount ticks_late)
+ {
+    uint32_t remaining_frames;
++   uint32_t voices = ALL_VOICES;
+ 
+    (void)param;
+    (void)ticks_late;
+@@ -1236,12 +1244,15 @@ static void execute(void *param, TickCount ticks, TickCount ticks_late)
+       count = (remaining_frames < space) ? remaining_frames : space;
+       for (i = 0; i < count; i++)
+       {
+-         make_frame(output);
++         make_frame(output, &voices);
+          output += AUDIO_STREAM_CHANNELS;
+ 
+          /* Voices are keyed on and off after the first frame. */
+          if (i == 0 && (s_key_off_register | s_key_on_register) != 0)
++         {
+             key_voices();
++            voices = ALL_VOICES;
++         }
+       }
+ 
+       if (!discard)
 diff --git a/src/core/system.c b/src/core/system.c
 index a3848a5..13da931 100644
 --- a/src/core/system.c
@@ -149,10 +1373,49 @@ index a3848a5..13da931 100644
     return true;
  }
  
+diff --git a/src/libretro/libretro_host_display.c b/src/libretro/libretro_host_display.c
+index 7efba52..72675e2 100644
+--- a/src/libretro/libretro_host_display.c
++++ b/src/libretro/libretro_host_display.c
+@@ -36,7 +36,7 @@ static enum retro_pixel_format retro_format(host_pixel_format_t format)
+ static host_display_t *software_create(struct retro_hw_render_callback *callback, const char *shader_cache)
+ {
+    software_display_t     *display = (software_display_t*)calloc(1, sizeof(*display));
+-   enum retro_pixel_format format  = RETRO_PIXEL_FORMAT_RGB565;
++   enum retro_pixel_format format  = RETRO_PIXEL_FORMAT_XRGB8888; /* what it is shown as, made from VRAM at once */
+ 
+    (void)callback;
+    (void)shader_cache;
+@@ -160,9 +160,15 @@ static void software_render(host_display_t *base)
+ 
+    if (!g_retro_skip_video_this_frame)
+    {
+-      if (base->texture)
++      if (base->same)
++         g_retro_video_refresh_callback(NULL, HOST_SIZE_WIDTH(base->texture_size), HOST_SIZE_HEIGHT(base->texture_size),
++               display->pitch);
++      else if (base->texture)
++      {
++         base->handed_over = true;
+          g_retro_video_refresh_callback(base->texture, HOST_SIZE_WIDTH(base->texture_size),
+                HOST_SIZE_HEIGHT(base->texture_size), display->pitch);
++      }
+       else
+          g_retro_video_refresh_callback(NULL, 0, 0, 0);
+    }
 diff --git a/src/libretro/libretro_host_interface.c b/src/libretro/libretro_host_interface.c
-index f1b8a91..ab6c7ab 100644
+index f1b8a91..b6b04bf 100644
 --- a/src/libretro/libretro_host_interface.c
 +++ b/src/libretro/libretro_host_interface.c
+@@ -53,7 +53,7 @@
+ /* The largest picture is all of video memory, and what there is before there
+  * is one is any size the console can make. */
+ #define MAX_PICTURE_WIDTH      1024
+-#define MAX_PICTURE_HEIGHT     512
++#define MAX_PICTURE_HEIGHT     576 /* PAL with two fields, borders included */
+ #define DEFAULT_PICTURE_WIDTH  720
+ #define DEFAULT_PICTURE_HEIGHT 576
+ 
 @@ -730,9 +730,6 @@ static void postpone_changes(const Settings *old)
     POSTPONE_CHANGE(gpu_renderer, "Renderer switch pending, please restart the core to apply.");
     POSTPONE_CHANGE(memory_card_types[0],

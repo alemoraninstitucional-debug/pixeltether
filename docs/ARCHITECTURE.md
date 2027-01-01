@@ -85,5 +85,5 @@ tile, warning popup with a scared Pixelthe) and the USB diagnostics (*Port type*
 
 ## Logs
 - App: `pixeltether.log`, `backend.log` in the app folder; anonymised report `pixeltether-diag.txt`.
-- Cores: `<ROM folder>/pixeltether-logs/core-gpsp.log` and `core-gambatte.log` (truncated at game load, ~512 KB
+- Cores, only with the core option *PixelTether: Write Logs* on (`PIXELTETHER_LOGS` in the environment for tests): `<ROM folder>/pixeltether-logs/core-gpsp.log` and `core-gambatte.log` (truncated at game load, ~512 KB
   cap, silently skipped when the folder is read-only) plus a copy in `/tmp/pixeltether/`.

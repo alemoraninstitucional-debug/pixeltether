@@ -236,7 +236,6 @@ static void poll_once(void)
 	if (polled == frame_no || on_thread())
 		return;
 	polled = frame_no;
-	memset(pad, 0, sizeof pad);
 	if (fe_poll)
 		fe_poll();
 }

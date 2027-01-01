@@ -5,6 +5,7 @@
 #include "twin_host.h"
 
 #ifdef GPSP_TWIN
+void replica_set_logs(bool on);
 void replica_attach_content(const char *path, retro_environment_t env);
 void replica_detach_content(void);
 void replica_request_start(void);

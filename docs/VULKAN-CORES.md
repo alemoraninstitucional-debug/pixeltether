@@ -82,6 +82,9 @@ the script, first: it copies them from there and applies `src/ptvk/patches`. ARM
 - N64: the recompiler does not compare a block again that nothing can have changed since; Conker 3 % fewer instructions.
 - N64: a step of our own for Worms Armageddon and Mission: Impossible (1.75): 9 and 8 % more new pictures a second, and no holes in the sound. Lower
   steps gave Mission: Impossible more pictures and 129 of those.
+- PS1: `cpu_idle.c` skips loops that only wait. It goes round once by itself, works out how each register and word changes, checks that by induction with the
+  changes as symbols, and goes on to the last time round before the next event. Loops that read hardware or move a pointer are left alone. A picture that
+  nothing was written to since is not made again (`update_display` in gpu.c). Simulated Cortex-A35-like cores: 21 to 74% fewer cycles of the main thread, without the graphics driver, in 5 games.
 - PS1: pipeline cache on disk; a notice when no BIOS is found and the free one built in is used.
 
 Draws on Mali: the ring the GPU reads is written once and never read back (`vkr_values_raw` keeps its own copy). `gli_used_vertices.h` leaves out the vertices a

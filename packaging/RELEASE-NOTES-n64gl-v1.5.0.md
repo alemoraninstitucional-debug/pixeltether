@@ -7,6 +7,7 @@
 - R3 is the link button. L2 is the N64's Z here, so there is no fast forward on it: use your frontend's.
 - The emulator, its speed and its pictures are those of 1.4.2.
 - Install it with *Cores > Install and update cores* in PixelTether 0.10.22 or later. Linked consoles must all have this version.
+- **Logs are optional and off:** the core no longer writes files next to your games. Turn on *PixelTether: Write Logs* in the core options to report a problem.
 
 ## Español
 
@@ -15,3 +16,4 @@
 - R3 es el botón de enlace. L2 es aquí la Z de la N64, así que no hace de avance rápido: usa el de tu frontend.
 - El emulador, su velocidad y su imagen son los de 1.4.2.
 - Se instala con *Cores > Instalar y actualizar cores* en PixelTether 0.10.22 o posterior. Las consolas enlazadas deben tener todas esta versión.
+- **Los registros son opcionales y vienen apagados:** el core ya no crea archivos junto a tus juegos. Activa *PixelTether: Write Logs* en las opciones del core para informar de un problema.

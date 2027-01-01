@@ -7,6 +7,7 @@
 #  2. <rom dir>/pixeltether-logs/core-gpsp.log: truncated at load, identity lines of both consoles.
 #  3. ROM folder not writable (core run as uid 4242): nothing written there, dumps fall back to the
 #     frontend save directory, the session itself is unaffected.
+export PIXELTETHER_LOGS=1     # core logs are off otherwise (core option "Write Logs")
 ARCH=${1:-x86_64}
 V=/root/gbl/v07; B=$V/build/tests; T=$V/tmp/divdump-$ARCH
 case $ARCH in

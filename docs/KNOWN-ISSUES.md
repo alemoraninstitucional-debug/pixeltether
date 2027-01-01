@@ -26,7 +26,7 @@ physical console unless it says so. Nothing new in v0.8.1 or v0.8.2 has run on a
 - **Divergence between different consoles** ("divergence: gba N frame 60", RG35XX-H ↔ RG353V): fixed in v0.8
   for the causes that could be reproduced (save memory not in the shared state, sound resampler position,
   options not reported by a frontend). Evidence: local and QEMU (aarch64, recompiler on), not yet physical.
-  If it still happens, the cores write both GBAs at the failing frame to `<ROM folder>/pixeltether-logs/divergence/`;
+  If it still happens, with the core option *PixelTether: Write Logs* on the cores write both GBAs at the failing frame to `<ROM folder>/pixeltether-logs/divergence/`;
   please send that folder and `core-gpsp.log` from both consoles (`tools/pt_divdiff.py` compares them).
 - The RTC is pinned to a deterministic clock during a session; the test ROM does not read the RTC, so games
   with a cartridge clock were checked by code review only.

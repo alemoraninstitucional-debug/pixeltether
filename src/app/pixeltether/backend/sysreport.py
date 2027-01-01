@@ -1032,7 +1032,7 @@ def _owner_mode(path):
 
 def sec_link_ipc():
     """How the cores reach the link (owners / modes of the state files, link.sock answer without the
-    session, player uid) and the always-on core logs core-gpsp.log / core-gambatte.log. Never a key:
+    session, player uid) and the core logs core-gpsp.log / core-gambatte.log (only with the core option "PixelTether: Write Logs"). Never a key:
     session.json is only stat()ed and long hex strings are masked."""
     L = []
     try:
@@ -1064,6 +1064,7 @@ def sec_link_ipc():
             safe = {k: v for k, v in r.items() if not k.startswith("session")}
             safe["session"] = "present" if r.get("session_key") else "absent"
             L.append("   link.sock answer: " + json.dumps(safe, sort_keys=True)[:600])
+        L.append("   core logs: only written with the core option 'PixelTether: Write Logs' on")
         for n in ("core-gpsp.log", "core-gambatte.log"):
             for suffix in ("", ".1"):
                 path = os.path.join(d, n + suffix)

@@ -498,6 +498,52 @@ static bool load_stock(void)
   return true;
 }
 
+/* ---- our own option, after those of the stock core --------------------- */
+static void read_logs_option(void)
+{
+  struct retro_variable v = { PT_LI_LOGS_KEY, NULL };
+  pt_li_set_logs(fe_env && fe_env(RETRO_ENVIRONMENT_GET_VARIABLE, &v) && v.value && !strcmp(v.value, "enabled"));
+}
+
+/* Copies, kept until the next time: a frontend may hold on to them. */
+#define WITH_LOGS(name, type) \
+  static type *name(const type *d) \
+  { \
+    static type *kept; \
+    size_t n = 0; \
+    type *c; \
+    if (!d) return NULL; \
+    while (d[n].key) n++; \
+    if (!(c = calloc(n + 2, sizeof(*c)))) return (type *)d; \
+    memcpy(c, d, n * sizeof(*c)); \
+    c[n].key = PT_LI_LOGS_KEY; \
+    c[n].desc = PT_LI_LOGS_DESC; \
+    c[n].info = PT_LI_LOGS_INFO; \
+    c[n].values[0].value = "disabled"; \
+    c[n].values[1].value = "enabled"; \
+    c[n].default_value = "disabled"; \
+    free(kept); \
+    kept = c; \
+    return c; \
+  }
+WITH_LOGS(logs_v1, struct retro_core_option_definition)
+WITH_LOGS(logs_v2, struct retro_core_option_v2_definition)
+static struct retro_variable *logs_v0(const struct retro_variable *d)
+{
+  static struct retro_variable *kept;
+  size_t n = 0;
+  struct retro_variable *c;
+  if (!d) return NULL;
+  while (d[n].key) n++;
+  if (!(c = calloc(n + 2, sizeof(*c)))) return (struct retro_variable *)d;
+  memcpy(c, d, n * sizeof(*c));
+  c[n].key = PT_LI_LOGS_KEY;
+  c[n].value = PT_LI_LOGS_DESC "; disabled|enabled";
+  free(kept);
+  kept = c;
+  return c;
+}
+
 /* ---- environment seen by the stock core -------------------------------- */
 static bool stock_env(unsigned cmd, void *data)
 {
@@ -529,6 +575,7 @@ static bool stock_env(unsigned cmd, void *data)
   case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE: {
     bool fe = false;
     if (fe_env) fe_env(cmd, &fe);
+    if (fe) read_logs_option();
     pthread_mutex_lock(&opt_lock);
     *(bool *)data = fe || opts_dirty;
     opts_dirty = false;
@@ -537,9 +584,40 @@ static bool stock_env(unsigned cmd, void *data)
   }
   case RETRO_ENVIRONMENT_GET_INPUT_BITMASKS:
     return true;
-  default:
-    return fe_env && fe_env(cmd, data);
+  case RETRO_ENVIRONMENT_SET_VARIABLES:
+    return fe_env && fe_env(cmd, logs_v0(data));
+  case RETRO_ENVIRONMENT_SET_CORE_OPTIONS:
+    return fe_env && fe_env(cmd, logs_v1(data));
+  case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_INTL: {
+    struct retro_core_options_intl o;
+    if (!data) break;
+    o = *(const struct retro_core_options_intl *)data;
+    o.us = logs_v1(o.us);
+    return fe_env && fe_env(cmd, &o);
   }
+  case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2: {
+    struct retro_core_options_v2 o;
+    if (!data) break;
+    o = *(const struct retro_core_options_v2 *)data;
+    o.definitions = logs_v2(o.definitions);
+    return fe_env && fe_env(cmd, &o);
+  }
+  case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL: {
+    struct retro_core_options_v2_intl o;
+    struct retro_core_options_v2 us;
+    if (!data) break;
+    o = *(const struct retro_core_options_v2_intl *)data;
+    if (o.us) {
+      us = *o.us;
+      us.definitions = logs_v2(us.definitions);
+      o.us = &us;
+    }
+    return fe_env && fe_env(cmd, &o);
+  }
+  default:
+    break;
+  }
+  return fe_env && fe_env(cmd, data);
 }
 
 /* ---- callbacks seen by the stock core ---------------------------------- */
@@ -1205,7 +1283,7 @@ static void *net_main(void *arg)
     pt_li_logf("authenticated, this console is the %s (Player %d)", is_host ? "host" : "guest", is_host ? 1 : 2);
     char id[768], *pid = NULL;
     ident_text(id, sizeof(id));
-    uint8_t t; uint8_t *p; uint32_t n;
+    uint8_t t; uint8_t *p = NULL; uint32_t n;
     if (!send_msg(T_IDENT, id, (uint32_t)strlen(id)) || !recv_msg(&t, &p, &n, 5000) || t != T_IDENT) {
       free(p);
       pthread_mutex_lock(&sendl); close(fd); sock = -1; pthread_mutex_unlock(&sendl);
@@ -2419,6 +2497,7 @@ RETRO_API bool retro_load_game(const struct retro_game_info *game)
 {
   const char *sd = NULL;
   if (!load_stock()) { show(M_NO_STOCK, 600); return false; }
+  read_logs_option();
   pt_li_set_rom(game ? game->path : NULL);
   pt_li_logf("PixelTether link core %s %s, stock %s (%s)", PTL_ID, PTL_VERSION, S.file, S.ident);
   if (fe_env && fe_env(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &sd) && sd) snprintf(sysdir, sizeof(sysdir), "%s", sd);
