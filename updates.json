@@ -221,14 +221,14 @@
   "n64vk": {
    "assets": [
     {
-     "name": "PixelTether-n64vk-v1.6.5-core.zip",
-     "sha256": "e2e71a2de9fd268ca8a8b91923c79bce88c51b77938b8d6b6df66a5379b55464",
-     "size": 2604760
+     "name": "PixelTether-n64vk-v1.6.6-core.zip",
+     "sha256": "7a3a8a3ce0c8b3c66525af89c4461725738c61e5821462c839f4df57a4972ea6",
+     "size": 2624620
     }
    ],
-   "date": "2027-01-01",
+   "date": "2027-01-02",
    "manifest": {
-    "asset": "PixelTether-n64vk-v1.6.5-core.zip",
+    "asset": "PixelTether-n64vk-v1.6.6-core.zip",
     "capability": "link-serial",
     "core": "n64vk",
     "es_ext": {
@@ -237,16 +237,16 @@
     "files": {
      "aarch64": {
       "info": {
-       "sha256": "e48b938c31325fe4e6e8879f338a59b6d9a0664f6554b96a029bb617ca9891d4",
+       "sha256": "56f74c4c4d28b129313f414aaae1955197b321638b051c35b1c2944f0077de94",
        "size": 621
       },
       "so": {
-       "sha256": "bcd5ecdc9cbde1947b57b304cf9bef9d0aa84ed3c104c254052676aab6ee0dec",
+       "sha256": "ca1688d0f8dc3b9226f9d9b38ba11b2f65c60bdf595f5056aece2565487c63a4",
        "size": 144544
       },
       "stock": {
-       "sha256": "20ca08ca18027d85475ea300850b98b21bc8301c5c11a3761999fb336abde4c8",
-       "size": 5919992
+       "sha256": "bd1d2125f1a5d5c4336b4c7c6a816f2fb00464ec817bde4cadbdd171830f195d",
+       "size": 5952776
       }
      }
     },
@@ -275,11 +275,11 @@
      "n64"
     ],
     "title": "Parallel N64 Vulkan PixelTether",
-    "version": "1.6.5"
+    "version": "1.6.6"
    },
    "prerelease": true,
-   "release": "https://github.com/alemoraninstitucional-debug/pixeltether/releases/tag/n64vk-v1.6.5",
-   "version": "1.6.5"
+   "release": "https://github.com/alemoraninstitucional-debug/pixeltether/releases/tag/n64vk-v1.6.6",
+   "version": "1.6.6"
   },
   "neogeo": {
    "assets": [
