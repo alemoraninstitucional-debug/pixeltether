@@ -1,5 +1,25 @@
 # Changelog
 
+## v0.10.28 — 2027-01-02 (tested on PC, not run on a console)
+
+The main loop draws only frames that differ from the one on the screen (ui/render.py FrameCanvas), and looks at a still screen less often (ui/runner.py Pace); the controls are read every 25 ms as before. Menu, on the PC: 7.5 -> 1.8 % of a core.
+
+## n64gl-v1.6.6 — 2027-01-02 (tested on PC, not run on a console)
+
+Fewer calls to the graphics driver. Drawings that follow each other with nothing changed between are sent as one, and texture units the game never used are left alone. Calls in a frame, with the real Mali driver emulated on the PC: Star Fox 64 553 to 237 (its drawings, 163 to 22), Banjo-Kazooie 244 to 189, Conker 283 to 228, GoldenEye 410 to 345. Pictures are the same in 19 games, eight of them Rare's. Light shaders for nearly all that is drawn (about 97 %), instead of the one that can do everything. The picture comes one frame sooner (about 17 ms) where the console has time to spare: it used to wait for the next frame even when the GPU was done. Measured on the PC from a button to the picture it changes: GoldenEye, Super Smash Bros. and Kirby 64. With a GPU too slow for it, all stays as it was. Not while slow frames are being evened out. *Even Out Slow Frames* delays the controls less: it starts one frame ahead, not two, and stops about two seconds after the heavy scene, not fifteen.
+
+## n64vk-v1.6.6 — 2027-01-02 (tested on PC, not run on a console)
+
+Light shaders for nearly all that is drawn: the heavy one that can do everything went from almost all drawings to 0 to 2 % in most games tested (Yoshi's Story 58 %). In eight games a few pixels differ. The picture comes one frame sooner (about 17 ms) where the console has time to spare: it used to wait for the next frame even when the GPU was done. Measured on the PC from a button to the picture it changes: GoldenEye. With a GPU too slow for it, all stays as it was. Not while slow frames are being evened out. *Even Out Slow Frames* delays the controls less: it starts one frame ahead, not two, and stops about two seconds after the heavy scene, not fifteen.
+
+## psxvk-v1.6.6 — 2027-01-02 (tested on PC, not run on a console)
+
+Less memory traffic for the GPU: in the games tested, what it loads for each submission fell from 0.73-1.58 MB to 0.12-0.20, and what it stores from 1.05-1.96 to 0.47-0.72 (worked out on the PC). The pictures are the same. The picture comes one frame sooner (about 17 ms) where the console has time to spare: it used to wait for the next frame even when the GPU was done. Measured on the PC from a button to the picture it changes: Tekken 3. With a GPU too slow for it, all stays as it was. Not while slow frames are being evened out. *Even Out Slow Frames* delays the controls less: it starts one frame ahead, not two, and stops about two seconds after the heavy scene, not fifteen.
+
+## psxgl-v1.6.6 — 2027-01-02 (tested on PC, not run on a console)
+
+No hitch from the second start on: the half second it stopped when new effects appeared is 0.06 to 0.07 s; starting takes about 0.4 s more (on the PC). The pictures are the same in six games. The picture comes one frame sooner (about 17 ms) where the console has time to spare: it used to wait for the next frame even when the GPU was done. Measured on the PC from a button to the picture it changes: Tekken 3. With a GPU too slow for it, all stays as it was. Not while slow frames are being evened out. *Even Out Slow Frames* delays the controls less: it starts one frame ahead, not two, and stops about two seconds after the heavy scene, not fifteen.
+
 ## n64vk-v1.6.5 — 2027-01-01 (tested on PC, not run on a console)
 
 gli_r2c_copy_image and gli_fb_rdram_copy_valid with NEON, the same results as the plain code in 40000 random calls (tools/t_rdram_copy.sh). Simulated Cortex-A35 cycles of the main thread: Perfect Dark -41 %, Conker -15 %, four other games the same. The pixel format is told for each game (tools/t_two_games.sh).

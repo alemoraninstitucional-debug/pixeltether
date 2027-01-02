@@ -1,7 +1,7 @@
 # Vulkan cores: N64 and PS1, and both on OpenGL
 
 Source of two emulators that draw with Vulkan, for consoles that have a Vulkan driver, and with OpenGL ES for those that have none.
-First released on 2026-12-31; 1.5.0 is the version where PS1 links; the newest are 1.6.5. All four have been run on one
+First released on 2026-12-31; 1.5.0 is the version where PS1 links; the newest are 1.6.6. All four have been run on one
 console (RG34XX-SP: H700, Mali-G31), not linked: with 1.6.3 its owner reports much better emulation and no input lag, without figures. None has run on an RK3326. Where nothing else is said, what is below was checked on a PC, on software Vulkan drivers, and on ARM under QEMU.
 
 | Core | Emulator | Link play |
@@ -29,11 +29,14 @@ console (RG34XX-SP: H700, Mali-G31), not linked: with 1.6.3 its owner reports mu
   console, with this: Legacy of Darkness 95 % and Donkey Kong 64 98 % (Fastest), Conker 84 % and Banjo-Kazooie 84 to 85 % in heavy scenes (Fast).
 - **Even Out Slow Frames** (on; `ptvk_ahead.h`). A game's work comes in lumps: one frame with a picture's worth, then short ones. A frontend waits for the screen after
   each, so a late frame was lost for good: Conker ran at 84 % with 14.6 ms of work a frame on average, of the 16.7 there are. While there are slow
-  frames, the emulator now runs two or three frames ahead on a thread of its own. Pictures and sound are the same to the bit (16 N64 games, 900 frames, 3 PS1 games,
-  1000). The controls answer 33 to 50 ms later for as long. Since 1.6.3 only the core's own work counts as slow: a frontend that waits for its sound or the screen inside the core's calls made
+  frames, the emulator now runs one to three frames ahead (two or three before 1.6.6) on a thread of its own. Pictures and sound are the same to the bit (16 N64 games, 900 frames, 3 PS1 games,
+  1000). The controls answer 17 to 50 ms later for as long. Since 1.6.3 only the core's own work counts as slow: a frontend that waits for its sound or the screen inside the core's calls made
   every frame look slow, and the core ran ahead, with the controls late, for nothing. Off while linked and on the frontend's own device or context. On the PC with a processor made 20 times slower and a 60 Hz
   display, without and with, speed and new pictures a second: Conker 61 -> 83 %, 14.7 -> 18.6; Legacy of Darkness 74 -> 94, 19.7 -> 21.8; Donkey Kong 64 69 -> 96, 16.3 -> 22.6. Not
   measured on a console yet.
+- **Shown at once** (1.6.6; `ptvk_soon.h`): a picture was handed over one call after the one it was drawn in at the earliest. Where the emulator is done early, the GPU now has until
+  seven tenths of the frame to finish, and the picture is shown in that very call: one frame less from the button to the picture. Two pictures too late in 120 and it is left alone for a
+  while, ever longer. Not in fast forward, nor while frames are made ahead. `PTVK_TEST_SOON=0` turns it off for comparisons of pictures.
 - **Fill the Height** (on; N64 on a device of our own): the black border a game draws around its picture is left out, so that the picture has the
   whole height of the screen and only the sides are free.
 - **Fast** draws at 480x360 and **Fastest** at 320x240: on these GPUs the pixels are most of the work.

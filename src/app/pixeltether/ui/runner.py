@@ -18,6 +18,29 @@ log = ptlog.get("runner")
 
 TARGET_FRAME_MS = 25
 MENU_VISIBLE_ROWS = 9
+REPAINT_SECONDS = 1.0       # the same picture again at least this often: another program may have drawn over it
+
+
+class Pace(object):
+    """Which turns of the main loop look at the screen anew. The controls are read every turn (TARGET_FRAME_MS); a screen that
+    has stood still for a while is looked at every second turn, then every fourth, until a button or a change."""
+
+    def __init__(self):
+        self.still = 0      # frames in a row that changed nothing
+        self.skipped = 0
+
+    def due(self, touched):
+        if touched:
+            self.still = 0
+        every = 1 if self.still < 4 else 2 if self.still < 12 else 4
+        self.skipped += 1
+        if self.skipped < every:
+            return False
+        self.skipped = 0
+        return True
+
+    def drawn(self, changed):
+        self.still = 0 if changed else self.still + 1
 
 
 def layout_for(i18n, w, h):
@@ -64,7 +87,7 @@ def run(argv=None):
         if a == "--melee-env" and i + 1 < len(argv):
             melee_env = argv[i + 1]
     prelaunch = "--melee-prelaunch" in argv and bool(melee_env)
-    from .render import SDLCanvas
+    from .render import FrameCanvas, SDLCanvas
     from .sdl import SDLError
     try:
         canvas = SDLCanvas(windowed=windowed)
@@ -97,16 +120,23 @@ def run(argv=None):
     # under Status & diagnostics > Controls.
     layouts = {}
     logged = [None]
+    frame, pace, painted = FrameCanvas(canvas), Pace(), None
     try:
         while not app.quit:
+            touched = False
             for raw in canvas.poll_events():
+                touched = True
                 ev = inp.decode(raw)
                 app.feed_raw(ev, inp.which_of(raw))
                 for action in mapper.feed(ev, app.now(), inp.which_of(raw)):
                     app.handle(action)
             for action in mapper.tick(app.now()):
+                touched = True
                 app.handle(action)
             app.tick()
+            if not pace.due(touched):
+                canvas.delay(TARGET_FRAME_MS)
+                continue
             size = canvas.refresh_size()
             key = (size, i18n.lang)
             if key not in layouts:
@@ -116,8 +146,13 @@ def run(argv=None):
                 if logged[0] is None:
                     logged[0] = True
                     ptlog.log_session(canvas, settings, pad, layouts[key], i18n.lang)
-            view.draw(app, canvas, layouts[key])
-            canvas.present()
+            view.draw(app, frame, layouts[key])
+            now = time.monotonic()
+            force = painted is None or now - painted >= REPAINT_SECONDS
+            changed = frame.present(force)
+            pace.drawn(changed)
+            if changed or force:
+                painted = now
             canvas.delay(TARGET_FRAME_MS)
     finally:
         worker.stop()

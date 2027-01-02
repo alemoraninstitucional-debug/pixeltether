@@ -11,7 +11,8 @@
 #include <fenv.h>
 
 enum { AHEAD_MOST = 3, AHEAD_FRAMES = AHEAD_MOST + 2, AHEAD_BUFS = AHEAD_MOST + 3,
-	AHEAD_WINDOW = 60, AHEAD_SLOW = 2, AHEAD_CALM = 15 };	/* frames; slow ones in them that are too many; windows without any */
+	AHEAD_WINDOW = 60, AHEAD_SLOW = 2, AHEAD_CALM = 15, AHEAD_EASY = 2 };	/* frames; slow ones in them that are too many; windows
+				 * without any, for one frame less ahead; windows that would have had none anyway, for none ahead */
 struct ahead_frame {
 	int buf;	/* the picture; -1: the one before again */
 	bool refreshed;
@@ -27,7 +28,7 @@ static struct {
 	pthread_t thread;
 	pthread_mutex_t lock;
 	pthread_cond_t cond;
-	unsigned most;		/* frames ahead: 0, 2 or 3 */
+	unsigned most;		/* frames ahead: 0 to 3 */
 	unsigned made, taken;	/* frames, ever */
 	struct ahead_frame f[AHEAD_FRAMES];
 	struct { void *p; size_t size; } buf[AHEAD_BUFS];
@@ -46,7 +47,9 @@ static struct {
 	fenv_t fenv;		/* the rounding the game has set goes where the game goes */
 	pthread_t last;
 	bool ran;
-	unsigned n, slow, calm;
+	unsigned n, slow, calm, easy;
+	unsigned heavy;		/* frames of the window that took the thread too long: slow ones, were they not made ahead */
+	double field;
 	unsigned long total, evened;	/* for the report */
 	double waited;		/* ms the frontend kept us in a frame: its sound is full, or the screen is not ready */
 	unsigned force;		/* tests: always so many */
@@ -70,6 +73,7 @@ static void gl_release(void);
 static double now_ms(void);
 static void sound_waited(double ms);
 
+static void soon_frame(void);
 static bool on_thread(void) { return A.runs && pthread_equal(pthread_self(), A.thread); }
 
 /* ---- what the emulator hands out */
@@ -244,6 +248,7 @@ static void *ahead_thread(void *x)
 	pthread_mutex_lock(&A.lock);
 	for (;;) {
 		struct ahead_frame *f;
+		double t;
 		while (!A.ends && !(A.go && A.made - A.taken < A.most)) {
 			if (A.holds && !A.go) {
 				gl_release();
@@ -261,8 +266,11 @@ static void *ahead_thread(void *x)
 		f->n = 0;
 		memcpy(A.pad, A.now, sizeof A.pad);
 		pthread_mutex_unlock(&A.lock);
+		t = now_ms();
 		run_here();
+		t = now_ms() - t;
 		pthread_mutex_lock(&A.lock);
+		A.heavy += t > A.field * .8;
 		A.made++;
 		A.busy = false;
 		pthread_cond_broadcast(&A.cond);
@@ -314,7 +322,7 @@ static void park_and_stay(void)
 static void ahead_level(unsigned most)
 {
 	A.most = most;
-	A.n = A.slow = A.calm = 0;
+	A.n = A.slow = A.calm = A.easy = A.heavy = 0;
 }
 static void ahead_begin(bool may)
 {
@@ -378,13 +386,19 @@ static void ahead_count(bool slow)
 	A.slow += slow;
 	if (++A.n < AHEAD_WINDOW)
 		return;
+	pthread_mutex_lock(&A.lock);
 	A.calm = A.slow ? 0 : A.calm + 1;
+	A.easy = A.heavy < AHEAD_SLOW ? A.easy + 1 : 0;
+	A.heavy = 0;
+	pthread_mutex_unlock(&A.lock);
 	if (A.force)
 		A.most = A.force;
 	else if (A.slow >= AHEAD_SLOW && A.most < AHEAD_MOST)
-		ahead_level(A.most ? A.most + 1 : 2);
-	else if (A.calm >= AHEAD_CALM && A.most)
-		ahead_level(A.most > 2 ? A.most - 1 : 0);
+		ahead_level(A.most + 1);
+	else if (A.most && A.easy >= AHEAD_EASY)	/* the heavy part of the game is over: the controls at once again */
+		ahead_level(0);
+	else if (A.most > 1 && A.calm >= AHEAD_CALM)
+		ahead_level(A.most - 1);
 	A.n = A.slow = 0;
 }
 static void give(struct ahead_frame *f)
@@ -415,6 +429,8 @@ static void ahead_run(double field)
 	unsigned p, d, i, k;
 	double t;
 
+	A.field = field;
+	soon_frame();
 	if (!A.on) {
 		one_frame();
 		return;

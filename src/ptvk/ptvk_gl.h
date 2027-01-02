@@ -624,6 +624,23 @@ static void gl_give(struct pic *s)
 			if (&GX.p[i] != s)
 				gl_unmap(&GX.p[i]);
 }
+static bool gl_soon(struct pic *s)
+{
+	double from = now_ms(), until = soon_until();
+	bool there;
+	if (!until)
+		return false;
+	gl.glFlush();
+	while (!(there = gl_ready(s)) && now_ms() < until) {
+		double left = until - now_ms();
+		if (left > 0)
+			gl.glClientWaitSync(s->fence, 0, (GLuint64)(left * 1e6));
+		if (now_ms() < until)
+			usleep(100);
+	}
+	soon_was(there, from);
+	return there;
+}
 /* (the same order as Vulkan's: see refresh) */
 static void gl_refresh(const void *data, unsigned w, unsigned h)
 {
@@ -643,7 +660,11 @@ static void gl_refresh(const void *data, unsigned w, unsigned h)
 			s->done_at = V.gpu_free = (t > V.gpu_free ? t : V.gpu_free) + V.gpu_ms;
 		}
 	}
-	if (old && (frame || V.lost || gl_ready(old)))
+	if (frame && !V.lost && gl_soon(s)) {
+		if (old)
+			old->frame = false;
+		gl_give(s);
+	} else if (old && (frame || V.lost || gl_ready(old)))
 		gl_give(old);
 	else
 		show(NULL, w, h, 0);

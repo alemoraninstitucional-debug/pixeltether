@@ -232,6 +232,56 @@ index 905bc28..9d3fd85 100644
        if (to & 0x100)
           changed |= 1u << ((to >> 4) & 15);
     }
+diff --git a/libretro/glsm/glsm.c b/libretro/glsm/glsm.c
+index cd11e54..60ed1b9 100644
+--- a/libretro/glsm/glsm.c
++++ b/libretro/glsm/glsm.c
+@@ -950,6 +950,9 @@ void rglActiveTexture(GLenum texture)
+  * Core in:
+  * OpenGL    : 1.1
+  */
++/* the units the core has ever had a texture on */
++static unsigned char units_used[32];
++
+ void rglBindTexture(GLenum target, GLuint texture)
+ {
+    if (active_texture >= 32)
+@@ -965,6 +968,7 @@ void rglBindTexture(GLenum target, GLuint texture)
+       bindFBO(GL_FRAMEBUFFER);
+       glBindTexture(target, texture);
+       gl_state.bind_textures.ids[active_texture]    = texture;
++      units_used[active_texture] = 1;
+       gl_state.bind_textures.target[active_texture] = target;
+    }
+ }
+@@ -3403,6 +3407,8 @@ static void glsm_state_bind(void)
+       int u;
+       for (u = 0; u < (int)glsm_max_textures && u < 32; u++)
+       {
++         if (!units_used[u])
++            continue;   /* the core has had nothing there, so reads nothing there */
+          glActiveTexture(GL_TEXTURE0 + u);
+          glBindTexture(gl_state.bind_textures.target[u]
+                ? gl_state.bind_textures.target[u] : GL_TEXTURE_2D,
+@@ -3416,12 +3422,18 @@ static void glsm_state_bind(void)
+    bindFBO(GL_READ_FRAMEBUFFER);
+ }
+ 
++/* what the core still has to draw before the frontend's state is back */
++void (*glsm_before_unbind)(void);
++
+ static void glsm_state_unbind(void)
+ {
+    unsigned i;
+    int t;
+    struct gl_cached_state defaults;
+ 
++   if (glsm_before_unbind)
++      glsm_before_unbind();
++
+    /* GL's defaults, as the frontend expects to find them */
+    memset(&defaults, 0, sizeof(defaults));
+    glsm_default_render_state(&defaults);
 diff --git a/libretro/libretro.c b/libretro/libretro.c
 index ec95cdb..f8f8e3c 100644
 --- a/libretro/libretro.c
@@ -6749,19 +6799,1750 @@ index 507ee29..476e903 100644
  void gli_GBI_loadMicrocode(u32 uc_start, u32 uc_dstart, u16 uc_dsize);
  
  /* Allows easier setting of GBI commands */
+diff --git a/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/GLFunctions.c b/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/GLFunctions.c
+index 0ad55ae..820acbf 100644
+--- a/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/GLFunctions.c
++++ b/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/GLFunctions.c
+@@ -33,7 +33,7 @@ void* glsm_get_proc_address(const char*);
+ 
+ /* GL functions */
+ 
+-PFNGLBLENDFUNCPROC g_glBlendFunc;
++PFNGLBLENDFUNCPROC g_glBlendFunc;
+ PFNGLBLENDFUNCSEPARATEPROC g_glBlendFuncSeparate;
+ PFNGLPIXELSTOREIPROC g_glPixelStorei;
+ PFNGLCLEARCOLORPROC g_glClearColor;
+@@ -168,6 +168,13 @@ PFNGLCLEARBUFFERFVPROC g_glClearBufferfv;
+ PFNGLENABLEIPROC g_glEnablei;
+ PFNGLDISABLEIPROC g_glDisablei;
+ 
++/* By glsm, which puts the state it knows of back at every frame's start, and
++ * the default for the frontend at its end. */
++static void APIENTRY depth_range(GLfloat _near, GLfloat _far)
++{
++	rglDepthRange(_near, _far);
++}
++
+ void initGLFunctions(void)
+ {
+ #ifdef VC
+@@ -177,7 +184,7 @@ void initGLFunctions(void)
+ #elif defined(VERO4K)
+        void *gles2so = dlopen("/opt/vero3/lib/libGLESv2.so", RTLD_NOW);
+ #endif
+-	ASSIGN_PROC_ADR(PFNGLBLENDFUNCPROC, glBlendFunc);
++	ASSIGN_PROC_ADR(PFNGLBLENDFUNCPROC, glBlendFunc);
+ 	ASSIGN_PROC_ADR(PFNGLBLENDFUNCSEPARATEPROC, glBlendFuncSeparate);
+ 	ASSIGN_PROC_ADR(PFNGLPIXELSTOREIPROC, glPixelStorei);
+ 	ASSIGN_PROC_ADR(PFNGLCLEARCOLORPROC, glClearColor);
+@@ -245,6 +252,8 @@ void initGLFunctions(void)
+ 	ASSIGN_PROC_ADR(PFNGLVERTEXATTRIB4FVPROC, glVertexAttrib4fv);
+ 
+ 	GL_GET_PROC_ADR(PFNGLDEPTHRANGEFPROC, glDepthRangef);
++	if (g_glDepthRangef != NULL)
++		g_glDepthRangef = depth_range;
+ 	GL_GET_PROC_ADR(PFNGLCLEARDEPTHFPROC, glClearDepthf);
+ 
+ 	ASSIGN_PROC_ADR(PFNGLDRAWBUFFERSPROC, glDrawBuffers);
+diff --git a/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/GLFunctions.h b/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/GLFunctions.h
+index 5aecded..4367c89 100644
+--- a/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/GLFunctions.h
++++ b/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/GLFunctions.h
+@@ -492,4 +492,191 @@ void initGLFunctions(void);
+ #endif
+ 
+ 
++
++/* The draw that waits (opengl_BufferedDrawer.c): the next one goes on from it
++ * if nothing is called in between that it could have seen. So every call that
++ * sets something, or looks at what was drawn, has it drawn first. */
++typedef struct gli_gl_waiting
++{
++	unsigned count;
++	unsigned first;
++	unsigned base;
++	unsigned top;
++	unsigned rects;
++} gli_gl_waiting;
++extern gli_gl_waiting g_waiting;
++void gli_gl_waiting_draw(void);
++static inline void gli_gl_draw_waiting(void)
++{
++	if (g_waiting.count != 0)
++		gli_gl_waiting_draw();
++}
++
++#undef glEnable
++#define glEnable(v) (gli_gl_draw_waiting(), g_glEnable(S ## v))
++#undef glDisable
++#define glDisable(v) (gli_gl_draw_waiting(), g_glDisable(S ## v))
++#undef glBlendFunc
++#define glBlendFunc (gli_gl_draw_waiting(), g_glBlendFunc)
++#undef glBlendFuncSeparate
++#define glBlendFuncSeparate (gli_gl_draw_waiting(), g_glBlendFuncSeparate)
++#undef glPixelStorei
++#define glPixelStorei (gli_gl_draw_waiting(), g_glPixelStorei)
++#undef glClearColor
++#define glClearColor (gli_gl_draw_waiting(), g_glClearColor)
++#undef glCullFace
++#define glCullFace (gli_gl_draw_waiting(), g_glCullFace)
++#undef glDepthFunc
++#define glDepthFunc (gli_gl_draw_waiting(), g_glDepthFunc)
++#undef glDepthMask
++#define glDepthMask (gli_gl_draw_waiting(), g_glDepthMask)
++#undef glPolygonOffset
++#define glPolygonOffset (gli_gl_draw_waiting(), g_glPolygonOffset)
++#undef glScissor
++#define glScissor (gli_gl_draw_waiting(), g_glScissor)
++#undef glViewport
++#define glViewport (gli_gl_draw_waiting(), g_glViewport)
++#undef glBindTexture
++#define glBindTexture (gli_gl_draw_waiting(), g_glBindTexture)
++#undef glTexImage2D
++#define glTexImage2D (gli_gl_draw_waiting(), g_glTexImage2D)
++#undef glTexParameteri
++#define glTexParameteri (gli_gl_draw_waiting(), g_glTexParameteri)
++#undef glReadPixels
++#define glReadPixels (gli_gl_draw_waiting(), g_glReadPixels)
++#undef glTexSubImage2D
++#define glTexSubImage2D (gli_gl_draw_waiting(), g_glTexSubImage2D)
++#undef glDrawElements
++#define glDrawElements (gli_gl_draw_waiting(), g_glDrawElements)
++#undef glLineWidth
++#define glLineWidth (gli_gl_draw_waiting(), g_glLineWidth)
++#undef glClear
++#define glClear (gli_gl_draw_waiting(), g_glClear)
++#undef glDeleteTextures
++#define glDeleteTextures (gli_gl_draw_waiting(), g_glDeleteTextures)
++#undef glTexParameterf
++#define glTexParameterf (gli_gl_draw_waiting(), g_glTexParameterf)
++#undef glActiveTexture
++#define glActiveTexture (gli_gl_draw_waiting(), g_glActiveTexture)
++#undef glBlendColor
++#define glBlendColor (gli_gl_draw_waiting(), g_glBlendColor)
++#undef glReadBuffer
++#define glReadBuffer (gli_gl_draw_waiting(), g_glReadBuffer)
++#undef glFinish
++#define glFinish (gli_gl_draw_waiting(), g_glFinish)
++#undef glUseProgram
++#define glUseProgram (gli_gl_draw_waiting(), g_glUseProgram)
++#undef glUniform1i
++#define glUniform1i (gli_gl_draw_waiting(), g_glUniform1i)
++#undef glUniform1f
++#define glUniform1f (gli_gl_draw_waiting(), g_glUniform1f)
++#undef glUniform2f
++#define glUniform2f (gli_gl_draw_waiting(), g_glUniform2f)
++#undef glUniform2i
++#define glUniform2i (gli_gl_draw_waiting(), g_glUniform2i)
++#undef glUniform4i
++#define glUniform4i (gli_gl_draw_waiting(), g_glUniform4i)
++#undef glUniform4f
++#define glUniform4f (gli_gl_draw_waiting(), g_glUniform4f)
++#undef glUniform3fv
++#define glUniform3fv (gli_gl_draw_waiting(), g_glUniform3fv)
++#undef glUniform4fv
++#define glUniform4fv (gli_gl_draw_waiting(), g_glUniform4fv)
++#undef glDeleteProgram
++#define glDeleteProgram (gli_gl_draw_waiting(), g_glDeleteProgram)
++#undef glEnableVertexAttribArray
++#define glEnableVertexAttribArray (gli_gl_draw_waiting(), g_glEnableVertexAttribArray)
++#undef glDisableVertexAttribArray
++#define glDisableVertexAttribArray (gli_gl_draw_waiting(), g_glDisableVertexAttribArray)
++#undef glVertexAttribPointer
++#define glVertexAttribPointer (gli_gl_draw_waiting(), g_glVertexAttribPointer)
++#undef glVertexAttrib1f
++#define glVertexAttrib1f (gli_gl_draw_waiting(), g_glVertexAttrib1f)
++#undef glVertexAttrib4f
++#define glVertexAttrib4f (gli_gl_draw_waiting(), g_glVertexAttrib4f)
++#undef glVertexAttrib4fv
++#define glVertexAttrib4fv (gli_gl_draw_waiting(), g_glVertexAttrib4fv)
++#undef glDepthRangef
++#define glDepthRangef (gli_gl_draw_waiting(), g_glDepthRangef)
++#undef glClearDepthf
++#define glClearDepthf (gli_gl_draw_waiting(), g_glClearDepthf)
++#undef glBindBuffer
++#define glBindBuffer (gli_gl_draw_waiting(), g_glBindBuffer)
++#undef glBindFramebuffer
++#define glBindFramebuffer (gli_gl_draw_waiting(), g_glBindFramebuffer)
++#undef glBindRenderbuffer
++#define glBindRenderbuffer (gli_gl_draw_waiting(), g_glBindRenderbuffer)
++#undef glDrawBuffers
++#define glDrawBuffers (gli_gl_draw_waiting(), g_glDrawBuffers)
++#undef glDeleteFramebuffers
++#define glDeleteFramebuffers (gli_gl_draw_waiting(), g_glDeleteFramebuffers)
++#undef glFramebufferTexture2D
++#define glFramebufferTexture2D (gli_gl_draw_waiting(), g_glFramebufferTexture2D)
++#undef glTexImage2DMultisample
++#define glTexImage2DMultisample (gli_gl_draw_waiting(), g_glTexImage2DMultisample)
++#undef glTexStorage2DMultisample
++#define glTexStorage2DMultisample (gli_gl_draw_waiting(), g_glTexStorage2DMultisample)
++#undef glRenderbufferStorage
++#define glRenderbufferStorage (gli_gl_draw_waiting(), g_glRenderbufferStorage)
++#undef glDeleteRenderbuffers
++#define glDeleteRenderbuffers (gli_gl_draw_waiting(), g_glDeleteRenderbuffers)
++#undef glFramebufferRenderbuffer
++#define glFramebufferRenderbuffer (gli_gl_draw_waiting(), g_glFramebufferRenderbuffer)
++#undef glCheckFramebufferStatus
++#define glCheckFramebufferStatus (gli_gl_draw_waiting(), g_glCheckFramebufferStatus)
++#undef glBlitFramebuffer
++#define glBlitFramebuffer (gli_gl_draw_waiting(), g_glBlitFramebuffer)
++#undef glBindVertexArray
++#define glBindVertexArray (gli_gl_draw_waiting(), g_glBindVertexArray)
++#undef glDeleteVertexArrays
++#define glDeleteVertexArrays (gli_gl_draw_waiting(), g_glDeleteVertexArrays)
++#undef glBufferData
++#define glBufferData (gli_gl_draw_waiting(), g_glBufferData)
++#undef glDeleteBuffers
++#define glDeleteBuffers (gli_gl_draw_waiting(), g_glDeleteBuffers)
++#undef glBindImageTexture
++#define glBindImageTexture (gli_gl_draw_waiting(), g_glBindImageTexture)
++#undef glMemoryBarrier
++#define glMemoryBarrier (gli_gl_draw_waiting(), g_glMemoryBarrier)
++#undef glInvalidateFramebuffer
++#define glInvalidateFramebuffer (gli_gl_draw_waiting(), g_glInvalidateFramebuffer)
++#undef glBufferStorage
++#define glBufferStorage (gli_gl_draw_waiting(), g_glBufferStorage)
++#undef glFenceSync
++#define glFenceSync (gli_gl_draw_waiting(), g_glFenceSync)
++#undef glClientWaitSync
++#define glClientWaitSync (gli_gl_draw_waiting(), g_glClientWaitSync)
++#undef glUniformBlockBinding
++#define glUniformBlockBinding (gli_gl_draw_waiting(), g_glUniformBlockBinding)
++#undef glBindBufferBase
++#define glBindBufferBase (gli_gl_draw_waiting(), g_glBindBufferBase)
++#undef glBufferSubData
++#define glBufferSubData (gli_gl_draw_waiting(), g_glBufferSubData)
++#undef glTexStorage2D
++#define glTexStorage2D (gli_gl_draw_waiting(), g_glTexStorage2D)
++#undef glTextureStorage2D
++#define glTextureStorage2D (gli_gl_draw_waiting(), g_glTextureStorage2D)
++#undef glTextureSubImage2D
++#define glTextureSubImage2D (gli_gl_draw_waiting(), g_glTextureSubImage2D)
++#undef glTextureStorage2DMultisample
++#define glTextureStorage2DMultisample (gli_gl_draw_waiting(), g_glTextureStorage2DMultisample)
++#undef glTextureParameteri
++#define glTextureParameteri (gli_gl_draw_waiting(), g_glTextureParameteri)
++#undef glTextureParameterf
++#define glTextureParameterf (gli_gl_draw_waiting(), g_glTextureParameterf)
++#undef glNamedFramebufferTexture
++#define glNamedFramebufferTexture (gli_gl_draw_waiting(), g_glNamedFramebufferTexture)
++#undef glNamedFramebufferRenderbuffer
++#define glNamedFramebufferRenderbuffer (gli_gl_draw_waiting(), g_glNamedFramebufferRenderbuffer)
++#undef glTextureBarrier
++#define glTextureBarrier (gli_gl_draw_waiting(), g_glTextureBarrier)
++#undef glTextureBarrierNV
++#define glTextureBarrierNV (gli_gl_draw_waiting(), g_glTextureBarrierNV)
++#undef glClearBufferfv
++#define glClearBufferfv (gli_gl_draw_waiting(), g_glClearBufferfv)
++#undef glEnablei
++#define glEnablei (gli_gl_draw_waiting(), g_glEnablei)
++#undef glDisablei
++#define glDisablei (gli_gl_draw_waiting(), g_glDisablei)
++
+ #endif /* GLFUNCTIONS_H */
+diff --git a/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramBuilder.c b/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramBuilder.c
+index 0768820..456e4a9 100644
+--- a/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramBuilder.c
++++ b/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramBuilder.c
+@@ -16,6 +16,9 @@
+ #include <CombinerMux.h>
+ #include <gli_combiner.h>
+ #include <NoiseTexture.h>
++#include <CombinerKeyJournal.h>
++#include <gSP.h>
++#include <RSP.h>
+ #include <Graphics/CombinerStages.h>
+ #include <Graphics/OpenGLContext/GLFunctions.h>
+ #include <Graphics/OpenGLContext/opengl_GLInfo.h>
+@@ -144,11 +147,11 @@ static const char *const vs_textured_rect[] = {
+ 	"OUT highp float vShadeW;							\n"
+ 	"OUT highp vec2 vTexCoord0;						\n"
+ 	"OUT highp vec2 vTexCoord1;						\n"
+-	"uniform lowp vec4 uRectColor;						\n"
++	"IN highp vec4 aRectColor;							\n"
+ 	"void main()										\n"
+ 	"{													\n"
+ 	"  gl_Position = aRectPosition;						\n"
+-	"  vShadeColor = uRectColor;						\n"
++	"  vShadeColor = aRectColor;						\n"
+ 	"  vShadeW = 1.0;						\n"
+ 	"  vTexCoord0 = aTexCoord0;							\n"
+ 	"  vTexCoord1 = aTexCoord1;							\n",
+@@ -160,11 +163,11 @@ static const char *const vs_rect[] = {
+ 	"													\n"
+ 	"OUT highp vec4 vShadeColor;							\n"
+ 	"OUT highp float vShadeW;							\n"
+-	"uniform lowp vec4 uRectColor;						\n"
++	"IN highp vec4 aRectColor;							\n"
+ 	"void main()										\n"
+ 	"{													\n"
+ 	"  gl_Position = aRectPosition;						\n"
+-	"  vShadeColor = uRectColor;						\n"
++	"  vShadeColor = aRectColor;						\n"
+ 	"  vShadeW = 1.0;						\n",
+ 	NULL
+ };
+@@ -632,8 +635,8 @@ static const char *const h_read_tex[] = {
+ 	NULL
+ };
+ 
+-/* The RDP's conversion by K0 to K3 (rdp_yuv.h), whose colors are of nine bits, the
+- * last quarter below 0. A product is more than 16 bits, which is all that mediump has. */
++/* The RDP's conversion by K0 to K3 (rdp_yuv.h), whose colors are of nine bits, the
++ * last quarter below 0. A product is more than 16 bits, which is all that mediump has. */
+ static const char *const h_yuv[] = {
+ 	"uniform lowp ivec2 uTextureFormat;									\n"
+ 	"uniform lowp int uTextureConvert;									\n"
+@@ -1480,7 +1483,7 @@ typedef struct uber_variant
+ {
+ 	GLuint handle;
+ 	gli_cprog *program;
+-	struct async_program *owner;
++	struct key_program *owner;
+ 	GLint opsLoc[16];
+ 	GLint flagsLoc;
+ 	u32 inputs;
+@@ -1496,6 +1499,12 @@ struct gli_glsl_builder
+ 	 * texture convert mode */
+ 	u32 cycleType;
+ 	u32 textureConvert;
++	/* and its kind (GLI_GLSL_HEAVY...) */
++	int kind;
++	/* whether any but the heavy can be had, and where the state they need
++	 * is read */
++	bool light;
++	const gli_gl_cache *state;
+ 	bool uberOff;
+ 	bool uberOnly;
+ 	int uberDelay;
+@@ -1506,8 +1515,8 @@ struct gli_glsl_builder
+ 	gli_glsl_header vertexHeader;
+ 	gli_glsl_header fragmentHeader;
+ 	gli_glsl_header fragmentEnd;
+-	/* [rect][cycle: 1, 2][bilerp][textured][lod][hardware lighting] */
+-	uber_variant uber[2][2][4][2][2][2];
++	/* [heavy, light][rect][cycle: 1, 2][bilerp][textured][lod][hardware lighting] */
++	uber_variant uber[2][2][2][4][2][2][2];
+ 	/* the shader being written, and its combiner's part */
+ 	gli_glsl_text text;
+ 	gli_glsl_text combiner;
+@@ -1723,10 +1732,10 @@ static void put_h_read_tex(gli_glsl_builder *_b, gli_glsl_text *_t)
+ 	}
+ }
+ 
+-static void put_main(gli_glsl_text *_t, const gli_gl_info *_info, bool _twoCycles)
++static void put_main(gli_glsl_text *_t, const gli_gl_info *_info, bool _twoCycles, bool _depth)
+ {
+ 	put_lines(_t, main_begin);
+-	if (!_info->isGLES2)
++	if (!_info->isGLES2 && _depth)
+ 		put_lines(_t, _twoCycles ? main2_depth : main_depth);
+ 	put_lines(_t, _twoCycles ? main2_vars : main_vars);
+ }
+@@ -2008,7 +2017,7 @@ static u32 compile_combiner(gli_glsl_builder *_b, u64 _key, Combiner *_color, Co
+ 	else if (gli_combined_alpha_abd(cycleType, &combine))
+ 		put_lines(t, sign_extend_alpha_abd);
+ 
+-	if (cycleType < G_CYC_FILL)
++	if (cycleType < G_CYC_FILL && _b->kind != GLI_GLSL_QUIET)
+ 		put_lines(t, alpha_test);
+ 
+ 	put(t, "  color1 = ");
+@@ -2027,7 +2036,8 @@ static u32 compile_combiner(gli_glsl_builder *_b, u64 _key, Combiner *_color, Co
+ 		} else
+ 			put(t, "  alpha2 = alpha1;\n");
+ 
+-		put(t, "  if (uCvgXAlpha != 0 && alpha2 < 0.125) discard;\n");
++		if (_b->kind != GLI_GLSL_QUIET)
++			put(t, "  if (uCvgXAlpha != 0 && alpha2 < 0.125) discard;\n");
+ 
+ 		if (_color->numStages == 2) {
+ 			put(t, "  color2 = ");
+@@ -2038,7 +2048,7 @@ static u32 compile_combiner(gli_glsl_builder *_b, u64 _key, Combiner *_color, Co
+ 
+ 		put(t, "  lowp vec4 cmbRes = vec4(color2, alpha2);\n");
+ 	} else {
+-		if (cycleType < G_CYC_FILL)
++		if (cycleType < G_CYC_FILL && _b->kind != GLI_GLSL_QUIET)
+ 			put(t, "  if (uCvgXAlpha != 0 && alpha1 < 0.125) discard;\n");
+ 		put(t, "  lowp vec4 cmbRes = vec4(color1, alpha1);\n");
+ 	}
+@@ -2086,7 +2096,8 @@ static void fragment_source(gli_glsl_builder *_b, u32 _inputs, bool _lod, bool _
+ 		if (cycleType <= G_CYC_2CYCLE)
+ 			put_h_dither(t, info);
+ 		put_lines(t, h_noise);
+-		put_h_write_depth(t, info);
++		if (_b->kind == GLI_GLSL_HEAVY)
++			put_h_write_depth(t, info);
+ 		put_h_depth_compare(t, info);
+ 		put_h_read_ms_tex(_b, t);
+ 		if (_lod)
+@@ -2104,7 +2115,8 @@ static void fragment_source(gli_glsl_builder *_b, u32 _inputs, bool _lod, bool _
+ 		if (cycleType <= G_CYC_2CYCLE)
+ 			put_h_dither(t, info);
+ 		put_lines(t, h_noise);
+-		put_h_write_depth(t, info);
++		if (_b->kind == GLI_GLSL_HEAVY)
++			put_h_write_depth(t, info);
+ 		put_h_depth_compare(t, info);
+ 	}
+ 
+@@ -2115,7 +2127,7 @@ static void fragment_source(gli_glsl_builder *_b, u32 _inputs, bool _lod, bool _
+ 		put(t, _uberDeclarations);
+ 
+ 	/* Write body */
+-	put_main(t, info, cycleType == G_CYC_2CYCLE);
++	put_main(t, info, cycleType == G_CYC_2CYCLE, _b->kind == GLI_GLSL_HEAVY);
+ 	/* the RDP steps the shade, fog included, evenly along the screen, not in
+ 	 * perspective like the texture coordinates: the vertex has it times w.
+ 	 * Not every GL ES has noperspective, nor every driver where it clips */
+@@ -2149,7 +2161,7 @@ static void fragment_source(gli_glsl_builder *_b, u32 _inputs, bool _lod, bool _
+ 
+ 	if (config.frameBufferEmulation.N64DepthCompare != 0)
+ 		put_call_n64_depth(t, info);
+-	else if (config.generalEmulation.enableFragmentDepthWrite != 0)
++	else if (config.generalEmulation.enableFragmentDepthWrite != 0 && _b->kind == GLI_GLSL_HEAVY)
+ 		put_lines(t, render_target);
+ 
+ 	/* End of Main() function */
+@@ -2173,7 +2185,8 @@ static void fragment_source(gli_glsl_builder *_b, u32 _inputs, bool _lod, bool _
+ 	if (cycleType <= G_CYC_2CYCLE && !info->isGLES2 && config.generalEmulation.enableNoise != 0)
+ 		put_lines(t, dither);
+ 
+-	put_write_depth(t, info);
++	if (_b->kind == GLI_GLSL_HEAVY)
++		put_write_depth(t, info);
+ 	put_n64_depth_compare(t, info);
+ 	put_n64_depth_render(t, info);
+ }
+@@ -2213,27 +2226,6 @@ static u32 key_inputs(u64 _key, u32 _inputs, bool *_hwl)
+ 	return _inputs;
+ }
+ 
+-static gli_cprog *build_program(gli_glsl_builder *_b, Combiner *_color, Combiner *_alpha, u64 _key)
+-{
+-	u32 inputs;
+-	bool lod, textures, rect, hwl;
+-	GLuint program;
+-	_b->cycleType = gli_combiner_key_cycle_type(_key);
+-	_b->textureConvert = gli_combiner_key_bilerp(_key);
+-
+-	inputs = compile_combiner(_b, _key, _color, _alpha);
+-	lod = gli_inputs_lod(inputs);
+-	textures = gli_inputs_texture(inputs);
+-	rect = gli_combiner_key_is_rect(_key);
+-	inputs = key_inputs(_key, inputs, &hwl);
+-
+-	fragment_source(_b, inputs, lod, textures, hwl, NULL);
+-	program = start_program(_b, rect, textures);
+-	assert(gli_glsl_link_ok(program, 0));
+-
+-	return gli_glsl_cprog_new(_key, program, _b->useProgram, inputs, _b->info);
+-}
+-
+ /*---------------Ubershader-------------*/
+ 
+ /* One flat list of what the stages do, as put_stage writes them: in each
+@@ -2385,114 +2377,10 @@ static void uber_combiner(gli_glsl_builder *_b, bool _textured, bool _lod)
+ 	}
+ }
+ 
+-/* Draws with the ubershader, with this key's stages, while the driver
+- * compiles the key's own program; from then on it is that program. */
+-typedef struct async_program
+-{
+-	gli_cprog base;
+-	u32 inputs;
+-	uber_variant *uber;
+-	GLint ops[16];
+-	GLint flags;
+-	GLuint pending;
+-	const gli_gl_info *info;
+-	gli_gl_cache1 *useProgram;
+-	gli_cprog *real;
+-	int delay;
+-} async_program;
+-
+-#define ASYNC(_p) ((async_program *)(_p))
+-#define CASYNC(_p) ((const async_program *)(_p))
+-
+-static void async_set_stages(async_program *_a)
+-{
+-	int i;
+-	if (_a->uber->owner == _a)
+-		return;
+-	_a->uber->owner = _a;
+-	for (i = 0; i < 16; ++i)
+-		glUniform1i(_a->uber->opsLoc[i], _a->ops[i]);
+-	glUniform1i(_a->uber->flagsLoc, _a->flags);
+-}
+-
+-static void async_poll(async_program *_a, bool _wait)
+-{
+-	GLint done = GL_TRUE;
+-	GLint linked = GL_FALSE;
+-	GLuint program;
+-	if (_a->pending == 0)
+-		return;
+-	if (!_wait && _a->delay > 0) {
+-		--_a->delay;
+-		return;
+-	}
+-	if (!_wait)
+-		glGetProgramiv(_a->pending, GL_COMPLETION_STATUS_KHR, &done);
+-	if (done == GL_FALSE)
+-		return;
+-	program = _a->pending;
+-	_a->pending = 0;
+-	glGetProgramiv(program, GL_LINK_STATUS, &linked);
+-	if (linked == GL_FALSE) {
+-		/* stays on the ubershader, which draws the same */
+-		glDeleteProgram(program);
+-		return;
+-	}
+-	_a->real = gli_glsl_cprog_new(_a->base.key, program, _a->useProgram, _a->inputs, _a->info);
+-}
+-
+-static void async_activate(void *_p)
+-{
+-	async_program *a = ASYNC(_p);
+-	async_poll(a, false);
+-	if (a->real != NULL) {
+-		a->real->ops->activate(a->real);
+-		return;
+-	}
+-	a->uber->program->ops->activate(a->uber->program);
+-	async_set_stages(a);
+-}
+-
+-static void async_update(void *_p, bool _force)
+-{
+-	async_program *a = ASYNC(_p);
+-	async_poll(a, false);
+-	if (a->real != NULL) {
+-		a->real->ops->update(a->real, _force);
+-		return;
+-	}
+-	a->uber->program->ops->update(a->uber->program, _force);
+-	async_set_stages(a);
+-}
+-
+-static void async_free(void *_p)
+-{
+-	async_program *a = ASYNC(_p);
+-	if (a->pending != 0) {
+-		gli_gl_use_program(a->useProgram, 0);
+-		glDeleteProgram(a->pending);
+-	}
+-	if (a->uber->owner == a)
+-		a->uber->owner = NULL;
+-	if (a->real != NULL)
+-		a->real->ops->free_program(a->real);
+-	free(a);
+-}
+-
+-static bool async_uses_lod(const void *_p) { return gli_inputs_lod(CASYNC(_p)->inputs); }
+-static bool async_uses_texture(const void *_p) { return gli_inputs_texture(CASYNC(_p)->inputs); }
+-static bool async_uses_tile(const void *_p, u32 _t) { return gli_inputs_tile(CASYNC(_p)->inputs, _t); }
+-static bool async_uses_shade(const void *_p) { return gli_inputs_shade(CASYNC(_p)->inputs); }
+-static bool async_uses_hw_lighting(const void *_p) { return gli_inputs_hw_lighting(CASYNC(_p)->inputs); }
+-
+-static const gli_cprog_ops s_asyncOps = {
+-	async_activate, async_update, async_uses_lod, async_free,
+-	async_uses_texture, async_uses_tile, async_uses_shade, async_uses_hw_lighting, NULL, NULL
+-};
+-
+-static void start_uber(gli_glsl_builder *_b, uber_variant *_variant, u64 _key, bool _textured, bool _lod, bool _hwl)
++static void start_uber(gli_glsl_builder *_b, uber_variant *_variant, int _kind, u64 _key, bool _textured, bool _lod, bool _hwl)
+ {
+ 	u32 inputs = 0;
++	_b->kind = _kind;
+ 	_b->cycleType = gli_combiner_key_cycle_type(_key);
+ 	_b->textureConvert = gli_combiner_key_bilerp(_key);
+ 
+@@ -2513,7 +2401,8 @@ static void start_uber(gli_glsl_builder *_b, uber_variant *_variant, u64 _key, b
+ 	_variant->handle = start_program(_b, gli_combiner_key_is_rect(_key), _textured);
+ }
+ 
+-/* Waits for the driver: only at load, where a compile may be waited for. */
++/* Waits for the driver: at load, where a compile may be waited for, or for
++ * the first heavy draw of its kind. */
+ static void finish_uber(gli_glsl_builder *_b, uber_variant *_variant)
+ {
+ 	GLint linked = GL_FALSE;
+@@ -2537,12 +2426,14 @@ static void finish_uber(gli_glsl_builder *_b, uber_variant *_variant)
+ }
+ 
+ #define UBER_COUNT (sizeof(((gli_glsl_builder *)0)->uber) / sizeof(uber_variant))
+-#define UBER_ALL(_b) (&(_b)->uber[0][0][0][0][0][0])
++#define UBER_ALL(_b) (&(_b)->uber[0][0][0][0][0][0][0])
+ 
+-/* All of them, before the game needs one. */
++/* All of them, before the game needs one: the light where there are, as
++ * nearly every draw can take it. */
+ static void build_ubers(gli_glsl_builder *_b)
+ {
+ 	const u32 hwlVariants = config.generalEmulation.enableHWLighting != 0 ? 2U : 1U;
++	const int kind = _b->light ? GLI_GLSL_LIGHT : GLI_GLSL_HEAVY;
+ 	u32 rect, cycle, textured, bilerp, lod, hwl;
+ 	size_t i;
+ 	for (rect = 0; rect < 2; ++rect)
+@@ -2554,8 +2445,8 @@ static void build_ubers(gli_glsl_builder *_b)
+ 							gDPCombine combine;
+ 							combine.mux = 0;
+ 							combine.muxs0 = (rect | (cycle << 1) | (bilerp << 3)) << 24;
+-							start_uber(_b, &_b->uber[rect][cycle][bilerp][textured][lod][hwl],
+-								combine.mux, textured != 0, lod != 0, hwl != 0);
++							start_uber(_b, &_b->uber[kind][rect][cycle][bilerp][textured][lod][hwl],
++								kind, combine.mux, textured != 0, lod != 0, hwl != 0);
+ 						}
+ 
+ 	for (i = 0; i < UBER_COUNT; ++i)
+@@ -2563,86 +2454,361 @@ static void build_ubers(gli_glsl_builder *_b)
+ 			finish_uber(_b, &UBER_ALL(_b)[i]);
+ }
+ 
+-/* The variant of the ubershader _key draws with: built at load. */
+-static uber_variant *ready_uber(gli_glsl_builder *_b, u64 _key, bool _textured, bool _lod, bool _hwl)
++/* The variant of the ubershader of @_kind (not quiet: it has the light's)
++ * _key draws with. Of the heavy there is none where there are the light: the
++ * few keys that need it are built and waited for, each much smaller than the
++ * ubershader (Mali: half a second in the middle of Turok 2). */
++static uber_variant *ready_uber(gli_glsl_builder *_b, int _kind, u64 _key, bool _textured, bool _lod, bool _hwl)
+ {
+-	uber_variant *v = &_b->uber[gli_combiner_key_is_rect(_key) ? 1 : 0][gli_combiner_key_cycle_type(_key)]
++	uber_variant *v = &_b->uber[_kind][gli_combiner_key_is_rect(_key) ? 1 : 0][gli_combiner_key_cycle_type(_key)]
+ 		[_textured ? gli_combiner_key_bilerp(_key) : 0][_textured ? 1 : 0][_lod ? 1 : 0][_hwl ? 1 : 0];
+ 	return v->program != NULL ? v : NULL;
+ }
+ 
+-/* Draws with the ubershader, built at load, and starts the key's own
+- * program where the driver compiles on its own threads; NULL when the
+- * ubershader cannot draw this key. */
+-static gli_cprog *build_async(gli_glsl_builder *_b, Combiner *_color, Combiner *_alpha, u64 _key)
++/*---------------A key's programs-------------*/
++
++/* A key draws with a program of the kind the draw needs (glsl_Programs.h):
++ * the heavy writes the depth itself, which keeps the GPU from leaving out
++ * what is hidden before it is shaded; the light leaves that to the depth
++ * range, the quiet can throw no pixel away either. Each is built when a
++ * draw first needs it, the ubershader drawing until then, or a heavier one
++ * that is there; at the next load those of before are built at once. */
++typedef struct key_program
+ {
+-	gDPCombine combine;
++	gli_cprog base;
++	gli_glsl_builder *builder;
+ 	u32 inputs;
+-	bool rect, textures, lod, hwl;
+-	uber_variant *uber;
++	bool hwl;
++	bool canUber;
++	u8 seen;     /* the kinds drawn with, a bit each */
++	u8 failed;   /* and those the driver would not link */
++	gli_cprog *real[GLI_GLSL_KINDS];
++	GLuint pending[GLI_GLSL_KINDS];
++	int delay[GLI_GLSL_KINDS];
++	/* the last draw's: the kind it asked for, and the depth range */
++	int asked;
++	f32 lo, hi;
+ 	GLint ops[16];
+-	GLint flags = 0;
+-	GLuint pending = 0;
+-	async_program *a;
++	GLint flags;
++} key_program;
+ 
+-	if (_b->uberOff || _b->info->isGLES2 || gli_combiner_key_cycle_type(_key) > G_CYC_2CYCLE)
+-		return NULL;
++#define KEYED(_p) ((key_program *)(_p))
++#define CKEYED(_p) ((const key_program *)(_p))
+ 
+-	_b->cycleType = gli_combiner_key_cycle_type(_key);
+-	_b->textureConvert = gli_combiner_key_bilerp(_key);
+-	combine.mux = _key;
++static void set_stages(key_program *_k, uber_variant *_uber)
++{
++	int i;
++	if (_uber->owner == _k)
++		return;
++	_uber->owner = _k;
++	for (i = 0; i < 16; ++i)
++		glUniform1i(_uber->opsLoc[i], _k->ops[i]);
++	glUniform1i(_uber->flagsLoc, _k->flags);
++}
+ 
+-	inputs = compile_combiner(_b, _key, _color, _alpha);
++/* The kind the next draw needs, and the depths it then goes from and to.
++ * The heavy shader writes clamp((2z - 1) * scale + offset), which is what a
++ * depth range from offset - scale to offset + scale does, or the
++ * primitive's own depth, which one without a height does. */
++static int kind_needed(const key_program *_k, f32 *_lo, f32 *_hi)
++{
++	const gli_gl_cache *state = _k->builder->state;
++	const u32 cycleType = gDP.otherMode.cycleType;
++	int kind;
++	f32 lo, hi;
++	*_lo = 0.0f;
++	*_hi = 1.0f;
++	if (!_k->builder->light || state == NULL)
++		return GLI_GLSL_HEAVY;
++	kind = cycleType != G_CYC_FILL &&
++		((gDP.otherMode.alphaCompare & G_AC_THRESHOLD) != 0 || GLI_CVG_ALPHA_CUTS()) ?
++		GLI_GLSL_LIGHT : GLI_GLSL_QUIET;
++	if (config.generalEmulation.enableFragmentDepthWrite == 0)
++		return kind; /* nor does the heavy write any */
++	if (gli_isCurrentColorImageDepthImage())
++		return GLI_GLSL_HEAVY;
++	if (state->enables[GLI_GL_ENABLE_DEPTH_TEST].state == 0)
++		return kind; /* no depth is asked for, nor left */
++	if (gDP.otherMode.depthSource == G_ZS_PRIM) {
++		/* an offset is added to the rasterizer's depth, not to the shader's */
++		if (state->enables[GLI_GL_ENABLE_POLYGON_OFFSET_FILL].state != 0)
++			return GLI_GLSL_HEAVY;
++		lo = hi = gDP.primDepth.z;
++	} else if (RSP.LLE)
++		return kind;
++	else {
++		lo = gSP.viewport.vtrans[2] - gSP.viewport.vscale[2];
++		hi = gSP.viewport.vtrans[2] + gSP.viewport.vscale[2];
++	}
++	if (!(lo >= 0.0f && lo <= 1.0f && hi >= 0.0f && hi <= 1.0f)) {
++		/* No depth range is so. Turok 2's are nearly all from -1 to 1, nothing on the
++		 * nearer half of it: the whole range keeps them in the same order, and
++		 * GLES has no depth clamp to do without the writes otherwise. */
++		if (lo == -hi && hi > 0.99f && _k->builder->info->isGLESX)
++			return kind;
++		return GLI_GLSL_HEAVY;
++	}
++	*_lo = lo;
++	*_hi = hi;
++	return kind;
++}
+ 
+-	rect = gli_combiner_key_is_rect(_key);
+-	textures = gli_inputs_texture(inputs);
+-	lod = gli_inputs_lod(inputs);
+-	inputs = key_inputs(_key, inputs, &hwl);
+-	if (lod && !textures)
+-		return NULL;
++/* @_kind's program given to GL to compile */
++static void start_kind(key_program *_k, int _kind)
++{
++	gli_glsl_builder *b = _k->builder;
++	const u64 key = _k->base.key;
++	Combiner color, alpha;
++	b->kind = _kind;
++	b->cycleType = gli_combiner_key_cycle_type(key);
++	b->textureConvert = gli_combiner_key_bilerp(key);
++	gli_combiner_decode(key, b->cycleType, &color, &alpha);
++	compile_combiner(b, key, &color, &alpha);
++	fragment_source(b, _k->inputs, gli_inputs_lod(_k->inputs), gli_inputs_texture(_k->inputs), _k->hwl, NULL);
++	_k->pending[_kind] = start_program(b, gli_combiner_key_is_rect(key), gli_inputs_texture(_k->inputs));
++	_k->delay[_kind] = b->uberDelay;
++}
+ 
+-	uber = ready_uber(_b, _key, textures, lod, hwl);
+-	if (uber == NULL)
+-		return NULL;
++/* @_kind's program once GL is done with it, or @_wait */
++static void poll_kind(key_program *_k, int _kind, bool _wait)
++{
++	GLint done = GL_TRUE;
++	GLint linked = GL_FALSE;
++	const GLuint program = _k->pending[_kind];
++	if (program == 0)
++		return;
++	if (!_wait) {
++		if (_k->delay[_kind] > 0) {
++			--_k->delay[_kind];
++			return;
++		}
++		glGetProgramiv(program, GL_COMPLETION_STATUS_KHR, &done);
++		if (done == GL_FALSE)
++			return;
++	}
++	_k->pending[_kind] = 0;
++	glGetProgramiv(program, GL_LINK_STATUS, &linked);
++	if (linked == GL_FALSE) {
++		/* stays on what draws the same */
++		gli_glsl_link_ok(program, 1);
++		glDeleteProgram(program);
++		_k->failed |= (u8)(1 << _kind);
++		return;
++	}
++	_k->real[_kind] = gli_glsl_cprog_new(_k->base.key, program, _k->builder->useProgram, _k->inputs, _k->builder->info);
++	if (_k->real[_kind] == NULL)
++		_k->failed |= (u8)(1 << _kind);
++}
++
++/* The program the next draw takes; @_uber set where it is the ubershader.
++ * What draws may be heavier than what was asked for: the quiet asked for,
++ * the light draws the same. */
++static gli_cprog *choose(key_program *_k, uber_variant **_uber)
++{
++	gli_glsl_builder *b = _k->builder;
++	const int asked = kind_needed(_k, &_k->lo, &_k->hi);
++	int kind = asked;
++	_k->asked = asked;
++	*_uber = NULL;
++	if ((_k->seen & (1 << asked)) == 0) {
++		_k->seen |= (u8)(1 << asked);
++		/* for the next load to build */
++		combiner_journal_push(gli_cmb.journal, _k->base.key, (_k->hwl ? 1 : 0) | (2u << asked));
++	}
++	for (;;) {
++		if (_k->real[kind] != NULL)
++			return _k->real[kind];
++		if (_k->pending[kind] != 0) {
++			poll_kind(_k, kind, false);
++			if (_k->real[kind] != NULL)
++				return _k->real[kind];
++		} else if (kind == asked && (b->uberOff || (_k->canUber && !b->uberOnly)) && (_k->failed & (1 << kind)) == 0) {
++			start_kind(_k, kind);
++			if (b->uberOff) {
++				poll_kind(_k, kind, true);
++				if (_k->real[kind] != NULL)
++					return _k->real[kind];
++			}
++		}
++		if (kind != GLI_GLSL_QUIET)
++			break;
++		kind = GLI_GLSL_LIGHT;
++	}
++	if (_k->canUber)
++		*_uber = ready_uber(b, kind, _k->base.key, gli_inputs_texture(_k->inputs), gli_inputs_lod(_k->inputs), _k->hwl);
++	if (*_uber != NULL)
++		return (*_uber)->program;
++	/* nothing to draw with meanwhile: waited for */
++	if (_k->pending[kind] == 0 && (_k->failed & (1 << kind)) == 0)
++		start_kind(_k, kind);
++	poll_kind(_k, kind, true);
++	return _k->real[kind];
++}
++
++static void key_activate(void *_p)
++{
++	uber_variant *uber;
++	gli_cprog *p = choose(KEYED(_p), &uber);
++	if (p == NULL)
++		return;
++	p->ops->activate(p);
++	if (uber != NULL)
++		set_stages(KEYED(_p), uber);
++}
++
++/* (@_force is for a program just made, whose every uniform is sent the
++ * first time anyway) */
++static void key_update(void *_p, bool _force)
++{
++	uber_variant *uber;
++	gli_cprog *p;
++	if (_force)
++		return;
++	p = choose(KEYED(_p), &uber);
++	if (p == NULL)
++		return;
++	p->ops->update(p, false);
++	if (uber != NULL)
++		set_stages(KEYED(_p), uber);
++}
++
++static void key_free(void *_p)
++{
++	key_program *k = KEYED(_p);
++	int i;
++	for (i = 0; i < GLI_GLSL_KINDS; ++i) {
++		if (k->pending[i] != 0) {
++			gli_gl_use_program(k->builder->useProgram, 0);
++			glDeleteProgram(k->pending[i]);
++		}
++		if (k->real[i] != NULL)
++			k->real[i]->ops->free_program(k->real[i]);
++	}
++	for (i = 0; i < (int)UBER_COUNT; ++i)
++		if (UBER_ALL(k->builder)[i].owner == k)
++			UBER_ALL(k->builder)[i].owner = NULL;
++	free(k);
++}
++
++static bool key_uses_lod(const void *_p) { return gli_inputs_lod(CKEYED(_p)->inputs); }
++static bool key_uses_texture(const void *_p) { return gli_inputs_texture(CKEYED(_p)->inputs); }
++static bool key_uses_tile(const void *_p, u32 _t) { return gli_inputs_tile(CKEYED(_p)->inputs, _t); }
++static bool key_uses_shade(const void *_p) { return gli_inputs_shade(CKEYED(_p)->inputs); }
++static bool key_uses_hw_lighting(const void *_p) { return gli_inputs_hw_lighting(CKEYED(_p)->inputs); }
++
++static const gli_cprog_ops s_keyOps = {
++	key_activate, key_update, key_uses_lod, key_free,
++	key_uses_texture, key_uses_tile, key_uses_shade, key_uses_hw_lighting, NULL, NULL
++};
+ 
+-	gli_stage_encode(&_alpha->stage[0], ops);
+-	gli_stage_encode(&_color->stage[0], ops + 4);
+-	gli_stage_encode(&_alpha->stage[1], ops + 8);
+-	gli_stage_encode(&_color->stage[1], ops + 12);
++static key_program *key_new(gli_glsl_builder *_b, Combiner *_color, Combiner *_alpha, u64 _key)
++{
++	gDPCombine combine;
++	bool textures;
++	key_program *k = (key_program *)calloc(1, sizeof(*k));
++	if (k == NULL)
++		return NULL;
++	combine.mux = _key;
++	_b->kind = GLI_GLSL_HEAVY;
++	_b->cycleType = gli_combiner_key_cycle_type(_key);
++	_b->textureConvert = gli_combiner_key_bilerp(_key);
++	k->base.ops = &s_keyOps;
++	k->base.key = _key;
++	k->builder = _b;
++	k->hi = 1.0f;
++	k->inputs = compile_combiner(_b, _key, _color, _alpha);
++	textures = gli_inputs_texture(k->inputs);
++	k->canUber = !_b->uberOff && !_b->info->isGLES2 && _b->cycleType <= G_CYC_2CYCLE &&
++		(textures || !gli_inputs_lod(k->inputs));
++	k->inputs = key_inputs(_key, k->inputs, &k->hwl);
++
++	gli_stage_encode(&_alpha->stage[0], k->ops);
++	gli_stage_encode(&_color->stage[0], k->ops + 4);
++	gli_stage_encode(&_alpha->stage[1], k->ops + 8);
++	gli_stage_encode(&_color->stage[1], k->ops + 12);
+ 
+ 	if (gli_combined_alpha_c(_b->cycleType, &combine))
+-		flags |= UBER_ALPHA_C;
++		k->flags |= UBER_ALPHA_C;
+ 	else if (gli_combined_alpha_abd(_b->cycleType, &combine))
+-		flags |= UBER_ALPHA_ABD;
++		k->flags |= UBER_ALPHA_ABD;
+ 	if (gli_combined_color_c(_b->cycleType, &combine))
+-		flags |= UBER_COLOR_C;
++		k->flags |= UBER_COLOR_C;
+ 	else if (gli_combined_color_abd(_b->cycleType, &combine))
+-		flags |= UBER_COLOR_ABD;
++		k->flags |= UBER_COLOR_ABD;
+ 	if (_alpha->numStages == 2 && _color->numStages == 2)
+-		flags |= UBER_TWO_STAGES;
++		k->flags |= UBER_TWO_STAGES;
++	return k;
++}
+ 
+-	if (!_b->uberOnly) {
+-		fragment_source(_b, inputs, lod, textures, hwl, NULL);
+-		pending = start_program(_b, rect, textures);
+-	}
++/* the kinds worth having from the start */
++static unsigned kinds_wanted(const key_program *_k)
++{
++	const unsigned light = (1u << GLI_GLSL_LIGHT) | (1u << GLI_GLSL_QUIET);
++	if (!_k->builder->light)
++		return 1u << GLI_GLSL_HEAVY;
++	return (_k->seen & light) != 0 ? _k->seen : _k->seen | (1u << GLI_GLSL_LIGHT);
++}
+ 
+-	a = (async_program *)calloc(1, sizeof(*a));
+-	if (a == NULL) {
+-		if (pending != 0)
+-			glDeleteProgram(pending);
+-		return NULL;
++bool gli_glsl_keyed(const gli_cprog *_p)
++{
++	return _p != NULL && _p->ops == &s_keyOps;
++}
++
++gli_cprog *gli_glsl_keyed_new(gli_glsl_builder *_b, u64 _key)
++{
++	Combiner color, alpha;
++	key_program *k;
++	gli_combiner_decode(_key, gli_combiner_key_cycle_type(_key), &color, &alpha);
++	k = key_new(_b, &color, &alpha, _key);
++	return k != NULL ? &k->base : NULL;
++}
++
++unsigned gli_glsl_keyed_seen(gli_cprog *_p, unsigned _more)
++{
++	KEYED(_p)->seen |= (u8)(_more & ((1u << GLI_GLSL_KINDS) - 1));
++	return KEYED(_p)->seen;
++}
++
++bool gli_glsl_keyed_has(const gli_cprog *_p, int _kind)
++{
++	return CKEYED(_p)->real[_kind] != NULL;
++}
++
++void gli_glsl_keyed_take(gli_cprog *_p, int _kind, GLuint _program)
++{
++	key_program *k = KEYED(_p);
++	k->real[_kind] = gli_glsl_cprog_new(k->base.key, _program, k->builder->useProgram, k->inputs, k->builder->info);
++}
++
++void gli_glsl_keyed_start(gli_cprog *_p)
++{
++	key_program *k = KEYED(_p);
++	const unsigned kinds = kinds_wanted(k);
++	int i;
++	for (i = 0; i < GLI_GLSL_KINDS; ++i)
++		if ((kinds & (1u << i)) != 0 && k->real[i] == NULL && k->pending[i] == 0)
++			start_kind(k, i);
++}
++
++const gli_cprog *gli_glsl_keyed_program(gli_cprog *_p, int _kind)
++{
++	poll_kind(KEYED(_p), _kind, true);
++	return KEYED(_p)->real[_kind];
++}
++
++void gli_glsl_keyed_draw(gli_cprog *_p, f32 *_lo, f32 *_hi)
++{
++	key_program *k = KEYED(_p);
++	f32 lo, hi;
++	/* what the draw is done with may have been set since it was chosen */
++	if (kind_needed(k, &lo, &hi) != k->asked)
++		key_update(_p, false);
++	else {
++		k->lo = lo;
++		k->hi = hi;
+ 	}
+-	a->base.ops = &s_asyncOps;
+-	a->base.key = _key;
+-	a->inputs = inputs;
+-	a->uber = uber;
+-	memcpy(a->ops, ops, sizeof(ops));
+-	a->flags = flags;
+-	a->pending = pending;
+-	a->info = _b->info;
+-	a->useProgram = _b->useProgram;
+-	a->delay = _b->uberDelay;
+-	return &a->base;
++	*_lo = k->lo;
++	*_hi = k->hi;
+ }
+ 
+ /*---------------The builder-------------*/
+@@ -2682,6 +2848,10 @@ gli_glsl_builder *gli_glsl_builder_new(const gli_gl_info *_info, gli_gl_cache1 *
+ 	/* Without the driver's own compile threads a key's program would stall the
+ 	 * draw that wants it: those drivers stay on the ubershader until the next load. */
+ 	b->uberOnly = !_info->parallelShaderCompile;
++	/* What a depth range can say of the depth a shader need not. */
++	b->light = !_info->isGLES2 && config.frameBufferEmulation.N64DepthCompare == 0 &&
++		(config.generalEmulation.enableFragmentDepthWrite == 0 || gli_gl_depth_range_does(_info)) &&
++		getenv("GLIDEN64_GL_HEAVY") == NULL;
+ 	/* For tools/ci: "off" compiles everything as ever, "delay" holds each program
+ 	 * back for a while, as a driver compiling slowly would, anything else draws
+ 	 * everything with the ubershader. */
+@@ -2738,19 +2908,32 @@ const char *gli_glsl_builder_part(const gli_glsl_builder *_b, int _part)
+ 
+ #define PROGRAMS(_p) ((gli_glsl_programs *)(_p))
+ 
++/* As it was asked for with hardware lighting or not (gli_GBI_hwlSupported). */
+ gli_cprog *gli_glsl_ops_build(void *_p, Combiner *_color, Combiner *_alpha, u64 _key)
+ {
+-	return build_program(PROGRAMS(_p)->builder, _color, _alpha, _key);
++	key_program *k = key_new(PROGRAMS(_p)->builder, _color, _alpha, _key);
++	int i;
++	if (k == NULL)
++		return NULL;
++	gli_glsl_keyed_start(&k->base);
++	for (i = 0; i < GLI_GLSL_KINDS; ++i)
++		poll_kind(k, i, true);
++	return &k->base;
+ }
+ 
++/* Compiles nothing: its first draw says what it needs. NULL when the
++ * ubershader cannot draw this key. */
+ gli_cprog *gli_glsl_ops_build_async(void *_p, Combiner *_color, Combiner *_alpha, u64 _key)
+ {
+-	return build_async(PROGRAMS(_p)->builder, _color, _alpha, _key);
++	key_program *k = key_new(PROGRAMS(_p)->builder, _color, _alpha, _key);
++	if (k != NULL && !k->canUber) {
++		key_free(k);
++		k = NULL;
++	}
++	return k != NULL ? &k->base : NULL;
+ }
+ 
+-const gli_cprog *gli_glsl_async_program(gli_cprog *_program)
++void gli_glsl_builder_state(gli_glsl_builder *_b, const struct gli_gl_cache *_state)
+ {
+-	async_program *a = ASYNC(_program);
+-	async_poll(a, true);
+-	return a->real;
++	_b->state = _state;
+ }
+diff --git a/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramUniformFactory.c b/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramUniformFactory.c
+index dca4f4f..aa8eb52 100644
+--- a/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramUniformFactory.c
++++ b/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramUniformFactory.c
+@@ -31,7 +31,6 @@ typedef struct uniform_name
+ static const uniform_name s_names[] = {
+ 	N("uFogColor", F4, fogColor), N("uCenterColor", F4, centerColor), N("uScaleColor", F4, scaleColor),
+ 	N("uBlendColor", F4, blendColor), N("uEnvColor", F4, envColor), N("uPrimColor", F4, primColor),
+-	N("uRectColor", F4, rectColor),
+ 	N("uBlendMux1", I4, blendMux1), N("uBlendMux2", I4, blendMux2), N("uConvertParams", I4, convertParams),
+ 	N("uNoiseOffset", F2, noiseOffset), N("uScreenScale", F2, screenScale),
+ 	N("uDepthScale", F2, depthScale), N("uScreenCoordsScale", F2, screenCoordsScale), N("uTexScale", F2, texScale),
+diff --git a/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/GLSL/glsl_Programs.h b/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/GLSL/glsl_Programs.h
+index e2b97ef..6f57295 100644
+--- a/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/GLSL/glsl_Programs.h
++++ b/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/GLSL/glsl_Programs.h
+@@ -60,14 +60,34 @@ struct gli_cprog *gli_glsl_ops_texrect_copy_shader(void *_programs);
+ struct gli_cprog *gli_glsl_ops_gamma_correction_shader(void *_programs);
+ struct gli_cprog *gli_glsl_ops_fxaa_shader(void *_programs);
+ 
+-/* the program the ubershader's stand-in @_program has become, waited
+- * for; NULL when it has none */
+-const struct gli_cprog *gli_glsl_async_program(struct gli_cprog *_program);
++/* A key's programs: one that writes each pixel's depth itself, one that
++ * leaves the depth to the depth range, and one that besides throws no pixel
++ * away. The GPU can leave out what is hidden before shading it with the
++ * last, and nearly as much with the second; with the first, nothing. */
++enum { GLI_GLSL_HEAVY, GLI_GLSL_LIGHT, GLI_GLSL_QUIET, GLI_GLSL_KINDS };
++/* whether a program is a key's, as gli_glsl_ops_build makes them */
++bool gli_glsl_keyed(const struct gli_cprog *_program);
++/* @_key's, with nothing built */
++struct gli_cprog *gli_glsl_keyed_new(gli_glsl_builder *_builder, u64 _key);
++/* the kinds it has been drawn with, a bit each, with @_more */
++unsigned gli_glsl_keyed_seen(struct gli_cprog *_program, unsigned _more);
++bool gli_glsl_keyed_has(const struct gli_cprog *_program, int _kind);
++/* given its linked GL program of @_kind */
++void gli_glsl_keyed_take(struct gli_cprog *_program, int _kind, unsigned _glProgram);
++/* those of its kinds it has not, given to GL to build */
++void gli_glsl_keyed_start(struct gli_cprog *_program);
++/* its program of @_kind, waited for; NULL when it has none */
++const struct gli_cprog *gli_glsl_keyed_program(struct gli_cprog *_program, int _kind);
++/* before each draw with it: the depth range it is drawn with */
++void gli_glsl_keyed_draw(struct gli_cprog *_program, f32 *_lo, f32 *_hi);
++/* where the state its draws are done with is */
++struct gli_gl_cache;
++void gli_glsl_builder_state(gli_glsl_builder *_builder, const struct gli_gl_cache *_state);
+ 
+ /* the shader storage on disk, a file a game: read at load, the keys
+  * met appended by the journal it opens, the programs not stored yet
+  * appended as it closes */
+-bool gli_glsl_load_storage(const gli_gl_info *_info, struct gli_gl_cache1 *_useProgram,
++bool gli_glsl_load_storage(gli_glsl_builder *_builder, const gli_gl_info *_info,
+ 	struct gli_combiner_table *_combiners);
+ struct combiner_journal *gli_glsl_open_journal(void);
+ bool gli_glsl_close_storage(const struct gli_combiner_table *_combiners,
+diff --git a/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/GLSL/glsl_ShaderStorage.c b/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/GLSL/glsl_ShaderStorage.c
+index 491d25b..f528c59 100644
+--- a/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/GLSL/glsl_ShaderStorage.c
++++ b/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/GLSL/glsl_ShaderStorage.c
+@@ -32,12 +32,15 @@
+ #include "glsl_Programs.h"
+ 
+ #define SHADER_STORAGE_FOLDER_NAME "shaders"
+-#define FORMAT_VERSION 0x43U
++#define FORMAT_VERSION 0x45U
+ /* a game's file of before, whose header named the options too */
+ #define OLD_FORMAT_VERSION 0x3EU
+ #define KEYS_FORMAT_VERSION 0x05U
+ #define CACHE_MAGIC "GLNC"
+-/* a program's record: its kind and four bits, then its stored form */
++/* a program's record: its kind and four bits, then its stored form. The
++ * bits, of a key's record too: hardware lighting, then, of a program, which
++ * of its key's it is (GLI_GLSL_HEAVY...), and of a key, which of them it has
++ * been drawn with, a bit each */
+ #define RECORD_PROGRAM 'B'
+ /* the options the program records after it were built with: its kind, a
+  * byte, then the options where a key would be */
+@@ -159,33 +162,46 @@ static gli_cprog **sorted_programs(const gli_combiner_table *_combiners, u32 *_c
+ 	return programs;
+ }
+ 
+-/* the GL program a stored one is: a key's own, or the one the ubershader
+- * stood in for, waited for; NULL when there is none */
+-static const gli_cprog *gl_program(gli_cprog *_p)
++/* a key's programs, kept; as met with the @_bits of a key's record. What
++ * it is drawn with is built once all are known */
++static gli_cprog *keep_key(gli_glsl_builder *_builder, gli_combiner_table *_combiners, u64 _key, unsigned _bits)
+ {
+-	if (_p->ops == &gli_glsl_cprog_ops)
+-		return _p;
+-	return gli_glsl_async_program(_p);
++	gli_cprog *p = gli_combiners_find(_combiners, _key);
++	if (p == NULL) {
++		const bool hwl = gli_GBI_hwlSupported;
++		gli_GBI_hwlSupported = (_bits & 1) != 0;
++		p = gli_glsl_keyed_new(_builder, _key);
++		gli_GBI_hwlSupported = hwl;
++		if (p == NULL)
++			return NULL;
++		gli_combiners_put(_combiners, p);
++	}
++	gli_glsl_keyed_seen(p, _bits >> 1);
++	return p;
+ }
+ 
+-/* a key's program compiled, its uniforms set, and kept, with the four
+- * bits it was met with */
+-static void compile_key(gli_combiner_table *_combiners, u64 _key, unsigned _hwl)
++/* what the keys are drawn with and have not, built: all given to the
++ * driver before the first is waited for, as it may compile several */
++static void build_keys(const gli_combiner_table *_combiners)
+ {
+-	const bool hwl = gli_GBI_hwlSupported;
+-	gli_cprog *p;
+-	gli_GBI_hwlSupported = (_hwl & 1) != 0;
+-	p = gli_combiner_compile(_key, false);
+-	gli_GBI_hwlSupported = hwl;
+-	p->ops->update(p, true);
+-	gli_combiners_put(_combiners, p);
++	gli_cprog **programs;
++	u32 count, i;
++	int kind;
++	programs = sorted_programs(_combiners, &count);
++	if (programs == NULL)
++		return;
++	for (i = 0; i < count; ++i)
++		gli_glsl_keyed_start(programs[i]);
++	for (i = 0; i < count; ++i)
++		for (kind = 0; kind < GLI_GLSL_KINDS; ++kind)
++			gli_glsl_keyed_program(programs[i], kind);
++	free(programs);
+ }
+ 
+ /* a program from its stored form at @_in (inputs, binary format, length
+- * and binary), given to GL; NULL when GL takes it not, or, @_short set,
+- * when the file ends before it does */
+-static gli_cprog *read_program(reader *_in, u64 _key, const gli_gl_info *_info,
+-	struct gli_gl_cache1 *_useProgram, int *_short)
++ * and binary), given to GL for @_p's @_kind; 0 when GL takes it not, or,
++ * @_short set, when the file ends before it does */
++static bool read_program(reader *_in, gli_cprog *_p, int _kind, int *_short)
+ {
+ 	int inputs = 0;
+ 	GLenum binaryFormat = 0;
+@@ -199,17 +215,20 @@ static gli_cprog *read_program(reader *_in, u64 _key, const gli_gl_info *_info,
+ 	binary = binaryLength > 0 ? take(_in, (size_t)binaryLength) : NULL;
+ 	if (binary == NULL) {
+ 		*_short = 1;
+-		return NULL;
++		return false;
+ 	}
++	if (_p == NULL || _kind >= GLI_GLSL_KINDS)
++		return false;
+ 
+ 	program = glCreateProgram();
+-	gli_glsl_locate_attributes(program, gli_combiner_key_is_rect(_key), gli_inputs_texture((u32)inputs));
++	gli_glsl_locate_attributes(program, gli_combiner_key_is_rect(_p->key), gli_inputs_texture((u32)inputs));
+ 	glProgramBinary(program, binaryFormat, binary, binaryLength);
+ 	if (!gli_glsl_link_ok(program, 1)) {
+ 		glDeleteProgram(program);
+-		return NULL;
++		return false;
+ 	}
+-	return gli_glsl_cprog_new(_key, program, _useProgram, (u32)inputs, _info);
++	gli_glsl_keyed_take(_p, _kind, program);
++	return gli_glsl_keyed_has(_p, _kind);
+ }
+ 
+ /*---------------The files of before-------------*/
+@@ -225,7 +244,7 @@ static int take_string(reader *_in, const char *_str)
+ 
+ /* the keys file of before: a version, the hardware lighting flag, a
+  * count and the keys, as hex lines */
+-static void old_keys(const char *_path, gli_combiner_table *_combiners)
++static void old_keys(const char *_path, gli_glsl_builder *_builder, gli_combiner_table *_combiners)
+ {
+ 	void *file = NULL;
+ 	int64_t size = 0;
+@@ -242,14 +261,12 @@ static void old_keys(const char *_path, gli_combiner_table *_combiners)
+ 	if (parse_hex(&p, end, &version) && version == KEYS_FORMAT_VERSION &&
+ 			parse_hex(&p, end, &hwlSupport) && parse_hex(&p, end, &szCombiners))
+ 		for (i = 0; i < szCombiners && parse_hex(&p, end, &key); ++i)
+-			if (gli_combiners_find(_combiners, key) == NULL)
+-				compile_key(_combiners, key, hwlSupport != 0 ? 1 : 0);
++			keep_key(_builder, _combiners, key, hwlSupport != 0 ? 1 : 0);
+ 	free(file);
+ }
+ 
+ /* the shaders file of before: its header, the count and the programs */
+-static void old_shaders(const char *_path, const gli_gl_info *_info, struct gli_gl_cache1 *_useProgram,
+-	gli_combiner_table *_combiners)
++static void old_shaders(const char *_path, gli_glsl_builder *_builder, gli_combiner_table *_combiners)
+ {
+ 	void *file = NULL;
+ 	int64_t size = 0;
+@@ -273,31 +290,27 @@ static void old_shaders(const char *_path, const gli_gl_info *_info, struct gli_
+ 			int cut = 0;
+ 			if (!get(&in, &key, sizeof(key)))
+ 				break;
+-			p = read_program(&in, key, _info, _useProgram, &cut);
++			p = keep_key(_builder, _combiners, key, gli_combiner_key_hwl(key) ? 1 : 0);
++			read_program(&in, p, GLI_GLSL_HEAVY, &cut);
+ 			if (cut)
+ 				break;
+-			if (p == NULL)
+-				compile_key(_combiners, key, gli_combiner_key_hwl(key) ? 1 : 0);
+-			else {
+-				p->ops->update(p, true);
+-				gli_combiners_put(_combiners, p);
+-			}
+ 		}
+ 	free(file);
+ }
+ 
++typedef struct old_journal { gli_glsl_builder *builder; gli_combiner_table *combiners; } old_journal;
++
+ static void old_journal_key(void *_ctx, uint64_t _key, unsigned _hwl)
+ {
+-	gli_combiner_table *combiners = (gli_combiner_table *)_ctx;
+-	if (gli_combiners_find(combiners, _key) == NULL)
+-		compile_key(combiners, _key, _hwl);
++	const old_journal *j = (const old_journal *)_ctx;
++	keep_key(j->builder, j->combiners, _key, _hwl & 1);
+ }
+ 
+ /* what a game's three files of before held (@_base with shaders, keys
+  * and keys.journal after it), into @_combiners */
+-static void old_files(const char *_base, const gli_gl_info *_info, struct gli_gl_cache1 *_useProgram,
+-	gli_combiner_table *_combiners)
++static void old_files(const char *_base, gli_glsl_builder *_builder, gli_combiner_table *_combiners)
+ {
++	old_journal j;
+ 	char shaders[PLUGIN_PATH_SIZE], keys[PLUGIN_PATH_SIZE], journal[PLUGIN_PATH_SIZE];
+ 	size_t len = put_str(shaders, 0, sizeof(shaders), _base, strlen(_base));
+ 	put_str(shaders, len, sizeof(shaders), "shaders", 7);
+@@ -305,9 +318,11 @@ static void old_files(const char *_base, const gli_gl_info *_info, struct gli_gl
+ 	put_str(keys, len, sizeof(keys), "keys", 4);
+ 	len = put_str(journal, 0, sizeof(journal), _base, strlen(_base));
+ 	put_str(journal, len, sizeof(journal), "keys.journal", 12);
+-	old_shaders(shaders, _info, _useProgram, _combiners);
+-	old_keys(keys, _combiners);
+-	combiner_journal_read(journal, KEYS_FORMAT_VERSION, old_journal_key, _combiners);
++	old_shaders(shaders, _builder, _combiners);
++	old_keys(keys, _builder, _combiners);
++	j.builder = _builder;
++	j.combiners = _combiners;
++	combiner_journal_read(journal, KEYS_FORMAT_VERSION, old_journal_key, &j);
+ }
+ 
+ /*---------------The file-------------*/
+@@ -324,8 +339,9 @@ static struct
+ 	size_t oldHeaderLen;
+ 	u64 *keys;
+ 	u32 keyCount;
+-	u64 *programs;
+-	u32 programCount;
++	/* of each kind */
++	u64 *programs[GLI_GLSL_KINDS];
++	u32 programCount[GLI_GLSL_KINDS];
+ 	/* of other programs, or holding one GL no longer takes: written again
+ 	 * as it closes */
+ 	bool again;
+@@ -344,10 +360,15 @@ static bool has_key(const u64 *_keys, u32 _count, u64 _key)
+ 
+ static void forget(void)
+ {
++	int i;
+ 	free(s_store.keys);
+-	free(s_store.programs);
+-	s_store.keys = s_store.programs = NULL;
+-	s_store.keyCount = s_store.programCount = 0;
++	s_store.keys = NULL;
++	s_store.keyCount = 0;
++	for (i = 0; i < GLI_GLSL_KINDS; ++i) {
++		free(s_store.programs[i]);
++		s_store.programs[i] = NULL;
++		s_store.programCount[i] = 0;
++	}
+ }
+ 
+ /* A header: which GL the programs are for, and for a game's file of
+@@ -403,7 +424,7 @@ static bool rewrite(gli_cprog *const *_programs, u32 _count)
+ 	for (i = 0; i < _count; ++i) {
+ 		const u64 key = _programs[i]->key;
+ 		out[len++] = COMBINER_JOURNAL_RECORD_KEY;
+-		out[len++] = (char)(gli_combiner_key_hwl(key) ? 1 : 0);
++		out[len++] = (char)((gli_combiner_key_hwl(key) ? 1 : 0) | (gli_glsl_keyed_seen(_programs[i], 0) << 1));
+ 		put(out, &len, &key, sizeof(key));
+ 		s_store.keys[i] = key;
+ 	}
+@@ -436,13 +457,12 @@ static void note(u64 **_keys, u32 *_count, u32 *_room, u64 _key)
+  * built twice. @_stale set where GL would not take a program: its key's
+  * new one is stored, so the old must go. */
+ static size_t read_records(const char *_file, size_t _size, size_t _at, bool _programs, u64 _options,
+-	const gli_gl_info *_info, struct gli_gl_cache1 *_useProgram, gli_combiner_table *_combiners,
+-	bool *_stale)
++	gli_glsl_builder *_builder, gli_combiner_table *_combiners, bool *_stale)
+ {
+ 	const u64 mine = gli_combiner_options_bits();
+ 	reader in;
+ 	size_t end = _at;
+-	u32 room = 0, keyRoom = 0;
++	u32 room[GLI_GLSL_KINDS] = { 0 }, keyRoom = 0;
+ 	int pass;
+ 
+ 	for (pass = 0; pass < 2; ++pass) {
+@@ -452,7 +472,8 @@ static size_t read_records(const char *_file, size_t _size, size_t _at, bool _pr
+ 		for (;;) {
+ 			const char *kind = take(&in, 2);
+ 			u64 key;
+-			gli_cprog *p = NULL;
++			bool had = false;
++			int which = 0;
+ 			if (kind == NULL || !get(&in, &key, sizeof(key)))
+ 				break;
+ 			if (kind[0] == RECORD_OPTIONS) {
+@@ -463,9 +484,16 @@ static size_t read_records(const char *_file, size_t _size, size_t _at, bool _pr
+ 			}
+ 			if (kind[0] == RECORD_PROGRAM) {
+ 				int cut = 0;
+-				if (pass == 0 && _programs && options == mine && gli_combiners_find(_combiners, key) == NULL) {
+-					p = read_program(&in, key, _info, _useProgram, &cut);
+-					if (p == NULL && !cut)
++				gli_cprog *p = NULL;
++				which = (kind[1] >> 1) & 3;
++				if (pass == 0 && _programs && options == mine && which < GLI_GLSL_KINDS &&
++						(p = keep_key(_builder, _combiners, key, gli_combiner_key_hwl(key) ? 1 : 0)) != NULL &&
++						!gli_glsl_keyed_has(p, which)) {
++					had = read_program(&in, p, which, &cut);
++					/* (one cut short had nothing drawn with it) */
++					if (!cut)
++						gli_glsl_keyed_seen(p, 1u << which);
++					if (!had && !cut)
+ 						*_stale = true;
+ 				} else {
+ 					/* its stored form passed over */
+@@ -483,21 +511,19 @@ static size_t read_records(const char *_file, size_t _size, size_t _at, bool _pr
+ 				break;
+ 			if (pass == 1) {
+ 				note(&s_store.keys, &s_store.keyCount, &keyRoom, key);
+-				/* the four bits a key was met with are in it */
+-				if (gli_combiners_find(_combiners, key) == NULL)
+-					compile_key(_combiners, key, gli_combiner_key_hwl(key) ? 1 : 0);
++				/* whether it was met with hardware lighting is in it */
++				keep_key(_builder, _combiners, key, (gli_combiner_key_hwl(key) ? 1 : 0) |
++					(kind[0] == RECORD_PROGRAM ? 2u << which : (unsigned)kind[1] & 0xEu));
+ 				continue;
+ 			}
+ 			end = (size_t)(in.p - _file);
+-			if (p == NULL)
+-				continue;
+-			p->ops->update(p, true);
+-			gli_combiners_put(_combiners, p);
+-			note(&s_store.programs, &s_store.programCount, &room, key);
++			if (had)
++				note(&s_store.programs[which], &s_store.programCount[which], &room[which], key);
+ 		}
+ 	}
+-	if (s_store.programs != NULL)
+-		qsort(s_store.programs, s_store.programCount, sizeof(u64), compare_keys);
++	for (pass = 0; pass < GLI_GLSL_KINDS; ++pass)
++		if (s_store.programs[pass] != NULL)
++			qsort(s_store.programs[pass], s_store.programCount[pass], sizeof(u64), compare_keys);
+ 	/* a key twice is found as well */
+ 	if (s_store.keys != NULL)
+ 		qsort(s_store.keys, s_store.keyCount, sizeof(u64), compare_keys);
+@@ -550,8 +576,7 @@ static void let_go(RFILE *_f, char *_copy)
+ 
+ /* a game's file of before: its keys, and its programs where they were
+  * built by this GL with these options */
+-static void old_cache(const char *_path, const gli_gl_info *_info, struct gli_gl_cache1 *_useProgram,
+-	gli_combiner_table *_combiners)
++static void old_cache(const char *_path, gli_glsl_builder *_builder, gli_combiner_table *_combiners)
+ {
+ 	RFILE *f;
+ 	char *copy;
+@@ -563,7 +588,7 @@ static void old_cache(const char *_path, const gli_gl_info *_info, struct gli_gl
+ 		const bool same = s_store.oldHeaderLen != 0 && (size_t)size >= s_store.oldHeaderLen &&
+ 			memcmp(file, s_store.oldHeader, s_store.oldHeaderLen) == 0;
+ 		read_records(file, (size_t)size, at, same && gli_ctx.shaderProgramBinary,
+-			gli_combiner_options_bits(), _info, _useProgram, _combiners, &stale);
++			gli_combiner_options_bits(), _builder, _combiners, &stale);
+ 	}
+ 	let_go(f, copy);
+ }
+@@ -590,7 +615,7 @@ static bool old_name(const char *_name, const char *_api, size_t *_base)
+ /* Every game's files of before in @_folder, read into @_combiners; their
+  * names kept in @_names (@_count of them), for when the file is written.
+  * A game's three files are read once, at the first of them. */
+-static void old_games(const char *_folder, const gli_gl_info *_info, struct gli_gl_cache1 *_useProgram,
++static void old_games(const char *_folder, const gli_gl_info *_info, gli_glsl_builder *_builder,
+ 	gli_combiner_table *_combiners, char ***_names, u32 *_count)
+ {
+ 	struct RDIR *d = retro_opendir(_folder);
+@@ -630,7 +655,7 @@ static void old_games(const char *_folder, const gli_gl_info *_info, struct gli_
+ 			continue;
+ 		fill_pathname_join_special(path, _folder, names[i], sizeof(path));
+ 		if (strcmp(names[i] + base, "cache") == 0) {
+-			old_cache(path, _info, _useProgram, _combiners);
++			old_cache(path, _builder, _combiners);
+ 			continue;
+ 		}
+ 		/* the three of a game read once */
+@@ -639,14 +664,14 @@ static void old_games(const char *_folder, const gli_gl_info *_info, struct gli_
+ 		if (!seen) {
+ 			/* the path but for its ending */
+ 			path[strlen(path) - strlen(names[i] + base)] = '\0';
+-			old_files(path, _info, _useProgram, _combiners);
++			old_files(path, _builder, _combiners);
+ 		}
+ 	}
+ 	*_names = names;
+ 	*_count = count;
+ }
+ 
+-bool gli_glsl_load_storage(const gli_gl_info *_info, struct gli_gl_cache1 *_useProgram,
++bool gli_glsl_load_storage(gli_glsl_builder *_builder, const gli_gl_info *_info,
+ 	gli_combiner_table *_combiners)
+ {
+ 	RFILE *f;
+@@ -669,7 +694,7 @@ bool gli_glsl_load_storage(const gli_gl_info *_info, struct gli_gl_cache1 *_useP
+ 			memcmp(file, s_store.header, s_store.headerLen) == 0;
+ 		if ((at = records_at(file, size, 1)) != 0)
+ 			end = read_records(file, (size_t)size, at, same && gli_ctx.shaderProgramBinary, NO_OPTIONS,
+-				_info, _useProgram, _combiners, &stale);
++				_builder, _combiners, &stale);
+ 	}
+ 	let_go(f, copy);
+ 
+@@ -683,7 +708,7 @@ bool gli_glsl_load_storage(const gli_gl_info *_info, struct gli_gl_cache1 *_useP
+ 		u32 count, oldCount, i;
+ 		gli_cprog **programs;
+ 		storage_folder(folder, sizeof(folder));
+-		old_games(folder, _info, _useProgram, _combiners, &old, &oldCount);
++		old_games(folder, _info, _builder, _combiners, &old, &oldCount);
+ 		programs = sorted_programs(_combiners, &count);
+ 		if ((programs != NULL || _combiners->count == 0) && rewrite(programs, count))
+ 			for (i = 0; i < oldCount; ++i) {
+@@ -705,6 +730,7 @@ bool gli_glsl_load_storage(const gli_gl_info *_info, struct gli_gl_cache1 *_useP
+ 		}
+ 	}
+ 
++	build_keys(_combiners);
+ 	return !gli_gl_has_error();
+ }
+ 
+@@ -713,6 +739,22 @@ struct combiner_journal *gli_glsl_open_journal(void)
+ 	return s_store.path[0] != '\0' ? combiner_journal_append(s_store.path) : NULL;
+ }
+ 
++/* whether there is a program the file has not */
++static bool any_to_store(const gli_combiner_table *_combiners)
++{
++	gli_cprog **programs;
++	u32 count, i;
++	int kind;
++	bool any = false;
++	programs = sorted_programs(_combiners, &count);
++	for (i = 0; i < count && !any; ++i)
++		for (kind = 0; kind < GLI_GLSL_KINDS && !any; ++kind)
++			any = !has_key(s_store.programs[kind], s_store.programCount[kind], programs[i]->key) &&
++				gli_glsl_keyed_program(programs[i], kind) != NULL;
++	free(programs);
++	return any;
++}
++
+ bool gli_glsl_close_storage(const gli_combiner_table *_combiners, struct combiner_journal *_journal)
+ {
+ 	int whole;
+@@ -726,7 +768,7 @@ bool gli_glsl_close_storage(const gli_combiner_table *_combiners, struct combine
+ 		!gli_ctx.ops->isCombinerProgramBuilderObsolete(gli_ctx.impl);
+ 
+ 	if (s_store.path[0] == '\0' || (whole && !s_store.again &&
+-			(!binaries || _combiners->count == s_store.programCount))) {
++			(!binaries || !any_to_store(_combiners)))) {
+ 		/* nothing to add: every key is in the file, and every program
+ 		 * worth storing */
+ 		if (f != NULL)
+@@ -765,12 +807,15 @@ bool gli_glsl_close_storage(const gli_combiner_table *_combiners, struct combine
+ 	/* the programs not stored yet, when they are worth storing, in one
+ 	 * buffer GL writes each binary straight into, behind its kind */
+ 	if (ok && binaries) {
+-		const gli_cprog **gl = (const gli_cprog **)programs;
++		const u32 each = count * GLI_GLSL_KINDS;
++		const gli_cprog **gl = (const gli_cprog **)calloc(each + 1, sizeof(*gl));
+ 		size_t room = 0, len = 0;
+-		for (i = 0; i < count; ++i) {
++		for (i = 0; gl != NULL && i < each; ++i) {
++			gli_cprog *p = programs[i / GLI_GLSL_KINDS];
++			const int kind = (int)(i % GLI_GLSL_KINDS);
+ 			size_t n = 0;
+-			gl[i] = has_key(s_store.programs, s_store.programCount, programs[i]->key) ?
+-				NULL : gl_program(programs[i]);
++			gl[i] = has_key(s_store.programs[kind], s_store.programCount[kind], p->key) ?
++				NULL : gli_glsl_keyed_program(p, kind);
+ 			if (gl[i] != NULL && (n = gli_glsl_cprog_binary_size(gl[i])) == 0)
+ 				gl[i] = NULL;
+ 			room += n != 0 ? 2 + n : 0;
+@@ -785,16 +830,17 @@ bool gli_glsl_close_storage(const gli_combiner_table *_combiners, struct combine
+ 			room += COMBINER_JOURNAL_RECORD_SIZE;
+ 		}
+ 		if (out != NULL)
+-			for (i = 0; i < count; ++i) {
++			for (i = 0; i < each; ++i) {
+ 				size_t n;
+ 				if (gl[i] == NULL)
+ 					continue;
+ 				out[len] = RECORD_PROGRAM;
+-				out[len + 1] = (char)(gli_combiner_key_hwl(gl[i]->key) ? 1 : 0);
++				out[len + 1] = (char)((gli_combiner_key_hwl(gl[i]->key) ? 1 : 0) | ((i % GLI_GLSL_KINDS) << 1));
+ 				n = gli_glsl_cprog_binary_write(gl[i], out + len + 2, room - len - 2);
+ 				if (n != 0)
+ 					len += 2 + n;
+ 			}
++		free((void *)gl);
+ 		/* the options record alone: nothing to store */
+ 		if (len == COMBINER_JOURNAL_RECORD_SIZE)
+ 			len = 0;
+diff --git a/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/GLSL/glsl_Utils.c b/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/GLSL/glsl_Utils.c
+index ca28c98..0680d35 100644
+--- a/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/GLSL/glsl_Utils.c
++++ b/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/GLSL/glsl_Utils.c
+@@ -9,6 +9,7 @@ void gli_glsl_locate_attributes(GLuint _program, int _rect, int _textures)
+ {
+ 	if (_rect) {
+ 		glBindAttribLocation(_program, GLI_RECT_ATTRIB_POSITION, "aRectPosition");
++		glBindAttribLocation(_program, GLI_TRI_ATTRIB_COLOR, "aRectColor");
+ 		if (_textures) {
+ 			glBindAttribLocation(_program, GLI_RECT_ATTRIB_TEXCOORD0, "aTexCoord0");
+ 			glBindAttribLocation(_program, GLI_RECT_ATTRIB_TEXCOORD1, "aTexCoord1");
+diff --git a/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/opengl_Attributes.h b/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/opengl_Attributes.h
+index 378ad1f..3b715a5 100644
+--- a/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/opengl_Attributes.h
++++ b/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/opengl_Attributes.h
+@@ -5,7 +5,7 @@
+ enum
+ {
+ 	GLI_TRI_ATTRIB_POSITION = 0,
+-	GLI_TRI_ATTRIB_COLOR = 1,
++	GLI_TRI_ATTRIB_COLOR = 1,	/* a rect's too */
+ 	GLI_TRI_ATTRIB_TEXCOORD = 2,
+ 	GLI_TRI_ATTRIB_NUMLIGHTS = 3,
+ 	GLI_TRI_ATTRIB_MODIFY = 4,
 diff --git a/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/opengl_BufferedDrawer.c b/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/opengl_BufferedDrawer.c
-index 25c7521..e270ebc 100644
+index 25c7521..bfe1786 100644
 --- a/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/opengl_BufferedDrawer.c
 +++ b/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/opengl_BufferedDrawer.c
-@@ -4,6 +4,7 @@
+@@ -3,12 +3,16 @@
+ #include <stddef.h>
  #include <Config.h>
  #include <CRC.h>
++#include <gDP.h>
  #include <gSP.h>
 +#include "gli_used_vertices.h"
  #include "GLFunctions.h"
  #include "opengl_Attributes.h"
  #include "opengl_RingSegments.h"
-@@ -247,14 +248,14 @@ static void draw_rects(gli_gl_drawer *_drawer, const gli_draw_rects_params *_par
+ #include "opengl_Drawer.h"
+ 
++extern void (*glsm_before_unbind)(void);
++
+ /* The draws streamed through rings of buffers: the rects' vertices, and the
+  * triangles' vertices and elements, each where the ring places it
+  * (opengl_RingSegments.h). With buffer storage the rings stay mapped and
+@@ -28,6 +32,13 @@
+ #define GLI_RING_MAP_BITS (GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_FLUSH_EXPLICIT_BIT)
+ #endif
+ 
++/* a rect's vertex, and its colour: a uniform would end the draw before */
++typedef struct gli_gl_rect_vertex
++{
++	RectVertex v;
++	f32 color[4];
++} gli_gl_rect_vertex;
++
+ /* what the triangles' ring holds a vertex as */
+ typedef struct gli_gl_vertex
+ {
+@@ -202,35 +213,64 @@ static void rects_forget(gli_gl_buffered *_d)
+ 	}
+ }
+ 
+-static void update_rects(gli_gl_buffered *_d, const gli_draw_rects_params *_params)
++static void put_rect(gli_gl_rect_vertex *_dst, const RectVertex *_v, const f32 *_color)
+ {
+-	gli_gl_ring_buffer *b = &_d->rects;
+-	const u32 bytes = _params->verticesCount * (u32)sizeof(RectVertex);
+-	u64 crc;
+-	u32 prevOffset;
+-	gli_gl_rect_entry *e;
+-
+-	bind_arrays(_d, GLI_BUFFERS_RECTS);
++	_dst->v = *_v;
++	memcpy(_dst->color, _color, sizeof(_dst->color));
++}
+ 
+-	if (_d->info->bufferStorage) {
+-		update_buffer(_d, b, _params->verticesCount, bytes, _params->vertices);
+-		return;
++/* A rect as the two triangles its strip is, that one can follow another in a
++ * draw. Not one with a texture: its coordinates are on the edge between two
++ * texels, and which it is can be another for a triangle set up otherwise. */
++static void add_rect(gli_gl_buffered *_d, const RectVertex *_v, const f32 *_color)
++{
++	static const u8 order[6] = { 0, 1, 2, 2, 1, 3 };
++	gli_gl_ring_buffer *b = &_d->rects;
++	gli_gl_rect_vertex *dst = (gli_gl_rect_vertex *)reserve(_d, b, 6 * (u32)sizeof(*dst));
++	u32 i;
++	for (i = 0; i < 6; ++i)
++		put_rect(&dst[i], &_v[order[i]], _color);
++	if (g_waiting.count != 0 && (!g_waiting.rects || g_waiting.first + g_waiting.count != (u32)b->pos))
++		gli_gl_waiting_draw();
++	if (g_waiting.count == 0) {
++		g_waiting.first = (u32)b->pos;
++		g_waiting.rects = 1;
+ 	}
++	commit(_d, b, 6, 6 * (u32)sizeof(*dst));
++	g_waiting.count += 6;
++}
+ 
+-	crc = CRC_Calculate(UINT64_MAX, _params->vertices, bytes);
+-	e = rect_slot(_d, crc);
+-	if (e->gen == _d->rectGen) {
+-		b->pos = (GLint)e->pos;
+-		return;
++static void update_rects(gli_gl_buffered *_d, const gli_draw_rects_params *_params, const f32 *_color)
++{
++	gli_gl_ring_buffer *b = &_d->rects;
++	const u32 bytes = _params->verticesCount * (u32)sizeof(gli_gl_rect_vertex);
++	gli_gl_rect_vertex *dst;
++	u64 crc = 0;
++	u32 prevOffset, i;
++	gli_gl_rect_entry *e = NULL;
++
++	if (!_d->info->bufferStorage) {
++		crc = CRC_Calculate(CRC_Calculate(UINT64_MAX, _params->vertices, _params->verticesCount * (u32)sizeof(RectVertex)),
++			_color, 4 * (u32)sizeof(f32));
++		e = rect_slot(_d, crc);
++		if (e->gen == _d->rectGen) {
++			b->pos = (GLint)e->pos;
++			return;
++		}
+ 	}
+ 
+ 	prevOffset = b->offset;
+-	update_buffer(_d, b, _params->verticesCount, bytes, _params->vertices);
++	dst = (gli_gl_rect_vertex *)reserve(_d, b, bytes);
++	for (i = 0; i < _params->verticesCount; ++i)
++		put_rect(&dst[i], &((const RectVertex *)_params->vertices)[i], _color);
++	commit(_d, b, _params->verticesCount, bytes);
++	if (e == NULL)
++		return;
+ 	if (b->offset < prevOffset || _d->rectCount >= (_d->rectMask + 1) / 2) {
+ 		rects_forget(_d);
+ 		e = rect_slot(_d, crc);
+ 	}
+-	b->pos = (GLint)(b->offset / sizeof(RectVertex));
++	b->pos = (GLint)(b->offset / sizeof(gli_gl_rect_vertex));
+ 	e->crc = crc;
+ 	e->pos = (u32)b->pos;
+ 	e->gen = _d->rectGen;
+@@ -240,21 +280,27 @@ static void update_rects(gli_gl_buffered *_d, const gli_draw_rects_params *_para
+ static void draw_rects(gli_gl_drawer *_drawer, const gli_draw_rects_params *_params)
+ {
+ 	gli_gl_buffered *d = (gli_gl_buffered *)_drawer;
+-	update_rects(d, _params);
++	bind_arrays(d, GLI_BUFFERS_RECTS);
+ 	gli_gl_attribs_enable(d->attribs, GLI_RECT_ATTRIB_TEXCOORD0, _params->texrect);
+ 	gli_gl_attribs_enable(d->attribs, GLI_RECT_ATTRIB_TEXCOORD1, _params->texrect);
++	if (!_params->texrect && _params->mode == GL_TRIANGLE_STRIP && _params->verticesCount == 4 && d->info->bufferStorage) {
++		add_rect(d, (const RectVertex *)_params->vertices, &gDP.rectColor.r);
++		return;
++	}
++	gli_gl_draw_waiting();
++	update_rects(d, _params, &gDP.rectColor.r);
+ 	glDrawArrays((GLenum)_params->mode, d->rects.pos - (GLint)_params->verticesCount, _params->verticesCount);
  }
  
  /* the vertices converted straight into where they go */
@@ -6778,7 +8559,58 @@ index 25c7521..e270ebc 100644
  		gli_gl_vertex *v = &dst[i];
  		v->x = s->x;
  		v->y = s->y;
-@@ -281,12 +282,15 @@ static void update_vertices(gli_gl_buffered *_d, bool _flatColors, u32 _count, c
+@@ -278,33 +324,90 @@ static void update_vertices(gli_gl_buffered *_d, bool _flatColors, u32 _count, c
+ 	commit(_d, b, _count, bytes);
+ }
+ 
++/* One draw where the game's list makes many: a game sends its triangles a few
++ * vertices at a time, and each time was a draw, whose cost is the driver's. A
++ * draw waits, and one that follows with nothing set in between is made a part
++ * of it (GLFunctions.h: whatever else is called has it drawn first). The order
++ * stays, so the picture does. */
++gli_gl_waiting g_waiting;
++
++void gli_gl_waiting_draw(void)
++{
++	const gli_gl_waiting w = g_waiting;
++	g_waiting.count = 0;
++	if (w.rects)
++		glDrawArrays(GL_TRIANGLES, (GLint)w.first, (GLsizei)w.count);
++	else
++		glDrawRangeElementsBaseVertex(GL_TRIANGLES, 0, w.top, (GLsizei)w.count, GL_UNSIGNED_SHORT,
++			(const GLushort *)NULL + w.first, (GLint)w.base);
++}
++
++/* @_count elements of the @_used vertices just written; without @_elements, those in order */
++static void add_elements(gli_gl_buffered *_d, const u16 *_elements, u32 _count, u32 _used)
++{
++	gli_gl_ring_buffer *b = &_d->elements;
++	GLushort *dst = (GLushort *)reserve(_d, b, _count * (u32)sizeof(GLushort));
++	const u32 base = (u32)_d->tris.pos - _used;
++	u32 i, from;
++	if (g_waiting.count != 0 && (g_waiting.rects || g_waiting.first + g_waiting.count != (u32)b->pos ||
++			base < g_waiting.base || base - g_waiting.base + _used > 0xffff))
++		gli_gl_waiting_draw();
++	if (g_waiting.count == 0) {
++		g_waiting.first = (u32)b->pos;
++		g_waiting.base = base;
++		g_waiting.rects = 0;
++	}
++	from = base - g_waiting.base;
++	if (_elements == NULL) {
++		for (i = 0; i < _count; ++i)
++			dst[i] = (GLushort)(from + i);
++	} else if (from == 0)
++		memcpy(dst, _elements, _count * sizeof(GLushort));
++	else {
++		for (i = 0; i < _count; ++i)
++			dst[i] = (GLushort)(from + _elements[i]);
++	}
++	commit(_d, b, _count, _count * (u32)sizeof(GLushort));
++	g_waiting.count += _count;
++	g_waiting.top = from + _used - 1;
++}
++
  static void draw_triangles(gli_gl_drawer *_drawer, const gli_draw_triangles_params *_params)
  {
  	gli_gl_buffered *d = (gli_gl_buffered *)_drawer;
@@ -6788,23 +8620,34 @@ index 25c7521..e270ebc 100644
  
  	bind_arrays(d, GLI_BUFFERS_TRIANGLES);
 -	update_vertices(d, _params->flatColors, _params->verticesCount, _params->vertices);
-+	update_vertices(d, _params->flatColors, count, _params->vertices, used != 0 ? part.list : NULL);
- 	if (_params->elements != NULL)
- 		update_buffer(d, &d->elements, _params->elementsCount,
+-	if (_params->elements != NULL)
+-		update_buffer(d, &d->elements, _params->elementsCount,
 -			_params->elementsCount * (u32)sizeof(GLushort), _params->elements);
-+			_params->elementsCount * (u32)sizeof(GLushort), used != 0 ? (const void *)part.elements : _params->elements);
++	update_vertices(d, _params->flatColors, count, _params->vertices, used != 0 ? part.list : NULL);
  
  	if (gli_isHWLightingAllowed())
  		glVertexAttrib1f(GLI_TRI_ATTRIB_NUMLIGHTS, (GLfloat)_params->vertices[0].HWLight);
-@@ -295,16 +299,16 @@ static void draw_triangles(gli_gl_drawer *_drawer, const gli_draw_triangles_para
+ 
+-	if (_params->elements == NULL) {
++	if (_params->mode == GL_TRIANGLES && _params->elements != NULL)
++		add_elements(d, used != 0 ? part.elements : (const u16 *)_params->elements, _params->elementsCount, count);
++	else if (_params->mode == GL_TRIANGLES && count <= 0xffff)
++		add_elements(d, NULL, count, count);
++	else if (_params->elements == NULL) {
++		gli_gl_draw_waiting();
  		glDrawArrays((GLenum)_params->mode, d->tris.pos - (GLint)_params->verticesCount, _params->verticesCount);
- 		return;
+-		return;
++	} else {
++		gli_gl_draw_waiting();
++		update_buffer(d, &d->elements, _params->elementsCount,
++			_params->elementsCount * (u32)sizeof(GLushort), used != 0 ? (const void *)part.elements : _params->elements);
++		glDrawRangeElementsBaseVertex((GLenum)_params->mode, 0, count - 1, _params->elementsCount,
++			GL_UNSIGNED_SHORT, (const GLushort *)NULL + (d->elements.pos - (GLint)_params->elementsCount),
++			d->tris.pos - (GLint)count);
  	}
 -	glDrawRangeElementsBaseVertex((GLenum)_params->mode, 0, _params->verticesCount - 1, _params->elementsCount,
-+	glDrawRangeElementsBaseVertex((GLenum)_params->mode, 0, count - 1, _params->elementsCount,
- 		GL_UNSIGNED_SHORT, (const GLushort *)NULL + (d->elements.pos - (GLint)_params->elementsCount),
+-		GL_UNSIGNED_SHORT, (const GLushort *)NULL + (d->elements.pos - (GLint)_params->elementsCount),
 -		d->tris.pos - (GLint)_params->verticesCount);
-+		d->tris.pos - (GLint)count);
  }
  
  static void draw_line(gli_gl_drawer *_drawer, f32 _width, SPVertex *_vertices)
@@ -6813,14 +8656,247 @@ index 25c7521..e270ebc 100644
  	bind_arrays(d, GLI_BUFFERS_TRIANGLES);
 -	update_vertices(d, 0, 2, _vertices);
 +	update_vertices(d, 0, 2, _vertices, NULL);
++	gli_gl_draw_waiting();
  	glLineWidth(_width);
  	glDrawArrays(GL_LINES, d->tris.pos - 2, 2);
  }
+@@ -318,6 +421,7 @@ static void destroy(gli_gl_drawer *_drawer)
+ 	all[0] = &d->rects;
+ 	all[1] = &d->tris;
+ 	all[2] = &d->elements;
++	g_waiting.count = 0;
+ 	gli_gl_bind_buffer(d->bindCache, GL_ARRAY_BUFFER, 0);
+ 	gli_gl_bind_buffer(d->bindCache, GL_ELEMENT_ARRAY_BUFFER, 0);
+ 	for (i = 0; i < 3; ++i) {
+@@ -346,6 +450,8 @@ gli_gl_drawer *gli_gl_drawer_new_buffered(const gli_gl_info *_info, gli_gl_attri
+ 	if (d == NULL)
+ 		return NULL;
+ 	d->base.ops = &buffered_ops;
++	g_waiting.count = 0;
++	glsm_before_unbind = gli_gl_draw_waiting;
+ 	d->info = _info;
+ 	d->attribs = _attribs;
+ 	d->bindCache = _bindCache;
+@@ -354,7 +460,7 @@ gli_gl_drawer *gli_gl_drawer_new_buffered(const gli_gl_info *_info, gli_gl_attri
+ 	if (!_info->bufferStorage) {
+ 		/* twice the most rects of four vertices a lap holds */
+ 		u32 slots = 1024;
+-		while (slots < size / (4 * (u32)sizeof(RectVertex)) * 2)
++		while (slots < size / (4 * (u32)sizeof(gli_gl_rect_vertex)) * 2)
+ 			slots <<= 1;
+ 		d->rectEntries = (gli_gl_rect_entry *)calloc(slots, sizeof(gli_gl_rect_entry));
+ 		if (d->rectEntries == NULL) {
+@@ -367,13 +473,15 @@ gli_gl_drawer *gli_gl_drawer_new_buffered(const gli_gl_info *_info, gli_gl_attri
+ 
+ 	glGenVertexArrays(1, &d->rectsVao);
+ 	glBindVertexArray(d->rectsVao);
+-	init_buffer(d, &d->rects, GL_ARRAY_BUFFER, size, sizeof(RectVertex));
++	init_buffer(d, &d->rects, GL_ARRAY_BUFFER, size, sizeof(gli_gl_rect_vertex));
+ 	gli_gl_attribs_enable(_attribs, GLI_RECT_ATTRIB_POSITION, 1);
+ 	gli_gl_attribs_enable(_attribs, GLI_RECT_ATTRIB_TEXCOORD0, 1);
+ 	gli_gl_attribs_enable(_attribs, GLI_RECT_ATTRIB_TEXCOORD1, 1);
+-	glVertexAttribPointer(GLI_RECT_ATTRIB_POSITION, 4, GL_FLOAT, GL_FALSE, sizeof(RectVertex), GLI_OFFSET(RectVertex, x));
+-	glVertexAttribPointer(GLI_RECT_ATTRIB_TEXCOORD0, 2, GL_FLOAT, GL_FALSE, sizeof(RectVertex), GLI_OFFSET(RectVertex, s0));
+-	glVertexAttribPointer(GLI_RECT_ATTRIB_TEXCOORD1, 2, GL_FLOAT, GL_FALSE, sizeof(RectVertex), GLI_OFFSET(RectVertex, s1));
++	glVertexAttribPointer(GLI_RECT_ATTRIB_POSITION, 4, GL_FLOAT, GL_FALSE, sizeof(gli_gl_rect_vertex), GLI_OFFSET(gli_gl_rect_vertex, v.x));
++	glVertexAttribPointer(GLI_RECT_ATTRIB_TEXCOORD0, 2, GL_FLOAT, GL_FALSE, sizeof(gli_gl_rect_vertex), GLI_OFFSET(gli_gl_rect_vertex, v.s0));
++	glVertexAttribPointer(GLI_RECT_ATTRIB_TEXCOORD1, 2, GL_FLOAT, GL_FALSE, sizeof(gli_gl_rect_vertex), GLI_OFFSET(gli_gl_rect_vertex, v.s1));
++	glEnableVertexAttribArray(GLI_TRI_ATTRIB_COLOR);	/* (the one kept track of is the triangles') */
++	glVertexAttribPointer(GLI_TRI_ATTRIB_COLOR, 4, GL_FLOAT, GL_FALSE, sizeof(gli_gl_rect_vertex), GLI_OFFSET(gli_gl_rect_vertex, color));
+ 
+ 	glGenVertexArrays(1, &d->trisVao);
+ 	glBindVertexArray(d->trisVao);
+diff --git a/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/opengl_CachedFunctions.c b/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/opengl_CachedFunctions.c
+index bdd9271..640d3fe 100644
+--- a/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/opengl_CachedFunctions.c
++++ b/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/opengl_CachedFunctions.c
+@@ -7,6 +7,28 @@
+ #include "opengl_BufferManipulationObjectFactory.h"
+ #include "opengl_TextureManipulationObjectFactory.h"
+ 
++gli_gl_owed g_owed;
++
++void gli_gl_owed_pay(void)
++{
++	gli_gl_cache *c = g_owed.cache;
++	gli_gl_cache4 was;
++	u32 on;
++	if (g_owed.texture == 0)
++		return;
++	g_owed.texture = 0;
++	g_owed.wanted = 120;
++	was = c->scissor;
++	on = c->enables[GLI_GL_ENABLE_SCISSOR_TEST].state;
++	gli_gl_cache_bind_framebuffer(&c->bindFramebuffer, GL_DRAW_FRAMEBUFFER, g_owed.fbo);
++	gli_gl_enable_set(&c->enables[GLI_GL_ENABLE_SCISSOR_TEST], 1);
++	gli_gl_cache_scissor(c, g_owed.box[0], g_owed.box[1], g_owed.box[2] - g_owed.box[0], g_owed.box[3] - g_owed.box[1]);
++	glClearBufferfv(GL_COLOR, 0, g_owed.color);
++	gli_gl_cache_scissor(c, (s32)was.v1, (s32)was.v2, (s32)was.v3, (s32)was.v4);
++	gli_gl_enable_set(&c->enables[GLI_GL_ENABLE_SCISSOR_TEST], on == 1);
++	gli_gl_cache_bind_framebuffer(&c->bindFramebuffer, GL_DRAW_FRAMEBUFFER, g_owed.drawFbo);
++}
++
+ void gli_gl_bind_buffer(void *_cache, u32 _target, u32 _name)
+ {
+ 	gli_gl_cache_bind_buffer((gli_gl_cache2 *)_cache, _target, _name);
+diff --git a/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/opengl_CachedFunctions.h b/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/opengl_CachedFunctions.h
+index 2f35708..bd71903 100644
+--- a/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/opengl_CachedFunctions.h
++++ b/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/opengl_CachedFunctions.h
+@@ -60,6 +60,7 @@ typedef struct gli_gl_cache
+ 	gli_gl_cache1 cullFace;
+ 	gli_gl_cache1 depthMask;
+ 	gli_gl_cache1 depthCompare;
++	gli_gl_cache2 depthRange;        /* the floats' bits */
+ 	gli_gl_cache4 viewport;
+ 	gli_gl_cache4 scissor;
+ 	gli_gl_cache2 blending;
+@@ -104,6 +105,7 @@ static INLINE void gli_gl_cache_init(gli_gl_cache *_cache, const gli_gl_info *_i
+ 	_cache->cullFace.v = GLI_PARAM_INVALID;
+ 	_cache->depthMask.v = GLI_PARAM_INVALID;
+ 	_cache->depthCompare.v = GLI_PARAM_INVALID;
++	_cache->depthRange.v1 = _cache->depthRange.v2 = GLI_PARAM_INVALID;
+ 	gli_gl_cache4_reset(&_cache->viewport);
+ 	gli_gl_cache4_reset(&_cache->scissor);
+ 	_cache->blending.v1 = _cache->blending.v2 = GLI_PARAM_INVALID;
+@@ -212,10 +214,45 @@ static INLINE void gli_gl_enable_set(gli_gl_enable *_e, int _enable)
+ 	}
+ }
+ 
++/* ---- a clear owed ---- */
++
++/* The colour of the N64's depth image: cleared with the depth at each
++ * frame's start and hardly ever looked at, but a pass of its own to a GPU
++ * that draws in tiles. So it waits until the target is drawn to, read or a
++ * texture, and the next frame's takes its place. One at a time. */
++typedef struct gli_gl_owed
++{
++	gli_gl_cache *cache;
++	u32 fbo, texture;        /* texture 0: nothing owed */
++	u32 drawFbo;             /* the target bound last, to go back to */
++	u32 readFbo;             /* and the one glReadPixels reads */
++	u32 wanted;              /* clears still to do at once: the game looks at it */
++	s32 box[4];
++	GLfloat color[4];
++	u32 bound[16];           /* the texture each unit was last given */
++} gli_gl_owed;
++extern gli_gl_owed g_owed;
++
++void gli_gl_owed_pay(void);
++
++static INLINE void gli_gl_owed_to_texture(u32 _name)
++{
++	if (g_owed.texture != 0 && g_owed.texture == _name)
++		gli_gl_owed_pay();
++}
++
++static INLINE void gli_gl_owed_to_target(u32 _name)
++{
++	if (g_owed.texture != 0 && g_owed.fbo == _name)
++		gli_gl_owed_pay();
++}
++
+ /* ---- binds ---- */
+ 
+ static INLINE void gli_gl_cache_bind_texture(gli_gl_cache2 *_c, u32 _unit, u32 _target, u32 _name)
+ {
++	gli_gl_owed_to_texture(_name);
++	g_owed.bound[_unit & 15] = _name;
+ 	if (gli_gl_cache2_update(_c, _unit, _name)) {
+ 		glActiveTexture(GL_TEXTURE0 + _unit);
+ 		glBindTexture((GLenum)_target, _name);
+@@ -224,6 +261,8 @@ static INLINE void gli_gl_cache_bind_texture(gli_gl_cache2 *_c, u32 _unit, u32 _
+ 
+ static INLINE void gli_gl_cache_bind_framebuffer(gli_gl_cache2 *_c, u32 _target, u32 _name)
+ {
++	if (_target != GL_DRAW_FRAMEBUFFER)
++		g_owed.readFbo = _name;
+ 	if (gli_gl_cache2_update(_c, _target, _name))
+ 		glBindFramebuffer((GLenum)_target, _name);
+ }
+@@ -260,6 +299,13 @@ static INLINE void gli_gl_cache_depth_compare(gli_gl_cache *_cache, u32 _mode)
+ 		glDepthFunc((GLenum)_mode);
+ }
+ 
++static INLINE void gli_gl_cache_depth_range(gli_gl_cache *_cache, f32 _near, f32 _far)
++{
++	if (gli_gl_cache2_update(&_cache->depthRange, gli_gl_float_bits(_near), gli_gl_float_bits(_far)) &&
++			glDepthRangef != NULL)
++		glDepthRangef(_near, _far);
++}
++
+ static INLINE void gli_gl_cache_viewport(gli_gl_cache *_cache, s32 _x, s32 _y, s32 _width, s32 _height)
+ {
+ 	if (gli_gl_cache4_update(&_cache->viewport, (u32)_x, (u32)_y, (u32)_width, (u32)_height))
+diff --git a/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/opengl_ColorBufferReader.c b/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/opengl_ColorBufferReader.c
+index 813fb95..257572e 100644
+--- a/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/opengl_ColorBufferReader.c
++++ b/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/opengl_ColorBufferReader.c
+@@ -9,6 +9,7 @@
+ #include <stddef.h>
+ #include <stdlib.h>
+ 
++#include "opengl_CachedFunctions.h"
+ #include "opengl_ColorBufferReader.h"
+ #include "GLFunctions.h"
+ #include "Config.h"
+@@ -53,6 +54,7 @@ static void read_to_slot(gli_cbr *_reader, u32 _slot, s32 _x0, s32 _y0, u32 _hei
+ 	gli_cbr_format(_size, &format, &type, &bytes);
+ 
+ 	bind_pack(r, r->pbo[_slot]);
++	gli_gl_owed_to_target(g_owed.readFbo);
+ 	glReadPixels(_x0, _y0, _reader->texture->width, _height, (GLenum)format, (GLenum)type, 0);
+ 	bind_pack(r, 0);
+ 	fence_slot(r, _slot);
+@@ -95,6 +97,7 @@ static const u8 *storage_read(gli_cbr *_reader, const gli_cbr_read *_read, u32 *
+ {
+ 	gl_cbr *r = (gl_cbr *)_reader;
+ 	bind_pack(r, r->pbo[0]);
++	gli_gl_owed_to_target(g_owed.readFbo);
+ 	glReadPixels(_read->x0, _read->y0, _reader->texture->width, _read->height,
+ 		(GLenum)_read->colorFormat, (GLenum)_read->colorType, 0);
+ 	fence_slot(r, 0);
+@@ -153,6 +156,7 @@ static const u8 *pbo_read(gli_cbr *_reader, const gli_cbr_read *_read, u32 *_hei
+ {
+ 	gl_cbr *r = (gl_cbr *)_reader;
+ 	bind_pack(r, r->pbo[0]);
++	gli_gl_owed_to_target(g_owed.readFbo);
+ 	glReadPixels(_read->x0, _read->y0, _reader->texture->width, _read->height,
+ 		(GLenum)_read->colorFormat, (GLenum)_read->colorType, 0);
+ 	*_heightOffset = 0;
+@@ -214,6 +218,7 @@ gli_cbr *gli_gl_cbr_new_pixel_buffer(struct gli_tex *_texture, void *_bindCache)
+ static const u8 *pixels_read(gli_cbr *_reader, const gli_cbr_read *_read, u32 *_heightOffset, u32 *_stride)
+ {
+ 	/* no asynchronous copies here: into the reader's own memory */
++	gli_gl_owed_to_target(g_owed.readFbo);
+ 	glReadPixels(_read->x0, _read->y0, _reader->texture->width, _read->height,
+ 		(GLenum)_read->colorFormat, (GLenum)_read->colorType, _reader->pixelData);
+ 	*_heightOffset = 0;
+@@ -249,6 +254,7 @@ typedef struct gl_prb
+ static void prb_read_pixels(gli_prb *_buffer, s32 _x, s32 _y, u32 _width, u32 _height, u32 _format, u32 _type)
+ {
+ 	gl_prb *b = (gl_prb *)_buffer;
++	gli_gl_owed_to_target(g_owed.readFbo);
+ 	glReadPixels(_x, _y, _width, _height, (GLenum)_format, (GLenum)_type, 0);
+ 	/* polled by ready, so the read can be left in flight */
+ 	if (b->fence != 0)
 diff --git a/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/opengl_ContextImpl.c b/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/opengl_ContextImpl.c
-index 0881c16..d3403bc 100644
+index 0881c16..43ba74f 100644
 --- a/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/opengl_ContextImpl.c
 +++ b/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/opengl_ContextImpl.c
-@@ -15,6 +15,7 @@
+@@ -5,6 +5,11 @@
+ #include <stdlib.h>
+ #include <Config.h>
+ #include <Graphics/gli_context.h>
++#include <math.h>
++#include <gDP.h>
++#include <gSP.h>
++#include <FrameBuffer.h>
++#include <Textures.h>
+ #include <gli_combiner.h>
+ #include "GLFunctions.h"
+ #include "opengl_GLInfo.h"
+@@ -15,6 +20,7 @@
  #include "opengl_ColorBufferReader.h"
  #include "opengl_Drawer.h"
  #include "GLSL/glsl_Programs.h"
@@ -6828,7 +8904,25 @@ index 0881c16..d3403bc 100644
  
  #ifndef GL_HALF_FLOAT
  #define GL_HALF_FLOAT 0x140B
-@@ -206,11 +207,13 @@ static void init(void *_p)
+@@ -157,6 +163,8 @@ static void reset_builder(void *_p)
+ 	if (c->programs.builder != NULL)
+ 		gli_glsl_builder_delete(c->programs.builder);
+ 	c->programs.builder = builder;
++	if (builder != NULL)
++		gli_glsl_builder_state(builder, &c->cache);
+ 	special = gli_glsl_special_new(&c->info, &c->cache.useProgram, c->programs.builder);
+ 	if (c->programs.special != NULL)
+ 		gli_glsl_special_delete(c->programs.special);
+@@ -185,6 +193,8 @@ static void init(void *_p)
+ 
+ 	if (!c->cacheMade) {
+ 		gli_gl_cache_init(&c->cache, &c->info);
++		memset(&g_owed, 0, sizeof(g_owed));
++		g_owed.cache = &c->cache;
+ 		c->cacheMade = 1;
+ 	}
+ 
+@@ -206,11 +216,14 @@ static void init(void *_p)
  		c->drawer = gli_gl_drawer_new_unbuffered(&c->info, &c->cache.attribs);
  
  	reset_builder(_p);
@@ -6838,71 +8932,102 @@ index 0881c16..d3403bc 100644
  static void destroy(void *_p)
  {
  	gl_context *c = CTX(_p);
++	g_owed.texture = 0;
 +	gliden64_gl_shown_reset(false);
  	gli_gl_textures_free(&c->textures);
  
  	if (c->drawer != NULL)
-@@ -304,6 +307,7 @@ static void clear_color_buffer(void *_p, f32 _red, f32 _green, f32 _blue, f32 _a
+@@ -304,6 +317,8 @@ static void clear_color_buffer(void *_p, f32 _red, f32 _green, f32 _blue, f32 _a
  {
  	gl_context *c = CTX(_p);
  	gli_gl_enable *scissor = &c->cache.enables[GLI_GL_ENABLE_SCISSOR_TEST];
 +	gliden64_gl_drawn();
++	gli_gl_owed_to_target(g_owed.drawFbo);
  	gli_gl_enable_set(scissor, 0);
  
  	if (c->info.isGLES2) {
-@@ -362,16 +366,19 @@ static u32 create_texture(void *_p, u32 _target)
+@@ -362,16 +377,23 @@ static u32 create_texture(void *_p, u32 _target)
  
  static void delete_texture(void *_p, u32 _name)
  {
 +	gliden64_gl_texture_written(_name);
++	if (g_owed.texture == _name)
++		g_owed.texture = 0;
  	gli_gl_delete_texture(&CTX(_p)->textures, _name);
  }
  
  static void init_2d_texture(void *_p, const gli_init_texture_params *_params)
  {
 +	gliden64_gl_texture_written(_params->handle);
++	gli_gl_owed_to_texture(_params->handle);
  	gli_gl_init_texture(&CTX(_p)->textures, _params);
  }
  
  static void update_2d_texture(void *_p, const gli_update_texture_params *_params)
  {
 +	gliden64_gl_texture_written(_params->handle);
++	gli_gl_owed_to_texture(_params->handle);
  	gli_gl_update_texture(&CTX(_p)->textures, _params);
  }
  
-@@ -486,6 +493,7 @@ static void delete_framebuffer(void *_p, u32 _name)
+@@ -440,6 +462,7 @@ static u64 get_texture_memory_budget(const void *_p)
+ static void bind_image_texture(void *_p, const gli_bind_image_texture_params *_params)
+ {
+ 	(void)_p;
++	gli_gl_owed_to_texture(_params->texture);
+ 	glBindImageTexture(_params->imageUnit, _params->texture, 0, GL_FALSE, 0, (GLenum)_params->accessMode,
+ 		(GLenum)_params->textureFormat);
+ }
+@@ -486,6 +509,12 @@ static void delete_framebuffer(void *_p, u32 _name)
  {
  	GLuint fbo = _name;
  	if (fbo != 0) {
 +		gliden64_gl_target_has(fbo, 0);
++		gli_gl_owed_to_target(fbo);
++		if (g_owed.drawFbo == fbo)
++			g_owed.drawFbo = 0;
++		if (g_owed.readFbo == fbo)
++			g_owed.readFbo = 0;
  		glDeleteFramebuffers(1, &fbo);
  		gli_gl_cache2_reset_name(&CTX(_p)->cache.bindFramebuffer);
  	}
-@@ -494,6 +502,8 @@ static void delete_framebuffer(void *_p, u32 _name)
+@@ -494,6 +523,10 @@ static void delete_framebuffer(void *_p, u32 _name)
  static void bind_framebuffer(void *_p, u32 _target, u32 _name)
  {
  	gl_context *c = CTX(_p);
-+	if (_target != GLI_BT_READ_FRAMEBUFFER)
++	if (_target != GLI_BT_READ_FRAMEBUFFER) {
 +		gliden64_gl_target_bound(_name);
++		g_owed.drawFbo = _name;
++	}
  	if (c->info.renderer == GLI_GL_VIDEOCORE) {
  		gli_gl_cache_depth_mask(&c->cache, 1);
  		glClear(GL_DEPTH_BUFFER_BIT);
-@@ -503,6 +513,11 @@ static void bind_framebuffer(void *_p, u32 _target, u32 _name)
+@@ -503,6 +536,17 @@ static void bind_framebuffer(void *_p, u32 _target, u32 _name)
  
  static void add_render_target(void *_p, const gli_fb_render_target *_params)
  {
-+	/* (attaching binds) */
-+	if (_params->bufferTarget != GLI_BT_READ_FRAMEBUFFER)
++	/* (attaching binds; a depth put to the target of the clear owed is
++	 * nothing to its colour) */
++	gli_gl_owed_to_texture(_params->textureHandle);
++	if (_params->attachment == GLI_BA_COLOR_ATTACHMENT0)
++		gli_gl_owed_to_target(_params->bufferHandle);
++	if (_params->bufferTarget != GLI_BT_READ_FRAMEBUFFER) {
 +		gliden64_gl_target_bound(_params->bufferHandle);
++		g_owed.drawFbo = _params->bufferHandle;
++	}
 +	if (_params->attachment == GLI_BA_COLOR_ATTACHMENT0)
 +		gliden64_gl_target_has(_params->bufferHandle, _params->textureHandle);
  	gli_gl_add_render_target(&CTX(_p)->bufferObjects, _params);
  }
  
-@@ -528,6 +543,10 @@ static void init_renderbuffer(void *_p, const gli_init_renderbuffer_params *_par
+@@ -528,6 +572,14 @@ static void init_renderbuffer(void *_p, const gli_init_renderbuffer_params *_par
  
  static bool blit_framebuffers(void *_p, const gli_blit_params *_params)
  {
++	gli_gl_owed_to_target(_params->readBuffer);
++	gli_gl_owed_to_target(_params->drawBuffer);
++	if (!CTX(_p)->info.isGLES2)
++		g_owed.drawFbo = _params->drawBuffer;
 +	if (_params->mask & GLI_BM_COLOR_BUFFER)
 +		gliden64_gl_target_written(_params->drawBuffer);
 +	if (!CTX(_p)->info.isGLES2)
@@ -6910,18 +9035,176 @@ index 0881c16..d3403bc 100644
  	return gli_gl_blit_framebuffers(&CTX(_p)->bufferObjects, _params);
  }
  
-@@ -595,18 +614,21 @@ static void reset_shader_program(void *_p)
+@@ -565,7 +617,7 @@ static void *create_color_buffer_reader(void *_p, void *_texture)
+ static bool load_shaders_storage(void *_p, struct gli_combiner_table *_combiners)
+ {
+ 	gl_context *c = CTX(_p);
+-	return gli_glsl_load_storage(&c->info, &c->cache.useProgram, _combiners);
++	return gli_glsl_load_storage(c->programs.builder, &c->info, _combiners);
+ }
+ 
+ /* the load read all the file holds */
+@@ -588,25 +640,172 @@ static bool close_shaders_storage(void *_p, const struct gli_combiner_table *_co
+ static void reset_shader_program(void *_p)
+ {
+ 	gli_gl_use_program(&CTX(_p)->cache.useProgram, 0);
++	gli_gl_cache_depth_range(&CTX(_p)->cache, 0.0f, 1.0f);
+ }
+ 
+ /*---------------Drawing-------------*/
+ 
++/* the depth range of a draw with @_program: a key's own, else the whole */
++static void set_depth_range(gl_context *_c, const gli_cprog *_program)
++{
++	f32 lo = 0.0f, hi = 1.0f;
++	if (gli_glsl_keyed(_program))
++		gli_glsl_keyed_draw((gli_cprog *)_program, &lo, &hi);
++	gli_gl_cache_depth_range(&_c->cache, lo, hi);
++}
++
  static void draw_triangles(void *_p, const gli_draw_triangles_params *_params)
  {
  	gli_gl_drawer *d = CTX(_p)->drawer;
 +	gliden64_gl_drawn();
++	gli_gl_owed_to_target(g_owed.drawFbo);
++	set_depth_range(CTX(_p), _params->combiner);
  	d->ops->draw_triangles(d, _params);
  }
  
++/* The pixels an axis from @_a to @_b, in -1..1, covers of a viewport's:
++ * those whose centre is in it. 0 where the rasterizer's rounding has a say. */
++static int covered(f32 _a, f32 _b, s32 _at, s32 _size, s32 *_from, s32 *_to)
++{
++	const f32 p0 = (f32)_at + (_a + 1.0f) * 0.5f * (f32)_size - 0.5f;
++	const f32 p1 = (f32)_at + (_b + 1.0f) * 0.5f * (f32)_size - 0.5f;
++	const f32 lo = p0 < p1 ? p0 : p1, hi = p0 < p1 ? p1 : p0;
++	if (!(lo > -30000.0f && hi < 30000.0f) || fabsf(lo - floorf(lo + 0.5f)) < 0.02f ||
++			fabsf(hi - floorf(hi + 0.5f)) < 0.02f)
++		return 0;
++	*_from = (s32)ceilf(lo);
++	*_to = (s32)ceilf(hi);
++	return 1;
++}
++
++static void within(s32 *_box, const gli_gl_cache4 *_rect)
++{
++	const s32 x = (s32)_rect->v1, y = (s32)_rect->v2, w = (s32)_rect->v3, h = (s32)_rect->v4;
++	if (_box[0] < x) _box[0] = x;
++	if (_box[1] < y) _box[1] = y;
++	if (_box[2] > x + w) _box[2] = x + w;
++	if (_box[3] > y + h) _box[3] = y + h;
++}
++
++/* The colour part of a clear of the depth image, left for when it is looked
++ * at (gli_gl_owed). 0 where it has to be done now. */
++static int owe_clear(const gli_fb *_fb, const s32 *_box, const GLfloat *_color)
++{
++	const u32 texture = (u32)_fb->m_pTexture->name;
++	int i;
++	if (texture == 0 || _fb->m_FBO == 0 || g_owed.drawFbo != (u32)_fb->m_FBO)
++		return 0;
++	/* a game that looks at it (Conker, each frame) has it cleared here, and
++	 * is tried again two seconds on */
++	if (g_owed.wanted != 0) {
++		--g_owed.wanted;
++		return 0;
++	}
++	for (i = 0; i < 16; ++i)
++		if (g_owed.bound[i] == texture)
++			return 0;
++	/* (one owed before to less of the same is covered by this) */
++	if (g_owed.texture != 0 && !(g_owed.texture == texture && g_owed.fbo == (u32)_fb->m_FBO &&
++			_box[0] <= g_owed.box[0] && _box[1] <= g_owed.box[1] && _box[2] >= g_owed.box[2] && _box[3] >= g_owed.box[3]))
++		gli_gl_owed_pay();
++	g_owed.texture = texture;
++	g_owed.fbo = (u32)_fb->m_FBO;
++	memcpy(g_owed.box, _box, sizeof(g_owed.box));
++	memcpy(g_owed.color, _color, sizeof(g_owed.color));
++	return 1;
++}
++
++/* A rectangle of the fill mode as a clear: each frame starts with one of
++ * the colour and one of the depth, and a GPU that draws in tiles need then
++ * neither read what was there nor shade a pixel. 0 where it is not one. */
++static int fill_as_clear(gl_context *_c, const gli_draw_rects_params *_params)
++{
++	const gli_gl_cache *cache = &_c->cache;
++	const RectVertex *v = _params->vertices;
++	const gli_fb *fb = gli_fb_current_info();
++	gli_gl_cache4 scissor = cache->scissor;
++	GLfloat color[4];
++	s32 box[4], width, height;
++	int i, deep, whole, owed;
++
++	if (_params->texrect || _params->verticesCount != 4 || _params->mode != GLI_DM_TRIANGLE_STRIP ||
++			gDP.otherMode.cycleType != G_CYC_FILL || fb == NULL || fb->m_pTexture == NULL || _c->info.isGLES2 ||
++			!gli_glsl_keyed(_params->combiner) || config.frameBufferEmulation.N64DepthCompare != 0 ||
++			cache->enables[GLI_GL_ENABLE_BLEND].state != 0 || cache->enables[GLI_GL_ENABLE_SCISSOR_TEST].state != 1)
++		return 0;
++	/* what of the depth is written: nothing, or for the N64's depth image the
++	 * value its pixels have as a colour */
++	deep = cache->enables[GLI_GL_ENABLE_DEPTH_TEST].state != 0;
++	if (deep && cache->depthCompare.v != GL_ALWAYS)
++		return 0;
++	if (deep && cache->depthMask.v == 0)
++		deep = 0;
++	if (deep && (config.generalEmulation.enableFragmentDepthWrite == 0 || !gli_isCurrentColorImageDepthImage() ||
++			gli_isDepthCompareEnabled()))
++		return 0;
++	if (v[0].w != 1.0f || v[3].w != 1.0f || v[0].x != v[2].x || v[1].x != v[3].x || v[0].y != v[1].y || v[2].y != v[3].y)
++		return 0;
++	if (!covered(v[0].x, v[1].x, (s32)cache->viewport.v1, (s32)cache->viewport.v3, &box[0], &box[2]) ||
++			!covered(v[0].y, v[2].y, (s32)cache->viewport.v2, (s32)cache->viewport.v4, &box[1], &box[3]))
++		return 0;
++	within(box, &cache->viewport);
++	within(box, &cache->scissor);
++	if (box[0] < 0) box[0] = 0;
++	if (box[1] < 0) box[1] = 0;
++	if (box[2] <= box[0] || box[3] <= box[1])
++		return 0;
++	width = (s32)fb->m_pTexture->realWidth;
++	height = (s32)fb->m_pTexture->realHeight;
++	whole = box[0] == 0 && box[1] == 0 && box[2] >= width && box[3] >= height;
++	for (i = 0; i < 4; ++i) {
++		const f32 f = (&gDP.rectColor.r)[i];
++		color[i] = f > 0.0f ? (f < 1.0f ? f : 1.0f) : 0.0f;
++	}
++	owed = deep && owe_clear(fb, box, color);
++	if (!owed)
++		gli_gl_owed_to_target(g_owed.drawFbo);
++	/* The depth of the picture: all of it, or the GPU has to read the rest
++	 * back, the margins no game draws in and the rows past its height. */
++	if (deep && !whole && (box[2] - box[0]) * 8 >= width * 7 && (box[3] - box[1]) * 2 >= height) {
++		gli_gl_enable_set(&_c->cache.enables[GLI_GL_ENABLE_SCISSOR_TEST], 0);
++		glClearBufferfv(GL_DEPTH, 0, color);
++		gli_gl_enable_set(&_c->cache.enables[GLI_GL_ENABLE_SCISSOR_TEST], 1);
++		deep = 0;
++	}
++	if (owed && !deep)
++		return 1;
++	if (whole)
++		gli_gl_enable_set(&_c->cache.enables[GLI_GL_ENABLE_SCISSOR_TEST], 0);
++	else
++		gli_gl_cache_scissor(&_c->cache, box[0], box[1], box[2] - box[0], box[3] - box[1]);
++	if (!owed)
++		glClearBufferfv(GL_COLOR, 0, color);
++	if (deep)
++		glClearBufferfv(GL_DEPTH, 0, color);
++	if (whole)
++		gli_gl_enable_set(&_c->cache.enables[GLI_GL_ENABLE_SCISSOR_TEST], 1);
++	else
++		gli_gl_cache_scissor(&_c->cache, (s32)scissor.v1, (s32)scissor.v2, (s32)scissor.v3, (s32)scissor.v4);
++	return 1;
++}
++
  static void draw_rects(void *_p, const gli_draw_rects_params *_params)
  {
  	gli_gl_drawer *d = CTX(_p)->drawer;
 +	gliden64_gl_drawn();
++	if (fill_as_clear(CTX(_p), _params))
++		return;
++	gli_gl_owed_to_target(g_owed.drawFbo);
++	set_depth_range(CTX(_p), _params->combiner);
  	d->ops->draw_rects(d, _params);
  }
  
@@ -6929,14 +9212,69 @@ index 0881c16..d3403bc 100644
  {
  	gli_gl_drawer *d = CTX(_p)->drawer;
 +	gliden64_gl_drawn();
++	gli_gl_owed_to_target(g_owed.drawFbo);
++	set_depth_range(CTX(_p), gli_cmb.current);
  	d->ops->draw_line(d, _width, (struct SPVertex *)_vertices);
  }
  
+diff --git a/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/opengl_GLInfo.c b/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/opengl_GLInfo.c
+index b43491e..d0453b3 100644
+--- a/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/opengl_GLInfo.c
++++ b/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/opengl_GLInfo.c
+@@ -107,6 +107,12 @@ static void set_proc(void *_fn, void *_address)
+ 	memcpy(_fn, &_address, sizeof(_address));
+ }
+ 
++int gli_gl_depth_range_does(const gli_gl_info *_info)
++{
++	return !_info->isGLES2 && g_glDepthRangef != NULL && config.video.multisampling == 0 &&
++		!(_info->isGLESX && _info->noPerspective);
++}
++
+ void gli_gl_info_init(gli_gl_info *_info)
+ {
+ 	const char *strVersion = (const char *)glGetString(GL_VERSION);
+@@ -227,6 +233,12 @@ void gli_gl_info_init(gli_gl_info *_info)
+ 
+ 	_info->depthTexture = !_info->isGLES2 || has(_info, "GL_OES_depth_texture");
+ 	_info->noPerspective = has(_info, "GL_NV_shader_noperspective_interpolation");
++#ifdef HAVE_OPENGLES2
++	/* the N64's own depths only where nearly every draw has them from the
++	 * depth range: a shader writing them costs a small GPU too much */
++	if (!gli_gl_depth_range_does(_info))
++		config.generalEmulation.enableFragmentDepthWrite = 0;
++#endif
+ 
+ 	_info->fetch_depth = has(_info, "GL_ARM_shader_framebuffer_fetch_depth_stencil");
+ 	_info->texture_barrier = !_info->isGLESX && (numericVersion >= 45 || has(_info, "GL_ARB_texture_barrier"));
+diff --git a/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/opengl_GLInfo.h b/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/opengl_GLInfo.h
+index 8f76362..754aa98 100644
+--- a/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/opengl_GLInfo.h
++++ b/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/opengl_GLInfo.h
+@@ -59,6 +59,11 @@ typedef struct gli_gl_info
+ 	enum gli_gl_renderer renderer;
+ } gli_gl_info;
+ 
++/* whether a depth range can stand for the depths the shaders write: not
++ * where they write one a sample, nor where the near plane is done without
++ * in the shaders (GLES has no depth clamp) */
++int gli_gl_depth_range_does(const gli_gl_info *_info);
++
+ /* @_info for the current context, and the config's settings it cannot
+  * have changed to what it can */
+ void gli_gl_info_init(gli_gl_info *_info);
 diff --git a/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/opengl_UnbufferedDrawer.c b/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/opengl_UnbufferedDrawer.c
-index 4da402e..0757126 100644
+index 4da402e..e5b9969 100644
 --- a/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/opengl_UnbufferedDrawer.c
 +++ b/mupen64plus-video-gliden64/src/Graphics/OpenGLContext/opengl_UnbufferedDrawer.c
-@@ -33,10 +33,9 @@ static void draw_triangles(gli_gl_drawer *_drawer, const gli_draw_triangles_para
+@@ -1,5 +1,6 @@
+ #include <stdlib.h>
+ #include <Config.h>
++#include <gDP.h>
+ #include <gSP.h>
+ #include <gli_combiner.h>
+ #include "GLFunctions.h"
+@@ -33,10 +34,9 @@ static void draw_triangles(gli_gl_drawer *_drawer, const gli_draw_triangles_para
  	const SPVertex *v = _params->vertices;
  
  	attrib(d, GLI_TRI_ATTRIB_POSITION, 4, GL_FLOAT, sizeof(SPVertex), &v->x);
@@ -6950,8 +9288,16 @@ index 4da402e..0757126 100644
  	if (combiner->ops->usesTexture(combiner))
  		attrib(d, GLI_TRI_ATTRIB_TEXCOORD, 2, GL_FLOAT, sizeof(SPVertex), &v->s);
  	else
+@@ -76,6 +76,7 @@ static void draw_rects(gli_gl_drawer *_drawer, const gli_draw_rects_params *_par
+ 	gli_gl_attribs_enable(d->attribs, GLI_TRI_ATTRIB_COLOR, 0);
+ 	gli_gl_attribs_enable(d->attribs, GLI_TRI_ATTRIB_TEXCOORD, 0);
+ 	gli_gl_attribs_enable(d->attribs, GLI_TRI_ATTRIB_MODIFY, 0);
++	glVertexAttrib4fv(GLI_TRI_ATTRIB_COLOR, &gDP.rectColor.r);
+ 
+ 	glDrawArrays((GLenum)_params->mode, 0, _params->verticesCount);
+ }
 diff --git a/mupen64plus-video-gliden64/src/Graphics/VulkanContext/vk_ContextImpl.c b/mupen64plus-video-gliden64/src/Graphics/VulkanContext/vk_ContextImpl.c
-index b3c9424..abeb013 100644
+index b3c9424..e028e50 100644
 --- a/mupen64plus-video-gliden64/src/Graphics/VulkanContext/vk_ContextImpl.c
 +++ b/mupen64plus-video-gliden64/src/Graphics/VulkanContext/vk_ContextImpl.c
 @@ -1,6 +1,7 @@
@@ -7135,7 +9481,28 @@ index b3c9424..abeb013 100644
  	vkr_jitter(g_r, 0.0f, 0.0f);
  	vkr_writer(g_r, 0);
  }
-@@ -1619,7 +1694,8 @@ bool gliden64_vulkan_present(void)
+@@ -1481,11 +1556,18 @@ static void draw_rects(void *_p, const gli_draw_rects_params *_params)
+ {
+ 	/* made here and written once: what the GPU reads is slow to read back */
+ 	vkr_rect_vertex made[4];
+-	vkr_rect_vertex *ring = vkr_rect_reserve(g_r, _params->verticesCount);
+-	vkr_rect_vertex *dst = _params->verticesCount <= 4 ? made : ring;
++	vkr_rect_vertex *ring, *dst;
+ 	gliden64_upscaler_view view;
+ 	unsigned state = 0;
+ 	(void)_p;
++	if (!_params->texrect && _params->verticesCount == 4 && gDP.otherMode.cycleType == G_CYC_FILL
++			&& _params->mode == GLI_DM_TRIANGLE_STRIP && !upscaler_view(&view, &state)) {
++		target_written(s_drawn);
++		if (vkr_fill_whole(g_r, (const vkr_rect_vertex *)_params->vertices))
++			return;
++	}
++	ring = vkr_rect_reserve(g_r, _params->verticesCount);
++	dst = _params->verticesCount <= 4 ? made : ring;
+ 	memcpy(dst, _params->vertices, _params->verticesCount * sizeof(RectVertex));
+ 	if (!_params->texrect) {
+ 		/* GL reads the texture coordinates of such a rect as 0 */
+@@ -1619,7 +1701,8 @@ bool gliden64_vulkan_present(void)
  
  bool gliden64_vulkan_shown_again(unsigned _texture, const int *_dst, unsigned _look, bool _drawn, bool _same)
  {
@@ -7212,7 +9579,7 @@ index ffa4daa..81a3472 100644
  
     /* blending and depth clamp as dynamic state take them out of the pipeline
 diff --git a/mupen64plus-video-gliden64/src/Graphics/VulkanContext/vk_renderer.c b/mupen64plus-video-gliden64/src/Graphics/VulkanContext/vk_renderer.c
-index a1f12dd..065dac6 100644
+index a1f12dd..0def6f3 100644
 --- a/mupen64plus-video-gliden64/src/Graphics/VulkanContext/vk_renderer.c
 +++ b/mupen64plus-video-gliden64/src/Graphics/VulkanContext/vk_renderer.c
 @@ -10,6 +10,7 @@
@@ -7240,9 +9607,57 @@ index a1f12dd..065dac6 100644
  typedef struct vkr_fn
  {
  #define X(N) PFN_vk##N N;
-@@ -252,7 +263,8 @@ struct vkr_program
+@@ -98,6 +109,11 @@ typedef struct vkr_block
+ 
+ typedef struct vkr_alloc { int block; VkDeviceSize offset, size; } vkr_alloc;
+ 
++/* PixelTether: what an image was cleared to: @all, and @box of it, if it is
++ * not empty, to @in after that. @keep: not cleared, but for the box */
++typedef struct vkr_box { int x0, y0, x1, y1; } vkr_box;
++typedef struct vkr_cleared { VkClearValue all, in; vkr_box box; int keep; } vkr_cleared;
++
+ typedef struct vkr_image
+ {
+    VkImage     image;
+@@ -115,6 +131,11 @@ typedef struct vkr_image
+    VkSampler   sampler;
+    int         mag, min, mip, wrap_s, wrap_t;
+    float       max_lod, aniso;
++   uint8_t     pending;      /* PixelTether: @cleared is what it holds, not written to it yet (image_settle) */
++   uint8_t     plain;        /* all of it out of @drawn is @base */
++   vkr_cleared cleared;
++   VkClearValue base;
++   vkr_box     drawn;
+    unsigned    writer;       /* the image of who wrote its pixels, once drawn into so */
+ } vkr_image;
+ 
+@@ -168,7 +189,9 @@ typedef struct vkr_fbo
+ 
+ 
+ /* rp_ro: the same pass with its depth read only, for draws that sample it */
+-typedef struct vkr_rp { VkFormat color, depth; uint32_t samples; int writer; VkRenderPass rp, rp_ro; } vkr_rp;
++typedef struct vkr_rp { VkFormat color, depth; uint32_t samples; int writer; VkRenderPass rp, rp_ro;
++   VkRenderPass rp_clear[4]; /* PixelTether: the same, begun by clearing the colour (1), the depth (2) */
++} vkr_rp;
+ 
+ typedef struct vkr_sampler_entry { uint32_t key; float max_lod; float aniso; VkSampler s; } vkr_sampler_entry;
+ 
+@@ -224,6 +247,8 @@ typedef struct vkr_frame
+    VkFramebuffer   win_fb;
+    unsigned        win_w, win_h;
+    VkImageLayout   win_layout;
++   int             win_pending; /* as vkr_image's */
++   vkr_cleared     win_cleared;
+    /* what set_image() is given of it: the frontend keeps the pointer, and
+     * reads it at video_refresh and again for every frame duped after */
+    struct retro_vulkan_image handed;
+@@ -251,8 +276,12 @@ struct vkr_program
+    float special[4];
     /* only the worker reads and writes this once it is queued */
     VkShaderModule fs;
++   VkShaderModule light[VKR_LIGHT_KINDS]; /* PixelTether: of a combiner, by what it goes without; [0] is not used */
++   uint8_t    noisy;      /* its combiner has the noise as an input */
++   uint8_t    may;        /* what the values last sent allow (VKR_LIGHT_*) */
     /* the values last written to the ring this frame */
 -   const CombinerValues *slot;
 +   void      *slot;       /* what was sent there, slot_bytes of it */
@@ -7250,7 +9665,41 @@ index a1f12dd..065dac6 100644
     uint32_t   slot_stamp;
     uint32_t   slot_offset;
     int        has_slot;
-@@ -389,6 +401,9 @@ struct vkr_renderer
+@@ -303,6 +332,7 @@ typedef struct pipe_state
+    unsigned cull : 2, depth_test : 1, depth_write : 1, depth_cmp : 2, strip : 1;
+    /* the colour or the alpha not written (vkr_color_mask) */
+    unsigned no_rgb : 1, no_alpha : 1;
++   unsigned scaled : 1; /* PixelTether: vkr_shader_config's scaled_depth */
+ } pipe_state;
+ 
+ struct vkr_renderer
+@@ -328,6 +358,7 @@ struct vkr_renderer
+    /* the vertex shaders of the generic and special pipelines: vs, or, with
+     * folded, ones that are told what those have not */
+    VkShaderModule fixed_vs[VKR_VS_COUNT];
++   VkShaderModule scaled_vs[2]; /* PixelTether: of triangles and rects, the worker's own */
+    int folded;
+    VkShaderModule special_fs[VKR_FS_COUNT];
+    VkBuffer unused;
+@@ -373,6 +404,17 @@ struct vkr_renderer
+    unsigned n_fills;
+    uint32_t fill_batch;
+    int pass_open;
++   /* PixelTether: the open pass is not recorded until something is drawn in it.
++    * What is cleared whole before that is cleared as it begins: a tiled GPU
++    * then reads nothing from RAM for it. One nothing came to is left out */
++   int pass_lazy;
++   unsigned lazy_clears;      /* 1 the colour, 2 the depth */
++   int lazy_rp;               /* of rps, -1 for one with no clearing kind */
++   vkr_image *lazy_c, *lazy_d; /* its attachments; neither is the window */
++   VkRenderPassBeginInfo lazy_info;
++   vkr_cleared lazy_color, lazy_depth;
++   vkr_box scissor_box;       /* what the scissor lets through */
++   int depth_drawn;           /* the open pass's depth has it in its drawn box */
+    int depth_ro;              /* the next pass reads its depth attachment as a texture */
+    int pass_depth_ro;         /* the open pass does */
+    VkRenderPass depth_resolve_rp;  /* MSAA depth into single sampled, sample zero */
+@@ -389,6 +431,9 @@ struct vkr_renderer
     /* pipelines */
     pipe_entry *pipes;
     rdp_worker_t *worker;
@@ -7260,7 +9709,15 @@ index a1f12dd..065dac6 100644
     pipe_job *jobs;
     mpsc_stack_t job_free_returned;
     mpsc_stack_node_t *job_free;
-@@ -417,6 +432,8 @@ struct vkr_renderer
+@@ -401,6 +446,7 @@ struct vkr_renderer
+    /* state */
+    pipe_state st;
+    int enable[5];
++   int no_light;              /* PixelTether, tests: GLIDEN64_VULKAN_NO_LIGHT, the VKR_LIGHT_* to leave alone */
+    int depth_clamp, clip;
+    int depth_write_on, cull_mode, depth_cmp;
+    VkViewport viewport;
+@@ -417,6 +463,8 @@ struct vkr_renderer
     VkDescriptorSet bound_set;
     uint32_t bound_set_offset;
     int push_clip_sent;
@@ -7269,7 +9726,7 @@ index a1f12dd..065dac6 100644
     /* the next triangles' jitter in pixels, and what the shader has */
     float jitter[2];
     float push_jitter[2];
-@@ -443,6 +460,9 @@ struct vkr_renderer
+@@ -443,6 +491,9 @@ struct vkr_renderer
     VkDeviceSize vb_offset, ib_offset, vb_base;
     int vb_valid, ib_valid;
     uint32_t first_vertex, first_index;
@@ -7279,7 +9736,368 @@ index a1f12dd..065dac6 100644
     int topology; /* the one set in this command buffer, or -1 */
     /* vkr_vertex_open's room: where it ends, in which frame's ring */
     VkDeviceSize open_at, open_end;
-@@ -2022,7 +2042,7 @@ static int window_image(vkr_renderer *r, vkr_frame *f)
+@@ -912,10 +963,168 @@ static void frame_begin(vkr_renderer *r)
+    r->serial++;
+ }
+ 
++static void storage_barrier(vkr_renderer *r, int in_pass);
++
++/* The box of what was cleared, in the pass that began by clearing the rest */
++static void clear_box(vkr_renderer *r, VkImageAspectFlags aspect, const vkr_cleared *c)
++{
++   VkClearAttachment a;
++   VkClearRect rect;
++   if (c->box.x1 <= c->box.x0)
++      return;
++   memset(&a, 0, sizeof(a));
++   memset(&rect, 0, sizeof(rect));
++   a.aspectMask = aspect;
++   a.clearValue = c->in;
++   rect.rect.offset.x = c->box.x0;
++   rect.rect.offset.y = c->box.y0;
++   rect.rect.extent.width = (uint32_t)(c->box.x1 - c->box.x0);
++   rect.rect.extent.height = (uint32_t)(c->box.y1 - c->box.y0);
++   rect.layerCount = 1;
++   F(CmdClearAttachments)(r->cmd, 1, &a, 1, &rect);
++}
++
++static void image_plain(vkr_image *i, const VkClearValue *v)
++{
++   i->plain = 1;
++   i->base = *v;
++   memset(&i->drawn, 0, sizeof(i->drawn));
++}
++
++/* Something may be drawn into the open pass's images within the box */
++static void image_drawn(vkr_image *i, int x0, int y0, int x1, int y1)
++{
++   if (!i || !i->plain || x1 <= x0 || y1 <= y0)
++      return;
++   if (i->drawn.x1 <= i->drawn.x0)
++   {
++      i->drawn.x0 = x0; i->drawn.y0 = y0; i->drawn.x1 = x1; i->drawn.y1 = y1;
++      return;
++   }
++   if (x0 < i->drawn.x0) i->drawn.x0 = x0;
++   if (y0 < i->drawn.y0) i->drawn.y0 = y0;
++   if (x1 > i->drawn.x1) i->drawn.x1 = x1;
++   if (y1 > i->drawn.y1) i->drawn.y1 = y1;
++}
++
++/* PixelTether: the pass that is open is really begun */
++static void pass_record(vkr_renderer *r)
++{
++   VkClearValue v[3];
++   if (!r->pass_lazy)
++      return;
++   r->pass_lazy = 0;
++   storage_barrier(r, 0);
++   if (r->lazy_clears)
++   {
++      /* (never with writers: the depth follows the colour, if there is one) */
++      const vkr_rp *p = &r->rps[r->lazy_rp];
++      unsigned n = 0;
++      if (p->color != VK_FORMAT_UNDEFINED)
++         v[n++] = r->lazy_color.all;
++      if (p->depth != VK_FORMAT_UNDEFINED)
++         v[n++] = r->lazy_depth.all;
++      const unsigned whole = (r->lazy_clears & 1 && !r->lazy_color.keep ? 1u : 0u)
++         | (r->lazy_clears & 2 && !r->lazy_depth.keep ? 2u : 0u);
++      if (whole)
++      {
++         r->lazy_info.renderPass = p->rp_clear[whole];
++         r->lazy_info.clearValueCount = n;
++         r->lazy_info.pClearValues = v;
++      }
++   }
++   F(CmdBeginRenderPass)(r->cmd, &r->lazy_info, VK_SUBPASS_CONTENTS_INLINE);
++   if (r->lazy_clears & 1)
++      clear_box(r, VK_IMAGE_ASPECT_COLOR_BIT, &r->lazy_color);
++   if (r->lazy_clears & 2)
++      clear_box(r, VK_IMAGE_ASPECT_DEPTH_BIT, &r->lazy_depth);
++   r->lazy_clears = 0;
++}
++
++/* Whether a clear of all of the target goes into the pass's beginning */
++static int lazy_clear(vkr_renderer *r, unsigned what, const VkClearValue *v)
++{
++   if (!r->pass_lazy || r->lazy_rp < 0 || r->rps[r->lazy_rp].rp_clear[what] == VK_NULL_HANDLE)
++      return 0;
++   {
++      vkr_cleared *c = what == 1 ? &r->lazy_color : &r->lazy_depth;
++      vkr_image *i = what == 1 ? r->lazy_c : r->lazy_d;
++      r->lazy_clears |= what;
++      memset(c, 0, sizeof(*c));
++      c->all = *v;
++      if (i)
++         image_plain(i, v);
++   }
++   return 1;
++}
++
++static int box_in(const vkr_box *a, const vkr_box *b)
++{
++   return a->x1 <= a->x0 || (a->x0 >= b->x0 && a->y0 >= b->y0 && a->x1 <= b->x1 && a->y1 <= b->y1);
++}
++
++/* Whether @b of an attachment can be cleared as the pass begins: what was so
++ * already is in there */
++static int lazy_boxed(const vkr_renderer *r, unsigned what, const vkr_box *b)
++{
++   const vkr_cleared *c = what == 1 ? &r->lazy_color : &r->lazy_depth;
++   return (what == 1 ? r->lazy_c : r->lazy_d) && (!(r->lazy_clears & what) || box_in(&c->box, b));
++}
++
++static void lazy_clear_box(vkr_renderer *r, unsigned what, const VkClearValue *v, const vkr_box *b)
++{
++   vkr_cleared *c = what == 1 ? &r->lazy_color : &r->lazy_depth;
++   vkr_image *i = what == 1 ? r->lazy_c : r->lazy_d;
++   if (!(r->lazy_clears & what))
++   {
++      c->keep = 1;
++      memset(&c->all, 0, sizeof(c->all));
++   }
++   if (i->plain && box_in(&i->drawn, b))
++   {
++      /* nothing but the one value is around it: nothing is read for that */
++      c->keep = 0;
++      c->all = i->base;
++      i->drawn = *b;
++   }
++   else if (i->plain)
++      image_drawn(i, b->x0, b->y0, b->x1, b->y1);
++   r->lazy_clears |= what;
++   c->in  = *v;
++   c->box = *b;
++}
++
+ static void end_pass(vkr_renderer *r)
+ {
+    if (!r->pass_open)
+       return;
++   if (r->pass_lazy)
++   {
++      /* nothing was drawn: what was cleared stays with the images until it is
++       * asked for, and is never written if they are cleared again before */
++      if (r->lazy_clears & 1)
++      {
++         if (r->lazy_c)
++         {
++            r->lazy_c->pending = 1;
++            r->lazy_c->cleared = r->lazy_color;
++         }
++         else
++         {
++            r->f->win_pending = 1;
++            r->f->win_cleared = r->lazy_color;
++         }
++      }
++      if (r->lazy_clears & 2)
++      {
++         r->lazy_d->pending = 1;
++         r->lazy_d->cleared = r->lazy_depth;
++      }
++      r->lazy_clears = 0;
++      r->pass_lazy = r->pass_open = 0;
++      return;
++   }
++   pass_record(r);
+    F(CmdEndRenderPass)(r->cmd);
+    r->pass_open = 0;
+ }
+@@ -1037,6 +1246,15 @@ static void fills_record(vkr_renderer *r)
+    r->fill_batch++;
+ }
+ 
++/* (a multisampled colour is not cleared by a transfer) */
++static void image_zeroed(vkr_image *i, int zeroed)
++{
++   VkClearValue none;
++   memset(&none, 0, sizeof(none));
++   image_plain(i, &none);
++   i->plain = zeroed && i->levels == 1 && (i->samples <= 1 || i->is_depth);
++}
++
+ /* Ahead of the draws, @i written as @copy says, or cleared: read as a texture
+  * from then on. A clear all of which is written over is not made. */
+ static void fill_add(vkr_renderer *r, vkr_image *i, const VkBufferImageCopy *copy)
+@@ -1067,6 +1285,7 @@ static void fill_add(vkr_renderer *r, vkr_image *i, const VkBufferImageCopy *cop
+    if (copy)
+       f->copy = *copy;
+    i->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
++   image_zeroed(i, !copy);
+ }
+ 
+ /* ---- ring ---- */
+@@ -1094,8 +1313,12 @@ static void *ring_reserve(vkr_renderer *r, VkDeviceSize bytes, VkDeviceSize alig
+ }
+ 
+ /* ---- images ---- */
++static void end_pass(vkr_renderer *r);
++static void image_settle(vkr_renderer *r, vkr_image *i);
++
+ static void ensure_layout(vkr_renderer *r, vkr_image *i, VkImageLayout l)
+ {
++   image_settle(r, i);
+    if (i->layout == l)
+       return;
+    end_pass(r);
+@@ -1108,6 +1331,83 @@ static int get_render_pass(vkr_renderer *r, VkFormat color, VkFormat depth, uint
+ static int render_pass_of(vkr_renderer *r, VkFormat color, VkFormat depth, uint32_t samples, int writer);
+ static void end_pass(vkr_renderer *r);
+ 
++/* What an image was cleared to is written to it now. (It is in the layout it
++ * was cleared in: nothing changes that before this) */
++static void pending_record(vkr_renderer *r, VkFramebuffer fb, int rp, unsigned what, unsigned w, unsigned h,
++      const vkr_cleared *c)
++{
++   VkRenderPassBeginInfo info;
++   memset(&info, 0, sizeof(info));
++   info.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
++   info.renderPass = c->keep ? r->rps[rp].rp : r->rps[rp].rp_clear[what];
++   info.framebuffer = fb;
++   info.renderArea.extent.width = w;
++   info.renderArea.extent.height = h;
++   info.clearValueCount = 1;
++   info.pClearValues = &c->all;
++   F(CmdBeginRenderPass)(r->cmd, &info, VK_SUBPASS_CONTENTS_INLINE);
++   clear_box(r, what == 1 ? VK_IMAGE_ASPECT_COLOR_BIT : VK_IMAGE_ASPECT_DEPTH_BIT, c);
++   F(CmdEndRenderPass)(r->cmd);
++}
++
++static vkr_fbc *fbc_get(vkr_renderer *r, unsigned kind, VkRenderPass rp, uint32_t rp_index,
++      VkImageView a, VkImageView b, VkImageView c, unsigned w, unsigned h);
++
++/* The pass an image is cleared by alone, -1 for none */
++static int pending_pass(vkr_renderer *r, const vkr_image *i)
++{
++   const int was = r->prewarmed;
++   int rp;
++   r->prewarmed = 0; /* (no pipeline is built for it) */
++   rp = i->is_depth ? render_pass_of(r, VK_FORMAT_UNDEFINED, i->format, i->samples, 0)
++      : render_pass_of(r, i->format, VK_FORMAT_UNDEFINED, i->samples, 0);
++   r->prewarmed = was;
++   return rp < 0 || r->rps[rp].rp_clear[i->is_depth ? 2 : 1] == VK_NULL_HANDLE ? -1 : rp;
++}
++
++static void image_settle(vkr_renderer *r, vkr_image *i)
++{
++   int rp;
++   vkr_fbc *e;
++   if (r->pass_lazy && ((r->lazy_clears & 1 && r->lazy_c == i) || (r->lazy_clears & 2 && r->lazy_d == i)))
++      end_pass(r);
++   if (!i->pending)
++      return;
++   end_pass(r);
++   i->pending = 0;
++   if ((rp = pending_pass(r, i)) < 0)
++      return;
++   e = fbc_get(r, FBC_DRAW, r->rps[rp].rp, (uint32_t)rp, i->is_depth ? VK_NULL_HANDLE : i->view,
++         i->is_depth ? i->view : VK_NULL_HANDLE, VK_NULL_HANDLE, i->w, i->h);
++   if (!e)
++      return;
++   pending_record(r, e->fb, rp, i->is_depth ? 2 : 1, i->w, i->h, &i->cleared);
++   i->used_serial = r->serial;
++}
++
++static void window_settle(vkr_renderer *r)
++{
++   vkr_frame *f = r->f;
++   end_pass(r);
++   if (!f->win_pending)
++      return;
++   f->win_pending = 0;
++   pending_record(r, f->win_fb, get_render_pass(r, r->window_format, VK_FORMAT_UNDEFINED, 1), 1,
++         f->win_w, f->win_h, &f->win_cleared);
++}
++
++/* An attachment's layout, without writing what it was cleared to where the
++ * pass to begin can (@keep) */
++static void attachment_layout(vkr_renderer *r, vkr_image *i, VkImageLayout l, int keep)
++{
++   const uint8_t pending = i->pending;
++   if (keep)
++      i->pending = 0;
++   ensure_layout(r, i, l);
++   if (keep)
++      i->pending = pending;
++}
++
+ static vkr_fbc *fbc_find(vkr_renderer *r, unsigned kind, VkImageView a, VkImageView b, VkImageView c)
+ {
+    unsigned e;
+@@ -1283,6 +1583,7 @@ static void destroy_image_now(vkr_renderer *r, vkr_image *i)
+ {
+    const int kept = stock_put(r, i);
+    forget_framebuffers_of(r, i, !kept);
++   i->pending = 0;
+    if (kept)
+    {
+       i->view = VK_NULL_HANDLE;
+@@ -1311,6 +1612,7 @@ static void image_zero(vkr_renderer *r, vkr_image *i, VkCommandBuffer cmd)
+    image_barrier(r, cmd, i->image, aspect_of(i), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+          VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    i->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
++   image_zeroed(i, 1);
+ }
+ 
+ static int image_make(vkr_renderer *r, vkr_image *i, int fmt, unsigned samples,
+@@ -1415,6 +1717,7 @@ static int image_make(vkr_renderer *r, vkr_image *i, int fmt, unsigned samples,
+    i->is_depth = (uint8_t)depth;
+    i->fmt = fmt;
+    i->layout = VK_IMAGE_LAYOUT_UNDEFINED;
++   i->pending = 0;
+    i->used_serial = 0;
+    i->fill_batch = r->fill_batch - 1;
+ 
+@@ -1553,9 +1856,13 @@ static void upload(vkr_renderer *r, vkr_image *i, unsigned level, unsigned x, un
+    VkDeviceSize offset;
+    VkBufferImageCopy c;
+    VkCommandBuffer cmd;
+-   int in_this_cmd = i->used_serial == r->serial;
++   int in_this_cmd;
+    const uint8_t *from = (const uint8_t*)data;
+ 
++   image_settle(r, i);
++   i->plain = 0;
++   in_this_cmd = i->used_serial == r->serial;
++
+    /* decoded in place: it is in the ring already */
+    if (from >= r->f->ring_map && from < r->f->ring_map + RING_BYTES)
+       offset = (VkDeviceSize)(from - r->f->ring_map);
+@@ -1972,6 +2279,21 @@ static int render_pass_of(vkr_renderer *r, VkFormat color, VkFormat depth, uint3
+    if (F(CreateRenderPass)(r->device, &info, NULL, &r->rps[r->n_rps].rp) != VK_SUCCESS)
+       return -1;
+    r->rps[r->n_rps].rp_ro = VK_NULL_HANDLE;
++   memset(r->rps[r->n_rps].rp_clear, 0, sizeof(r->rps[r->n_rps].rp_clear));
++   for (i = 1; i < 4 && !writer; i++)
++   {
++      /* (only how it begins differs: compatible too. One that is not made is done without) */
++      if (((i & 1) && color == VK_FORMAT_UNDEFINED) || ((i & 2) && depth == VK_FORMAT_UNDEFINED))
++         continue;
++      if (color != VK_FORMAT_UNDEFINED)
++         att[0].loadOp = i & 1 ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
++      if (depth != VK_FORMAT_UNDEFINED)
++         att[n - 1].loadOp = i & 2 ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
++      if (F(CreateRenderPass)(r->device, &info, NULL, &r->rps[r->n_rps].rp_clear[i]) != VK_SUCCESS)
++         r->rps[r->n_rps].rp_clear[i] = VK_NULL_HANDLE;
++   }
++   for (i = 0; i < n; i++)
++      att[i].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    if (depth != VK_FORMAT_UNDEFINED)
+    {
+       /* compatible with the pass above: the same framebuffers and pipelines */
+@@ -1983,6 +2305,9 @@ static int render_pass_of(vkr_renderer *r, VkFormat color, VkFormat depth, uint3
+       if (F(CreateRenderPass)(r->device, &info, NULL, &r->rps[r->n_rps].rp_ro) != VK_SUCCESS)
+       {
+          F(DestroyRenderPass)(r->device, r->rps[r->n_rps].rp, NULL);
++         for (i = 1; i < 4; i++)
++            if (r->rps[r->n_rps].rp_clear[i] != VK_NULL_HANDLE)
++               F(DestroyRenderPass)(r->device, r->rps[r->n_rps].rp_clear[i], NULL);
+          return -1;
+       }
+    }
+@@ -2022,7 +2347,7 @@ static int window_image(vkr_renderer *r, vkr_frame *f)
     memset(&info, 0, sizeof(info));
     info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
     info.imageType = VK_IMAGE_TYPE_2D;
@@ -7288,7 +10106,7 @@ index a1f12dd..065dac6 100644
     info.extent.width = r->window_w;
     info.extent.height = r->window_h;
     info.extent.depth = 1;
-@@ -2032,7 +2052,7 @@ static int window_image(vkr_renderer *r, vkr_frame *f)
+@@ -2032,7 +2357,7 @@ static int window_image(vkr_renderer *r, vkr_frame *f)
     info.tiling = VK_IMAGE_TILING_OPTIMAL;
     info.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT
        | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
@@ -7297,7 +10115,24 @@ index a1f12dd..065dac6 100644
     if (rp < 0 || F(CreateImage)(r->device, &info, NULL, &image) != VK_SUCCESS)
        return 0;
     F(GetImageMemoryRequirements)(r->device, image, &req);
-@@ -2203,7 +2223,7 @@ static int begin_pass(vkr_renderer *r)
+@@ -2087,6 +2412,7 @@ static int window_image(vkr_renderer *r, vkr_frame *f)
+    f->win_w = r->window_w;
+    f->win_h = r->window_h;
+    f->win_layout = VK_IMAGE_LAYOUT_UNDEFINED;
++   f->win_pending = 0;
+    return 1;
+ }
+ 
+@@ -2192,6 +2518,8 @@ static int begin_pass(vkr_renderer *r)
+    if (r->pass_open)
+       return 1;
+    r->pass_writer = 0;
++   r->lazy_c = r->lazy_d = NULL;
++   r->lazy_clears = 0;
+    memset(&info, 0, sizeof(info));
+    if (r->draw_fbo == 0)
+    {
+@@ -2203,12 +2531,18 @@ static int begin_pass(vkr_renderer *r)
           image_barrier(r, r->cmd, f->win_image, VK_IMAGE_ASPECT_COLOR_BIT, f->win_layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
           f->win_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
        }
@@ -7306,7 +10141,163 @@ index a1f12dd..065dac6 100644
        r->st.rp = (unsigned)idx;
        rp = r->rps[idx].rp;
        fb = f->win_fb;
-@@ -2772,7 +2792,11 @@ static int pipe_queue(vkr_renderer *r, pipe_entry *e, vkr_program *p,
+       w = f->win_w;
+       h = f->win_h;
++      if (f->win_pending)
++      {
++         f->win_pending = 0;
++         r->lazy_color = f->win_cleared;
++         r->lazy_clears = 1;
++      }
+    }
+    else
+    {
+@@ -2216,6 +2550,7 @@ static int begin_pass(vkr_renderer *r)
+       vkr_image *c = o->color ? &r->images[o->color] : NULL;
+       vkr_image *d = o->depth ? &r->images[o->depth] : NULL;
+       vkr_image *wr;
++      int keep;
+       if (c && c->image == VK_NULL_HANDLE)
+          c = NULL;
+       if (d && d->image == VK_NULL_HANDLE)
+@@ -2223,6 +2558,7 @@ static int begin_pass(vkr_renderer *r)
+       if (!c && !d)
+          return 0;
+       wr = writer_image(r, c);
++      keep = !wr && !r->depth_ro;
+       if (wr)
+       {
+          ensure_layout(r, wr, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+@@ -2231,13 +2567,13 @@ static int begin_pass(vkr_renderer *r)
+       r->pass_writer = wr != NULL;
+       if (c)
+       {
+-         ensure_layout(r, c, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
++         attachment_layout(r, c, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, keep);
+          c->used_serial = r->serial;
+       }
+       if (d)
+       {
+-         ensure_layout(r, d, r->depth_ro ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+-               : VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
++         attachment_layout(r, d, r->depth_ro ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
++               : VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, keep);
+          d->used_serial = r->serial;
+       }
+       if (o->fb == VK_NULL_HANDLE)
+@@ -2271,14 +2607,41 @@ static int begin_pass(vkr_renderer *r)
+       fb = o->fb;
+       w = o->w;
+       h = o->h;
++      r->lazy_c = c;
++      r->lazy_d = d;
++      if (keep && ((c && c->pending) || (d && d->pending)))
++      {
++         const unsigned what = (c && c->pending ? 1u : 0u) | (d && d->pending ? 2u : 0u);
++         if (r->rps[o->rp_index].rp_clear[what] != VK_NULL_HANDLE && (!c || (c->w == w && c->h == h))
++               && (!d || (d->w == w && d->h == h)))
++         {
++            if (what & 1)
++               r->lazy_color = c->cleared;
++            if (what & 2)
++               r->lazy_depth = d->cleared;
++            if (c)
++               c->pending = 0;
++            if (d)
++               d->pending = 0;
++            r->lazy_clears = what;
++         }
++         else
++         {
++            if (c)
++               image_settle(r, c);
++            if (d)
++               image_settle(r, d);
++         }
++      }
+    }
+-   storage_barrier(r, 0);
+    info.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+    info.renderPass = rp;
+    info.framebuffer = fb;
+    info.renderArea.extent.width = w;
+    info.renderArea.extent.height = h;
+-   F(CmdBeginRenderPass)(r->cmd, &info, VK_SUBPASS_CONTENTS_INLINE);
++   r->lazy_info = info;
++   r->lazy_rp = r->pass_writer || rp != r->rps[r->st.rp].rp ? -1 : (int)r->st.rp;
++   r->pass_lazy = 1;
+    r->pass_open = 1;
+    r->pass_depth_ro = r->depth_ro;
+    r->dirty |= D_VIEWPORT | D_SCISSOR;
+@@ -2360,6 +2723,13 @@ static void flush_dynamic(vkr_renderer *r)
+          s.offset.y = 0;
+       }
+       F(CmdSetScissor)(r->cmd, 0, 1, &s);
++      r->scissor_box.x0 = s.offset.x;
++      r->scissor_box.y0 = s.offset.y;
++      r->scissor_box.x1 = s.offset.x + (int)s.extent.width;
++      r->scissor_box.y1 = s.offset.y + (int)s.extent.height;
++      r->depth_drawn = 0;
++      if (r->draw_fbo)
++         image_drawn(r->lazy_c, r->scissor_box.x0, r->scissor_box.y0, r->scissor_box.x1, r->scissor_box.y1);
+    }
+ scissor_done:
+    if (r->dirty & D_BIAS)
+@@ -2702,15 +3072,48 @@ static void pipeline_work(void *user, mpsc_stack_node_t *node)
+    }
+    else
+    {
+-      if (p->fs == VK_NULL_HANDLE)
++      pipe_state s;
++      VkShaderModule *fs;
++      memset(&s, 0, sizeof(s));
++      memcpy(&s, &job->key, sizeof(s) < sizeof(job->key) ? sizeof(s) : sizeof(job->key));
++      fs = s.kind ? &p->light[s.kind] : &p->fs;
++      if (*fs == VK_NULL_HANDLE)
+       {
+          unsigned count = 0;
+-         const uint32_t *words = vkr_write_combiner(&r->worker_spv, &r->cfg, &p->desc, 0, &count);
++         const uint32_t *words;
++         vkr_shader_config cfg = r->cfg;
++         if (s.kind & VKR_LIGHT_DEPTH)
++            cfg.fragment_depth_write = 0;
++         if (s.kind & VKR_LIGHT_KEEPS)
++            cfg.no_kill = 1;
++         if (s.kind & VKR_LIGHT_QUIET)
++            cfg.noise = 0;
++         words = vkr_write_combiner(&r->worker_spv, &cfg, &p->desc, 0, &count);
+          if (words)
+-            p->fs = make_module(r, words, count);
++            *fs = make_module(r, words, count);
++      }
++      if (*fs != VK_NULL_HANDLE)
++      {
++         const int shape = p->rect ? VKR_VS_RECT : VKR_VS_TRIANGLE;
++         VkShaderModule vs = r->vs[shape];
++         if (s.scaled)
++         {
++            VkShaderModule *to = &r->scaled_vs[p->rect ? 1 : 0];
++            if (*to == VK_NULL_HANDLE)
++            {
++               unsigned count = 0;
++               const uint32_t *words;
++               vkr_shader_config cfg = r->cfg;
++               cfg.scaled_depth = 1;
++               words = vkr_write_vertex(&r->worker_spv, &cfg, shape, &count);
++               if (words)
++                  *to = make_module(r, words, count);
++            }
++            vs = *to;
++         }
++         if (vs != VK_NULL_HANDLE)
++            pipe = build_pipeline(r, vs, *fs, job->key);
+       }
+-      if (p->fs != VK_NULL_HANDLE)
+-         pipe = build_pipeline(r, r->vs[p->rect ? VKR_VS_RECT : VKR_VS_TRIANGLE], p->fs, job->key);
+    }
+ 
+    /* published in its own entry, the moment it exists */
+@@ -2772,7 +3175,11 @@ static int pipe_queue(vkr_renderer *r, pipe_entry *e, vkr_program *p,
     job->key = key;
     retro_atomic_store_release_int(&e->status, PS_PENDING);
     retro_atomic_fetch_add_int(&r->job_count, 1);
@@ -7319,7 +10310,141 @@ index a1f12dd..065dac6 100644
     return 1;
  }
  
-@@ -3209,6 +3233,29 @@ static void set_topology(vkr_renderer *r, int topology)
+@@ -2807,8 +3214,63 @@ static VkPipeline fixed_pipeline(vkr_renderer *r, uint32_t prog, VkShaderModule
+    return VK_NULL_HANDLE;
+ }
+ 
++/* PixelTether: what this draw's shader goes without, and the depths the
++ * viewport then goes from and to. The shader writes clamp((2z - 1) * scale +
++ * offset), which is what a viewport from offset - scale to offset + scale does,
++ * or the primitive's own depth, which one without a height does. */
++static unsigned light_kind(const vkr_renderer *r, const vkr_program *p, float *lo, float *hi, int *scaled)
++{
++   const CombinerValues *v = (const CombinerValues*)p->slot;
++   unsigned may = p->may & ~(unsigned)r->no_light;
++   *lo = 0.f;
++   *hi = 1.f;
++   *scaled = 0;
++   if (!p->has_slot || p->slot_bytes != sizeof(CombinerValues))
++      return 0;
++   if (!r->cfg.fragment_depth_write)
++      return may & ~VKR_LIGHT_DEPTH;
++   if (!(may & VKR_LIGHT_DEPTH))
++      return may & VKR_LIGHT_QUIET; /* hidden or not it is shaded, test or none */
++   if (r->rps[r->st.rp].depth == VK_FORMAT_UNDEFINED
++         || (!r->enable[VKR_CAP_DEPTH_TEST] && (!r->depth_write_on || r->depth_ro)))
++      return may; /* no depth is asked for, nor left */
++   if (v->depthSource)
++   {
++      /* (a bias is added to the rasterizer's depth, not to the shader's) */
++      if (r->enable[VKR_CAP_POLY_OFFSET] || !r->depth_clamp)
++         return may & VKR_LIGHT_QUIET;
++      *lo = *hi = v->primDepth;
++   }
++   else
++   {
++      *lo = v->depthScale[1] - v->depthScale[0];
++      *hi = v->depthScale[1] + v->depthScale[0];
++   }
++   if (!(*lo >= 0.f && *lo <= 1.f && *hi >= 0.f && *hi <= 1.f))
++   {
++      *lo = 0.f;
++      *hi = 1.f;
++      if (v->depthSource || !r->depth_clamp)
++         return may & VKR_LIGHT_QUIET;
++      *scaled = 1; /* no viewport has such a range (Turok 2: -1 to 1, the rest cut off) */
++   }
++   return may;
++}
++
++/* (D_VIEWPORT has been seen to: this is for the depths alone) */
++static void viewport_depths(vkr_renderer *r, float lo, float hi)
++{
++   if (r->viewport.minDepth == lo && r->viewport.maxDepth == hi)
++      return;
++   r->viewport.minDepth = lo;
++   r->viewport.maxDepth = hi;
++   r->dirty |= D_VIEWPORT;
++   flush_dynamic(r);
++}
++
+ static int bind_for_draw(vkr_renderer *r, int rect, int lines, int strip)
+ {
++   float lo = 0.f, hi = 1.f;
+    vkr_program *p = r->current;
+    VkPipeline pipe = VK_NULL_HANDLE;
+    vkr_push push;
+@@ -2864,12 +3326,39 @@ static int bind_for_draw(vkr_renderer *r, int rect, int lines, int strip)
+    }
+    else
+    {
+-      pipe_entry *e = pipe_lookup(r, p->id, key);
+-      int status = e ? retro_atomic_load_acquire_int(&e->status) : PS_FAILED;
++      pipe_entry *e;
++      int status;
++      int scaled;
++      unsigned kind = light_kind(r, p, &lo, &hi, &scaled);
++      if (kind)
++      {
++         pipe_state s;
++         memset(&s, 0, sizeof(s));
++         memcpy(&s, &key, sizeof(s) < sizeof(key) ? sizeof(s) : sizeof(key));
++         s.kind = kind;
++         s.scaled = (unsigned)scaled;
++         memcpy(&key, &s, sizeof(s) < sizeof(key) ? sizeof(s) : sizeof(key));
++      }
++      e = pipe_lookup(r, p->id, key);
++      status = e ? retro_atomic_load_acquire_int(&e->status) : PS_FAILED;
+       if (status == PS_READY && !r->force_generic)
+          pipe = e->pipeline;
+       else
+       {
++         lo = 0.f;
++         hi = 1.f;
++         if (kind)
++         {
++            /* (the generic shader's has none) */
++            pipe_state s;
++            memset(&s, 0, sizeof(s));
++            memcpy(&s, &key, sizeof(s) < sizeof(key) ? sizeof(s) : sizeof(key));
++            s.kind = s.scaled = 0;
++            if (status == PS_EMPTY)
++               pipe_queue(r, e, p, VK_NULL_HANDLE, VK_NULL_HANDLE, key);
++            status = PS_PENDING;
++            memcpy(&key, &s, sizeof(s) < sizeof(key) ? sizeof(s) : sizeof(key));
++         }
+          if (status == PS_EMPTY)
+             pipe_queue(r, e, p, VK_NULL_HANDLE, VK_NULL_HANDLE, key);
+          pipe = fixed_pipeline(r, 0, r->fixed_vs[rect ? VKR_VS_RECT : VKR_VS_TRIANGLE], r->generic_fs, fixed_key(r, key));
+@@ -2878,6 +3367,7 @@ static int bind_for_draw(vkr_renderer *r, int rect, int lines, int strip)
+    }
+    if (pipe == VK_NULL_HANDLE)
+       return 0;
++   viewport_depths(r, lo, hi);
+    if (pipe != r->bound_pipe)
+    {
+       F(CmdBindPipeline)(r->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+@@ -3103,6 +3593,7 @@ static int draw_begin(vkr_renderer *r, int rect, int lines, int strip)
+    prepare_textures(r);
+    if (!begin_pass(r))
+       return 0;
++   pass_record(r);
+ 
+    storage_barrier(r, 1);
+    if (r->cfg.n64_depth_compare)
+@@ -3110,6 +3601,11 @@ static int draw_begin(vkr_renderer *r, int rect, int lines, int strip)
+ 
+    if (r->dirty)
+       flush_dynamic(r);
++   if (!r->depth_drawn && r->enable[VKR_CAP_DEPTH_TEST] && r->depth_write_on)
++   {
++      r->depth_drawn = 1;
++      image_drawn(r->lazy_d, r->scissor_box.x0, r->scissor_box.y0, r->scissor_box.x1, r->scissor_box.y1);
++   }
+    if (!bind_for_draw(r, rect, lines, strip))
+       return 0;
+ 
+@@ -3209,6 +3705,29 @@ static void set_topology(vkr_renderer *r, int topology)
     }
  }
  
@@ -7349,7 +10474,7 @@ index a1f12dd..065dac6 100644
  /* Where a pipeline has its topology in it, a strip is drawn as the list of
   * its triangles, each with the corner first that it has in the strip: the
   * same pixels, and no pipeline of its own to be there. Returns the indices
-@@ -3232,6 +3279,9 @@ static unsigned strip_to_list(vkr_renderer *r, unsigned vertices, unsigned indic
+@@ -3232,6 +3751,9 @@ static unsigned strip_to_list(vkr_renderer *r, unsigned vertices, unsigned indic
  
  void vkr_draw_tris(vkr_renderer *r, int topology, unsigned vertices, unsigned indices)
  {
@@ -7359,7 +10484,7 @@ index a1f12dd..065dac6 100644
     if (!r->eds && topology == VKR_TOPO_STRIP)
     {
        if (!(indices = strip_to_list(r, vertices, indices)))
-@@ -3242,7 +3292,7 @@ void vkr_draw_tris(vkr_renderer *r, int topology, unsigned vertices, unsigned in
+@@ -3242,7 +3764,7 @@ void vkr_draw_tris(vkr_renderer *r, int topology, unsigned vertices, unsigned in
        return;
     set_topology(r, topology);
     if (indices)
@@ -7368,7 +10493,106 @@ index a1f12dd..065dac6 100644
     else
        F(CmdDraw)(r->cmd, vertices, 1, r->first_vertex, 0);
  }
-@@ -3322,7 +3372,7 @@ void vkr_draw_rects(vkr_renderer *r, int topology, unsigned vertices)
+@@ -3309,6 +3831,98 @@ unsigned vkr_draw_state(const vkr_renderer *r, int *cull)
+    return state;
+ }
+ 
++static void target_size(vkr_renderer *r, unsigned *w, unsigned *h);
++
++/* The pixels an axis from @a to @b, in -1..1, covers of a viewport's: those
++ * whose centre is in it. 0 where the rasterizer's rounding has a say. */
++static int covered(float a, float b, float at, float size, int *from, int *to)
++{
++   const float p0 = at + (a + 1.f) * 0.5f * size - 0.5f, p1 = at + (b + 1.f) * 0.5f * size - 0.5f;
++   const float lo = p0 < p1 ? p0 : p1, hi = p0 < p1 ? p1 : p0;
++   if (!(lo > -30000.f && hi < 30000.f) || fabsf(lo - floorf(lo + 0.5f)) < 0.02f || fabsf(hi - floorf(hi + 0.5f)) < 0.02f)
++      return 0;
++   *from = (int)ceilf(lo);
++   *to   = (int)ceilf(hi);
++   return 1;
++}
++
++static void within(vkr_box *b, int x0, int y0, int x1, int y1)
++{
++   if (b->x0 < x0) b->x0 = x0;
++   if (b->y0 < y0) b->y0 = y0;
++   if (b->x1 > x1) b->x1 = x1;
++   if (b->y1 > y1) b->y1 = y1;
++}
++
++int vkr_fill_whole(vkr_renderer *r, const vkr_rect_vertex *v)
++{
++   const vkr_program *p = r->current;
++   const CombinerValues *c;
++   VkClearValue color, depth;
++   int x0, x1, y0, y1, k, deep, whole;
++   unsigned w, h;
++   vkr_box box;
++
++   if (!p || !p->has_slot || p->slot_bytes != sizeof(CombinerValues) || !r->draw_fbo || (r->no_light & VKR_LIGHT_FILLS)
++         || r->cfg.n64_depth_compare || r->writers || !r->cfg.fragment_depth_write
++         || r->enable[VKR_CAP_BLEND] || r->st.no_rgb || r->st.no_alpha)
++      return 0;
++   c = (const CombinerValues*)p->slot;
++   /* what of the depth is written: nothing, or for the N64's depth image the
++    * value its pixels have as a colour */
++   deep = r->enable[VKR_CAP_DEPTH_TEST];
++   if (deep && (c->renderTarget != 1 || !r->depth_write_on || r->depth_cmp != VKR_CMP_ALWAYS))
++      return 0;
++   if (v[0].w != 1.f || v[3].w != 1.f || v[0].x != v[2].x || v[1].x != v[3].x || v[0].y != v[1].y || v[2].y != v[3].y)
++      return 0;
++   if (!covered(v[0].x, v[1].x, r->viewport.x, r->viewport.width, &x0, &x1)
++         || !covered(v[0].y, v[2].y, r->viewport.y, r->viewport.height, &y0, &y1))
++      return 0;
++   frame_begin(r);
++   want_depth_ro(r, 0);
++   if (!begin_pass(r) || !r->pass_lazy || r->lazy_rp < 0)
++      return 0;
++   target_size(r, &w, &h);
++   box.x0 = x0; box.y0 = y0; box.x1 = x1; box.y1 = y1;
++   within(&box, 0, 0, (int)w, (int)h);
++   if (r->viewport.x != floorf(r->viewport.x) || r->viewport.y != floorf(r->viewport.y)
++         || r->viewport.width != floorf(r->viewport.width) || r->viewport.height != floorf(r->viewport.height))
++      return 0;
++   within(&box, (int)r->viewport.x, (int)r->viewport.y, (int)(r->viewport.x + r->viewport.width),
++         (int)(r->viewport.y + r->viewport.height));
++   if (r->enable[VKR_CAP_SCISSOR])
++      within(&box, r->scissor.offset.x, r->scissor.offset.y, r->scissor.offset.x + (int)r->scissor.extent.width,
++            r->scissor.offset.y + (int)r->scissor.extent.height);
++   if (box.x1 <= box.x0 || box.y1 <= box.y0)
++      return 0;
++   whole = !box.x0 && !box.y0 && box.x1 == (int)w && box.y1 == (int)h;
++   if (r->rps[r->lazy_rp].color == VK_FORMAT_UNDEFINED || r->rps[r->lazy_rp].rp_clear[1] == VK_NULL_HANDLE)
++      return 0;
++   deep = deep && r->rps[r->lazy_rp].depth != VK_FORMAT_UNDEFINED;
++   if (deep && r->rps[r->lazy_rp].rp_clear[3] == VK_NULL_HANDLE)
++      return 0;
++   for (k = 0; k < 4; k++)
++   {
++      const float f = c->rectColor[k];
++      color.color.float32[k] = f > 0.f ? (f < 1.f ? f : 1.f) : 0.f;
++   }
++   memset(&depth, 0, sizeof(depth));
++   depth.depthStencil.depth = color.color.float32[0];
++   if (whole)
++   {
++      lazy_clear(r, 1, &color);
++      if (deep)
++         lazy_clear(r, 2, &depth);
++      return 1;
++   }
++   if (!lazy_boxed(r, 1, &box) || (deep && !lazy_boxed(r, 2, &box)))
++      return 0;
++   lazy_clear_box(r, 1, &color, &box);
++   if (deep)
++      lazy_clear_box(r, 2, &depth, &box);
++   return 1;
++}
++
+ void vkr_draw_rects(vkr_renderer *r, int topology, unsigned vertices)
+ {
+    unsigned indices = 0;
+@@ -3322,7 +3936,7 @@ void vkr_draw_rects(vkr_renderer *r, int topology, unsigned vertices)
        return;
     set_topology(r, topology);
     if (indices)
@@ -7377,8 +10601,102 @@ index a1f12dd..065dac6 100644
     else
        F(CmdDraw)(r->cmd, vertices, 1, r->first_vertex, 0);
  }
-@@ -4055,6 +4105,9 @@ void vkr_program_delete(vkr_renderer *r, vkr_program *p)
+@@ -3511,6 +4125,7 @@ void vkr_clear_color(vkr_renderer *r, float cr, float g, float b, float a)
+          range.levelCount = VK_REMAINING_MIP_LEVELS;
+          range.layerCount = 1;
+          ensure_layout(r, c, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
++         c->plain = 0;
+          F(CmdClearColorImage)(r->cmd, c->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &cv, 1, &range);
+          c->used_serial = r->serial;
+          return;
+@@ -3523,8 +4138,13 @@ void vkr_clear_color(vkr_renderer *r, float cr, float g, float b, float a)
+    v.color.float32[1] = g;
+    v.color.float32[2] = b;
+    v.color.float32[3] = a;
++   if (lazy_clear(r, 1, &v))
++      return;
++   pass_record(r);
+    target_size(r, &w, &h);
+    clear_attachment(r, VK_IMAGE_ASPECT_COLOR_BIT, &v, w, h);
++   if (r->lazy_c)
++      image_plain(r->lazy_c, &v);
+ }
+ 
+ void vkr_clear_depth(vkr_renderer *r, float depth)
+@@ -3539,8 +4159,13 @@ void vkr_clear_depth(vkr_renderer *r, float depth)
+       return;
+    v.depthStencil.depth = depth;
+    v.depthStencil.stencil = 0;
++   if (lazy_clear(r, 2, &v))
++      return;
++   pass_record(r);
+    target_size(r, &w, &h);
+    clear_attachment(r, VK_IMAGE_ASPECT_DEPTH_BIT, &v, w, h);
++   if (r->lazy_d)
++      image_plain(r->lazy_d, &v);
+ }
+ 
+ /* As glClear: inside the scissor while it is on, and only what the colour
+@@ -3609,12 +4234,24 @@ void vkr_clear_masked(vkr_renderer *r, const float *rgba, int depth, float z)
+       a[n].clearValue.depthStencil.depth = z;
+       n++;
+    }
++   if (n && !x0 && !y0 && x1 == (int)w && y1 == (int)h && r->pass_lazy)
++   {
++      unsigned k, left = 0;
++      for (k = 0; k < n; k++)
++         if (!lazy_clear(r, a[k].aspectMask == VK_IMAGE_ASPECT_DEPTH_BIT ? 2 : 1, &a[k].clearValue))
++            a[left++] = a[k];
++      if (!(n = left))
++         return;
++   }
++   pass_record(r);
+    rect.rect.offset.x = x0;
+    rect.rect.offset.y = y0;
+    rect.rect.extent.width = (uint32_t)(x1 - x0);
+    rect.rect.extent.height = (uint32_t)(y1 - y0);
+    rect.layerCount = 1;
+    F(CmdClearAttachments)(r->cmd, n, a, 1, &rect);
++   image_drawn(r->lazy_c, x0, y0, x1, y1);
++   image_drawn(r->lazy_d, x0, y0, x1, y1);
+ }
+ 
+ /* ---- blit ---- */
+@@ -3663,6 +4300,8 @@ static void blit_clip(unsigned w, unsigned h, int *sx0, int *sy0, int *sx1, int
+  * clear that wrote it last: GL runs them one after the other. */
+ static void transfer_dst(vkr_renderer *r, vkr_image *i)
+ {
++   image_settle(r, i);
++   i->plain = 0;
+    if (i->layout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL)
+       image_barrier(r, r->cmd, i->image, aspect_of(i), i->layout, i->layout);
+    else
+@@ -3694,6 +4333,7 @@ int vkr_blit(vkr_renderer *r, unsigned read, unsigned draw,
+       {
+          if (!window_image(r, r->f))
+             return 0;
++         window_settle(r);
+          memset(&dst_window, 0, sizeof(dst_window));
+          dst_window.image = r->f->win_image;
+          dst_window.layout = r->f->win_layout;
+@@ -3933,6 +4573,7 @@ vkr_program *vkr_combiner_new(vkr_renderer *r, const vkr_combiner_desc *desc, in
+       return NULL;
+    p->desc = *desc;
+    p->rect = rect;
++   p->noisy = (uint8_t)vkr_combiner_noisy(desc);
+    return p;
+ }
+ 
+@@ -4053,8 +4694,17 @@ void vkr_program_delete(vkr_renderer *r, vkr_program *p)
+       r->current = NULL;
+    if (p->fs != VK_NULL_HANDLE)
        F(DestroyShaderModule)(r->device, p->fs, NULL);
++   {
++      unsigned k;
++      for (k = 1; k < VKR_LIGHT_KINDS; k++)
++         if (p->light[k] != VK_NULL_HANDLE)
++            F(DestroyShaderModule)(r->device, p->light[k], NULL);
++   }
     if (p->client_vs != VK_NULL_HANDLE && p->owns_vs)
        F(DestroyShaderModule)(r->device, p->client_vs, NULL);
 +   free(p->slot);
@@ -7387,7 +10705,7 @@ index a1f12dd..065dac6 100644
     if (p < r->programs || p >= r->programs + MAX_PROGRAMS)
        free(p);
  }
-@@ -4066,27 +4119,9 @@ void vkr_use(vkr_renderer *r, vkr_program *p)
+@@ -4066,27 +4716,9 @@ void vkr_use(vkr_renderer *r, vkr_program *p)
        r->values_offset = p->slot_offset;
  }
  
@@ -7418,7 +10736,7 @@ index a1f12dd..065dac6 100644
  void vkr_values_raw(vkr_renderer *r, vkr_program *p, const void *v, size_t bytes)
  {
     VkDeviceSize offset;
-@@ -4095,7 +4130,9 @@ void vkr_values_raw(vkr_renderer *r, vkr_program *p, const void *v, size_t bytes
+@@ -4095,7 +4727,9 @@ void vkr_values_raw(vkr_renderer *r, vkr_program *p, const void *v, size_t bytes
     if (bytes > sizeof(CombinerValues))
        return;
     frame_begin(r);
@@ -7429,7 +10747,7 @@ index a1f12dd..065dac6 100644
     {
        r->values_offset = p->slot_offset;
        return;
-@@ -4103,11 +4140,19 @@ void vkr_values_raw(vkr_renderer *r, vkr_program *p, const void *v, size_t bytes
+@@ -4103,11 +4737,27 @@ void vkr_values_raw(vkr_renderer *r, vkr_program *p, const void *v, size_t bytes
     /* the block's whole range, as the descriptor has it */
     dst = ring_reserve(r, sizeof(CombinerValues), r->props.limits.minUniformBufferOffsetAlignment, &offset);
     memcpy(dst, v, bytes);
@@ -7445,6 +10763,14 @@ index a1f12dd..065dac6 100644
 +   p->slot_offset = (uint32_t)offset;
 +   p->slot_stamp  = r->desc_stamp;
 +   p->has_slot    = 1;
++   if (bytes == sizeof(CombinerValues))
++   {
++      const CombinerValues *c = (const CombinerValues*)v;
++      p->may = (c->renderTarget ? 0 : VKR_LIGHT_DEPTH)
++         | (c->enableAlphaTest || c->cvgXAlpha ? 0 : VKR_LIGHT_KEEPS)
++         | (p->noisy || !r->cfg.noise || c->colorDitherMode == 2 || c->alphaDitherMode == 2
++               || (c->enableAlphaTest && c->alphaCompareMode == 3) ? 0 : VKR_LIGHT_QUIET);
++   }
 +}
 +
 +void vkr_values(vkr_renderer *r, vkr_program *p, const CombinerValues *v)
@@ -7453,7 +10779,16 @@ index a1f12dd..065dac6 100644
  }
  
  void vkr_special_params(vkr_renderer *r, vkr_program *p, float a, float b, float c, float d)
-@@ -5023,7 +5068,7 @@ void vkr_present_upscaled(vkr_renderer *r, const vkr_upscaler_frame *u)
+@@ -4984,7 +5634,7 @@ void vkr_present_upscaled(vkr_renderer *r, const vkr_upscaler_frame *u)
+       r->f = NULL;
+       return;
+    }
+-   end_pass(r);
++   window_settle(r);
+    if (f->win_layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+    {
+       image_barrier(r, r->cmd, f->win_image, VK_IMAGE_ASPECT_COLOR_BIT, f->win_layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+@@ -5023,7 +5673,7 @@ void vkr_present_upscaled(vkr_renderer *r, const vkr_upscaler_frame *u)
     image->create_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
     image->create_info.image = f->win_image;
     image->create_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
@@ -7462,7 +10797,7 @@ index a1f12dd..065dac6 100644
     image->create_info.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
     image->create_info.subresourceRange.levelCount = 1;
     image->create_info.subresourceRange.layerCount = 1;
-@@ -5236,6 +5281,10 @@ static void load_functions(vkr_renderer *r)
+@@ -5236,6 +5886,10 @@ static void load_functions(vkr_renderer *r)
     VKR_DEVICE_FUNCS(X)
     VKR_EDS_FUNCS(X)
  #undef X
@@ -7473,7 +10808,15 @@ index a1f12dd..065dac6 100644
     r->CreateRenderPass2 = gliden64_vulkan_has_depth_resolve()
        ? (PFN_vkCreateRenderPass2KHR)get(r->device, "vkCreateRenderPass2KHR") : NULL;
  }
-@@ -5344,6 +5393,29 @@ static int resolve_depth(vkr_renderer *r, vkr_image *src, vkr_image *dst)
+@@ -5331,6 +5985,7 @@ static int resolve_depth(vkr_renderer *r, vkr_image *src, vkr_image *dst)
+       return 0;
+    ensure_layout(r, src, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+    ensure_layout(r, dst, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
++   dst->plain = 0;
+    src->used_serial = r->serial;
+    dst->used_serial = r->serial;
+    memset(&info, 0, sizeof(info));
+@@ -5344,6 +5999,29 @@ static int resolve_depth(vkr_renderer *r, vkr_image *src, vkr_image *dst)
     return 1;
  }
  
@@ -7503,7 +10846,7 @@ index a1f12dd..065dac6 100644
  /* Queues one pipeline; at load, and only here, waits for room. */
  static void prewarm_one(vkr_renderer *r, uint32_t prog, VkShaderModule vs, VkShaderModule fs, uint64_t key)
  {
-@@ -5358,7 +5430,10 @@ static void prewarm_one(vkr_renderer *r, uint32_t prog, VkShaderModule vs, VkSha
+@@ -5358,7 +6036,10 @@ static void prewarm_one(vkr_renderer *r, uint32_t prog, VkShaderModule vs, VkSha
        return;
     }
     while (!pipe_queue(r, e, NULL, vs, fs, key))
@@ -7515,7 +10858,7 @@ index a1f12dd..065dac6 100644
  }
  
  /* Every generic and special pipeline the renderer can ask for, before the
-@@ -5375,6 +5450,7 @@ static void prewarm_passes(vkr_renderer *r, const int *rps, unsigned n_rps)
+@@ -5375,6 +6056,7 @@ static void prewarm_passes(vkr_renderer *r, const int *rps, unsigned n_rps)
     unsigned k, i, at;
     int draws;
  
@@ -7523,7 +10866,7 @@ index a1f12dd..065dac6 100644
     memset(&t, 0, sizeof(t));
     for (k = 0; k < n_rps; k++)
     {
-@@ -5408,7 +5484,7 @@ static void prewarm_passes(vkr_renderer *r, const int *rps, unsigned n_rps)
+@@ -5408,7 +6090,7 @@ static void prewarm_passes(vkr_renderer *r, const int *rps, unsigned n_rps)
     r->depth_write_on = 1;
     r->depth_cmp = r->cull_mode = 0;
     r->st.src = r->st.dst = r->st.src_a = r->st.dst_a = 0;
@@ -7532,7 +10875,7 @@ index a1f12dd..065dac6 100644
     r->prewarmed = 1;
  }
  
-@@ -5420,6 +5496,9 @@ static void prewarm(vkr_renderer *r)
+@@ -5420,6 +6102,9 @@ static void prewarm(vkr_renderer *r)
     while (n < 8 && vkr_draw_target_at(n, r->cfg.msaa > 1, &t))
        rps[n++] = get_render_pass(r, t.mono ? VK_FORMAT_R8_UNORM : VK_FORMAT_R8G8B8A8_UNORM,
              t.depth ? r->depth_format : VK_FORMAT_UNDEFINED, t.ms ? (uint32_t)r->cfg.msaa : 1);
@@ -7542,7 +10885,7 @@ index a1f12dd..065dac6 100644
     prewarm_passes(r, rps, n);
  }
  
-@@ -5533,6 +5612,7 @@ vkr_renderer *vkr_create_lent(const struct retro_hw_render_interface_vulkan *vk,
+@@ -5533,6 +6218,7 @@ vkr_renderer *vkr_create_lent(const struct retro_hw_render_interface_vulkan *vk,
     get_mem(vk->gpu, &r->mem);
     get_features(vk->gpu, &feats);
  
@@ -7550,7 +10893,38 @@ index a1f12dd..065dac6 100644
     /* (tools/ci: as a device without it, too) */
     r->eds = r->fn.CmdSetCullModeEXT != NULL && r->fn.CmdSetDepthCompareOpEXT != NULL
           && getenv("GLIDEN64_VULKAN_NO_EDS") == NULL;
-@@ -5864,6 +5944,12 @@ static void destroy(vkr_renderer *r, void **cache, size_t *size, int *changed)
+@@ -5647,6 +6333,7 @@ vkr_renderer *vkr_create_lent(const struct retro_hw_render_interface_vulkan *vk,
+    r->viewport.width = 1.f;
+    r->viewport.height = 1.f;
+    r->viewport.maxDepth = 1.f;
++   r->no_light = getenv("GLIDEN64_VULKAN_NO_LIGHT") ? atoi(getenv("GLIDEN64_VULKAN_NO_LIGHT")) : 0;
+    r->depth_write_on = 1;
+    r->line_width = 1.f;
+    r->serial = 0;
+@@ -5823,8 +6510,12 @@ static void destroy(vkr_renderer *r, void **cache, size_t *size, int *changed)
+    for (i = 0; i < r->n_rps; i++)
+    {
+       F(DestroyRenderPass)(r->device, r->rps[i].rp, NULL);
++      unsigned k;
+       if (r->rps[i].rp_ro != VK_NULL_HANDLE)
+          F(DestroyRenderPass)(r->device, r->rps[i].rp_ro, NULL);
++      for (k = 1; k < 4; k++)
++         if (r->rps[i].rp_clear[k] != VK_NULL_HANDLE)
++            F(DestroyRenderPass)(r->device, r->rps[i].rp_clear[k], NULL);
+    }
+    for (i = 0; i < r->n_samplers; i++)
+       F(DestroySampler)(r->device, r->samplers[i].s, NULL);
+@@ -5834,6 +6525,9 @@ static void destroy(vkr_renderer *r, void **cache, size_t *size, int *changed)
+    for (i = 0; i < VKR_VS_COUNT; i++)
+       if (r->vs[i] != VK_NULL_HANDLE)
+          F(DestroyShaderModule)(r->device, r->vs[i], NULL);
++   for (i = 0; i < 2; i++)
++      if (r->scaled_vs[i] != VK_NULL_HANDLE)
++         F(DestroyShaderModule)(r->device, r->scaled_vs[i], NULL);
+    for (i = 0; r->folded && i < VKR_VS_COUNT; i++)
+       if (r->fixed_vs[i] != VK_NULL_HANDLE)
+          F(DestroyShaderModule)(r->device, r->fixed_vs[i], NULL);
+@@ -5864,6 +6558,12 @@ static void destroy(vkr_renderer *r, void **cache, size_t *size, int *changed)
     free(r->pipes);
     free(r->desc_cache);
     free(r->jobs);
@@ -7563,7 +10937,7 @@ index a1f12dd..065dac6 100644
     free(r->programs);
     free(r);
  }
-@@ -5873,6 +5959,11 @@ void vkr_destroy(vkr_renderer *r)
+@@ -5873,6 +6573,11 @@ void vkr_destroy(vkr_renderer *r)
     destroy(r, NULL, NULL, NULL);
  }
  
@@ -7576,7 +10950,7 @@ index a1f12dd..065dac6 100644
  {
     void *cache = NULL;
 diff --git a/mupen64plus-video-gliden64/src/Graphics/VulkanContext/vk_renderer.h b/mupen64plus-video-gliden64/src/Graphics/VulkanContext/vk_renderer.h
-index 1a58c39..0e12127 100644
+index 1a58c39..5f4209d 100644
 --- a/mupen64plus-video-gliden64/src/Graphics/VulkanContext/vk_renderer.h
 +++ b/mupen64plus-video-gliden64/src/Graphics/VulkanContext/vk_renderer.h
 @@ -131,6 +131,8 @@ void vkr_destroy(vkr_renderer *r);
@@ -7588,7 +10962,17 @@ index 1a58c39..0e12127 100644
  const vkr_caps *vkr_get_caps(const vkr_renderer *r);
  
  /* the window: what framebuffer 0 is and how it is presented */
-@@ -312,6 +314,10 @@ void            *vkr_vertex_reserve(vkr_renderer *r, unsigned count, size_t stri
+@@ -215,6 +217,9 @@ void vkr_blend_color(vkr_renderer *r, float cr, float g, float b, float a);
+ void vkr_polygon_offset(vkr_renderer *r, float factor, float units);
+ void vkr_clear_color(vkr_renderer *r, float cr, float g, float b, float a);
+ void vkr_clear_depth(vkr_renderer *r, float depth);
++/* PixelTether: a fill's four vertices, drawn by clearing where it is the
++ * first thing in a pass and what is around it is known. 0: it is to be drawn */
++int vkr_fill_whole(vkr_renderer *r, const vkr_rect_vertex *v);
+ /* GL's glClear on a framebuffer of its own: the scissor and the colour mask
+  * hold; @rgba NULL leaves the colour, @depth clears depth to @z. */
+ void vkr_clear_masked(vkr_renderer *r, const float *rgba, int depth, float z);
+@@ -312,6 +317,10 @@ void            *vkr_vertex_reserve(vkr_renderer *r, unsigned count, size_t stri
  void            *vkr_vertex_open(vkr_renderer *r, unsigned count, size_t stride);
  void             vkr_vertex_close(vkr_renderer *r, size_t used);
  void vkr_draw_tris(vkr_renderer *r, int topology, unsigned vertices, unsigned indices);
@@ -7598,6 +10982,127 @@ index 1a58c39..0e12127 100644
 +void vkr_indices_within(vkr_renderer *r);
  void vkr_draw_rects(vkr_renderer *r, int topology, unsigned vertices);
  void vkr_draw_line(vkr_renderer *r, unsigned vertices, float width);
+ 
+diff --git a/mupen64plus-video-gliden64/src/Graphics/VulkanContext/vk_shaders.c b/mupen64plus-video-gliden64/src/Graphics/VulkanContext/vk_shaders.c
+index 69e9291..3873244 100644
+--- a/mupen64plus-video-gliden64/src/Graphics/VulkanContext/vk_shaders.c
++++ b/mupen64plus-video-gliden64/src/Graphics/VulkanContext/vk_shaders.c
+@@ -1188,10 +1188,21 @@ static void sign_extend(E *e, spv_var v, int bit_c, int bit_abd)
+    spv_endif(m, &a);
+ }
+ 
++int vkr_combiner_noisy(const vkr_combiner_desc *desc)
++{
++   unsigned i;
++   for (i = 0; i < 16; i++)
++      if (desc->ops[i] >= 0 && (desc->ops[i] & 255) == IN_NOISE)
++         return 1;
++   return 0;
++}
++
+ static void alpha_test(E *e, spv_v alpha1)
+ {
+    spv_module *m = e->m;
+    spv_if_t b;
++   if (e->cfg->no_kill)
++      return;
+    if (spv_if(m, &b, ne0(e, u(e, U_enableAlphaTest))))
+    {
+       spv_v test    = spv_select(m, spv_eq(m, u(e, U_alphaCompareMode), spv_i(m, 3)), e->snoise, u(e, U_alphaTestValue));
+@@ -1675,7 +1686,7 @@ const uint32_t *vkr_write_combiner(spv_module *m, const vkr_shader_config *cfg,
+          if (spv_else(m, &st))
+             spv_store(m, alpha2, a1);
+          spv_endif(m, &st);
+-         if (spv_if(m, &cv, spv_and(m, ne0(e, u(e, U_cvgXAlpha)),
++         if (spv_if(m, &cv, cfg->no_kill ? spv_known(0) : spv_and(m, ne0(e, u(e, U_cvgXAlpha)),
+                      spv_cond(spv_lt(m, spv_load(m, alpha2), spv_f(m, 0.125f))))))
+             spv_kill(m);
+          spv_endif(m, &cv);
+@@ -1689,7 +1700,7 @@ const uint32_t *vkr_write_combiner(spv_module *m, const vkr_shader_config *cfg,
+       if (spv_else(m, &two))
+       {
+          spv_if_t cv;
+-         if (spv_if(m, &cv, spv_and(m, cycle_lt(e, CYC_FILL), ne0(e, u(e, U_cvgXAlpha)))))
++         if (spv_if(m, &cv, cfg->no_kill ? spv_known(0) : spv_and(m, cycle_lt(e, CYC_FILL), ne0(e, u(e, U_cvgXAlpha)))))
+          {
+             spv_if_t a;
+             if (spv_if(m, &a, spv_cond(spv_lt(m, spv_load(m, alpha1), spv_f(m, 0.125f)))))
+@@ -1849,6 +1860,19 @@ static void store_clips(E *e, uint32_t clip, spv_v z, spv_v w, spv_v depth)
+    spv_store_clip(m, clip, 1, spv_load(m, low));
+ }
+ 
++/* A vertex's depth over w: GL's -1..1 is 0..1 here. PixelTether: or what the
++ * shader of the pixels would make of it (VKR_LIGHT_DEPTH); its limits are the
++ * rasterizer's, which holds depths to 0..1 then */
++static spv_v vertex_depth(E *e, spv_v z, spv_v w)
++{
++   spv_module *m = e->m;
++   spv_v scale;
++   if (!e->cfg->scaled_depth)
++      return spv_mul(m, spv_add(m, z, w), spv_f(m, 0.5f));
++   scale = u(e, U_depthScale);
++   return spv_add(m, spv_mul(m, z, spv_x(m, scale, 0)), spv_mul(m, w, spv_x(m, scale, 1)));
++}
++
+ const uint32_t *vkr_write_vertex(spv_module *m, const vkr_shader_config *cfg, int kind, unsigned *count)
+ {
+    E e_;
+@@ -1973,8 +1997,7 @@ const uint32_t *vkr_write_vertex(spv_module *m, const vkr_shader_config *cfg, in
+          spv_v q = spv_load(m, p);
+          spv_v w = spv_x(m, q, 3);
+          spv_v z = spv_x(m, q, 2);
+-         /* to Vulkan's depth: GL's -1..1 is 0..1 here */
+-         spv_v depth = spv_mul(m, spv_add(m, z, w), spv_f(m, 0.5f));
++         spv_v depth = vertex_depth(e, z, w);
+          store_clips(e, clip, z, w, depth);
+          spv_store(m, pos, spv_vec4(m, spv_x(m, q, 0), spv_x(m, q, 1), depth, w));
+       }
+@@ -2004,7 +2027,7 @@ const uint32_t *vkr_write_vertex(spv_module *m, const vkr_shader_config *cfg, in
+       spv_store(m, v_tc1, load_in(m, a_t1));
+       spv_store(m, v_lod, spv_zero(m, T_F2));
+       spv_store(m, v_nl, spv_f(m, 0.f));
+-      depth = spv_mul(m, spv_add(m, z, w), spv_f(m, 0.5f));
++      depth = vertex_depth(e, z, w);
+       store_clips(e, clip, z, w, depth);
+       spv_store(m, pos, spv_vec4(m, spv_x(m, q, 0), spv_x(m, q, 1), depth, w));
+       spv_end_main(m);
+diff --git a/mupen64plus-video-gliden64/src/Graphics/VulkanContext/vk_shaders.h b/mupen64plus-video-gliden64/src/Graphics/VulkanContext/vk_shaders.h
+index 4aa2bbc..cf3497a 100644
+--- a/mupen64plus-video-gliden64/src/Graphics/VulkanContext/vk_shaders.h
++++ b/mupen64plus-video-gliden64/src/Graphics/VulkanContext/vk_shaders.h
+@@ -102,6 +102,8 @@ typedef struct vkr_shader_config
+    int legacy_blending;
+    int noise;
+    int fragment_depth_write;
++   int scaled_depth;        /* PixelTether: the vertex shader has the depth's scale, for a light shader */
++   int no_kill;             /* PixelTether: VKR_LIGHT_KEEPS, no alpha test in it */
+    int n64_depth_compare;
+    /* n64_depth_compare where no shader writes an image (Direct3D 9): the
+     * images are read as textures and written as colours 1 and 2, the depth
+@@ -140,6 +142,15 @@ typedef struct vkr_shader_config
+ /* A combiner: its stages as op * 256 + input, four words a stage, stage 0
+  * and 1 are the first cycle's alpha and colour; INTER keeps its other two
+  * inputs in the next two words; -1 ends a stage. */
++/* PixelTether: what a draw can do without, by the values it is drawn with. A
++ * shader that writes the depth, or may drop a pixel, makes a tiled GPU shade
++ * also what is hidden: it cannot tell before the shader has run. */
++#define VKR_LIGHT_DEPTH 1   /* the depth is the rasterizer's (the viewport's range has the scale) */
++#define VKR_LIGHT_KEEPS 2   /* no alpha test */
++#define VKR_LIGHT_QUIET 4   /* no noise in the colour, the alpha or the test */
++#define VKR_LIGHT_KINDS 8
++#define VKR_LIGHT_FILLS 8 /* (of the tests' mask alone: whole fills as clears) */
++
+ typedef struct vkr_combiner_desc
+ {
+    int ops[16];
+@@ -180,6 +191,8 @@ spv_v vkr_terse_filter(spv_module *m, uint32_t s, spv_v tc, spv_v size, int four
+ /* NULL only if the module would not fit. Valid until the next call on @m. */
+ const uint32_t *vkr_write_combiner(spv_module *m, const vkr_shader_config *cfg,
+       const vkr_combiner_desc *desc, int generic, unsigned *count);
++/* PixelTether: it has the noise as an input */
++int vkr_combiner_noisy(const vkr_combiner_desc *desc);
+ const uint32_t *vkr_write_vertex(spv_module *m, const vkr_shader_config *cfg, int kind, unsigned *count);
+ const uint32_t *vkr_write_special(spv_module *m, const vkr_shader_config *cfg, int kind, unsigned *count);
  
 diff --git a/mupen64plus-video-gliden64/src/GraphicsDrawer.c b/mupen64plus-video-gliden64/src/GraphicsDrawer.c
 index 2e642e8..12bca4d 100644
@@ -9334,10 +12839,34 @@ index 0000000..aed2114
 +
 +#endif
 diff --git a/mupen64plus-video-gliden64/src/mupenplus/Config_mupenplus.c b/mupen64plus-video-gliden64/src/mupenplus/Config_mupenplus.c
-index 95a7f53..3beef3c 100644
+index 95a7f53..46d0b60 100644
 --- a/mupen64plus-video-gliden64/src/mupenplus/Config_mupenplus.c
 +++ b/mupen64plus-video-gliden64/src/mupenplus/Config_mupenplus.c
-@@ -286,6 +286,10 @@ void Config_LoadConfig(void)
+@@ -151,8 +151,8 @@ static void apply_property(const char *_name, const char *_value)
+ 		config.graphics2D.correctTexrectCoords = atoi(_value);
+ 	else if (!strcmp(_name, "generalEmulation\\enableLegacyBlending"))
+ 		config.generalEmulation.enableLegacyBlending = atoi(_value);
+-	else if (!strcmp(_name, "generalEmulation\\rdramImageDitheringMode"))
+-		config.generalEmulation.rdramImageDitheringMode = atoi(_value);
++	else if (!strcmp(_name, "generalEmulation\\rdramImageDitheringMode"))
++		config.generalEmulation.rdramImageDitheringMode = atoi(_value);
+ 	else if (!strcmp(_name, "generalEmulation\\enableFragmentDepthWrite"))
+ 		config.generalEmulation.enableFragmentDepthWrite = atoi(_value);
+ }
+@@ -236,11 +236,8 @@ void Config_LoadConfig(void)
+ 
+ 	config.frameBufferEmulation.bufferSwapMode = bsOnVerticalInterrupt;
+ 
+-#ifdef HAVE_OPENGLES2
+-	config.generalEmulation.enableFragmentDepthWrite = 0;
+-#else
++	/* (a GLES build: opengl_GLInfo.c has a say) */
+ 	config.generalEmulation.enableFragmentDepthWrite = EnableFragmentDepthWrite;
+-#endif
+ #ifdef VC
+ 	config.generalEmulation.enableShadersStorage = 0;
+ #else
+@@ -286,6 +283,10 @@ void Config_LoadConfig(void)
  		LoadCustomSettings(0);
  	}
  

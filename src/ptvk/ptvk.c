@@ -64,7 +64,7 @@ static void say(const char *f, ...)
 #define PTVK_OWN
 #endif
 struct kv { const char *key, *value; };
-#define PTVK_VERSION "1.6.5"
+#define PTVK_VERSION "1.6.6"
 #if defined(PTVK_SYS_N64)
 #define WHAT "N64"
 #ifdef PTVK_GL
@@ -115,8 +115,8 @@ static const struct own { const char *key, *desc, *info; struct retro_core_optio
 	  { { "enabled", "On" }, { "disabled", "Off" }, { 0 } }, "enabled" },
 #endif
 #ifdef PTVK_OWN
-	{ KEY_AHEAD, "PixelTether: Even Out Slow Frames", "While there are frames that take too long, the game runs two or three frames ahead of the "
-	  "screen, on another core of the processor: the short ones make up for the long ones. The controls answer that much later (33 to 50 ms) "
+	{ KEY_AHEAD, "PixelTether: Even Out Slow Frames", "While there are frames that take too long, the game runs one to three frames ahead of the "
+	  "screen, on another core of the processor: the short ones make up for the long ones. The controls answer that much later (17 to 50 ms) "
 	  "for as long. Not while linked.", { { "enabled", "On" }, { "disabled", "Off" }, { 0 } }, "enabled" },
 #ifdef PTVK_SYS_N64
 	{ KEY_FILL, "PixelTether: Fill the Height of the Screen", "Many games, European ones above all, leave black bands at the edges, which a "
@@ -1151,6 +1151,21 @@ static void deliver(struct slot *s)
 	show(o, s->w, s->h, (size_t)s->w * 4);
 }
 
+#include "ptvk_soon.h"
+static bool slot_soon(struct slot *s)
+{
+	double from = now_ms(), until = soon_until();
+	bool there;
+	if (!until)
+		return false;
+	while (!(there = slot_ready(s)) && now_ms() < until) {	/* (drivers say "timeout" long before it) */
+		double left = until - now_ms();
+		if (left > 0 && vkWaitForFences(V.device, 1, &s->fence, VK_TRUE, (uint64_t)(left * 1e6)) != VK_NOT_READY)
+			usleep(100);
+	}
+	soon_was(there, from);
+	return there;
+}
 #ifdef PTVK_OWN_GL
 #include "ptvk_gl.h"
 #endif
@@ -1265,8 +1280,13 @@ static void refresh(const void *data, unsigned w, unsigned h, size_t pitch)
 	}
 	/* The CPU goes on while the GPU draws. A game draws a picture every two to six calls, and a small GPU needs about that long
 	 * for one: it is shown on the first call that finds it done, and waited for only when the next one is there. So at most one
-	 * picture is on its way, and the console is as fast as the slower of the two, not as both together. */
-	if (old && (frame || V.lost || slot_ready(old)))
+	 * picture is on its way, and the console is as fast as the slower of the two, not as both together. (With time to spare, it is
+	 * shown in this very call: ptvk_soon.h.) */
+	if (frame && !V.lost && slot_soon(s)) {
+		if (old)	/* this one is newer */
+			old->frame = false;
+		deliver(s);
+	} else if (old && (frame || V.lost || slot_ready(old)))
 		deliver(old);
 	else
 		show(NULL, w, h, 0);
@@ -1686,7 +1706,7 @@ static void meter_stretch(void)
 	if (M.n && M.f) {
 		meter_line("", M.n, M.pics, real, M.run, M.gpu, M.copy, M.shown);
 		fprintf(M.f, " | of it waiting for the sound %.2f", M.sound / M.n);
-		fprintf(M.f, " | slowest %.1f ms | %u ahead | %ux%u | %ld MHz, GPU %ld of %ld MHz, RAM %ld MHz, %ld C", M.worst, A.most, M.w, M.h,
+		fprintf(M.f, " | slowest %.1f ms | %u ahead | %lu of %lu pictures at once | %ux%u | %ld MHz, GPU %ld of %ld MHz, RAM %ld MHz, %ld C", M.worst, A.most, N.shown, N.shown + N.late, M.w, M.h,
 			number_in("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq") / 1000, gpu_mhz("cur_freq"), gpu_mhz("max_freq"), ram_mhz(),
 			number_in("/sys/class/thermal/thermal_zone0/temp") / 1000);
 		counters_line(M.n);
@@ -1696,6 +1716,7 @@ static void meter_stretch(void)
 		M.t_pics += M.pics;
 		M.t_run += M.run; M.t_gpu += M.gpu; M.t_copy += M.copy; M.t_shown += M.shown; M.t_real += real;
 	}
+	N.shown = N.late = 0;
 	M.n = M.pics = 0;
 	M.run = M.worst = M.gpu = M.copy = M.shown = M.sound = 0;
 	M.start = now_ms();
@@ -1973,7 +1994,6 @@ static void core_run(void)
 	usleep((useconds_t)(((b.tv_sec - a.tv_sec) * 1e6 + (b.tv_nsec - a.tv_nsec) / 1e3) * (test_heavy - 1)));
 }
 /* One frame of the emulator, on whatever thread it is (ptvk_ahead.h) */
-static double M_field = 1e3 / 60;	/* ms from one frame to the next */
 static void one_frame_in(void)
 {
 	double t;
@@ -2049,6 +2069,7 @@ static void smooth_begin(void)
 #if defined(PTVK_SYS_N64) && defined(PTVK_OWN)
 	fill_begin();
 #endif
+	soon_begin();
 	ahead_begin(mode == OWN && V.ready && !option_is(KEY_AHEAD, "disabled"));
 }
 

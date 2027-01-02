@@ -41,6 +41,40 @@ class RecordCanvas(Canvas):
                 for o in self.texts()]
 
 
+class FrameCanvas(Canvas):
+    """Keeps what a frame draws and passes it on to `out` only when it is not what is on the screen already: a menu nobody
+    touches is the same frame over and over, and drawing it is nearly all the app costs."""
+
+    def __init__(self, out):
+        self.out = out
+        self.ops = []
+        self.shown = None
+
+    w = property(lambda self: self.out.w)
+    h = property(lambda self: self.out.h)
+
+    def clear(self, color):
+        self.ops.append(("clear", color))
+
+    def rect(self, x, y, w, h, color):
+        self.ops.append(("rect", x, y, w, h, color))
+
+    def text(self, x, y, s, color, scale=1):
+        self.ops.append(("text", x, y, s, color, scale))
+
+    def present(self, force=False):
+        """Ends the frame. True when it changed what was there. force: on the screen again even so."""
+        ops, self.ops = self.ops, []
+        changed = ops != self.shown
+        if changed or force:
+            out = self.out
+            for op in ops:
+                getattr(out, op[0])(*op[1:])
+            out.present()
+            self.shown = ops
+        return changed
+
+
 class SDLCanvas(Canvas):
     def __init__(self, offscreen=None, windowed=None, title="PixelTether"):
         """offscreen=(w, h): software surface, no window. windowed=(w, h): normal window.

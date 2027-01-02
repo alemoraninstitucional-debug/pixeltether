@@ -12,7 +12,7 @@
 
 <p align="center"><b><a href="#english">English</a></b> · <b><a href="#español">Español</a></b></p>
 
-> **Status / Estado: v0.10.27 pre-release, AI-generated, being tested on real consoles and phones (field reports: RG353V dArkOS, RG34XXSP muOS, Miyoo Flip Knulli, RG35XX-H muOS, Android phones as room servers). / pre-release v0.10.27, generado con IA, en pruebas en consolas y celulares reales (informes de campo: RG353V dArkOS, RG34XXSP muOS, Miyoo Flip Knulli, RG35XX-H muOS, celulares Android como servidor de sala).**
+> **Status / Estado: v0.10.28 pre-release, AI-generated, being tested on real consoles and phones (field reports: RG353V dArkOS, RG34XXSP muOS, Miyoo Flip Knulli, RG35XX-H muOS, Android phones as room servers). / pre-release v0.10.28, generado con IA, en pruebas en consolas y celulares reales (informes de campo: RG353V dArkOS, RG34XXSP muOS, Miyoo Flip Knulli, RG35XX-H muOS, celulares Android como servidor de sala).**
 > Builds are also verified on PC, ARM under QEMU, loopback networking and simulated firmware. Features marked *untested* have not run on that console model yet.
 > Las compilaciones también se verifican en PC, ARM bajo QEMU, red local simulada y firmwares simulados. Lo marcado como *sin probar* aún no corrió en ese modelo de consola.
 
@@ -65,6 +65,8 @@ More details: [Cable usage](#cable-usage) · [KNOWN-ISSUES](docs/KNOWN-ISSUES.md
 
 <a id="whats-new"></a>
 ### What's new
+- **Console app v0.10.28 and N64 and PS1 cores 1.6.6 (all four) — sooner pictures, less work.** Where there is time to spare the picture comes one frame sooner (about 17 ms). N64 OpenGL makes
+  16 to 57 % fewer calls to the graphics driver in four games counted, and the app in its menu a quarter of the processor work. *PC-tested; speed and battery not measured on a console.*
 - **N64 and PS1 cores 1.6.5 (all four) — less work for the processor.** In a simulated Cortex-A35 (R36S): Perfect Dark 41 % fewer cycles, Conker 15 %, three of four
   PS1 games 14 to 19 %, with the same pictures. A second game opened without closing the frontend keeps its colours. *PC-tested; speed and battery not measured on a console.*
 - **Console app v0.10.27, N64 and PS1 Vulkan cores 1.6.4 — the driver itself is compared, not its name.** In N64 linked play, two consoles whose GPU drivers
@@ -112,7 +114,7 @@ It has these parts:
 | **gpSP PixelTether core** (GBA, 2.3.14) | *Two local GBAs* link mode (cable or Wireless Adapter): each console runs **both** GBAs (yours, plus a hidden copy of your friend's) in perfect sync, with the fast recompiler (DRC) on. Also joins 2–4 player GBA **phone rooms** (gpSP 2.x). |
 | **Gambatte PixelTether core** (GB/GBC, 1.4.1) | *Direct Link Auto*: the classic serial link plus GBC infrared over an authenticated connection. |
 | **NES / SNES / Neo Geo link cores** (1.5.0) | Installed through *Check for update*: 2-player lockstep link wrapping the stock FCEUmm, Snes9x or FBNeo core (keeps the guest's own `.srm` save untouched during the link). |
-| **N64 and PS1 cores: Vulkan and OpenGL (1.6.5)** | Consoles with a Vulkan driver get both, with Vulkan as the default; the others get OpenGL. PS1 Vulkan and PS1 OpenGL link with each other; N64 ones too in *Fast*, in most games. N64 is 64-bit only. *All four, as 1.6.3, were run on an RG34XX-SP, one console alone; linked play is PC-tested only.* See [docs/VULKAN-CORES.md](docs/VULKAN-CORES.md). |
+| **N64 and PS1 cores: Vulkan and OpenGL (1.6.6)** | Consoles with a Vulkan driver get both, with Vulkan as the default; the others get OpenGL. PS1 Vulkan and PS1 OpenGL link with each other; N64 ones too in *Fast*, in most games. N64 is 64-bit only. *All four, as 1.6.3, were run on an RG34XX-SP, one console alone; linked play is PC-tested only.* See [docs/VULKAN-CORES.md](docs/VULKAN-CORES.md). |
 | **PixelTether Room** (Android, `android-v0.4.30`) | Optional Android 10+ (arm64) app that opens a Wi-Fi Direct room and runs the link server for 2 to 4 players (with the phone optionally playing as Player 1). *GBA rooms are field-tested; the other systems are PC-tested only.* |
 
 ### Meet Pixelthe
@@ -144,13 +146,13 @@ on firmwares such as muOS, ArkOS, dArkOS, ROCKNIX, Knulli, AmberELEC and others 
 silhouettes; device names are only used to describe the shape. PixelTether is not affiliated with any maker.
 
 ### Download
-Get the files from **[Releases](../../releases)** (console app **v0.10.27**):
+Get the files from **[Releases](../../releases)** (console app **v0.10.28**):
 
 | File | For |
 |---|---|
 | `pixeltether.zip` | PortMaster app (most firmwares). Includes gpSP (2.3.14) and Gambatte (1.4.1) cores. |
-| `PixelTether-v0.10.27.muxapp` | muOS app. Includes gpSP (2.3.14) and Gambatte (1.4.1) cores. |
-| `PixelTether-v0.10.27-Source.zip` | source code snapshot |
+| `PixelTether-v0.10.28.muxapp` | muOS app. Includes gpSP (2.3.14) and Gambatte (1.4.1) cores. |
+| `PixelTether-v0.10.28-Source.zip` | source code snapshot |
 
 **Separate core and Android releases** (also in **[Releases](../../releases)**):
 - **Cores** (downloaded and installed by *Cores > Install and update cores*, or by hand from their own releases): gpSP,
@@ -183,7 +185,7 @@ The app finds the firmware by itself and installs the link cores where that firm
 
 | Firmware | Install the app | Where the link cores go | Status |
 |---|---|---|---|
-| **muOS** | Copy `PixelTether-v0.10.27.muxapp` to the SD card (`ARCHIVE` folder), then *Applications > Archive Manager* and install it. | `/opt/muos/share/core`, plus a muOS core manifest so the core appears in the core list | field report (RG35XX-H, RG34XX-SP) |
+| **muOS** | Copy `PixelTether-v0.10.28.muxapp` to the SD card (`ARCHIVE` folder), then *Applications > Archive Manager* and install it. | `/opt/muos/share/core`, plus a muOS core manifest so the core appears in the core list | field report (RG35XX-H, RG34XX-SP) |
 | **ArkOS** | PortMaster: copy `pixeltether.zip` to `/roms/ports/PortMaster/autoinstall/` (or `/roms2/...` on two-card setups) and open PortMaster; or unzip it into `/roms/ports/`. | `/home/ark/.config/retroarch/cores` (`retroarch32` on 32-bit setups), plus added to EmulationStation's core list (default unchanged; restart EmulationStation to pick `snes_pixeltether`, `nes_pixeltether`, etc.) | untested |
 | **dArkOS** | as ArkOS | as ArkOS (picks the matching `/roms/snes` block when two `snes` systems exist) | field report (RG353V) |
 | **ROCKNIX** | PortMaster: `pixeltether.zip` to `/storage/roms/ports/PortMaster/autoinstall/`, or unzip into `/storage/roms/ports/`. | `/storage/cores` (RetroArch loads them through the `/tmp/cores` overlay) | untested |
@@ -578,7 +580,7 @@ or end the link and hold **L2** for fast forward when not linked; the guest's ow
 during the link. *Evidence: NES/SNES tested on PC (and NES under arm64 QEMU) with homebrew ROMs; Neo Geo tested on PC
 with a stand-in core only (untested with FBNeo or real Neo Geo games).*
 
-**N64 and PS1 (Vulkan or OpenGL, 1.6.5):** they play alone or linked: the same game on both consoles, 2 players, up to 4 with a phone room. Press
+**N64 and PS1 (Vulkan or OpenGL, 1.6.6):** they play alone or linked: the same game on both consoles, 2 players, up to 4 with a phone room. Press
 **R3** on both. PS1 Vulkan and PS1 OpenGL link with each other. N64 needs 64-bit consoles, and the same GPU and driver on both unless both use *Fast*
 ([which games need it anyway](docs/VULKAN-CORES.md#link-play-and-gpus)). L2 is a button of the game there, not fast forward. *Linked play is tested on PC and under QEMU only.*
 
@@ -838,6 +840,8 @@ Más detalles: [Uso del cable](#uso-del-cable) · [KNOWN-ISSUES](docs/KNOWN-ISSU
 
 <a id="novedades"></a>
 ### Novedades
+- **App de consola v0.10.28 y cores de N64 y PS1 1.6.6 (los cuatro) — imágenes antes, menos trabajo.** Cuando sobra tiempo, la imagen sale un cuadro antes (unos 17 ms). N64 OpenGL hace
+  entre 16 y 57 % menos llamadas al driver gráfico en cuatro juegos contados, y la app en su menú, la cuarta parte del trabajo del procesador. *Probado en PC; velocidad y batería sin medir en una consola.*
 - **Cores de N64 y PS1 1.6.5 (los cuatro) — menos trabajo del procesador.** En un Cortex-A35 simulado (R36S): Perfect Dark, 41 % menos ciclos; Conker, 15 %; tres de
   cuatro juegos de PS1, entre 14 y 19 %, con las mismas imágenes. Un segundo juego abierto sin cerrar la interfaz conserva sus colores. *Probado en PC; velocidad y batería sin medir en una consola.*
 - **App de consola v0.10.27, cores Vulkan de N64 y PS1 1.6.4 — se compara el driver, no su nombre.** En el enlace de N64, a dos consolas con drivers de GPU
@@ -890,7 +894,7 @@ Tiene estas partes:
 | **Core gpSP PixelTether** (GBA, 2.3.14) | Modo *Two local GBAs* (cable o Wireless Adapter): cada consola ejecuta **las dos** GBA (la tuya y una copia oculta de la de tu amigo) perfectamente sincronizadas, con el recompilador rápido (DRC) activo. También se une a **salas del celular** de 2 a 4 jugadores en GBA (gpSP 2.x). |
 | **Core Gambatte PixelTether** (GB/GBC, 1.4.1) | *Direct Link Auto*: el enlace serie clásico más el infrarrojo de GBC sobre una conexión autenticada. |
 | **Cores de enlace NES / SNES / Neo Geo** (1.5.0) | Se instalan desde *Buscar actualización*: enlace lockstep de 2 jugadores sobre el core original FCEUmm, Snes9x o FBNeo (mantiene intacto el `.srm` propio del invitado durante el enlace). |
-| **Cores de N64 y PS1: Vulkan y OpenGL (1.6.5)** | Las consolas con driver Vulkan reciben los dos, con Vulkan como predeterminado; las demás, OpenGL. PS1 Vulkan y PS1 OpenGL enlazan entre sí; los de N64 también en *Fast*, en la mayoría de juegos. N64 es solo de 64 bits. *Los cuatro, en su versión 1.6.3, se probaron en una RG34XX-SP, sin enlace; el juego en enlace, solo en PC.* Ver [docs/VULKAN-CORES.md](docs/VULKAN-CORES.md) (en inglés). |
+| **Cores de N64 y PS1: Vulkan y OpenGL (1.6.6)** | Las consolas con driver Vulkan reciben los dos, con Vulkan como predeterminado; las demás, OpenGL. PS1 Vulkan y PS1 OpenGL enlazan entre sí; los de N64 también en *Fast*, en la mayoría de juegos. N64 es solo de 64 bits. *Los cuatro, en su versión 1.6.3, se probaron en una RG34XX-SP, sin enlace; el juego en enlace, solo en PC.* Ver [docs/VULKAN-CORES.md](docs/VULKAN-CORES.md) (en inglés). |
 | **PixelTether Room** (Android, `android-v0.4.30`) | App opcional de Android 10+ (arm64) que abre una sala Wi-Fi Direct y corre el servidor de enlace para 2 a 4 jugadores (con el celular jugando opcionalmente como Jugador 1). *Las salas de GBA se probaron en el campo; los demás sistemas, solo en PC.* |
 
 ### Conoce a Pixelthe
@@ -922,13 +926,13 @@ firmwares como muOS, ArkOS, dArkOS, ROCKNIX, Knulli, AmberELEC y otros con PortM
 siluetas genéricas; los nombres de dispositivos solo describen la forma. PixelTether no está afiliado a ningún fabricante.
 
 ### Descarga
-Los archivos están en **[Releases](../../releases)** (app de consola **v0.10.27**):
+Los archivos están en **[Releases](../../releases)** (app de consola **v0.10.28**):
 
 | Archivo | Para |
 |---|---|
 | `pixeltether.zip` | app para PortMaster (la mayoría de firmwares). Incluye gpSP (2.3.14) y Gambatte (1.4.1). |
-| `PixelTether-v0.10.27.muxapp` | app para muOS. Incluye gpSP (2.3.14) y Gambatte (1.4.1). |
-| `PixelTether-v0.10.27-Source.zip` | copia del código fuente |
+| `PixelTether-v0.10.28.muxapp` | app para muOS. Incluye gpSP (2.3.14) y Gambatte (1.4.1). |
+| `PixelTether-v0.10.28-Source.zip` | copia del código fuente |
 
 **Releases aparte de cores y Android** (también en **[Releases](../../releases)**):
 - **Cores** (los descarga e instala *Cores > Instalar y actualizar cores*, o a mano desde sus propias releases): gpSP,
@@ -962,7 +966,7 @@ La app detecta sola el firmware e instala los cores de enlace donde los carga el
 
 | Firmware | Instalar la app | Dónde van los cores de enlace | Estado |
 |---|---|---|---|
-| **muOS** | Copia `PixelTether-v0.10.27.muxapp` a la SD (carpeta `ARCHIVE`) y después *Aplicaciones > Archive Manager* para instalarlo. | `/opt/muos/share/core`, más un manifiesto de cores de muOS para que el core salga en la lista | informe de campo (RG35XX-H) |
+| **muOS** | Copia `PixelTether-v0.10.28.muxapp` a la SD (carpeta `ARCHIVE`) y después *Aplicaciones > Archive Manager* para instalarlo. | `/opt/muos/share/core`, más un manifiesto de cores de muOS para que el core salga en la lista | informe de campo (RG35XX-H) |
 | **ArkOS** | PortMaster: copia `pixeltether.zip` a `/roms/ports/PortMaster/autoinstall/` (o `/roms2/...` con dos tarjetas) y abre PortMaster; o descomprímelo en `/roms/ports/`. | `/home/ark/.config/retroarch/cores` (`retroarch32` en sistemas de 32 bits), y además se añaden a la lista de cores de EmulationStation (sin cambiar tu core por defecto; reinicia EmulationStation para elegir `snes_pixeltether`, `nes_pixeltether`, etc.) | sin probar |
 | **dArkOS** | como ArkOS | como ArkOS (elige el bloque `/roms/snes` que corresponde cuando hay dos sistemas llamados `snes`) | informe de campo (RG353V) |
 | **ROCKNIX** | PortMaster: `pixeltether.zip` a `/storage/roms/ports/PortMaster/autoinstall/`, o descomprímelo en `/storage/roms/ports/`. | `/storage/cores` (RetroArch los carga por la superposición `/tmp/cores`) | sin probar |
@@ -1373,7 +1377,7 @@ el archivo `.srm` del invitado permanece congelado e intacto durante el enlace. 
 NES en arm64 bajo QEMU) con ROMs homebrew; Neo Geo probado en PC solo con un core sustituto (sin probar con FBNeo ni con
 juegos reales de Neo Geo).*
 
-**N64 y PS1 (Vulkan u OpenGL, 1.6.5):** se juegan solos o en enlace: el mismo juego en las dos consolas, 2 jugadores, hasta 4 con una sala del celular.
+**N64 y PS1 (Vulkan u OpenGL, 1.6.6):** se juegan solos o en enlace: el mismo juego en las dos consolas, 2 jugadores, hasta 4 con una sala del celular.
 Pulsa **R3** en las dos. PS1 Vulkan y PS1 OpenGL enlazan entre sí. N64 necesita consolas de 64 bits, y la misma GPU y driver en las dos salvo que ambas usen
 *Fast* ([qué juegos lo necesitan igualmente](docs/VULKAN-CORES.md#link-play-and-gpus)). Ahí L2 es un botón del juego, no avance rápido. *El enlace solo se ha probado en PC y bajo QEMU.*
 
